@@ -10,4 +10,6 @@ dependencies {
     implementation(project(":core-runtime"))
     implementation(platform(libs.okhttp.bom))
     implementation(libs.okhttp)
+
+    testImplementation(libs.junit)
 }

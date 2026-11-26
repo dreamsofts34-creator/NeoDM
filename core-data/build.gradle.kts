@@ -10,4 +10,6 @@ dependencies {
     implementation(project(":core-runtime"))
     implementation(libs.room.runtime)
     implementation(libs.datastore.preferences)
+
+    testImplementation(libs.junit)
 }

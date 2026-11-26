@@ -11,4 +11,6 @@ dependencies {
     implementation(project(":core-data"))
     implementation(project(":core-runtime"))
     implementation(libs.coroutines.core)
+
+    testImplementation(libs.junit)
 }

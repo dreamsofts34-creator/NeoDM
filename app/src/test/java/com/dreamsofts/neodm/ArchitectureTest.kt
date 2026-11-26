@@ -1,7 +1,7 @@
 package com.dreamsofts.neodm
 
 import com.tngtech.archunit.core.importer.ClassFileImporter
-import com.tngtech.archunit.core.importer.ImportOptions
+import com.tngtech.archunit.core.importer.ImportOption
 import com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses
 import org.junit.Test
 
@@ -22,7 +22,7 @@ import org.junit.Test
 class ArchitectureTest {
 
     private val classes = ClassFileImporter()
-        .withImportOption(ImportOptions.Predefined.DO_NOT_INCLUDE_TESTS)
+        .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
         .importPackages("com.dreamsofts.neodm")
 
     private val featurePackages = arrayOf(

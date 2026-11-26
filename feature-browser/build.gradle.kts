@@ -11,4 +11,6 @@ dependencies {
     implementation(project(":core-engine"))
     implementation(project(":core-network"))
     implementation(project(":core-runtime"))
+
+    testImplementation(libs.junit)
 }
