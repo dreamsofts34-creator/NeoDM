@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept SDK licenses
+        run: yes | sdkmanager --licenses
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Assemble debug
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Unit tests (incl. architecture tests)
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Fault-injection harness tests
+        run: ./gradlew :harness:test --no-daemon --stacktrace
+
+      - name: App/harness boundary check (no app module may depend on :harness)
+        run: |
+          if grep -rq 'project(":harness")' app core-runtime core-data core-network core-engine feature-downloads feature-browser feature-extractor feature-torrent automation --include=build.gradle.kts; then
+            echo "ERROR: an app module depends on :harness — the harness must never be compiled into the app (FR-013/FR-016)"
+            exit 1
+          fi
+
+      - name: Android Lint
+        run: ./gradlew lint --no-daemon --stacktrace
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            **/build/test-results/testDebugUnitTest/
+            **/build/reports/tests/testDebugUnitTest/
+            **/build/reports/lint-results-debug.html
+            harness/build/test-results/test/
+            harness/build/reports/tests/test/

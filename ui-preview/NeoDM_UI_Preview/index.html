@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NeoDM – UI preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..800&family=Geist+Mono:wght@500..700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#F5F1EA;--card:#FFFDF8;--ink:#15110F;--mute:#7C7468;--line:#E4DDD0;--pri:#F2501B;--pri-t:#FCE4DA;--ok:#1E8E5A;--pan:#15110F;--pant:#F5F1EA;--shadow:0 1px 0 rgba(21,17,15,.04),0 8px 24px rgba(21,17,15,.06);--fh:"Geist","Segoe UI",system-ui,-apple-system,sans-serif;--fb:"Geist","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;--fm:"Geist Mono",ui-monospace,Menlo,Consolas,monospace;--tone:#F8E3DA;--tone2:#F1CDBF;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#12100E;--card:#1D1915;--ink:#F5F1EA;--mute:#A0978A;--line:#322C25;--pri-t:#3E2217;--tone:#2B1E19;--tone2:#43291F;--pan:#2A241E;--pant:#F5F1EA;--shadow:0 8px 24px rgba(0,0,0,.4);color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#12100E;--card:#1D1915;--ink:#F5F1EA;--mute:#A0978A;--line:#322C25;--pri-t:#3E2217;--tone:#2B1E19;--tone2:#43291F;--pan:#2A241E;--pant:#F5F1EA;--shadow:0 8px 24px rgba(0,0,0,.4);color-scheme:dark}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html{scroll-padding-top:env(safe-area-inset-top,0px);height:100%}
+body{height:100%;background:var(--bg);color:var(--ink);font-family:var(--fb);font-size:14.5px;overflow:hidden;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left}
+svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.stage{height:100%;display:flex;justify-content:center;align-items:center}
+.phone{position:relative;width:100%;max-width:420px;height:100%;background:var(--bg);overflow:hidden}
+@media (min-width:700px){.phone{height:min(860px,96%);border-radius:38px;border:8px solid var(--ink);box-shadow:0 30px 70px rgba(21,17,15,.3)}}
+.scr{position:absolute;inset:0 0 72px 0;overflow-y:auto;padding:14px 20px 30px;display:none;scrollbar-width:none}
+.scr.on{display:block;animation:in .22s ease}
+@keyframes in{from{opacity:.4;transform:translateY(4px)}to{opacity:1;transform:none}}
+h1{font-family:var(--fh);font-size:32px;font-weight:700;letter-spacing:-1.2px;line-height:1}
+.mono{font-family:var(--fm)}
+.ib{width:44px;height:44px;border-radius:14px;display:grid;place-items:center}.ib:active{background:var(--line)}
+.tc{width:26px;height:26px;border:1.7px solid var(--ink);border-radius:8px;display:grid;place-items:center;font:700 12px var(--fm)}
+/* browser */
+#s0{background:linear-gradient(var(--tone) 0,var(--bg) 340px)}
+.btop{display:flex;align-items:center;gap:2px}.btop .sp{flex:1}
+.av{width:32px;height:32px;border-radius:50%;background:var(--pri);color:#fff;display:grid;place-items:center;font:700 14px var(--fh);margin:0 6px}
+.logo{text-align:center;font:800 56px var(--fh);letter-spacing:-3.4px;margin:64px 0 28px}.logo b{color:var(--pri);font-weight:800}
+.search{display:flex;align-items:center;gap:12px;height:62px;border-radius:31px;background:var(--card);box-shadow:0 1px 3px rgba(21,17,15,.1);padding:0 18px 0 14px;color:var(--mute);font-weight:500;font-size:16px;width:100%}
+.search span{flex:1}.search .g{flex:none;width:32px;height:32px;border-radius:50%;background:var(--pri);color:#fff;display:grid;place-items:center;font:800 16px var(--fh)}.search svg{color:var(--ink)}
+.pills{display:flex;gap:12px;margin:14px 8px 24px}
+.pills button{flex:1;height:56px;border-radius:28px;background:var(--tone2);font-weight:600;font-size:16px;display:flex;align-items:center;justify-content:center;gap:9px}
+.pills svg{width:22px;height:22px}
+.short{background:var(--card);border-radius:28px;padding:18px 6px 14px;display:flex;overflow-x:auto;scrollbar-width:none}
+.short button{flex:0 0 24%;display:flex;flex-direction:column;align-items:center;gap:8px;font-size:12px;font-weight:500;color:var(--ink)}
+.short b{width:56px;height:56px;border-radius:50%;background:var(--tone);display:grid;place-items:center;font:700 20px var(--fh);color:var(--pri)}
+.feed{background:var(--card);border-radius:28px;margin-top:14px;overflow:hidden}
+.feed .tt{padding:22px 22px 6px;font:500 25px/1.22 var(--fh);letter-spacing:-.8px}
+.feed .src{display:flex;align-items:center;gap:10px;padding:14px 8px 14px 22px;color:var(--mute);font-size:13.5px;font-weight:500}
+.feed .src i{width:30px;height:30px;border-radius:50%;background:var(--tone);color:var(--pri);display:grid;place-items:center;font:800 14px var(--fh);font-style:normal}.feed .src span{flex:1}
+.thumb{height:170px;background:#1c1714;position:relative;display:grid;place-items:center;color:#fff;background-image:repeating-linear-gradient(135deg,rgba(255,255,255,.04) 0 2px,transparent 2px 12px)}
+.thumb i{width:60px;height:60px;border-radius:50%;background:rgba(0,0,0,.55);display:grid;place-items:center}
+.thumb em{position:absolute;left:12px;bottom:10px;font:600 11.5px var(--fm);font-style:normal;background:rgba(0,0,0,.6);padding:3px 8px;border-radius:8px}
+.getbar{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 14px 22px;gap:10px}
+.getbar b{font-weight:600;display:block}.getbar small{color:var(--mute);font:500 12px var(--fm)}
+.get{padding:12px 18px;border-radius:16px;background:var(--pri);color:#fff;font-weight:700;display:flex;gap:6px;align-items:center}
+.get svg{width:18px;height:18px}
+.page{position:absolute;inset:0 0 72px 0;background:var(--bg);z-index:4;display:none;flex-direction:column}.page.on{display:flex;animation:in .2s ease}
+.ptb{display:flex;align-items:center;padding:calc(8px + env(safe-area-inset-top,0px)) 6px 8px;background:var(--tone)}
+.url{flex:1;height:46px;border-radius:23px;background:var(--card);display:flex;align-items:center;gap:8px;padding:0 14px;font-weight:500;overflow:hidden;white-space:nowrap;margin:0 2px}.url svg{width:17px;height:17px;color:var(--mute)}
+.prog{height:3px;background:var(--pri);width:0;transition:width .7s ease}
+.pbody{flex:1;overflow-y:auto;padding:20px 22px 100px}
+.pbody h3{font:700 26px/1.15 var(--fh);letter-spacing:-.9px;margin-bottom:12px}
+.sk{height:11px;border-radius:6px;background:var(--line);margin:10px 0}
+.pbody .thumb{border-radius:20px;margin:18px 0}
+.fab{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:26px;height:52px;padding:0 20px 0 16px;display:flex;align-items:center;gap:10px;font-weight:700;box-shadow:0 10px 28px rgba(21,17,15,.35);white-space:nowrap}
+.fab b{background:var(--pri);color:#fff;border-radius:12px;font:700 12px var(--fm);padding:3px 8px}
+/* menu */
+.mveil{position:absolute;inset:0;z-index:13;display:none}.mveil.on{display:block}
+.menu{position:absolute;right:12px;top:14px;width:290px;max-height:calc(100% - 28px);overflow-y:auto;background:var(--card);border:1px solid var(--line);border-radius:26px;box-shadow:0 18px 50px rgba(21,17,15,.28);padding:14px 14px 8px;transform-origin:top right;animation:pop .16s ease;scrollbar-width:none}
+@keyframes pop{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
+.mrow{display:flex;justify-content:space-between;padding-bottom:6px}
+.mrow button{width:48px;height:48px;border-radius:50%;background:var(--bg);display:grid;place-items:center}
+.mrow button.off{color:var(--mute);opacity:.55}
+.mi{display:flex;align-items:center;gap:15px;width:100%;height:45px;padding:0 6px;font-weight:500;font-size:14.5px}
+.mi svg{width:21px;height:21px}
+.hr{height:1px;background:var(--line);margin:6px 6px}
+/* tab switcher */
+.tabs{position:absolute;inset:0;background:var(--bg);z-index:10;padding:calc(14px + env(safe-area-inset-top,0px)) 16px 20px;overflow-y:auto;display:none}
+.tabs.on{display:block;animation:in .2s ease}
+.tbar{display:flex;align-items:center;justify-content:space-between}
+.plus{width:48px;height:48px;border-radius:15px;background:var(--pri);color:#fff;display:grid;place-items:center}
+.tseg{display:flex;background:var(--line);border-radius:16px;padding:4px}
+.tseg span{width:54px;height:40px;border-radius:12px;display:grid;place-items:center}.tseg span.on{background:var(--card)}
+.tsearch{margin:16px 0 14px;height:52px;border-radius:26px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;padding:0 20px;color:var(--mute);font-weight:500}
+.inact{display:flex;align-items:center;gap:14px;border:1px dashed var(--mute);border-radius:20px;padding:15px;margin-bottom:18px}
+.inact div{flex:1}.inact b{font-weight:600;display:block}.inact small{color:var(--mute)}
+.tgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tcard{background:var(--ink);border-radius:22px;padding:9px;color:var(--bg);animation:in .2s ease}
+.tcard .h{display:flex;align-items:center;gap:8px;padding:4px 4px 8px;font-weight:600;font-size:13.5px}
+.tcard .h span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.tcard .h svg{width:18px;height:18px}
+.tcard .pv{background:var(--bg);color:var(--ink);border-radius:15px;height:148px;padding:14px 10px;display:flex;flex-direction:column;align-items:center;gap:10px}
+.pv .lg{font:700 22px var(--fh);letter-spacing:-1.2px}.pv .lg b{color:var(--pri)}
+.pv .sb{height:20px;width:100%;border-radius:10px;background:var(--card);border:1px solid var(--line)}
+.pv .dots{display:flex;gap:7px;margin-top:6px}.pv .dots i{width:18px;height:18px;border-radius:6px;background:var(--line)}
+/* downloads */
+.dh{display:flex;align-items:center;justify-content:space-between;margin:2px 0 18px}
+.addb{width:46px;height:46px;border-radius:15px;background:var(--pri);color:#fff;display:grid;place-items:center}
+.panel{background:var(--pan);color:var(--pant);border-radius:26px;padding:18px 18px 16px}
+.ptop{display:flex;justify-content:space-between;align-items:flex-start}
+.big{font:700 46px/1 var(--fm);letter-spacing:-3px}.big small{font:500 14px var(--fm);letter-spacing:0;margin-left:6px;opacity:.65}
+.dualsw{display:flex;align-items:center;gap:8px;font:600 11.5px var(--fm);opacity:.95}
+.lanes{margin-top:16px;display:grid;gap:9px}
+.lane{display:grid;grid-template-columns:44px 1fr 62px;gap:10px;align-items:center;font:500 11.5px var(--fm)}
+.lane .tr{height:6px;border-radius:3px;background:rgba(245,241,234,.16);overflow:hidden}.lane .tr i{display:block;height:100%;border-radius:3px;background:var(--pant);transition:width .9s ease}
+.lane.c .tr i{background:var(--pri)}.lane.c.off{opacity:.4}.lane b{text-align:right;font-weight:700}
+.ai-on{display:none;margin-top:14px;padding-top:12px;border-top:1px solid rgba(245,241,234,.16);font:500 11.5px var(--fm);align-items:center;gap:8px}.ai-on.on{display:flex}
+.ai-on i{width:7px;height:7px;border-radius:50%;background:#4FD08F}
+.ftabs{display:flex;gap:24px;border-bottom:1px solid var(--line);margin:22px 0 2px}
+.ftabs button{padding:10px 0;font-weight:600;color:var(--mute);position:relative}
+.ftabs button.on{color:var(--ink)}.ftabs button.on:after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2.5px;border-radius:2px;background:var(--pri)}
+.dl{display:grid;grid-template-columns:46px 1fr 38px;gap:14px;align-items:center;padding:15px 0;border-bottom:1px solid var(--line)}
+.ext{width:46px;height:46px;border-radius:13px;border:1.5px solid var(--ink);display:grid;place-items:center;font:700 11px var(--fm);letter-spacing:.3px}
+.st-done .ext,.st-pause .ext,.st-wait .ext{border-color:var(--line);color:var(--mute)}
+.nm{font-weight:600;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;gap:8px;align-items:center}
+.nm em{font:700 10px var(--fm);font-style:normal;background:var(--pri-t);color:var(--pri);padding:2px 6px;border-radius:6px;flex:none}
+.segs{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin-top:9px}
+.segs i{height:5px;border-radius:2px;background:var(--line);position:relative;overflow:hidden}
+.segs i b{position:absolute;inset:0;right:auto;background:var(--ink);transition:width 1s linear}
+.segs i.c b{background:var(--pri)}.st-pause .segs b{background:var(--mute)}.st-wait .segs b{background:var(--mute)}
+.st-done .segs{display:none}
+.meta{font:500 11.5px var(--fm);color:var(--mute);margin-top:7px;display:flex;justify-content:space-between;gap:6px}
+.tag{font-weight:700}.st-run .tag{color:var(--ink)}.st-done .tag{color:var(--ok)}
+.act{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;border:1.5px solid var(--line)}
+.act:active{background:var(--line)}.st-done .act{border-color:transparent;color:var(--ok)}
+.empty{text-align:center;color:var(--mute);padding:44px 0;font-weight:500;line-height:1.6}
+.phead{display:flex;justify-content:space-between;align-items:center;font:600 11px var(--fm);letter-spacing:.4px;opacity:.9}
+.net{width:100%;height:auto;display:block;margin:6px 0 4px;overflow:visible}
+.nd{fill:rgba(245,241,234,.07);stroke:rgba(245,241,234,.4);stroke-width:1.3}
+.tx{font:600 12px var(--fm);fill:#F5F1EA}
+.ln{fill:none;stroke:rgba(245,241,234,.4);stroke-width:1.6;stroke-dasharray:4 6;animation:dash 1s linear infinite}.ln.c{stroke:#F2501B;stroke-opacity:.8}
+@keyframes dash{to{stroke-dashoffset:-20}}
+.panel.off .cell{opacity:.22}.panel.off .cp{display:none}.panel.off .ln.c{animation:none}
+.pfoot{display:flex;justify-content:space-between;align-items:flex-end;margin-top:6px}
+.pl{font:500 11.5px/1.9 var(--fm);text-align:right}.pl b{font-weight:700;margin-left:6px}
+.d{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;background:var(--pant)}.d.c{background:var(--pri)}
+/* settings */
+.xcard{display:block;width:100%;background:var(--card);border:1.5px solid var(--ink);border-radius:22px;padding:16px;margin-bottom:12px;position:relative}
+.xtag{font:700 10px var(--fm);color:var(--pri);letter-spacing:.3px;margin-bottom:9px;display:flex;align-items:center;gap:6px}
+.xtag:before{content:"";width:6px;height:6px;background:var(--pri);border-radius:50%}
+.xh{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.xh b{font:700 20px var(--fh);letter-spacing:-.5px}
+.xcard p{color:var(--mute);margin:6px 0 12px;line-height:1.45;font-size:13.5px}
+.xf{display:flex;justify-content:space-between;align-items:center;font:500 11.5px var(--fm);border-top:1px solid var(--line);padding-top:11px}
+.xf svg{width:18px;height:18px}
+.chipo{font:700 11px var(--fm);padding:4px 9px;border-radius:8px;background:var(--line);color:var(--mute)}.chipo.on{background:var(--ink);color:var(--bg)}
+h2{font:600 12px var(--fm);color:var(--mute);margin:24px 2px 8px;letter-spacing:.2px}
+.grp{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:0 16px}
+.set{display:flex;align-items:center;gap:14px;padding:14px 0;width:100%;border-bottom:1px solid var(--line)}
+.set:last-child{border:0}
+.set>svg{width:21px;height:21px;color:var(--mute)}
+.set div{flex:1;min-width:0}.set b{font-weight:600;font-size:14.5px;display:block}.set small{color:var(--mute);font-size:12.5px}
+.val{color:var(--mute);font:500 12.5px var(--fm);display:flex;align-items:center;gap:2px}
+.sw{width:46px;height:28px;border-radius:14px;background:var(--line);position:relative;transition:.2s;flex:none;display:inline-block}
+.sw:after{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:.2s}
+.sw.on{background:var(--pri)}.sw.on:after{transform:translateX(18px)}
+.panel .sw{width:38px;height:22px;background:rgba(245,241,234,.22)}.panel .sw:after{width:16px;height:16px}.panel .sw.on{background:var(--pri)}.panel .sw.on:after{transform:translateX(16px)}
+.seg{display:flex;background:var(--bg);border-radius:12px;padding:3px;flex:none}
+.seg button{padding:7px 11px;border-radius:9px;font-weight:600;font-size:12px;color:var(--mute)}.seg button.on{background:var(--ink);color:var(--bg)}
+.ver{text-align:center;color:var(--mute);font:500 11.5px/1.7 var(--fm);margin-top:24px}
+/* sub pages */
+.sub{position:absolute;inset:0;background:var(--bg);z-index:11;overflow-y:auto;padding:calc(10px + env(safe-area-inset-top,0px)) 20px 40px;display:none}
+.sub.on{display:block;animation:in .2s ease}
+.shead{display:flex;align-items:center;gap:4px;margin:0 -10px 14px}.shead b{font:700 18px var(--fh);letter-spacing:-.4px}
+.lead{color:var(--mute);line-height:1.5;margin:8px 0 18px}
+.diag{background:var(--pan);color:var(--pant);border-radius:24px;padding:20px 18px;margin-bottom:16px}
+.diag svg{width:100%;height:auto;display:block}
+.hint{font:500 12px/1.5 var(--fm);color:var(--mute);margin-top:12px}
+.row2{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.qrbox{background:#fff;border-radius:20px;padding:14px;display:grid;place-items:center;margin:12px 0}
+.qrbox svg{width:176px;height:176px}
+.code{font:700 30px var(--fm);letter-spacing:3px;text-align:center}
+.tools{display:flex;flex-wrap:wrap;gap:7px;padding:14px 0}
+.tools span{font:500 11.5px var(--fm);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.log{font:500 12px/1 var(--fm);padding:12px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px;color:var(--mute)}.log:last-child{border:0}.log b{color:var(--ink);font-weight:700}
+.lock{display:none}.lock.on{display:block}
+/* nav */
+.nav{position:absolute;left:0;right:0;bottom:0;height:72px;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;padding-bottom:4px;z-index:5}
+.nav button{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:var(--mute)}
+.nav button.on{color:var(--ink)}
+.nav .mid i{width:52px;height:52px;border-radius:18px;background:var(--ink);color:var(--bg);display:grid;place-items:center;margin-top:-26px;border:4px solid var(--bg);transition:.2s}
+.nav .mid.on i{background:var(--pri);color:#fff}
+/* sheet */
+.veil{position:absolute;inset:0;background:rgba(21,17,15,.5);opacity:0;pointer-events:none;transition:.25s;z-index:8}.veil.on{opacity:1;pointer-events:auto}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--card);border-radius:28px 28px 0 0;padding:12px 20px 26px;z-index:9;transform:translateY(105%);transition:transform .3s cubic-bezier(.2,.8,.2,1)}.sheet.on{transform:none}
+.grab{width:40px;height:4px;border-radius:4px;background:var(--line);margin:0 auto 16px}
+.field{display:flex;align-items:center;gap:10px;background:var(--bg);border-radius:16px;padding:0 6px 0 16px;height:54px;margin:14px 0}
+.field span{flex:1;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.field button{padding:9px 13px;border-radius:11px;background:var(--ink);color:var(--bg);font-weight:700;font-size:12.5px}
+.probe{display:flex;gap:12px;align-items:center;border:1.5px dashed var(--line);border-radius:18px;padding:12px;margin-bottom:12px}
+.btn{width:100%;height:52px;border-radius:16px;background:var(--pri);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;gap:8px;margin-top:4px}
+.toast{position:absolute;left:50%;bottom:92px;transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:14px;font-weight:600;font-size:13px;opacity:0;transition:.25s;z-index:20;white-space:nowrap;pointer-events:none}.toast.on{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="stage"><div class="phone">
+
+<!-- BROWSER -->
+<section class="scr" id="s0">
+  <div class="btop"><button class="ib" aria-label="Home" data-i="home"></button><span class="sp"></span><span class="av">N</span><button class="ib" aria-label="Tabs" onclick="openTabs()"><span class="tc">3</span></button><button class="ib" aria-label="Menu" onclick="openMenu()" data-i="dots"></button></div>
+  <div class="logo">neo<b>DM</b></div>
+  <button class="search" onclick="openPage('search')"><span class="g">n</span><span>Search NeoDM or type URL</span><span data-i="scan" style="flex:none"></span></button>
+  <div class="pills"><button data-i="grab" onclick="toast('Page grabber works on a loaded page')"> Page grabber</button><button data-i="ghost"> Incognito</button></div>
+  <div class="short" id="short"></div>
+  <div class="feed">
+    <div class="tt">Video found on your last page</div>
+    <div class="src"><i>E</i><span>example.com · 2h</span><button class="ib" data-i="share" aria-label="Share"></button><button class="ib" data-i="dots" aria-label="More"></button></div>
+    <div class="thumb"><i data-i="play"></i><em>1:01</em></div>
+    <div class="getbar"><div><b>Sample_Clip_720p.mp4</b><small>24 MB · MP4</small></div><button class="get" onclick="quickAdd()" data-i="down"> Get</button></div>
+  </div>
+</section>
+
+<!-- DOWNLOADS -->
+<section class="scr on" id="s1">
+  <div class="dh"><h1>Downloads</h1><button class="addb" aria-label="Add link" onclick="openSheet()" data-i="plus"></button></div>
+  <div class="panel" id="panel">
+    <div class="phead"><span>DUAL CONNECTION</span><button class="dualsw" data-dualrow><span id="dtxt">ON</span><span class="sw on" data-dual></span></button></div>
+    <svg class="net" viewBox="0 0 340 132" aria-label="Wi-Fi and mobile data combine in NeoNet">
+      <defs><path id="pw" d="M92 32C150 32 172 57 228 61"/><path id="pc" d="M104 100C160 100 176 74 228 70"/></defs>
+      <use href="#pw" class="ln"/><use href="#pc" class="ln c cell"/>
+      <g fill="#F5F1EA"><circle r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite"><mpath href="#pw"/></animateMotion></circle><circle r="3.2"><animateMotion dur="1.8s" begin=".6s" repeatCount="indefinite"><mpath href="#pw"/></animateMotion></circle><circle r="3.2"><animateMotion dur="1.8s" begin="1.2s" repeatCount="indefinite"><mpath href="#pw"/></animateMotion></circle></g>
+      <g class="cp" fill="#F2501B"><circle r="3.2"><animateMotion dur="1.8s" begin=".3s" repeatCount="indefinite"><mpath href="#pc"/></animateMotion></circle><circle r="3.2"><animateMotion dur="1.8s" begin=".9s" repeatCount="indefinite"><mpath href="#pc"/></animateMotion></circle><circle r="3.2"><animateMotion dur="1.8s" begin="1.5s" repeatCount="indefinite"><mpath href="#pc"/></animateMotion></circle></g>
+      <g transform="translate(6,16)"><rect class="nd" width="86" height="32" rx="10"/><g transform="translate(9,4) scale(.9)" fill="none" stroke="#F5F1EA" stroke-width="1.8" stroke-linecap="round"><path d="M2 9a15 15 0 0120 0M5 13a10 10 0 0114 0M8.5 16.5a5 5 0 017 0"/></g><text class="tx" x="36" y="21">Wi‑Fi</text></g>
+      <g class="cell" transform="translate(6,84)"><rect class="nd" width="98" height="32" rx="10"/><g transform="translate(9,4) scale(.9)" fill="none" stroke="#F2501B" stroke-width="2" stroke-linecap="round"><path d="M5 20v-3M10 20v-7M15 20v-11M20 20V5"/></g><text class="tx" x="36" y="21">Mobile</text></g>
+      <rect x="226" y="38" width="104" height="54" rx="17" fill="none" stroke="#F2501B"><animate attributeName="stroke-opacity" values=".8;0;.8" dur="2s" repeatCount="indefinite"/><animate attributeName="stroke-width" values="1;7;1" dur="2s" repeatCount="indefinite"/></rect>
+      <rect x="228" y="40" width="100" height="50" rx="15" fill="#F2501B"/><text x="278" y="70" text-anchor="middle" fill="#fff" font-family="Geist,sans-serif" font-weight="700" font-size="16" letter-spacing="-.4">NeoNet</text>
+    </svg>
+    <div class="pfoot"><div class="big"><span id="tot">0.0</span><small>MB/s</small></div><div class="pl"><div><i class="d"></i>Wi‑Fi<b id="vw">0.0</b></div><div class="cell"><i class="d c"></i>Mobile<b id="vc">0.0</b></div></div></div>
+    <div class="ai-on" id="aiLive"><i></i><span>AI control is on · Claude Code connected</span></div>
+  </div>
+  <div class="ftabs" id="ftabs"></div>
+  <div id="list"></div>
+</section>
+
+<!-- SETTINGS -->
+<section class="scr" id="s2">
+  <h1 style="margin:2px 0 20px">Settings</h1>
+  <button class="xcard" onclick="openSub('subDual')">
+    <div class="xtag">ONLY IN NEODM</div>
+    <div class="xh"><b>Dual connection</b><span class="sw on" data-dual></span></div>
+    <p>Download over Wi‑Fi and mobile data at the same time for one faster transfer.</p>
+    <div class="xf"><span id="xfd">Wi‑Fi + 4G · 2 GB daily cap</span><span data-i="chev"></span></div>
+  </button>
+  <button class="xcard" onclick="openSub('subAI')">
+    <div class="xtag">ONLY IN NEODM</div>
+    <div class="xh"><b>AI control</b><span class="chipo" id="aiChip">OFF</span></div>
+    <p>Let Claude Code, Cursor or any MCP client manage your queue from your own network.</p>
+    <div class="xf"><span>7 tools · local network only</span><span data-i="chev"></span></div>
+  </button>
+  <h2>DOWNLOADS</h2>
+  <div class="grp">
+    <button class="set" data-i="bolt"><div><b>Connections per file</b></div><span class="val">8<span data-i="chev" style="width:18px"></span></span></button>
+    <button class="set" data-i="gauge"><div><b>Speed limit</b></div><span class="val">Off<span data-i="chev" style="width:18px"></span></span></button>
+    <button class="set" data-sw data-i="wifi"><div><b>Pause on mobile data</b><small>Unless Dual connection is on</small></div><span class="sw on"></span></button>
+    <button class="set" data-i="clock"><div><b>Queues &amp; schedule</b></div><span data-i="chev" class="val"></span></button>
+    <button class="set" data-i="folder"><div><b>Download folder</b></div><span class="val">Downloads<span data-i="chev" style="width:18px"></span></span></button>
+  </div>
+  <h2>BROWSER</h2>
+  <div class="grp">
+    <button class="set" data-sw data-i="shield"><div><b>Ad &amp; tracker blocker</b></div><span class="sw on"></span></button>
+    <button class="set" data-sw data-i="lock"><div><b>HTTPS-only mode</b></div><span class="sw on"></span></button>
+    <button class="set" data-i="ghost"><div><b>Site permissions</b></div><span data-i="chev" class="val"></span></button>
+  </div>
+  <h2>APPEARANCE</h2>
+  <div class="grp">
+    <div class="set" data-i="moon"><div><b>Theme</b></div><div class="seg" id="theme"><button data-t="light">Light</button><button data-t="auto" class="on">Auto</button><button data-t="dark">Dark</button></div></div>
+    <button class="set" data-sw data-i="leaf"><div><b>Lite mode</b><small>Fewer animations</small></div><span class="sw"></span></button>
+  </div>
+  <h2>RELIABILITY</h2>
+  <div class="grp">
+    <button class="set" data-i="battery"><div><b>Keep downloads running</b></div><span data-i="chev" class="val"></span></button>
+    <button class="set" data-i="heart"><div><b>Self-heal activity</b><small>All modules healthy</small></div><span data-i="chev" class="val"></span></button>
+  </div>
+  <div class="ver">NeoDM 0.1 alpha<br>Save only content you have the right to download.</div>
+</section>
+
+<nav class="nav">
+  <button data-n="0"><span data-i="globe"></span>Browser</button>
+  <button data-n="1" class="mid on"><i><span data-i="down"></span></i>Downloads</button>
+  <button data-n="2"><span data-i="sliders"></span>Settings</button>
+</nav>
+
+<!-- PAGE -->
+<div class="page" id="page">
+  <div class="ptb"><button class="ib" onclick="closePage()" data-i="home" aria-label="Home"></button><div class="url"><span data-i="lock"></span><span id="purl">wikipedia.org</span></div><button class="ib" aria-label="Tabs" onclick="openTabs()"><span class="tc">3</span></button><button class="ib" onclick="openMenu()" data-i="dots" aria-label="Menu"></button></div>
+  <div class="prog" id="prog"></div>
+  <div class="pbody"><h3>Sample page with media</h3><div class="sk" style="width:94%"></div><div class="sk" style="width:100%"></div><div class="sk" style="width:80%"></div>
+  <div class="thumb"><i data-i="play"></i><em>1:01</em></div>
+  <div class="sk" style="width:100%"></div><div class="sk" style="width:90%"></div><div class="sk" style="width:96%"></div><div class="sk" style="width:60%"></div></div>
+  <button class="fab" onclick="openSheet()"><span data-i="down"></span>Download media<b>2</b></button>
+</div>
+
+<!-- SUB: DUAL -->
+<div class="sub" id="subDual">
+  <div class="shead"><button class="ib" onclick="closeSub()" data-i="back" aria-label="Back"></button><b>Dual connection</b></div>
+  <div class="diag"><svg viewBox="0 0 320 120" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+    <text x="0" y="30" fill="currentColor" stroke="none" font-family="Geist Mono,monospace" font-size="12">Wi‑Fi</text>
+    <text x="0" y="96" fill="#F2501B" stroke="none" font-family="Geist Mono,monospace" font-size="12">4G</text>
+    <path d="M44 26h92c20 0 24 26 44 30" opacity=".9"/><path d="M44 92h92c20 0 24-26 44-30" stroke="#F2501B"/>
+    <rect x="180" y="38" width="46" height="40" rx="10" fill="#F5F1EA" stroke="none"/><text x="203" y="63" text-anchor="middle" fill="#15110F" stroke="none" font-family="Geist Mono,monospace" font-weight="700" font-size="13">NEO</text>
+    <path d="M226 58h62"/><rect x="288" y="46" width="28" height="24" rx="6"/>
+  </svg></div>
+  <div class="grp"><button class="set" data-dualrow><div><b>Use both networks</b><small>One file, two connections</small></div><span class="sw on" data-dual></span></button></div>
+  <h2>DATA LIMITS</h2>
+  <div class="grp">
+    <button class="set"><div><b>Daily mobile data cap</b></div><span class="val">2 GB<span data-i="chev" style="width:18px"></span></span></button>
+    <button class="set"><div><b>Use mobile data for</b></div><span class="val">Files over 100 MB<span data-i="chev" style="width:18px"></span></span></button>
+    <button class="set" data-sw><div><b>Warn before using data</b></div><span class="sw on"></span></button>
+    <button class="set" data-sw><div><b>Stop on roaming</b></div><span class="sw on"></span></button>
+  </div>
+  <div class="hint">Mobile data is billed by your carrier. NeoDM stops using it once your daily cap is reached and carries on over Wi‑Fi alone.</div>
+</div>
+
+<!-- SUB: AI -->
+<div class="sub" id="subAI">
+  <div class="shead"><button class="ib" onclick="closeSub()" data-i="back" aria-label="Back"></button><b>AI control</b></div>
+  <div class="grp"><button class="set" id="aiTog"><div><b>Allow AI control</b><small id="aiSub">Off · nothing is reachable</small></div><span class="sw" id="aiSw"></span></button></div>
+  <div class="lead">Runs a local MCP server inside NeoDM. Connect Claude Code, Cursor or MCP Inspector from a computer on the same trusted network.</div>
+  <div class="lock" id="aiBody">
+    <div class="lab">PAIR A DEVICE</div>
+    <div class="grp" style="padding:12px 16px 16px">
+      <div class="qrbox" id="qr"></div>
+      <div class="code">4829 1736</div>
+      <div class="hint" style="text-align:center">One-time code · valid for 10 minutes</div>
+    </div>
+    <div class="grp" style="margin-top:12px"><div class="set"><div><b class="mono" style="font-size:12px">https://192.168.1.24:8443/mcp</b><small>Endpoint on your network</small></div><span data-i="clip" style="width:20px;color:var(--mute)"></span></div></div>
+    <h2>AUTO-OFF</h2>
+    <div class="grp"><div class="set"><div><b>Turn off after</b></div><div class="seg"><button class="on">30 min</button><button>Screen off</button><button>Never</button></div></div></div>
+    <h2>WHAT AI CAN DO</h2>
+    <div class="grp" style="padding:0 16px">
+      <div class="tools"><span>list_downloads</span><span>add_download</span><span>pause_downloads</span><span>resume_downloads</span><span>remove_downloads</span><span>start_queue</span><span>stop_queue</span></div>
+      <button class="set" data-sw style="border-top:1px solid var(--line)"><div><b>Ask me before removing</b><small>Recommended</small></div><span class="sw on"></span></button>
+    </div>
+    <div class="hint">AI can’t open Settings or see file paths. File names it reads are shared with the AI service you use.</div>
+    <h2>RECENT ACTIVITY</h2>
+    <div class="grp" style="padding:0 16px">
+      <div class="log"><span><b>add_download</b> Claude Code</span><span>2 min</span></div>
+      <div class="log"><span><b>list_downloads</b> Claude Code</span><span>2 min</span></div>
+      <div class="log"><span><b>pause_downloads</b> Cursor</span><span>1 h</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- TAB SWITCHER -->
+<div class="tabs" id="tabs">
+  <div class="tbar"><button class="plus" aria-label="New tab" onclick="addTab()" data-i="plus"></button><div class="tseg"><span class="on"><b class="tc" id="tc2">3</b></span><span data-i="grid"></span></div><button class="ib" aria-label="Close switcher" onclick="closeTabs()" data-i="x"></button></div>
+  <div class="tsearch">Search your tabs</div>
+  <div class="inact"><span data-i="group"></span><div><b>(2) inactive items</b><small>Unused or duplicate tabs</small></div><span data-i="chev"></span></div>
+  <div class="tgrid" id="tgrid"></div>
+</div>
+
+<!-- MENU -->
+<div class="mveil" id="mveil" onclick="if(event.target===this)closeMenu()">
+ <div class="menu">
+  <div class="mrow"><button class="off" data-i="back"></button><button class="off" data-i="fwd"></button><button data-i="star"></button><button onclick="closeMenu();go(1)" data-i="down"></button><button data-i="refresh"></button></div>
+  <button class="mi" onclick="closeMenu();addTab(1)" data-i="newtab"> New tab</button>
+  <button class="mi" data-i="ghost" onclick="closeMenu();toast('Incognito tab opened')"> New Incognito tab</button>
+  <button class="mi" data-i="group"> Add tab to new group</button>
+  <div class="hr"></div>
+  <button class="mi" data-i="history"> History</button>
+  <button class="mi" data-i="trash"> Clear browsing data</button>
+  <div class="hr"></div>
+  <button class="mi" data-i="down" onclick="closeMenu();go(1)"> Downloads</button>
+  <button class="mi" data-i="star"> Bookmarks</button>
+  <button class="mi" data-i="grab"> Page grabber</button>
+  <button class="mi" data-i="monitor"> Desktop site</button>
+  <div class="hr"></div>
+  <button class="mi" data-i="sliders" onclick="closeMenu();go(2)"> Settings</button>
+ </div>
+</div>
+
+<div class="veil" id="veil" onclick="closeSheet()"></div>
+<div class="sheet" id="sheet">
+  <div class="grab"></div><h1 style="font-size:24px">Add download</h1>
+  <div class="field"><span>https://files.example.com/Hunza_Trip_4K.mp4</span><button onclick="toast('Link pasted and checked')">Paste</button></div>
+  <div class="probe"><span class="ext">MP4</span><div style="flex:1;min-width:0"><div class="nm">Hunza_Trip_4K.mp4</div><div class="meta"><span>842 MB</span><span style="color:var(--ok);font-weight:700">Resumable</span></div></div></div>
+  <div class="meta" style="margin:0 0 14px"><span>Downloads/Video · 8 connections · Dual on</span></div>
+  <button class="btn" id="start" data-i="down"> Start download</button>
+</div>
+<div class="toast" id="toast"></div>
+</div></div>
+
+<script>
+var P={
+globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>',
+down:'<path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14"/>',
+sliders:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+pause:'<path d="M9 6v12M15 6v12"/>',play:'<path d="M9 6l9 6-9 6z"/>',plus:'<path d="M12 5v14M5 12h14"/>',
+search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',check:'<path d="M5 13l4 4L19 7"/>',chev:'<path d="M9 6l6 6-6 6"/>',
+shield:'<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+wifi:'<path d="M2 9a15 15 0 0120 0M5 13a10 10 0 0114 0M8.5 16.5a5 5 0 017 0"/><circle cx="12" cy="20" r=".8"/>',
+bolt:'<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',gauge:'<path d="M4 17a8 8 0 1116 0"/><path d="M12 13l4-4"/>',
+moon:'<path d="M20 14A8 8 0 019.5 4a8 8 0 1010.5 10z"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+folder:'<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
+lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
+ghost:'<path d="M5 20V11a7 7 0 0114 0v9l-3-2-2 2-2-2-2 2-2-2z"/><circle cx="10" cy="11" r=".6"/><circle cx="14" cy="11" r=".6"/>',
+leaf:'<path d="M5 19c0-9 5-14 15-14 0 10-5 15-14 15"/><path d="M5 19l8-8"/>',
+battery:'<rect x="3" y="8" width="16" height="9" rx="2"/><path d="M21 11v3M7 12h5"/>',
+heart:'<path d="M3 12h4l2-5 4 10 2-5h6"/>',
+home:'<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>',back:'<path d="M19 12H5m6-6l-6 6 6 6"/>',fwd:'<path d="M5 12h14m-6-6l6 6-6 6"/>',
+star:'<path d="M12 4l2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8z"/>',
+refresh:'<path d="M20 12a8 8 0 11-2.4-5.7M20 4v5h-5"/>',
+dots:'<circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/>',
+newtab:'<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/>',
+history:'<path d="M4 12a8 8 0 108-8 8 8 0 00-6 2.7M4 4v4h4M12 8v4l3 2"/>',
+trash:'<path d="M5 7h14M10 4h4M7 7l1 13h8l1-13M10 11v5M14 11v5"/>',
+group:'<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><path d="M16.5 13v7M13 16.5h7"/>',
+grid:'<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+monitor:'<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
+grab:'<path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M8 12h8"/>',
+x:'<path d="M6 6l12 12M18 6L6 18"/>',
+share:'<circle cx="6" cy="12" r="2.2"/><circle cx="17" cy="6" r="2.2"/><circle cx="17" cy="18" r="2.2"/><path d="M8 11l7-4M8 13l7 4"/>',scan:'<path d="M4 8V6a2 2 0 012-2h2M16 4h2a2 2 0 012 2v2M20 16v2a2 2 0 01-2 2h-2M8 20H6a2 2 0 01-2-2v-2"/><circle cx="12" cy="12" r="3"/>',clip:'<rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5V4h6v1M9 11h6M9 15h4"/>'};
+function ic(n){return '<svg class="i" viewBox="0 0 24 24">'+P[n]+'</svg>'}
+document.querySelectorAll('[data-i]').forEach(function(e){e.insertAdjacentHTML('afterbegin',ic(e.dataset.i))});
+var D=[
+{n:'Hunza_Trip_4K.mp4',x:'MP4',mb:842,p:62,s:'run',sp:5.6},
+{n:'ubuntu-24.04-desktop.iso',x:'ISO',mb:5800,p:31,s:'run',sp:6.8},
+{n:'Dataset_Part1.zip',x:'ZIP',mb:320,p:18,s:'run',sp:3.1,ai:1},
+{n:'Lecture_Notes_Week5.pdf',x:'PDF',mb:14,p:45,s:'pause',sp:0},
+{n:'Podcast_Episode_42.mp3',x:'MP3',mb:68,p:12,s:'wait',sp:0},
+{n:'Project_Assets.zip',x:'ZIP',mb:210,p:100,s:'done',sp:0}];
+var filt='All',dual=true,ai=false,F=1.38;
+function sz(m){return m>=1000?(m/1000).toFixed(1)+' GB':Math.round(m)+' MB'}
+function isD(d){return dual&&d.mb>100&&d.s==='run'}
+function sp(d){return d.sp*(isD(d)?F:1)}
+function label(d){return d.s==='run'?sp(d).toFixed(1)+' MB/s'+(isD(d)?' · Wi‑Fi+4G':''):d.s==='pause'?'Paused':d.s==='wait'?'Waiting for Wi‑Fi':'Done'}
+function segs(d){var h='';for(var k=0;k<8;k++){var f=Math.max(0,Math.min(1,d.p/12.5-k))*100;h+='<i'+(isD(d)&&k%2?' class="c"':'')+'><b style="width:'+f+'%"></b></i>'}return h}
+function render(){
+ var L=D.filter(function(d){return filt==='All'||(filt==='Active'&&d.s!=='done')||(filt==='Done'&&d.s==='done')});
+ document.getElementById('list').innerHTML=L.length?L.map(function(d){var i=D.indexOf(d);
+  return '<div class="dl st-'+d.s+'"><span class="ext">'+d.x+'</span><div style="min-width:0"><div class="nm"><span style="overflow:hidden;text-overflow:ellipsis">'+d.n+'</span>'+(d.ai?'<em>AI</em>':'')+'</div><div class="segs">'+segs(d)+'</div><div class="meta"><span>'+(d.s==='done'?sz(d.mb):sz(d.mb*d.p/100)+' / '+sz(d.mb))+'</span><span class="tag">'+label(d)+'</span></div></div><button class="act" data-a="'+i+'" aria-label="Toggle">'+ic(d.s==='run'?'pause':d.s==='done'?'check':'play')+'</button></div>'}).join(''):'<div class="empty">Nothing here yet.<br>Tap + to add a link.</div>';
+ lanes()}
+function lanes(){var w=D.reduce(function(s,d){return s+(d.s==='run'?d.sp:0)},0),c=dual?w*(F-1):0;
+ document.getElementById('tot').textContent=(w+c).toFixed(1);document.getElementById('vw').textContent=w.toFixed(1);document.getElementById('vc').textContent=dual?c.toFixed(1):'off';
+ document.getElementById('panel').classList.toggle('off',!dual);document.getElementById('dtxt').textContent=dual?'ON':'OFF'}
+function tabsUI(){document.getElementById('ftabs').innerHTML=['All','Active','Done'].map(function(c){return '<button class="'+(c===filt?'on':'')+'" data-c="'+c+'">'+c+'</button>'}).join('')}
+setInterval(function(){D.forEach(function(d){if(d.s==='run'){d.sp=Math.max(1.5,d.sp+(Math.random()-.5)*1.2);d.p=Math.min(100,d.p+sp(d)*100/d.mb);if(d.p>=100)d.s='done'}});if(document.getElementById('s1').classList.contains('on'))render()},1500);
+function go(i){closeSub();closePage();document.querySelectorAll('.scr').forEach(function(s,k){s.classList.toggle('on',k===i)});document.querySelectorAll('.nav button').forEach(function(b){b.classList.toggle('on',+b.dataset.n===i)});if(i===1)render()}
+function openSub(id){document.getElementById(id).classList.add('on')}
+function closeSub(){document.querySelectorAll('.sub').forEach(function(s){s.classList.remove('on')})}
+function openSheet(){document.getElementById('veil').classList.add('on');document.getElementById('sheet').classList.add('on')}
+function closeSheet(){document.getElementById('veil').classList.remove('on');document.getElementById('sheet').classList.remove('on')}
+function toast(m){var t=document.getElementById('toast');t.textContent=m;t.classList.add('on');setTimeout(function(){t.classList.remove('on')},1800)}
+function add(n,x,mb){D.unshift({n:n,x:x,mb:mb,p:1,s:'run',sp:5.2});filt='All';tabsUI();go(1);toast('Download started')}
+document.getElementById('start').onclick=function(){closeSheet();add('Hunza_Trip_4K.mp4','MP4',842)};
+function quickAdd(){add('Sample_Clip_720p.mp4','MP4',24)}
+function openMenu(){document.getElementById('mveil').classList.add('on')}function closeMenu(){document.getElementById('mveil').classList.remove('on')}
+function setDual(v){dual=v;document.querySelectorAll('[data-dual]').forEach(function(e){e.classList.toggle('on',v)});document.getElementById('xfd').textContent=v?'Wi‑Fi + 4G · 2 GB daily cap':'Off · Wi‑Fi only';render()}
+function setAI(v){ai=v;document.getElementById('aiSw').classList.toggle('on',v);document.getElementById('aiBody').classList.toggle('on',v);document.getElementById('aiSub').textContent=v?'On · local network, auto-off in 30 min':'Off · nothing is reachable';var c=document.getElementById('aiChip');c.textContent=v?'ON':'OFF';c.classList.toggle('on',v);document.getElementById('aiLive').classList.toggle('on',v)}
+document.getElementById('aiTog').onclick=function(){setAI(!ai)};
+/* tabs */
+var TB=[['New tab'],['Wikipedia'],['Ubuntu downloads']];
+function tabsRender(){document.getElementById('tgrid').innerHTML=TB.map(function(t,i){return '<div class="tcard" data-o="'+i+'"><div class="h">'+ic('globe')+'<span>'+t[0]+'</span><button data-x="'+i+'" aria-label="Close tab">'+ic('x')+'</button></div><div class="pv"><div class="lg">neo<b>DM</b></div><div class="sb"></div><div class="dots"><i></i><i></i><i></i><i></i></div></div></div>'}).join('');
+ document.querySelectorAll('.tc').forEach(function(e){e.textContent=TB.length})}
+function openTabs(){tabsRender();document.getElementById('tabs').classList.add('on')}
+function closeTabs(){document.getElementById('tabs').classList.remove('on')}
+function addTab(x){TB.push(['New tab']);tabsRender();if(x)toast('New tab opened')}
+document.addEventListener('click',function(e){
+ var c=e.target.closest('[data-c]');if(c){filt=c.dataset.c;tabsUI();render()}
+ var a=e.target.closest('[data-a]');if(a){var d=D[+a.dataset.a];if(d.s==='run'){d.s='pause';d.sp=0}else if(d.s!=='done'){d.s='run';d.sp=4+Math.random()*3}render()}
+ var n=e.target.closest('[data-n]');if(n)go(+n.dataset.n);
+ var dr=e.target.closest('[data-dualrow],[data-dual]');if(dr){setDual(!dual);e.stopPropagation();return}
+ var s=e.target.closest('[data-sw]');if(s){var w=s.querySelector('.sw');if(w)w.classList.toggle('on')}
+ var x=e.target.closest('[data-x]');if(x){TB.splice(+x.dataset.x,1);tabsRender();return}
+ var o=e.target.closest('[data-o]');if(o)closeTabs();
+ var t=e.target.closest('[data-t]');if(t){var v=t.dataset.t;if(v==='auto')document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme',v);document.querySelectorAll('#theme button').forEach(function(b){b.classList.toggle('on',b===t)})}
+},true);
+var SD=['Wikipedia','Archive','GitHub','F-Droid','SourceForge','Mozilla','Ubuntu','Add'];
+document.getElementById('short').innerHTML=SD.map(function(s){return '<button onclick="openPage(\''+s+'\')"><b>'+(s==='Add'?'+':s[0])+'</b>'+s+'</button>'}).join('');
+(function(){var n=25,h='<svg viewBox="0 0 25 25" shape-rendering="crispEdges">';
+ function fz(x,y){return '<rect x="'+x+'" y="'+y+'" width="7" height="7" fill="#15110F"/><rect x="'+(x+1)+'" y="'+(y+1)+'" width="5" height="5" fill="#fff"/><rect x="'+(x+2)+'" y="'+(y+2)+'" width="3" height="3" fill="#15110F"/>'}
+ for(var y=0;y<n;y++)for(var x=0;x<n;x++){if((x<8&&y<8)||(x>16&&y<8)||(x<8&&y>16))continue;if((x*7+y*13+x*y*3+(x^y))%5<2)h+='<rect x="'+x+'" y="'+y+'" width="1" height="1" fill="#15110F"/>'}
+ document.getElementById('qr').innerHTML=h+fz(0,0)+fz(18,0)+fz(0,18)+'</svg>'})();
+function openPage(n){if(n==='Add'){toast('Add a shortcut');return}var u=document.getElementById('purl'),p=document.getElementById('prog');u.textContent=n==='search'?'neodm.search/?q=':n.toLowerCase().replace(/[^a-z]/g,'')+'.org';document.getElementById('page').classList.add('on');p.style.transition='none';p.style.width='0';setTimeout(function(){p.style.transition='width .7s ease';p.style.width='100%'},30);setTimeout(function(){p.style.width='0'},1100)}
+function closePage(){document.getElementById('page').classList.remove('on')}
+tabsUI();render();
+</script>
+</body>
+</html>

@@ -1,0 +1,84 @@
+[versions]
+agp = "9.5.3"
+kotlin = "2.4.21"
+ksp = "2.3.12"
+composeBom = "2026.04.01"
+hilt = "2.60.1"
+room = "2.8.5"
+datastore = "1.3.0"
+okhttp = "5.5.1"
+coroutines = "1.11.0"
+ktor = "3.6.0"
+clikt = "5.1.0"
+# Netty version bundled by Ktor 3.6.0 (ktor-server-netty-jvm 3.6.0 POM:
+# netty-codec-http2 / netty-codec / netty-codec-http3 all 4.2.17.Final).
+# The raw-Netty HTTP/2-only listener pins its direct Netty deps to this
+# exact version so they can never drift from Ktor's Netty.
+netty = "4.2.17.Final"
+navigation = "2.10.2"
+activity = "1.13.0"
+lifecycle = "2.11.0"
+archunit = "1.5.1"
+junit = "4.13.2"
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+
+[libraries]
+# Compose (versions come from the BOM; no version.ref on BOM-managed artifacts)
+compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+compose-ui = { group = "androidx.compose.ui", name = "ui" }
+compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
+compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
+activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activity" }
+lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }
+navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigation" }
+# Hilt
+hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
+hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }
+# Room + DataStore
+room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
+room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
+# Network
+okhttp-bom = { group = "com.squareup.okhttp3", name = "okhttp-bom", version.ref = "okhttp" }
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp" }
+# Fault-injection harness (:harness) — Ktor server + Netty + Clikt.
+# All Apache-2.0 (constitution II).
+ktor-server-core = { group = "io.ktor", name = "ktor-server-core", version.ref = "ktor" }
+ktor-server-netty = { group = "io.ktor", name = "ktor-server-netty", version.ref = "ktor" }
+ktor-network-tls-certificates = { group = "io.ktor", name = "ktor-network-tls-certificates", version.ref = "ktor" }
+# Direct Netty deps for the raw-Netty HTTP/2-only listener (research.md
+# Decision 3 fallback). Pinned to the exact Netty Ktor 3.6.0 bundles
+# (4.2.17.Final) so they can never drift from Ktor's Netty.
+netty-bom = { group = "io.netty", name = "netty-bom", version.ref = "netty" }
+netty-transport = { group = "io.netty", name = "netty-transport" }
+netty-codec-http = { group = "io.netty", name = "netty-codec-http" }
+netty-codec-http2 = { group = "io.netty", name = "netty-codec-http2" }
+netty-handler = { group = "io.netty", name = "netty-handler" }
+netty-buffer = { group = "io.netty", name = "netty-buffer" }
+# Version follows Ktor's Netty transitively (via netty-bom, same 4.2.17
+# line); pin explicitly only if CI shows a mismatch (research.md Decision 7).
+netty-tcnative-boringssl-static = { group = "io.netty", name = "netty-tcnative-boringssl-static" }
+clikt = { group = "com.github.ajalt.clikt", name = "clikt", version.ref = "clikt" }
+# Coroutines
+coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
+# Tests
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+archunit-junit4 = { group = "com.tngtech.archunit", name = "archunit-junit4", version.ref = "archunit" }
+# Kotlin Gradle Plugin artifact itself: used only on build-logic's compile
+# classpath so convention plugins can configure the Kotlin extension.
+# (The plugin is never applied; AGP 9 provides Kotlin support built-in.)
+kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
+
+[bundles]
+compose = ["compose-ui", "compose-ui-tooling-preview", "compose-material3"]

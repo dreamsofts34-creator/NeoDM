@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Backup rules (spec FR-008): the Room database and DataStore /
+     shared-preference paths must never reach cloud backup — they hold
+     secret references (cookies, credentials, proxy passwords).
+     NOTE: this single file is referenced by both android:fullBackupContent
+     (API 23-30) and android:dataExtractionRules (API 31+) in the manifest.
+     It uses the <full-backup-content> format. When real data exists
+     (Phase 1.2), split out a dedicated <data-extraction-rules> file for
+     API 31+ instead of sharing this one. -->
+<full-backup-content>
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="file" path="datastore/" />
+</full-backup-content>

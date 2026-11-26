@@ -1,0 +1,18 @@
+# Gradle / Android
+.gradle/
+local.properties
+build/
+*.iml
+.idea/
+# Signing / secrets (never commit)
+*.jks
+*.keystore
+keystore.properties
+# Harness test certificate (generated per run, never commit)
+harness-cert.pem
+# Misc
+.DS_Store
+captures/
+*.hprof
+externalNativeBuild/
+.cxx/
