@@ -20,14 +20,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
+      # No android-actions/setup-android step: v3 runs sdkmanager against the
+      # obsolete `tools` package, which no longer exists in the SDK
+      # repository (sdkmanager exits 1: "Failed to find package 'tools'").
+      # ubuntu-latest runners already ship an Android SDK at $ANDROID_HOME,
+      # so the steps below install the missing packages directly.
       - name: Accept SDK licenses
-        run: yes | sdkmanager --licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+        run: "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - name: Gradle cache
         uses: actions/cache@v4
