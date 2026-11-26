@@ -11,16 +11,18 @@ import org.junit.Test
  * besides `:app`) — no extras, none missing. Any new module not in the
  * plan fails this test until the spec is updated (and this test with it).
  *
- * Two checks, because :feature-torrent ships no production classes:
+ * Two checks:
  * 1. Every module with a placeholder object is loadable from :app's test
  *    classpath (none missing).
  * 2. A scan of the test runtime classpath for packages under
  *    `com.dreamsofts.neodm` finds exactly the expected package set
  *    (no extras — a new module with its own package shows up here).
  *
- * :feature-torrent is covered by construction: :app declares
- * `implementation(project(":feature-torrent"))`, so a missing torrent
- * module fails dependency resolution before any test runs.
+ * :feature-torrent has no hand-written production class, so it is not in
+ * the placeholder map — but its generated `R` class (namespace
+ * `com.dreamsofts.neodm.torrent`) IS on the classpath, so the package
+ * scan covers it. Its presence is additionally guaranteed by :app's
+ * `implementation(project(":feature-torrent"))` dependency.
  */
 class ModuleSetTest {
 
@@ -44,6 +46,7 @@ class ModuleSetTest {
         "com.dreamsofts.neodm.downloads",
         "com.dreamsofts.neodm.browser",
         "com.dreamsofts.neodm.extractor",
+        "com.dreamsofts.neodm.torrent",
         "com.dreamsofts.neodm.automation",
         "com.dreamsofts.neodm.ui.theme",
     )
