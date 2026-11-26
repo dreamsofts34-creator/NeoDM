@@ -265,8 +265,9 @@ verified on 2026-11-26 unless marked otherwise. Nothing is taken from memory.
 - **Decision**: Geist (sans) + Geist Mono, **static TTFs** from the
   `vercel/geist-font` GitHub releases, bundled under `:app`'s `res/font/`
   with the SIL OFL 1.1 license file beside them
-  (`app/src/main/res/font/OFL-Geist.txt` or `assets/fonts/OFL.txt` — exact
-  path set by the Implement team; license file must ship in the APK).
+  (`app/src/main/assets/fonts/OFL-Geist.txt` — res/font/ was tried first
+  but AAPT rejects non-font files there, so the license ships from assets;
+  it must ship in the APK).
 - **Rationale**: license already verified (OFL 1.1 — bundling allowed, 26 Nov
   2026). design-tokens.md requires static weights (Regular/Medium/SemiBold/
   Bold) — variable fonts are risky on older devices. Weights needed:

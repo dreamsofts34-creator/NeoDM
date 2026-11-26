@@ -133,7 +133,7 @@ project-neo/
 │       │       └── Theme.kt               # NeoDMTheme (system Auto; light/dark)
 │       └── res/
 │           ├── font/                      # Geist + Geist Mono TTFs (static weights)
-│           │   └── OFL-Geist.txt          # SIL OFL 1.1 license (ships in APK)
+│           ├── assets/fonts/OFL-Geist.txt # SIL OFL 1.1 license (ships in APK; AAPT rejects .txt in res/font/)
 │           ├── xml/network_security_config.xml   # cleartext permitted
 │           └── xml/backup_rules.xml              # DB/secrets excluded
 ├── core-engine/ core-data/ core-network/ core-runtime/
@@ -309,7 +309,7 @@ applies `kotlin-android`.
 - **Fonts**: static TTFs in `app/src/main/res/font/` — Geist Regular,
   Medium, SemiBold, Bold, ExtraBold; Geist Mono Medium, SemiBold, Bold —
   from `vercel/geist-font` releases, with `OFL-Geist.txt` (SIL OFL 1.1)
-  beside them. (Exact release filenames to be confirmed at implementation;
+  in `app/src/main/assets/fonts/` beside them. (Exact release filenames to be confirmed at implementation;
   research.md Decision 13.)
 - **Verification**: a unit test in `:app` asserts the theme's color values
   against the hex values in `design-tokens.md` (read the theme definition,

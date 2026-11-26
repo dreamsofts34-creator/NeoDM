@@ -82,6 +82,6 @@ plugin must never be applied).
 ## Design
 
 Warm cream UI (`#F5F1EA`), primary orange `#F2501B`, Geist / Geist Mono
-(SIL OFL 1.1 — license in `app/src/main/res/font/OFL-Geist.txt`). Tokens:
+(SIL OFL 1.1 — license in `app/src/main/assets/fonts/OFL-Geist.txt`). Tokens:
 `design-tokens.md`. Full plan: `docs/plan.md`, `docs/architecture.md`,
 `docs/features.md`, `docs/review.md`. Feature spec: `specs/001-project-scaffolding/`.
