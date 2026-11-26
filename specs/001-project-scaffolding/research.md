@@ -149,11 +149,15 @@ verified on 2026-11-26 unless marked otherwise. Nothing is taken from memory.
   (21 Oct 2026). Previous stable was 1.2.1 (11 Mar 2026).
 - **Sources**: developer.android.com/jetpack/androidx/versions/stable-channel.
 
-## Decision 7 — OkHttp BOM 5.5.1
+## Decision 7 — OkHttp BOM 5.4.0
 
-- **Decision**: OkHttp **5.5.1** via `com.squareup.okhttp3:okhttp-bom:5.5.1`
+- **Decision**: OkHttp **5.4.0** via `com.squareup.okhttp3:okhttp-bom:5.4.0`
   (module `:core-network` declares it; no client is configured in this
   feature — that is Phase 1.1/2.1).
+- **Downgrade note (CI, 26 Nov 2026)**: originally 5.5.1; `okhttp-android`
+  5.5.1's AAR metadata requires compileSdk 37, which Google has not
+  published (no `platforms;android-37`). 5.4.0's requires 36 — verified
+  from the AAR itself (`minCompileSdk=36`).
 - **Rationale**: latest stable (22 Oct 2026, okhttp.org). OkHttp 5.x is the
   current major line; 4.12.0 is the legacy line (re-released 2 Nov 2026 for
   maintenance).
@@ -178,17 +182,21 @@ verified on 2026-11-26 unless marked otherwise. Nothing is taken from memory.
   dependency the engine API (Flow-based) will use in Phase 1.
 - **Sources**: github.com/Kotlin/kotlinx.coroutines CHANGES.md + README.
 
-## Decision 9 — Navigation 2.10.2, activity-compose 1.13.0, lifecycle 2.11.0
+## Decision 9 — Navigation 2.10.2, activity-compose 1.13.0, lifecycle 2.10.0
 
 - **Decision**: `androidx.navigation:navigation-compose` **2.10.2** (stable,
   23 Sep 2026, developer.android.com Navigation release page);
   `androidx.activity:activity-compose` **1.13.0**; `androidx.lifecycle:lifecycle-runtime-compose`
-  **2.11.0** (23 Sep 2026). Use the `androidx.navigation` coordinates, not
+  **2.10.0** (downgraded from 2.11.0 — see note below). Use the `androidx.navigation` coordinates, not
   the `org.jetbrains.androidx.navigation` KMP variants — the app is
   Android-only.
+- **Downgrade note (CI, 26 Nov 2026)**: lifecycle 2.11.0's
+  `lifecycle-runtime-compose-android` AAR metadata requires compileSdk 37,
+  which Google has not published. 2.10.0's requires 35 — verified from the
+  AAR itself (`minCompileSdk=35`).
 - **Rationale**: Navigation 2.10.2 is the current stable line (2.10.0 on
   15 Sep 2026, 2.10.1 on 21 Sep, 2.10.2 on 28 Sep 2026 per NuGet/Maven
-  records). activity-compose 1.13.0 and lifecycle 2.11.0 are the versions
+  records). activity-compose 1.13.0 and lifecycle 2.10.0 are the versions
   these releases are built against in production catalogs. Navigation is
   pinned in the catalog now but only wired in Phase 3 (no screens exist yet).
 - **Sources**: developer.android.com/jetpack/androidx/releases/navigation;

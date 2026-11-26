@@ -37,7 +37,7 @@
 **Purpose**: Register the `:harness` JVM module in the root Gradle build with pinned dependencies
 
 - [X] T001 Add `include(":harness")` to `settings.gradle.kts` (after the existing `include(":app")` / feature-module lines)
-- [X] T002 [P] Add version pins and library entries to `gradle/libs.versions.toml`: Ktor 3.6.0 (`ktor-server-core`, `ktor-server-netty`, `ktor-network-tls-certificates`), `netty-tcnative-boringssl-static` with OS-detected classifier but NO version pin — its version follows Ktor's Netty transitively (research.md Decision 7); pin its version explicitly only if CI shows a mismatch, Clikt 5.1.0 (OkHttp 5.5.1 and JUnit 4.13.2 already in the catalog — reuse them, do not re-pin)
+- [X] T002 [P] Add version pins and library entries to `gradle/libs.versions.toml`: Ktor 3.6.0 (`ktor-server-core`, `ktor-server-netty`, `ktor-network-tls-certificates`), `netty-tcnative-boringssl-static` with OS-detected classifier but NO version pin — its version follows Ktor's Netty transitively (research.md Decision 7); pin its version explicitly only if CI shows a mismatch, Clikt 5.1.0 (OkHttp 5.4.0 and JUnit 4.13.2 already in the catalog — reuse them, do not re-pin)
 - [X] T003 [P] Create `harness/build.gradle.kts` with `kotlin("jvm")` + `application` plugins, JVM toolchain 17, Kotlin 2.4.21 / Gradle 9.9.2 pins matching the 001 scaffold, a `run` task, main dependencies (Ktor, Netty tcnative with no version pin — version follows Ktor's Netty transitively, per T002 — Clikt) and test dependencies (OkHttp, JUnit 4)
 - [X] T004 [P] Create the `harness/` directory skeleton: `harness/src/main/kotlin/com/dreamsofts/neodm/harness/scenarios/` and `harness/src/test/kotlin/com/dreamsofts/neodm/harness/`
 

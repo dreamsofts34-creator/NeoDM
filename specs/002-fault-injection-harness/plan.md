@@ -31,7 +31,7 @@ as the 001 scaffold)
 
 **Primary Dependencies**: Ktor 3.6.0 (`ktor-server-core`, `ktor-server-netty`,
 `ktor-network-tls-certificates`) · Netty via Ktor + `netty-tcnative-boringssl-static`
-(OS classifier) · Clikt 5.1.0 (CLI) · OkHttp 5.5.1 (tests only, already in catalog)
+(OS classifier) · Clikt 5.1.0 (CLI) · OkHttp 5.4.0 (tests only, already in catalog)
 · JUnit 4.13.2 (tests). All Apache-2.0 — license check passes (constitution II).
 
 **Storage**: None. In-memory request log (capped at 100,000 entries, oldest

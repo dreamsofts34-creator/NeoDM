@@ -71,7 +71,7 @@ Room boundary.
 
 Gradle 9.9.2 · AGP 9.5.3 · Kotlin 2.4.21 · KSP 2.3.12 · Compose BOM
 2026.04.01 (Compose 1.11.0) · compileSdk / targetSdk 36 · minSdk 29 ·
-Hilt 2.60.1 · Room 2.8.5 · DataStore 1.3.0 · OkHttp BOM 5.5.1 ·
+Hilt 2.60.1 · Room 2.8.5 · DataStore 1.3.0 · OkHttp BOM 5.4.0 ·
 coroutines 1.11.0 · Navigation 2.10.2 · ArchUnit 1.5.1 · JUnit 4.13.2.
 
 All versions live in `gradle/libs.versions.toml` (contract C-3). The only

@@ -318,7 +318,7 @@ These are the decisions the Implement team codes against; each is also the
 ## Decision 13 — Testing: contract tests per scenario, OkHttp client
 
 - **Decision**: JVM unit tests in `:harness` (`src/test`), JUnit 4
-  (project standard), OkHttp 5.5.1 client (already in the catalog — the
+  (project standard), OkHttp 5.4.0 client (already in the catalog — the
   same stack the engine uses). One contract test per scenario asserting
   the documented wire behavior; one resumability test (drop → resume,
   log proves no byte fetched twice, hash matches); one log-API test;

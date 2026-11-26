@@ -26,7 +26,7 @@ by the Repair Team, 2026-11-26 — see Repair log).
 
 **Primary Dependencies**: AGP 9.5.3 · Compose BOM 2026.04.01 (Compose 1.11.0;
 Material 3 as pinned by the BOM) · Hilt 2.60.1 · Room 2.8.5 · DataStore 1.3.0 · OkHttp BOM
-5.5.1 · kotlinx-coroutines 1.11.0 · Navigation 2.10.2 · ArchUnit 1.5.1
+5.4.0 · kotlinx-coroutines 1.11.0 · Navigation 2.10.2 · ArchUnit 1.5.1
 (test) · JUnit 4.13.2 (test). Full catalog in §Project Structure.
 
 **Storage**: N/A in this feature — no database, no DataStore instance, no
@@ -182,11 +182,11 @@ composeBom = "2026.04.01"
 hilt = "2.60.1"
 room = "2.8.5"
 datastore = "1.3.0"
-okhttp = "5.5.1"
+okhttp = "5.4.0"
 coroutines = "1.11.0"
 navigation = "2.10.2"
 activity = "1.13.0"
-lifecycle = "2.11.0"
+lifecycle = "2.10.0"
 archunit = "1.5.1"
 junit = "4.13.2"
 

@@ -123,7 +123,7 @@ re-run for this feature.
 | Netty (via Ktor; direct deps for the raw-Netty h2-only listener) | 4.2.17.Final | Apache-2.0 |
 | `netty-tcnative-boringssl-static` (ALPN) | follows Ktor's Netty | Apache-2.0 |
 | Clikt (CLI) | 5.1.0 | Apache-2.0 |
-| OkHttp (tests only) | 5.5.1 | Apache-2.0 |
+| OkHttp (tests only) | 5.4.0 | Apache-2.0 |
 | JUnit (tests only) | 4.13.2 | EPL-1.0 |
 
 No GPL dependency; all harness code, scenario descriptions, and
