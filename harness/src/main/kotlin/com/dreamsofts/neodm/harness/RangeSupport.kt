@@ -23,7 +23,7 @@ object RangeSupport {
         object Full : RangeDecision
         /** Serve this slice, 206. */
         data class Serve(val range: ByteRange) : RangeDecision
-        /** Out of range: 416 + `Content-Range: bytes */<size>`. */
+        /** Out of range: 416 + `Content-Range: bytes * / <size>`. */
         object NotSatisfiable : RangeDecision
     }
 

@@ -191,7 +191,7 @@ class ScenarioContractTest : HarnessTestBase() {
             assertNotEquals(sha256Hex(first), sha256Hex(body))
         }
         // A stale If-Range after the flip serves the full new generation.
-        get(
+        getWith(
             httpUrl("/mid-download-change/file.bin"), httpClient,
             range = "bytes=0-99", ifRange = "\"10485760-1\"",
         ).use { response ->
@@ -207,7 +207,7 @@ class ScenarioContractTest : HarnessTestBase() {
             assertEquals(200, response.code)
             assertEquals("W/\"10485760-1\"", response.header("ETag"))
         }
-        get(
+        getWith(
             httpUrl("/weak-etag/file.bin"), httpClient,
             range = "bytes=0-99", ifRange = "W/\"10485760-1\"",
         ).use { response ->
@@ -231,7 +231,7 @@ class ScenarioContractTest : HarnessTestBase() {
     @Test
     fun `gzip-range serves a Range response on compressed bytes`() {
         val gzip = DeterministicBytes.gzipBytes(size)
-        get(
+        getWith(
             httpUrl("/gzip-range/file.bin"), httpClient,
             range = "bytes=0-99", acceptEncoding = "identity",
         ).use { response ->
@@ -379,7 +379,10 @@ class ScenarioContractTest : HarnessTestBase() {
             .use { response ->
                 assertEquals(200, response.code)
                 val body = response.body.string()
-                extractJsonString(body, "url") ?: fail("sign response has no url: $body")
+                // `Assert.fail` returns Unit (not Nothing), so `?: fail(...)`
+                // would widen the elvis result to Any — throw explicitly.
+                extractJsonString(body, "url")
+                    ?: throw AssertionError("sign response has no url: $body")
             }
         getWith(signedUrl, httpClient).use { response ->
             assertEquals(200, response.code)
@@ -417,7 +420,7 @@ class ScenarioContractTest : HarnessTestBase() {
             val signedUrl = httpClient.newCall(signRequest).execute().use { response ->
                 assertEquals(200, response.code)
                 extractJsonString(response.body.string(), "url")
-                    ?: fail("sign response has no url")
+                    ?: throw AssertionError("sign response has no url")
             }
             Thread.sleep(1600)
             getWith(signedUrl, httpClient).use { response ->
@@ -433,7 +436,8 @@ class ScenarioContractTest : HarnessTestBase() {
     fun `redirect-chain is 302 to step2, 302 cross-origin, then 200`() {
         val hop1 = get("/redirect-chain/file.bin").use { response ->
             assertEquals(302, response.code)
-            response.header("Location") ?: fail("hop 1 has no Location")
+            response.header("Location")
+                ?: throw AssertionError("hop 1 has no Location")
         }
         assertEquals(
             "http://127.0.0.1:${server.urls.httpPort}/redirect-chain/step2",

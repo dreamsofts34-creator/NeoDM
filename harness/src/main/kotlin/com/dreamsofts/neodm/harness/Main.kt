@@ -1,6 +1,7 @@
 package com.dreamsofts.neodm.harness
 
 import com.github.ajalt.clikt.core.CliktCommand
+import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.main
 import com.github.ajalt.clikt.parameters.options.default
@@ -15,12 +16,15 @@ import java.util.concurrent.CountDownLatch
  * TLS, and TLS HTTP/2-only URLs (localhost + LAN address) plus the cert
  * PEM path, then blocks until Ctrl-C with a graceful stop.
  */
-class HarnessCommand : CliktCommand(
-    name = "neodm-harness",
-    help = "NeoDM fault-injection harness: a local Ktor server that serves " +
-        "21 deterministic download-fault scenarios for desktop tests and " +
-        "phones on the LAN.",
-) {
+class HarnessCommand : CliktCommand(name = "neodm-harness") {
+
+    // Clikt 5.x has no `help` constructor parameter (verified against the
+    // clikt-core 5.1.0 sources): the help text is an open function.
+    override fun help(context: Context): String =
+        "NeoDM fault-injection harness: a local Ktor server that serves " +
+            "21 deterministic download-fault scenarios for desktop tests and " +
+            "phones on the LAN."
+
     private val host by option(
         "--host",
         help = "Bind host (default 0.0.0.0 so LAN phones can reach it; " +

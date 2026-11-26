@@ -4,6 +4,7 @@ import io.ktor.network.tls.certificates.buildKeyStore
 import io.ktor.network.tls.extensions.HashAlgorithm
 import java.io.File
 import java.io.FileInputStream
+import java.net.InetAddress
 import java.security.KeyStore
 import java.util.Base64
 import javax.net.ssl.KeyManagerFactory
@@ -30,14 +31,21 @@ object Certs {
 
     /** Generates a fresh per-run keystore with LAN-capable SANs. */
     fun generateKeyStore(): KeyStore {
-        val domains = mutableListOf("localhost", LanAddress.hostname())
-        val ipAddresses = mutableListOf("127.0.0.1")
-        ipAddresses += LanAddress.lanIpv4Addresses()
+        // Renamed locals on purpose: inside the `certificate { }` block,
+        // unqualified `domains` / `ipAddresses` would resolve to the
+        // receiver's properties, but locals of the same name shadow them
+        // (and the receiver's `ipAddresses` is List<InetAddress>, not
+        // List<String> — verified against ktor-network-tls-certificates
+        // 3.6.0: CertificateBuilder.domains is List<String>,
+        // ipAddresses is List<InetAddress>).
+        val domainNames = listOf("localhost", LanAddress.hostname()).distinct()
+        val ipStrings =
+            (listOf("127.0.0.1") + LanAddress.lanIpv4Addresses()).distinct()
         return buildKeyStore {
             certificate(KEY_ALIAS) {
                 password = KEY_PASSWORD
-                domains = domains.distinct()
-                ipAddresses = ipAddresses.distinct()
+                domains = domainNames
+                ipAddresses = ipStrings.map { InetAddress.getByName(it) }
                 daysValid = 30
                 keySizeInBits = 2048
                 hash = HashAlgorithm.SHA256

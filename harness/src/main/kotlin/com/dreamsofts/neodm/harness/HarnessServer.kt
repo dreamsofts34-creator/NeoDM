@@ -8,20 +8,23 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.EngineSSLConnectorConfig
-import io.ktor.server.engine.applicationEngineEnvironment
+import io.ktor.server.engine.applicationEnvironment
+import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.engine.sslConnector
 import io.ktor.server.netty.Netty
 import io.ktor.server.request.host
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.server.request.queryString
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
-import io.ktor.server.routing.handle
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicBoolean
@@ -79,31 +82,35 @@ class HarnessServer private constructor(
                 ?: Certs.generateKeyStore()
             Certs.exportPem(keyStore, java.io.File(config.certOut))
 
-            val environment = applicationEngineEnvironment {
-                connector {
-                    host = config.host
-                    port = config.httpPort
-                }
-                sslConnector(
-                    keyStore = keyStore,
-                    keyAlias = Certs.KEY_ALIAS,
-                    keyStorePassword = { Certs.STORE_PASSWORD.toCharArray() },
-                    privateKeyPassword = { Certs.KEY_PASSWORD.toCharArray() },
-                ) {
-                    host = config.host
-                    port = config.httpsPort
-                }
-                module { harnessModule(context) }
-            }
-            val engine = try {
+            // Ktor 3.x has no `applicationEngineEnvironment` (verified
+            // against ktor-server-core 3.6.0): the environment builder
+            // carries only classLoader/log/config. Connectors live on the
+            // engine Configuration (`connector { }` / `sslConnector { }`
+            // extensions) and the module is a parameter of embeddedServer.
+            val environment = applicationEnvironment { }
+            val server = try {
                 embeddedServer(
                     Netty, environment,
                     configure = {
+                        connector {
+                            host = config.host
+                            port = config.httpPort
+                        }
+                        sslConnector(
+                            keyStore = keyStore,
+                            keyAlias = Certs.KEY_ALIAS,
+                            keyStorePassword = { Certs.STORE_PASSWORD.toCharArray() },
+                            privateKeyPassword = { Certs.KEY_PASSWORD.toCharArray() },
+                        ) {
+                            host = config.host
+                            port = config.httpsPort
+                        }
                         // HTTP/2 over TLS on the TLS listener (ALPN via
                         // tcnative). This is engine-global; the h2-ONLY
                         // listener is the separate raw-Netty server below.
                         enableHttp2 = true
                     },
+                    module = { harnessModule(context) },
                 ).start(wait = false)
             } catch (e: Exception) {
                 throw IllegalStateException(
@@ -112,6 +119,7 @@ class HarnessServer private constructor(
                     e,
                 )
             }
+            val engine = server.engine
             val h2Server = try {
                 H2OnlyServer.start(config, keyStore, context)
             } catch (e: Exception) {
@@ -122,7 +130,9 @@ class HarnessServer private constructor(
                     e,
                 )
             }
-            val resolved = engine.resolvedConnectors()
+            // `resolvedConnectors()` is suspend in Ktor 3.x (verified
+            // against ktor-server-core 3.6.0); start() itself is not.
+            val resolved = runBlocking { engine.resolvedConnectors() }
             val httpPort = resolved.firstOrNull { it !is EngineSSLConnectorConfig }?.port
                 ?: config.httpPort
             val httpsPort = resolved.firstOrNull { it is EngineSSLConnectorConfig }?.port
@@ -187,7 +197,9 @@ private fun ApplicationCall.toHarnessRequest(): HarnessRequest {
         ifRange = request.headers[HttpHeaders.IfRange],
         scheme = request.local.scheme,
         host = host,
-        localPort = request.local.port,
+        // `RequestConnectionPoint.port` is deprecated (error level) in
+        // Ktor 3.x — `localPort` is the port the request arrived on.
+        localPort = request.local.localPort,
     )
 }
 

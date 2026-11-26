@@ -9,7 +9,7 @@ import com.dreamsofts.neodm.harness.scenarios.SignedUrl
  * h2 adapter.
  *
  * - `/__harness/log` → the request log (FR-005); `/__harness/sign` →
- *   signed-URL issuance; any other `/__harness/*` → 404
+ *   signed-URL issuance; any other path under `/__harness/` → 404
  *   `unknown_harness_endpoint` (the prefix is reserved, never a scenario).
  * - `/redirect-chain/step2` → the redirect-chain handler (exempt from the
  *   `file.bin`-only rule).

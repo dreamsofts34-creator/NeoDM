@@ -56,7 +56,7 @@ internal fun textResult(
 /**
  * Single-range serving with `If-Range` semantics (research.md Decision 11):
  * valid Range → 206 + `Content-Range`; no/ignorable Range → 200 full;
- * out-of-range → 416 + `Content-Range: bytes */<size>`; `If-Range` with a
+ * out-of-range → 416 + `Content-Range: bytes * / <size>`; `If-Range` with a
  * weak or stale validator → 200 full.
  *
  * [ifRangeEtag] is the current STRONG ETag the `If-Range` is checked
