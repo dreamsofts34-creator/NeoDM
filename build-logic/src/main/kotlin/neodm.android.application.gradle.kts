@@ -13,7 +13,12 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension
 // ApplicationExtension. Keep both blocks in sync when the shared config
 // changes.
 plugins {
-    alias(libs.plugins.android.application)
+    // Bare id, no alias(): the `libs` catalog accessor does not exist in the
+    // plugins block of a precompiled script plugin (compilePluginsBlocks
+    // compiles it in isolation — alias(libs.plugins...) fails the build
+    // with "Unresolved reference 'libs'"). The version resolves from the
+    // [plugins] section of gradle/libs.versions.toml.
+    id("com.android.application")
 }
 
 extensions.configure<ApplicationExtension> {

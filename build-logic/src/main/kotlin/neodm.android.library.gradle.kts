@@ -8,7 +8,12 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension
 // deprecated variant API. The namespace is supplied per module in the
 // module's own build.gradle.kts (`android { namespace = ... }`).
 plugins {
-    alias(libs.plugins.android.library)
+    // Bare id, no alias(): the `libs` catalog accessor does not exist in the
+    // plugins block of a precompiled script plugin (compilePluginsBlocks
+    // compiles it in isolation — alias(libs.plugins...) fails the build
+    // with "Unresolved reference 'libs'"). The version resolves from the
+    // [plugins] section of gradle/libs.versions.toml.
+    id("com.android.library")
 }
 
 extensions.configure<LibraryExtension> {
