@@ -2,7 +2,14 @@
 // the app (FR-013/FR-016). No app module may depend on :harness; the
 // boundary is enforced by a CI step in .github/workflows/ci.yml.
 plugins {
-    alias(libs.plugins.kotlin.jvm)
+    // Bare id, no alias(): the Kotlin Gradle Plugin is already on the
+    // classpath via the root build.gradle.kts buildscript pin
+    // (classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21") — the
+    // sanctioned AGP 9 mechanism), but with an "unknown" version, so
+    // Gradle refuses alias(libs.plugins.kotlin.jvm) here ("already on the
+    // classpath with an unknown version, so compatibility cannot be
+    // checked"). The bare id applies the classpath plugin as-is.
+    id("org.jetbrains.kotlin.jvm")
     application
 }
 
