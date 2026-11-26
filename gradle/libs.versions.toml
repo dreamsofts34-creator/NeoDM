@@ -79,6 +79,14 @@ archunit-junit4 = { group = "com.tngtech.archunit", name = "archunit-junit4", ve
 # classpath so convention plugins can configure the Kotlin extension.
 # (The plugin is never applied; AGP 9 provides Kotlin support built-in.)
 kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
+# Plugin marker artifacts: used ONLY on build-logic's compile classpath so
+# convention plugins can reference AGP and Compose-plugin classes.
+# A plugin alias (libs.plugins.*) must NEVER be used as a dependency — it
+# resolves to a marker coordinate (e.g. com.android.library:9.5.3) that
+# Gradle cannot convert to a Dependency, which killed CI run 45745761780
+# at configuration time ("Could not resolve project ':build-logic'").
+agp-library-plugin = { group = "com.android.library", name = "com.android.library.gradle.plugin", version.ref = "agp" }
+kotlin-compose-plugin = { group = "org.jetbrains.kotlin.plugin.compose", name = "org.jetbrains.kotlin.plugin.compose.gradle.plugin", version.ref = "kotlin" }
 
 [bundles]
 compose = ["compose-ui", "compose-ui-tooling-preview", "compose-material3"]

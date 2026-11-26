@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Data extraction rules for API 31+ (spec FR-008): the Room database and
+     DataStore / shared-preference paths must never leave the device — they
+     hold secret references (cookies, credentials, proxy passwords).
+     android:dataExtractionRules REQUIRES a <data-extraction-rules> root; a
+     <full-backup-content> file is not accepted here, so this file is
+     separate from backup_rules.xml (which serves android:fullBackupContent
+     on API 23-30). The same excludes are mirrored in both <cloud-backup>
+     and <device-transfer> so the secrets never leave the device either way. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="datastore/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="datastore/" />
+    </device-transfer>
+</data-extraction-rules>

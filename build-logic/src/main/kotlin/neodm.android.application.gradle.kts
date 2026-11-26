@@ -1,7 +1,7 @@
 import com.android.build.api.dsl.ApplicationExtension
 import org.gradle.api.JavaVersion
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidExtension
+import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension
 
 // Convention plugin for :app. It carries the same shared Android config as
 // neodm.android.library (compileSdk, minSdk, compileOptions, testOptions,
@@ -48,7 +48,7 @@ extensions.configure<ApplicationExtension> {
     }
 }
 
-extensions.configure<KotlinAndroidExtension> {
+extensions.configure<KotlinAndroidProjectExtension> {
     jvmToolchain(17)
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)

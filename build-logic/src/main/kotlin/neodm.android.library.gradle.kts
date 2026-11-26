@@ -1,7 +1,7 @@
 import com.android.build.api.dsl.LibraryExtension
 import org.gradle.api.JavaVersion
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidExtension
+import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension
 
 // Convention plugin for library modules. Written against the AGP 9 new DSL
 // (com.android.build.api.dsl.*): no legacy `android.kotlinOptions`, no
@@ -33,7 +33,7 @@ extensions.configure<LibraryExtension> {
     }
 }
 
-extensions.configure<KotlinAndroidExtension> {
+extensions.configure<KotlinAndroidProjectExtension> {
     jvmToolchain(17)
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
