@@ -1,0 +1,59 @@
+# NeoDM own ad/tracker blocklist (Phase 4.5, T045)
+#
+# Own curated list — NOT EasyList. EasyList/EasyPrivacy are dual-licensed
+# GPLv3+ / CC BY-SA 3.0+ (see specs/010-phase-4-5/logs/filter-list-license-check.md)
+# and must not ship. This file contains hostnames only: domain names are
+# facts, not copied expression. No EasyList rule, pattern, or text was copied.
+#
+# Format: one hostname per line. Lines starting with '#' are comments.
+# Matching is host-or-parent-suffix (a listed host blocks its subdomains too).
+# Keep this list minimal and factual; additions need a reason, not a bulk copy.
+
+# Ad serving
+doubleclick.net
+googlesyndication.com
+googleadservices.com
+adservice.google.com
+ads.yahoo.com
+adnxs.com
+adsystem.com
+amazon-adsystem.com
+adsrvr.org
+criteo.com
+criteo.net
+rubiconproject.com
+pubmatic.com
+openx.net
+moatads.com
+scorecardresearch.com
+advertising.com
+adsafeprotected.com
+smartadserver.com
+taboola.com
+outbrain.com
+
+# Analytics / tracking
+google-analytics.com
+analytics.google.com
+googletagmanager.com
+facebook.net
+connect.facebook.net
+hotjar.com
+mixpanel.com
+segment.io
+segment.com
+amplitude.com
+matomo.org
+clarity.ms
+fullstory.com
+crazyegg.com
+mouseflow.com
+statcounter.com
+
+# Trackers bundled in ad SDKs
+app-measurement.com
+firebase-settings.crashlytics.com
+adjust.com
+appsflyer.com
+branch.io
+kochava.com

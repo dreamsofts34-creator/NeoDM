@@ -11,10 +11,64 @@ android {
 
 dependencies {
     implementation(libs.hilt.android)
+    implementation(libs.navigation.compose)
+    // Phase 3 (T010): hiltViewModel() in the NavHost (1.3.0).
+    implementation(libs.hilt.navigation.compose)
+    // Phase 3 (T005): the token bottom nav icons (Browser / Downloads /
+    // Settings) — material-icons-core, BOM-managed, no new version pin.
+    implementation(libs.compose.material.icons.core)
+    // Download + Language live in the extended set, not core.
+    implementation(libs.compose.material.icons.extended)
+    // Phase 2.13 (T106, FR-1306): installs the Baseline Profile on
+    // devices below Android 13 (the system installs it natively above).
+    // Minimum recommended version per the Baseline Profiles docs.
+    implementation(libs.profileinstaller)
+    // Phase 3.12 (T084): the Glance home screen widget (event-driven,
+    // coalesced updates, no periodic job).
+    implementation(libs.glance.appwidget)
+    // Phase 3.13 (T092): the opt-in biometric app lock.
+    implementation(libs.biometric)
+    // Phase 2.8 (T075): WorkManager background chunks (`work-runtime`
+    // only — the `-ktx` artifact is empty since 2.9.0; T012 check).
+    implementation(libs.work.runtime)
+    // OkHttp on :app's own classpath (T105): AppModule.provideDns
+    // returns okhttp3.Dns, and `implementation` deps are not transitive
+    // for compilation — without this, KSP cannot resolve the type.
+    implementation(platform(libs.okhttp.bom))
+    implementation(libs.okhttp)
+    // Room runtime on :app's own classpath (Phase 6.3, T030):
+    // AppModule.provideDuplicateCheck takes NeoDMDatabase, whose
+    // supertype is RoomDatabase, and core-data declares room-runtime
+    // as implementation — not inherited. Same T105 pattern as OkHttp
+    // above (the :core-engine precedent at core-engine/build.gradle.kts:20).
+    implementation(libs.room.runtime)
     ksp(libs.hilt.compiler)
 
     testImplementation(libs.archunit.junit4)
     testImplementation(libs.junit)
+    // Phase 3.3 (T028/T031): Robolectric for the JVM notification tests
+    // (ShadowNotificationManager) — lane A T002 pinned it for
+    // feature-downloads; :app's notification tests need the same dep.
+    testImplementation(libs.robolectric)
+    testImplementation(libs.coroutines.test)
+    // Room runtime + androidx.test:core (ApplicationProvider) for
+    // tests that build a real database (ArchitectureTest).
+    testImplementation(libs.room.runtime)
+    testImplementation(libs.test.core)
+    // compose-ui-test-junit4 for createComposeRule in unit tests
+    // (ThemeTest) — androidTest has its own copy below. No
+    // ui-test-manifest dependency: Robolectric 4.18 + AGP 9.5.3 load no
+    // usable manifest for unit tests here, so the manifest artifact's
+    // ComponentActivity never reaches the PackageManager; the tests
+    // register it directly instead (ComponentActivityRule, gate fix
+    // 2026-11-28 round 5).
+    testImplementation(libs.compose.ui.test.junit4)
+    // The Compose BOM platform is added to `implementation` by the
+    // neodm.compose plugin, but that constraint does not reach the
+    // androidTest configuration — without it here, ui-test-junit4
+    // resolves with an empty version and `lintDebug` fails at
+    // configuration time (`Could not find ...:ui-test-junit4:.`).
+    androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
 
     // All modules are wired here so a typo in a module name or a missing
@@ -28,4 +82,13 @@ dependencies {
     implementation(project(":feature-extractor"))
     implementation(project(":feature-torrent"))
     implementation(project(":automation"))
+    implementation(project(":mcp"))
+    // Phase 6.3 (T030, Lane 6): AppModule.provideDuplicateCheck takes
+    // a NeoDMDatabase — Room's supertype must be on :app's classpath.
+    // :core-data declares room-runtime as `implementation`, so it is
+    // not visible transitively; declare it here (same artifact; the
+    // testImplementation below stays as-is).
+    implementation(libs.room.runtime)
+    // Phase 7.5 (T065): ZXing core for the pairing QR code.
+    implementation(libs.zxing.core)
 }

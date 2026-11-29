@@ -1,0 +1,417 @@
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.HostLimitsHarnessTest > healthy host completion - no host-limit evidence, limit moves by exactly one
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.HostLimitsHarnessTest$awaitStatus$2.invokeSuspend(HostLimitsHarnessTest.kt:131)
+	at com.dreamsofts.neodm.engine.HostLimitsHarnessTest$healthy host completion - no host-limit evidence, limit moves by exactly one$1.invokeSuspend(HostLimitsHarnessTest.kt:324)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.HostLimitsHarnessTest > limit-4 host - evidence records limit 4, next download starts at 4 with zero refusals
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.HostLimitsHarnessTest$awaitStatus$2.invokeSuspend(HostLimitsHarnessTest.kt:131)
+	at com.dreamsofts.neodm.engine.HostLimitsHarnessTest$limit-4 host - evidence records limit 4, next download starts at 4 with zero refusals$1.invokeSuspend(HostLimitsHarnessTest.kt:161)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.HostLimitsHarnessTest > healthy host - completion raises the limit by one, ceiling holds, row survives restart
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.HostLimitsHarnessTest$awaitStatus$2.invokeSuspend(HostLimitsHarnessTest.kt:131)
+	at com.dreamsofts.neodm.engine.HostLimitsHarnessTest$healthy host - completion raises the limit by one, ceiling holds, row survives restart$1.invokeSuspend(HostLimitsHarnessTest.kt:239)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.HotPathTest > second download of the same file adds zero pool misses
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.HotPathTest$awaitStatus$2.invokeSuspend(HotPathTest.kt:87)
+	at com.dreamsofts.neodm.engine.HotPathTest$second download of the same file adds zero pool misses$1.invokeSuspend(HotPathTest.kt:122)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.HotPathTest > four parallel downloads stay within the MID worker bound on the real harness
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.HotPathTest$awaitStatus$2.invokeSuspend(HotPathTest.kt:87)
+	at com.dreamsofts.neodm.engine.HotPathTest$four parallel downloads stay within the MID worker bound on the real harness$1$peak$1.invokeSuspend(HotPathTest.kt:204)
+	at com.dreamsofts.neodm.engine.HotPathTest.samplePeakWorkers(HotPathTest.kt:106)
+	at com.dreamsofts.neodm.engine.HotPathTest$four parallel downloads stay within the MID worker bound on the real harness$1.invokeSuspend(HotPathTest.kt:198)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.HotPathTest > second download of the same file adds zero pool misses on the real harness
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.HotPathTest$awaitStatus$2.invokeSuspend(HotPathTest.kt:87)
+	at com.dreamsofts.neodm.engine.HotPathTest$second download of the same file adds zero pool misses on the real harness$1.invokeSuspend(HotPathTest.kt:156)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.HotPathTest > four parallel downloads stay within the MID worker bound
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.HotPathTest$awaitStatus$2.invokeSuspend(HotPathTest.kt:87)
+	at com.dreamsofts.neodm.engine.HotPathTest$four parallel downloads stay within the MID worker bound$1$peak$1.invokeSuspend(HotPathTest.kt:183)
+	at com.dreamsofts.neodm.engine.HotPathTest.samplePeakWorkers(HotPathTest.kt:106)
+	at com.dreamsofts.neodm.engine.HotPathTest$four parallel downloads stay within the MID worker bound$1.invokeSuspend(HotPathTest.kt:177)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > re-split under a cap shares one bucket
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$awaitStatus$2.invokeSuspend(SpeedLimiterHarnessTest.kt:105)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$re-split under a cap shares one bucket$1.invokeSuspend(SpeedLimiterHarnessTest.kt:243)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > cap removal accelerates to full speed without restart
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$awaitStatus$2.invokeSuspend(SpeedLimiterHarnessTest.kt:105)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$cap removal accelerates to full speed without restart$1.invokeSuspend(SpeedLimiterHarnessTest.kt:339)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > per-download cap below the global cap binds
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$awaitStatus$2.invokeSuspend(SpeedLimiterHarnessTest.kt:105)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$per-download cap below the global cap binds$1.invokeSuspend(SpeedLimiterHarnessTest.kt:287)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > global cap is shared by two downloads
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$awaitStatus$2.invokeSuspend(SpeedLimiterHarnessTest.kt:105)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$global cap is shared by two downloads$1.invokeSuspend(SpeedLimiterHarnessTest.kt:267)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > per-download cap binds the rate within 10 percent and hash matches
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$awaitStatus$2.invokeSuspend(SpeedLimiterHarnessTest.kt:105)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$per-download cap binds the rate within 10 percent and hash matches$1.invokeSuspend(SpeedLimiterHarnessTest.kt:200)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > pause during a throttle wait lands promptly with the offset intact
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$awaitStatus$2.invokeSuspend(SpeedLimiterHarnessTest.kt:105)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$pause during a throttle wait lands promptly with the offset intact$1.invokeSuspend(SpeedLimiterHarnessTest.kt:466)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > mid-download cap change takes effect without restart
+[failure] java.lang.AssertionError: post-change rate: measured 4.54 MiB/s vs cap 4 MiB/s (ratio 1.134, must be 0.90–1.10)
+java.lang.AssertionError: post-change rate: measured 4.54 MiB/s vs cap 4 MiB/s (ratio 1.134, must be 0.90–1.10)
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest.assertRateWithin(SpeedLimiterHarnessTest.kt:132)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest.access$assertRateWithin(SpeedLimiterHarnessTest.kt:49)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$mid-download cap change takes effect without restart$1.invokeSuspend(SpeedLimiterHarnessTest.kt:313)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.internal.ScopeCoroutine.afterResume(Scopes.kt:35)
+	at kotlinx.coroutines.AbstractCoroutine.resumeWith(AbstractCoroutine.kt:101)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:47)
+	at kotlinx.coroutines.DispatchedTaskKt.resume(DispatchedTask.kt:233)
+	at kotlinx.coroutines.DispatchedTaskKt.dispatch(DispatchedTask.kt:152)
+	at kotlinx.coroutines.CancellableContinuationImpl.dispatchResume(CancellableContinuationImpl.kt:470)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core(CancellableContinuationImpl.kt:504)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core$default(CancellableContinuationImpl.kt:493)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeUndispatched(CancellableContinuationImpl.kt:596)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedResumeTask.run(EventLoop.common.kt:490)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:54)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlockingImpl(Builders.kt:30)
+	at kotlinx.coroutines.BuildersKt.runBlockingImpl(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__Builders_concurrentKt.runBlockingK(Builders.concurrent.kt:172)
+	at kotlinx.coroutines.BuildersKt.runBlockingK(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__Builders_concurrentKt.runBlockingK$default(Builders.concurrent.kt:157)
+	at kotlinx.coroutines.BuildersKt.runBlockingK$default(Unknown Source)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest.mid-download cap change takes effect without restart(SpeedLimiterHarnessTest.kt:296)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:569)
+	at org.junit.runners.model.FrameworkMethod$1.runReflectiveCall(FrameworkMethod.java:59)
+	at org.junit.internal.runners.model.ReflectiveCallable.run(ReflectiveCallable.java:12)
+	at org.junit.runners.model.FrameworkMethod.invokeExplosively(FrameworkMethod.java:56)
+	at org.junit.internal.runners.statements.InvokeMethod.evaluate(InvokeMethod.java:17)
+	at org.junit.internal.runners.statements.RunBefores.evaluate(RunBefores.java:26)
+	at org.junit.internal.runners.statements.RunAfters.evaluate(RunAfters.java:27)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.BlockJUnit4ClassRunner$1.evaluate(BlockJUnit4ClassRunner.java:100)
+	at org.junit.runners.ParentRunner.runLeaf(ParentRunner.java:366)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:103)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:63)
+	at org.junit.runners.ParentRunner$4.run(ParentRunner.java:331)
+	at org.junit.runners.ParentRunner$1.schedule(ParentRunner.java:79)
+	at org.junit.runners.ParentRunner.runChildren(ParentRunner.java:329)
+	at org.junit.runners.ParentRunner.access$100(ParentRunner.java:66)
+	at org.junit.runners.ParentRunner$2.evaluate(ParentRunner.java:293)
+	at org.junit.runners.
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > presence flip gates the bypass
+[failure] java.lang.AssertionError: present window 2: measured 121.77 MiB/s vs cap 2 MiB/s (ratio 60.885, must be 0.90–1.10)
+java.lang.AssertionError: present window 2: measured 121.77 MiB/s vs cap 2 MiB/s (ratio 60.885, must be 0.90–1.10)
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest.assertRateWithin(SpeedLimiterHarnessTest.kt:132)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest.access$assertRateWithin(SpeedLimiterHarnessTest.kt:49)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$presence flip gates the bypass$1.invokeSuspend(SpeedLimiterHarnessTest.kt:377)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.internal.ScopeCoroutine.afterResume(Scopes.kt:35)
+	at kotlinx.coroutines.AbstractCoroutine.resumeWith(AbstractCoroutine.kt:101)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:47)
+	at kotlinx.coroutines.DispatchedTaskKt.resume(DispatchedTask.kt:233)
+	at kotlinx.coroutines.DispatchedTaskKt.dispatch(DispatchedTask.kt:152)
+	at kotlinx.coroutines.CancellableContinuationImpl.dispatchResume(CancellableContinuationImpl.kt:470)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core(CancellableContinuationImpl.kt:504)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core$default(CancellableContinuationImpl.kt:493)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeUndispatched(CancellableContinuationImpl.kt:596)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedResumeTask.run(EventLoop.common.kt:490)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:54)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlockingImpl(Builders.kt:30)
+	at kotlinx.coroutines.BuildersKt.runBlockingImpl(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__Builders_concurrentKt.runBlockingK(Builders.concurrent.kt:172)
+	at kotlinx.coroutines.BuildersKt.runBlockingK(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__Builders_concurrentKt.runBlockingK$default(Builders.concurrent.kt:157)
+	at kotlinx.coroutines.BuildersKt.runBlockingK$default(Unknown Source)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest.presence flip gates the bypass(SpeedLimiterHarnessTest.kt:349)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:569)
+	at org.junit.runners.model.FrameworkMethod$1.runReflectiveCall(FrameworkMethod.java:59)
+	at org.junit.internal.runners.model.ReflectiveCallable.run(ReflectiveCallable.java:12)
+	at org.junit.runners.model.FrameworkMethod.invokeExplosively(FrameworkMethod.java:56)
+	at org.junit.internal.runners.statements.InvokeMethod.evaluate(InvokeMethod.java:17)
+	at org.junit.internal.runners.statements.RunBefores.evaluate(RunBefores.java:26)
+	at org.junit.internal.runners.statements.RunAfters.evaluate(RunAfters.java:27)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.BlockJUnit4ClassRunner$1.evaluate(BlockJUnit4ClassRunner.java:100)
+	at org.junit.runners.ParentRunner.runLeaf(ParentRunner.java:366)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:103)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:63)
+	at org.junit.runners.ParentRunner$4.run(ParentRunner.java:331)
+	at org.junit.runners.ParentRunner$1.schedule(ParentRunner.java:79)
+	at org.junit.runners.ParentRunner.runChildren(ParentRunner.java:329)
+	at org.junit.runners.ParentRunner.access$100(ParentRunner.java:66)
+	at org.junit.runners.ParentRunner$2.evaluate(ParentRunner.java:293)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > uncapped download runs at full speed
+[failure] kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$awaitStatus$2.invokeSuspend(SpeedLimiterHarnessTest.kt:105)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$uncapped download runs at full speed$1.invokeSuspend(SpeedLimiterHarnessTest.kt:216)
+Caused by: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 180000 ms
+	at kotlinx.coroutines.TimeoutKt.TimeoutCancellationException(Timeout.kt:281)
+	at kotlinx.coroutines.TimeoutCoroutine.run(Timeout.kt:243)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedRunnableTask.run(EventLoop.common.kt:498)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.DefaultExecutor.run(DefaultExecutor.kt:105)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest > stored caps read back after every change
+[failure] java.lang.AssertionError: expected:<null> but was:<4194304>
+java.lang.AssertionError: expected:<null> but was:<4194304>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at org.junit.Assert.assertEquals(Assert.java:146)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest$stored caps read back after every change$1.invokeSuspend(SpeedLimiterHarnessTest.kt:489)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:54)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlockingImpl(Builders.kt:30)
+	at kotlinx.coroutines.BuildersKt.runBlockingImpl(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__Builders_concurrentKt.runBlockingK(Builders.concurrent.kt:172)
+	at kotlinx.coroutines.BuildersKt.runBlockingK(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__Builders_concurrentKt.runBlockingK$default(Builders.concurrent.kt:157)
+	at kotlinx.coroutines.BuildersKt.runBlockingK$default(Unknown Source)
+	at com.dreamsofts.neodm.engine.SpeedLimiterHarnessTest.stored caps read back after every change(SpeedLimiterHarnessTest.kt:473)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:569)
+	at org.junit.runners.model.FrameworkMethod$1.runReflectiveCall(FrameworkMethod.java:59)
+	at org.junit.internal.runners.model.ReflectiveCallable.run(ReflectiveCallable.java:12)
+	at org.junit.runners.model.FrameworkMethod.invokeExplosively(FrameworkMethod.java:56)
+	at org.junit.internal.runners.statements.InvokeMethod.evaluate(InvokeMethod.java:17)
+	at org.junit.internal.runners.statements.RunBefores.evaluate(RunBefores.java:26)
+	at org.junit.internal.runners.statements.RunAfters.evaluate(RunAfters.java:27)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.BlockJUnit4ClassRunner$1.evaluate(BlockJUnit4ClassRunner.java:100)
+	at org.junit.runners.ParentRunner.runLeaf(ParentRunner.java:366)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:103)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:63)
+	at org.junit.runners.ParentRunner$4.run(ParentRunner.java:331)
+	at org.junit.runners.ParentRunner$1.schedule(ParentRunner.java:79)
+	at org.junit.runners.ParentRunner.runChildren(ParentRunner.java:329)
+	at org.junit.runners.ParentRunner.access$100(ParentRunner.java:66)
+	at org.junit.runners.ParentRunner$2.evaluate(ParentRunner.java:293)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.ParentRunner.run(ParentRunner.java:413)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:137)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:115)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.runRequest(JUnitTestExecutor.java:174)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.accept(JUnitTestExecutor.java:84)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.accept(JUnitTestExecutor.java:47)
+	at org.gradle.api.internal.tasks.testing.junit.AbstractJUnitTestDefinitionProcessor.processTestDefinition(AbstractJUnitTestDefinitionProcessor.java:65)
+	at org.gradle.api.internal.tasks.testing.SuiteTestDefinitionProcessor.processTestDefinition(SuiteTestDefinitionProcessor.java:53)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+	at java.base/jdk.internal.reflect.DelegatingMethodAccessorIm
+====================================================================================================
+core-engine :: com.dreamsofts.neodm.engine.VerifyHarnessTest > corrupted-byte download enters VERIFYING and fails HASH_MISMATCH with nothing published
+[failure] java.lang.AssertionError: requests kept arriving after a terminal verification failure expected:<310> but was:<311>
+java.lang.AssertionError: requests kept arriving after a terminal verification failure expected:<310> but was:<311>
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:120)
+	at com.dreamsofts.neodm.engine.VerifyHarnessTest$corrupted-byte download enters VERIFYING and fails HASH_MISMATCH with nothing published$1.invokeSuspend(VerifyHarnessTest.kt:170)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+	at kotlinx.coroutines.DispatchedTaskKt.resume(DispatchedTask.kt:233)
+	at kotlinx.coroutines.DispatchedTaskKt.dispatch(DispatchedTask.kt:152)
+	at kotlinx.coroutines.CancellableContinuationImpl.dispatchResume(CancellableContinuationImpl.kt:470)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core(CancellableContinuationImpl.kt:504)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeImpl$kotlinx_coroutines_core$default(CancellableContinuationImpl.kt:493)
+	at kotlinx.coroutines.CancellableContinuationImpl.resumeUndispatched(CancellableContinuationImpl.kt:596)
+	at kotlinx.coroutines.EventLoopImplBase$DelayedResumeTask.run(EventLoop.common.kt:490)
+	at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:256)
+	at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:54)
+	at kotlinx.coroutines.BuildersKt__BuildersKt.runBlockingImpl(Builders.kt:30)
+	at kotlinx.coroutines.BuildersKt.runBlockingImpl(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__Builders_concurrentKt.runBlockingK(Builders.concurrent.kt:172)
+	at kotlinx.coroutines.BuildersKt.runBlockingK(Unknown Source)
+	at kotlinx.coroutines.BuildersKt__Builders_concurrentKt.runBlockingK$default(Builders.concurrent.kt:157)
+	at kotlinx.coroutines.BuildersKt.runBlockingK$default(Unknown Source)
+	at com.dreamsofts.neodm.engine.VerifyHarnessTest.corrupted-byte download enters VERIFYING and fails HASH_MISMATCH with nothing published(VerifyHarnessTest.kt:127)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:569)
+	at org.junit.runners.model.FrameworkMethod$1.runReflectiveCall(FrameworkMethod.java:59)
+	at org.junit.internal.runners.model.ReflectiveCallable.run(ReflectiveCallable.java:12)
+	at org.junit.runners.model.FrameworkMethod.invokeExplosively(FrameworkMethod.java:56)
+	at org.junit.internal.runners.statements.InvokeMethod.evaluate(InvokeMethod.java:17)
+	at org.junit.internal.runners.statements.RunBefores.evaluate(RunBefores.java:26)
+	at org.junit.internal.runners.statements.RunAfters.evaluate(RunAfters.java:27)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.BlockJUnit4ClassRunner$1.evaluate(BlockJUnit4ClassRunner.java:100)
+	at org.junit.runners.ParentRunner.runLeaf(ParentRunner.java:366)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:103)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:63)
+	at org.junit.runners.ParentRunner$4.run(ParentRunner.java:331)
+	at org.junit.runners.ParentRunner$1.schedule(ParentRunner.java:79)
+	at org.junit.runners.ParentRunner.runChildren(ParentRunner.java:329)
+	at org.junit.runners.ParentRunner.access$100(ParentRunner.java:66)
+	at org.junit.runners.ParentRunner$2.evaluate(ParentRunner.java:293)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.junit.runners.ParentRunner.run(ParentRunner.java:413)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:137)
+	at org.junit.runner.JUnitCore.run(JUnitCore.java:115)
+	at org.gradle.api.internal.tasks.testing.junit.JUnitTestExecutor.runRequest(JUnitTestExecutor.java:174)
+	at org.gradle.api.internal.t

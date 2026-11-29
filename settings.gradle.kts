@@ -25,3 +25,10 @@ include(":feature-extractor")
 include(":feature-torrent")
 include(":automation")
 include(":harness")
+include(":mcp")
+// Phase 2.13 (T106): the Macrobenchmark harness — a `com.android.test`
+// module, not a shipped module: it is the test APK that measures :app
+// on the reference device. It does not change the FR-002 shipped
+// ten-module set (see ModuleSetTest: it never appears on :app's
+// classpath).
+include(":macrobenchmark")

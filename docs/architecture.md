@@ -20,7 +20,8 @@ Zabaan: headings/technical terms English, wazahat Roman Urdu + English mix.
  ├── :feature-browser     (Chrome-class in-app browser; alag process `:browser`; sniffer + grabber)
  ├── :feature-extractor   (HLS/DASH parsing, stream resolution, site-wise extractors)
  ├── :feature-torrent     (isolated; Phase 9 ke faisle ke baad active)
- ├── :automation            (tool layer, remote server, MCP server)
+ ├── :automation            (tool layer / automation API)
+ ├── :mcp                   (MCP server: LAN HTTPS + relay, pairing, permissions, audit)
  └── :core-engine
       ├── :core-data      (Room, DataStore)
       ├── :core-network   (OkHttp, probe, limiter interceptors)
@@ -70,10 +71,15 @@ Dependency ka usool: **teer hamesha neeche ki taraf** — features core ko istem
 - **Public interface:** `TorrentEngine` — HTTP downloads ke sath **ek hi list/queue/limiter** me shamil hone ke liye wohi event model jo core-engine ka hai.
 - **Ye kabhi nahi kare ga:** core-engine ke andar nahi ghuse ga; global speed bucket ko bypass nahi kare ga.
 
-### 1.8 `:automation` — tool layer, remote, MCP
-- **Zimmedari:** App ke actions ki ek saaf command layer (automation API), usi par remote-control server aur MCP server. Mister me bhi remote, CLI aur MCP **ek hi automation API** par converge hote hain — hum bhi wese hi karenge: teen suratein, ek bunyad.
+### 1.8 `:automation` — tool layer (automation API)
+- **Zimmedari:** App ke actions ki ek saaf command layer (automation API). Mister me bhi remote, CLI aur MCP **ek hi automation API** par converge hote hain — hum bhi wese hi karenge: teen suratein, ek bunyad. Remote-control server aur MCP server **`:mcp` me rehte hain** (§1.8b, §9), isi API par.
 - **Public interface:** `DownloadCommands` (list/add/pause/resume/remove/startQueue/stopQueue) — **UI bhi write-actions inhi se karti hai, reads repositories se; remote/MCP bhi yahi** [G-25] (ek hi qaida, pehle plan aur architecture me ulta likha tha).
 - **Ye kabhi nahi kare ga:** engine ko bypass karke seedha database nahi chhede ga; settings change karne ka koi command nahi de ga (Mister ki capability scoping); server default ON nahi hoga — kabhi nahi.
+
+### 1.8b `:mcp` — MCP server (Streamable HTTP)
+- **Zimmedari:** LAN HTTPS server (`/mcp`, Streamable HTTP) + relay client (Cloudflare Worker + Durable Objects, phone outbound WSS) + pairing (QR + key, single active client) + permissions (3 categories, default OFF) + audit log (500-row ring, no args). 11 tools: 7 baseline download/queue tools + 4 browser tools.
+- **Ye kabhi nahi kare ga:** settings change nahi — MCP se Settings tak koi rasaai nahi; LAN endpoint bhi pairing token enforce karta hai (relay wali key, har call par check, 401 warna).
+- **Depends on:** `:automation` (commands), `:core-data` (Room), `:core-engine`, `:core-runtime` (CredentialStore), `:feature-browser` (BrowserEngine — one-way; browser kabhi `:mcp` par depend nahi karta).
 
 ### 1.9 `:app` — sirf jorna (glue)
 - **Zimmedari:** Hilt DI wiring, navigation, foreground service / UIDT job ki declarations, notifications ki peshkash, execution layer ki hosting.
@@ -287,8 +293,9 @@ Safety posture (Mister se hi li hui, bilkul wesi):
 - Destructive tools (`remove_downloads`) par optional user-confirm; file ke naam/URL me chhupa text AI ko hukm de sakta hai (prompt injection) — AI jo parhe use data samjha jaye, hukm nahi.
 
 ### 9.2 MCP server (Android adaptation)
+- **Status (spec 011, 2026-11-29): built.** MCP SDK 0.16.0 + Ktor CIO, `/mcp` Streamable HTTP, 11 tools (7 baseline + 4 browser), LAN HTTPS (self-signed + fingerprint) with the pairing token enforced on every call (same key as the relay, 401 otherwise), relay via own Cloudflare Worker + Durable Objects (phone outbound WSS), OAuth bridge for ChatGPT (DCR + CIMD, PKCE S256), permissions in 3 categories default OFF, audit log 500-row ring with no args. Relay hostname still open (FR-738) — `RELAY_BASE_URL` is null until the owner decides.
 - Mister ka MCP **stdio** hai — desktop AI client usay subprocess ki tarah chalata hai. **Android par ye mumkin nahi**: koi bahir ka client APK ke andar process nahi chala sakta. Is liye hamara transport **Streamable HTTP** hai (purana HTTP+SSE deprecated hai).
-- Stack: **official Kotlin MCP SDK (server; abhi pre-1.0) + Ktor CIO**, ek endpoint (`/mcp`), app ke andar host. SDK version version-catalog me pin (quarterly review). **Android par chalne ka 1-din ka spike pehle** (7.3).
+- Stack: **official Kotlin MCP SDK (server; abhi pre-1.0) + Ktor CIO**, ek endpoint (`/mcp`), app ke andar host. SDK version version-catalog me pin (quarterly review). **Spike done** (spec 011, `logs/mcp-sdk-spike.md`).
 - **Kaun connect kar sakta hai [G-19] (verified):** Claude.ai/Claude Desktop ke "custom connectors" Anthropic ke **cloud** se connect hote hain, aap ke computer/LAN se nahi — phone ka private-IP server unko nazar nahi aata. LAN se direct connect karne wale clients: **Claude Code** (`--transport http`), **Cursor**, **MCP Inspector**; Claude Desktop ke liye local config me stdio bridge (jese `mcp-remote`). TLS: Node-based clients self-signed cert reject karte hain → HTTPS+user-installed CA guide, ya opt-in "LAN-only HTTP + token" mode (saaf warning).
 - **Zindagi [G-28]:** server dataSync par **nahi** (wo data-transfer nahi, aur downloads ka 6h budget kha jata) — recommended: user-enabled hone par `specialUse` FGS (Play declaration + demo) + auto-off timer, ya sirf "app khula ho tab" mode. Service band = server band. Wi-Fi lock/multicast lock lazmi; **Android 17 (`targetSdk 37`) par `ACCESS_LOCAL_NETWORK` runtime permission inbound LAN requests ke liye bhi chahiye** (nahi mili to inbound fail), mDNS ke liye `NsdManager` ka naya picker/flags.
 - **Pairing/onboarding Mister ke remote wala model:** QR code jisme `https://<lan-ip>:<port>/mcp` + token; mDNS se LAN par advertisement; sirf private addresses par bind.
@@ -296,7 +303,7 @@ Safety posture (Mister se hi li hui, bilkul wesi):
 - **Privacy note (in-app, saaf alfaaz me):** jo kuch AI assistant parhe ga (file naam, addresses, folders) wo us AI service ke paas jaye ga — Mister khud yehi warning deta hai, hum bhi denge.
 
 ### 9.3 In-app AI assistant
-Tool layer ke upar app ke andar ka assistant bhi yahi commands istemal kare ga — AI ke liye alag se koi doosra rasta nahi bane ga. Kaun sa model chalaye ga (apni API key / subscription / on-device) ye ek khula faisla hai (plan.md), lekin wo faisla tool layer ke design ko nahi badalta.
+**Dropped by owner decision 2026-11-26** — no in-app AI assistant and no on-device local LLM ("Dfa kro ye ni chahiye"); MCP is the only AI route. The tool layer stays as designed; no second path is built.
 
 ---
 

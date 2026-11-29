@@ -1,0 +1,144 @@
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): 21:A2:84:A0:30:EB:D2:D2:92:8D:71:F0:12:76:E0:08:26:F8:44:A5:03:3A:FE:B6:E4:CB:E2:E9:13:4D:5B:7B
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Reusing configuration cache.
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:kspDebugKotlin
+> Task :core-runtime:compileDebugKotlin
+w: file:///workspace/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:176:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///workspace/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:177:57 'static field TRIM_MEMORY_COMPLETE: Int' is deprecated. Deprecated in Java.
+
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:compileDebugJavaWithJavac
+> Task :core-runtime:transformDebugClassesWithAsm
+> Task :core-runtime:bundleLibCompileToJarDebug
+> Task :core-data:kspDebugKotlin
+> Task :core-data:compileDebugKotlin
+w: file:///workspace/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:94:31 'fun <P : Any!> getPrimitive(targetClassObject: Class<P!>!): P!' is deprecated. Deprecated in Java.
+w: file:///workspace/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:116:65 'static fun withBytes(bytes: ByteArray!): JsonKeysetReader!' is deprecated. Deprecated in Java.
+w: file:///workspace/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:122:34 'static fun generateNew(keyTemplate: KeyTemplate!): KeysetHandle!' is deprecated. Deprecated in Java.
+w: file:///workspace/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:126:36 'class JsonKeysetWriter : Any, KeysetWriter' is deprecated. Deprecated in Java.
+
+> Task :core-data:javaPreCompileDebug
+> Task :core-data:compileDebugJavaWithJavac
+> Task :core-runtime:bundleLibRuntimeToJarDebug
+> Task :core-data:transformDebugClassesWithAsm
+> Task :core-data:bundleLibCompileToJarDebug
+> Task :core-data:bundleLibRuntimeToJarDebug
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-network:generateDebugResources FROM-CACHE
+> Task :core-network:packageDebugResources
+> Task :core-network:processDebugNavigationResources FROM-CACHE
+> Task :core-network:parseDebugLocalResources FROM-CACHE
+> Task :core-network:generateDebugRFile
+> Task :core-network:kspDebugKotlin
+
+> Task :core-network:compileDebugKotlin
+w: file:///workspace/core-network/src/main/java/com/dreamsofts/neodm/network/FtpTransport.kt:162:20 'fun setDataTimeout(p0: Int): Unit' is deprecated. Deprecated in Java.
+w: file:///workspace/core-network/src/main/java/com/dreamsofts/neodm/network/TokenBucket.kt:51:34 This class is not recommended for use in Kotlin. Use 'kotlin.Any' instead.
+
+> Task :core-network:javaPreCompileDebug FROM-CACHE
+> Task :core-network:compileDebugJavaWithJavac
+> Task :core-network:transformDebugClassesWithAsm
+> Task :core-network:bundleLibCompileToJarDebug
+> Task :core-engine:kspDebugKotlin
+
+> Task :core-engine:compileDebugKotlin
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/DownloadEngine.kt:31:8 Unresolved reference 'ProbeResult'.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/EngineImpl.kt:1852:8 Return type of 'suspend fun probe(url: String, proxyOverride: ProxyOverride?, ftpCredentialRef: CredentialRef?): ProbeResult' is not a subtype of the return type of the overridden member 'suspend fun probe(url: String, proxyOverride: ProxyOverride? = ..., ftpCredentialRef: CredentialRef? = ...): ??? (Unresolved qualified name: ProbeResult)' defined in 'com.dreamsofts.neodm.engine.DownloadEngine'.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/SiteRuleEvaluator.kt:46:55 Unresolved reference 'rule'.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/Transport.kt:114:1 Class 'FtpTransportAdapter' is not abstract and does not implement abstract members:
+suspend fun openRange(url: String, range: TransportRange, credential: CredentialRef?, validators: TransportValidators? = ..., headers: Map<String, String> = ...): TransportConnection
+suspend fun openStream(url: String, credential: CredentialRef?, headers: Map<String, String> = ...): TransportConnection
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/Transport.kt:117:5 'openRange' overrides nothing. Potential signatures for overriding:
+suspend fun openRange(url: String, range: TransportRange, credential: CredentialRef?, validators: TransportValidators? = ..., headers: Map<String, String> = ...): TransportConnection
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/Transport.kt:124:5 'openStream' overrides nothing. Potential signatures for overriding:
+suspend fun openStream(url: String, credential: CredentialRef?, headers: Map<String, String> = ...): TransportConnection
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/Transport.kt:131:1 Class 'FtpsTransportAdapter' is not abstract and does not implement abstract members:
+suspend fun openRange(url: String, range: TransportRange, credential: CredentialRef?, validators: TransportValidators? = ..., headers: Map<String, String> = ...): TransportConnection
+suspend fun openStream(url: String, credential: CredentialRef?, headers: Map<String, String> = ...): TransportConnection
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/Transport.kt:134:5 'openRange' overrides nothing. Potential signatures for overriding:
+suspend fun openRange(url: String, range: TransportRange, credential: CredentialRef?, validators: TransportValidators? = ..., headers: Map<String, String> = ...): TransportConnection
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/Transport.kt:141:5 'openStream' overrides nothing. Potential signatures for overriding:
+suspend fun openStream(url: String, credential: CredentialRef?, headers: Map<String, String> = ...): TransportConnection
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:271:34 Unresolved reference 'MirrorProviderImpl'.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:275:36 Cannot infer type for value parameter 'download'. Specify it explicitly.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:276:36 Unresolved reference 'HeaderProfiles'.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:276:67 Unresolved reference 'finalUrl'.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:276:88 Unresolved reference 'url'.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:277:42 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:277:42 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:277:46 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:278:60 Suspend function 'suspend fun getByHost(host: String): SiteRuleEntity?' can only be called from a coroutine or another suspend function.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:280:25 Cannot infer type for type parameter 'R'. Specify it explicitly.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:281:29 Unresolved reference 'HeaderProfiles'.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:282:42 Cannot infer type for type parameter 'K'. Specify it explicitly.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:282:42 Cannot infer type for type parameter 'V'. Specify it explicitly.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:288:36 Unresolved reference 'HeaderProfiles'.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:288:70 Cannot infer type for value parameter 'host'. Specify it explicitly.
+e: file:///workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/di/EngineModule.kt:289:52 Suspend function 'suspend fun getByHost(host: String): SiteRuleEntity?' can only be called from a coroutine or another suspend function.
+
+> Task :core-engine:compileDebugKotlin FAILED
+
+[Incubating] Problems report is available at: file:///workspace/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':core-engine:compileDebugKotlin' (registered by plugin 'com.android.internal.library').
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Kotlin compiler: UNRESOLVED_REFERENCE
+       Kotlin compiler error
+         Unresolved reference 'ProbeResult'.
+         Location: /workspace/core-engine/src/main/java/com/dreamsofts/neodm/engine/DownloadEngine.kt:31
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 6m 57s
+42 actionable tasks: 22 executed, 4 from cache, 16 up-to-date
+Configuration cache entry reused.

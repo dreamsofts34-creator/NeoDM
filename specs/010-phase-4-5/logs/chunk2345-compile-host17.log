@@ -1,0 +1,96 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as no cached configuration is available for tasks: :core-data:compileDebugKotlin :feature-browser:compileDebugKotlin
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:compileKotlin
+e: Failed connecting to the daemon in 4 retries
+w: ⚠️ Compilation in Kotlin daemon has failed
+Failed to compile with Kotlin daemon - check the build logs or the following daemon logs /tmp/kotlin-daemon.*.log.
+Using fallback strategy (kotlin.daemon.useFallbackStrategy=true): Compile without Kotlin daemon.
+Solution: Check the Kotlin daemon or compiler error message for details about the failure and possible ways to fix it. If the problem persists, run './gradlew --stop' and try again. If the problem does not seem to be caused by your build configuration, please report it at https://kotl.in/issue and attach the logs.
+
+
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-data:generateDebugResources
+> Task :core-data:packageDebugResources
+> Task :core-data:processDebugNavigationResources
+> Task :core-data:parseDebugLocalResources
+> Task :core-data:generateDebugRFile
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-runtime:generateDebugResources FROM-CACHE
+> Task :core-runtime:packageDebugResources
+> Task :core-runtime:processDebugNavigationResources FROM-CACHE
+> Task :core-runtime:parseDebugLocalResources FROM-CACHE
+> Task :core-runtime:generateDebugRFile
+> Task :core-runtime:kspDebugKotlin
+
+> Task :core-runtime:compileDebugKotlin
+e: Failed connecting to the daemon in 4 retries
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:176:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:177:57 'static field TRIM_MEMORY_COMPLETE: Int' is deprecated. Deprecated in Java.
+
+> Task :core-runtime:javaPreCompileDebug
+> Task :core-runtime:compileDebugJavaWithJavac
+> Task :core-runtime:transformDebugClassesWithAsm
+> Task :core-runtime:bundleLibCompileToJarDebug
+> Task :core-data:kspDebugKotlin
+
+> Task :core-data:compileDebugKotlin
+e: Failed connecting to the daemon in 4 retries
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:94:31 'fun <P : Any!> getPrimitive(targetClassObject: Class<P!>!): P!' is deprecated. Deprecated in Java.
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:116:65 'static fun withBytes(bytes: ByteArray!): JsonKeysetReader!' is deprecated. Deprecated in Java.
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:122:34 'static fun generateNew(keyTemplate: KeyTemplate!): KeysetHandle!' is deprecated. Deprecated in Java.
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:126:36 'class JsonKeysetWriter : Any, KeysetWriter' is deprecated. Deprecated in Java.
+The message received from the daemon indicates that the daemon has disappeared.
+Build request sent: Build{id=519169a5-3886-45a1-97dd-bc4231b171a2, currentDir=/home/hatch/toolchain-scratch/lane-4a-build}
+Attempting to read last messages from the daemon log...
+Daemon pid: 2853
+  log file: /home/hatch/toolchain-scratch/lane-4a-gradle-home/daemon/9.9.2/daemon-2853.out.log
+----- Last 20 lines from daemon log file - daemon-2853.out.log -----
+2026-11-27T23:06:38.963+0000 [LIFECYCLE] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] Daemon will be stopped at the end of the build 
+2026-11-27T23:06:38.963+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] Stop as soon as idle requested. The daemon is busy
+2026-11-27T23:06:38.966+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] daemon stop has been requested. Sleeping until state changes.
+2026-11-27T23:06:39.041+0000 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] The daemon has started executing the build.
+2026-11-27T23:06:39.043+0000 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] Executing build with daemon context: DefaultDaemonContext[uid=d6130e5e-5fff-40c9-8e38-e29873a41d6c,javaHome=/home/hatch/.local/jdk17,javaVersion=17,javaVendor=Eclipse Adoptium,daemonRegistryDir=/home/hatch/toolchain-scratch/lane-4a-gradle-home/daemon,pid=2853,idleTimeout=120000,priority=NORMAL,applyInstrumentationAgent=true,nativeServicesMode=ENABLED,daemonOpts=-XX:+UseParallelGC,-Xmx1280m,-Dfile.encoding=UTF-8,-Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts,-Duser.country=US,-Duser.language=en,-Duser.variant]
+Calculating task graph as no cached configuration is available for tasks: :core-data:compileDebugKotlin :feature-browser:compileDebugKotlin
+e: Failed connecting to the daemon in 4 retries
+w: ⚠️ Compilation in Kotlin daemon has failed
+Failed to compile with Kotlin daemon - check the build logs or the following daemon logs /tmp/kotlin-daemon.*.log.
+Using fallback strategy (kotlin.daemon.useFallbackStrategy=true): Compile without Kotlin daemon.
+Solution: Check the Kotlin daemon or compiler error message for details about the failure and possible ways to fix it. If the problem persists, run './gradlew --stop' and try again. If the problem does not seem to be caused by your build configuration, please report it at https://kotl.in/issue and attach the logs.
+
+e: Failed connecting to the daemon in 4 retries
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:176:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:177:57 'static field TRIM_MEMORY_COMPLETE: Int' is deprecated. Deprecated in Java.
+e: Failed connecting to the daemon in 4 retries
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:94:31 'fun <P : Any!> getPrimitive(targetClassObject: Class<P!>!): P!' is deprecated. Deprecated in Java.
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:116:65 'static fun withBytes(bytes: ByteArray!): JsonKeysetReader!' is deprecated. Deprecated in Java.
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:122:34 'static fun generateNew(keyTemplate: KeyTemplate!): KeysetHandle!' is deprecated. Deprecated in Java.
+w: file:///home/hatch/toolchain-scratch/lane-4a-build/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:126:36 'class JsonKeysetWriter : Any, KeysetWriter' is deprecated. Deprecated in Java.----- End of the daemon log -----
+
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Gradle build daemon disappeared unexpectedly (it may have been killed or may have crashed)
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+> Task :core-data:javaPreCompileDebug

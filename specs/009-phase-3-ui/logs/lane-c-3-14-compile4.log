@@ -1,0 +1,450 @@
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): 35:21:4C:D6:9A:86:C1:3A:A3:07:85:FD:53:1C:36:06:DD:42:46:E4:D3:98:38:E0:F8:8E:99:BD:ED:89:55:F6
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as configuration cache cannot be reused because file 'feature-downloads/build.gradle.kts' has changed.
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:compileKotlin UP-TO-DATE
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :core-data:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :core-data:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :core-network:generateDebugResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:packageDebugResources UP-TO-DATE
+> Task :core-network:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :core-network:javaPreCompileDebug UP-TO-DATE
+> Task :core-network:generateDebugRFile UP-TO-DATE
+> Task :core-engine:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-engine:javaPreCompileDebug UP-TO-DATE
+> Task :automation:preBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :automation:generateDebugResources UP-TO-DATE
+> Task :automation:packageDebugResources UP-TO-DATE
+> Task :automation:processDebugNavigationResources UP-TO-DATE
+> Task :automation:parseDebugLocalResources UP-TO-DATE
+> Task :automation:generateDebugRFile UP-TO-DATE
+> Task :automation:javaPreCompileDebug UP-TO-DATE
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:generateDebugResources UP-TO-DATE
+> Task :feature-downloads:packageDebugResources UP-TO-DATE
+> Task :feature-downloads:processDebugNavigationResources UP-TO-DATE
+> Task :feature-downloads:parseDebugLocalResources UP-TO-DATE
+> Task :feature-downloads:generateDebugRFile UP-TO-DATE
+> Task :feature-downloads:javaPreCompileDebug UP-TO-DATE
+> Task :feature-downloads:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-runtime:kspDebugKotlin UP-TO-DATE
+> Task :core-engine:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-data:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :feature-browser:processDebugNavigationResources UP-TO-DATE
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :feature-extractor:processDebugNavigationResources UP-TO-DATE
+> Task :feature-torrent:preBuild UP-TO-DATE
+> Task :feature-torrent:preDebugBuild UP-TO-DATE
+> Task :feature-torrent:processDebugNavigationResources UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :core-runtime:compileDebugKotlin UP-TO-DATE
+> Task :core-runtime:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-runtime:transformDebugClassesWithAsm UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-runtime:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-downloads:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+> Task :feature-browser:generateDebugResources UP-TO-DATE
+> Task :feature-browser:packageDebugResources UP-TO-DATE
+> Task :feature-browser:parseDebugLocalResources UP-TO-DATE
+> Task :feature-browser:generateDebugRFile UP-TO-DATE
+> Task :core-network:kspDebugKotlin UP-TO-DATE
+> Task :feature-browser:javaPreCompileDebug UP-TO-DATE
+> Task :feature-extractor:generateDebugResources UP-TO-DATE
+> Task :feature-extractor:packageDebugResources UP-TO-DATE
+> Task :feature-extractor:parseDebugLocalResources UP-TO-DATE
+> Task :feature-extractor:generateDebugRFile UP-TO-DATE
+> Task :feature-extractor:javaPreCompileDebug UP-TO-DATE
+> Task :feature-torrent:generateDebugResources UP-TO-DATE
+> Task :feature-torrent:packageDebugResources UP-TO-DATE
+> Task :feature-torrent:parseDebugLocalResources UP-TO-DATE
+> Task :feature-torrent:generateDebugRFile UP-TO-DATE
+> Task :feature-torrent:compileDebugKotlin NO-SOURCE
+> Task :feature-torrent:javaPreCompileDebug UP-TO-DATE
+> Task :feature-torrent:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-torrent:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-data:kspDebugKotlin UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :core-network:compileDebugKotlin UP-TO-DATE
+> Task :feature-browser:compileDebugAidl
+> Task :feature-torrent:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-network:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-data:writeDebugAarMetadata UP-TO-DATE
+> Task :automation:writeDebugAarMetadata UP-TO-DATE
+> Task :core-engine:writeDebugAarMetadata UP-TO-DATE
+> Task :core-network:writeDebugAarMetadata UP-TO-DATE
+> Task :core-runtime:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-browser:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-downloads:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-extractor:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-torrent:writeDebugAarMetadata UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-data:compileDebugKotlin UP-TO-DATE
+> Task :app:compileDebugNavigationResources UP-TO-DATE
+> Task :core-network:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-network:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-data:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-network:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :automation:extractDeepLinksDebug UP-TO-DATE
+> Task :automation:processDebugManifest UP-TO-DATE
+> Task :core-data:extractDeepLinksDebug UP-TO-DATE
+> Task :core-data:processDebugManifest UP-TO-DATE
+> Task :core-engine:extractDeepLinksDebug UP-TO-DATE
+> Task :core-data:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-engine:processDebugManifest UP-TO-DATE
+> Task :core-data:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-data:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-engine:kspDebugKotlin UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :core-network:extractDeepLinksDebug UP-TO-DATE
+> Task :core-network:processDebugManifest UP-TO-DATE
+> Task :core-runtime:extractDeepLinksDebug UP-TO-DATE
+> Task :core-runtime:processDebugManifest UP-TO-DATE
+> Task :feature-browser:extractDeepLinksDebug UP-TO-DATE
+> Task :core-data:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :feature-browser:processDebugManifest UP-TO-DATE
+> Task :feature-downloads:extractDeepLinksDebug UP-TO-DATE
+> Task :core-engine:compileDebugKotlin UP-TO-DATE
+> Task :feature-downloads:processDebugManifest UP-TO-DATE
+> Task :feature-extractor:extractDeepLinksDebug UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :core-engine:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-torrent:extractDeepLinksDebug UP-TO-DATE
+> Task :feature-extractor:processDebugManifest UP-TO-DATE
+> Task :automation:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-torrent:processDebugManifest UP-TO-DATE
+> Task :automation:compileDebugLibraryResources UP-TO-DATE
+> Task :core-data:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-data:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :core-data:compileDebugLibraryResources UP-TO-DATE
+> Task :core-engine:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-engine:compileDebugLibraryResources UP-TO-DATE
+> Task :core-runtime:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-runtime:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-browser:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-browser:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-downloads:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-downloads:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-extractor:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-extractor:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-torrent:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-torrent:compileDebugLibraryResources UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-network:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-network:compileDebugLibraryResources UP-TO-DATE
+> Task :core-engine:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-engine:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-engine:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :automation:kspDebugKotlin UP-TO-DATE
+> Task :automation:compileDebugKotlin UP-TO-DATE
+> Task :automation:compileDebugJavaWithJavac UP-TO-DATE
+> Task :automation:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-engine:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :automation:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :automation:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-extractor:compileDebugKotlin UP-TO-DATE
+> Task :feature-extractor:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-extractor:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-extractor:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :feature-browser:kspDebugKotlin
+> Task :feature-downloads:kspDebugKotlin
+> Task :feature-downloads:compileDebugKotlin
+> Task :feature-browser:compileDebugKotlin
+w: file:///workspace/feature-browser/src/main/java/com/dreamsofts/neodm/browser/Omnibox.kt:156:53 Elvis operator (?:) always returns the left operand of non-nullable type 'String'.
+w: file:///workspace/feature-browser/src/main/java/com/dreamsofts/neodm/browser/Omnibox.kt:156:62 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+
+> Task :feature-downloads:compileDebugKotlin
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ArchiveExtractor.kt:177:13 'constructor(p0: File!): SevenZFile' is deprecated. Deprecated in Java.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/AddDownloadSheet.kt:81:21 'val LocalClipboardManager: ProvidableCompositionLocal<ClipboardManager>' is deprecated. Use LocalClipboard instead which supports suspend functions.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/AddDownloadSheet.kt:379:29 'typealias MenuAnchorType = ExposedDropdownMenuAnchorType' is deprecated. Renamed to ExposedDropdownMenuAnchorType.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListScreen.kt:86:13 'fun TabRow(selectedTabIndex: Int, modifier: Modifier = ..., containerColor: Color = ..., contentColor: Color = ..., indicator: ComposableFunction1<List<TabPosition>, Unit> = ..., divider: ComposableFunction0<Unit> = ..., tabs: ComposableFunction0<Unit>): Unit' is deprecated. Replaced with PrimaryTabRow and SecondaryTabRow.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListViewModel.kt:94:14 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListViewModel.kt:122:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListViewModel.kt:125:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+
+> Task :feature-browser:compileDebugJavaWithJavac
+> Task :feature-browser:bundleLibRuntimeToJarDebug
+> Task :feature-browser:bundleLibCompileToJarDebug
+> Task :feature-downloads:compileDebugJavaWithJavac
+> Task :feature-downloads:transformDebugClassesWithAsm
+> Task :feature-downloads:bundleLibRuntimeToJarDebug
+> Task :feature-downloads:bundleLibCompileToJarDebug
+> Task :feature-downloads:kspDebugUnitTestKotlin
+> Task :app:kspDebugKotlin
+
+> Task :feature-downloads:compileDebugUnitTestKotlin
+e: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DiagnosticsTest.kt:71:47 Unresolved reference 'first'.
+
+> Task :feature-downloads:compileDebugUnitTestKotlin FAILED
+
+> Task :app:kspDebugKotlin
+e: [ksp] ModuleProcessingStep was unable to process 'com.dreamsofts.neodm.AppModule' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'provideExecutionHost(com.dreamsofts.neodm.execution.UidtHost,com.dreamsofts.neodm.execution.FgsHost)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'provideUidtHost(com.dreamsofts.neodm.execution.UidtScheduler,com.dreamsofts.neodm.execution.DownloadTotalsSource,com.dreamsofts.neodm.execution.UidtJobState,com.dreamsofts.neodm.execution.UidtProgressNotifier)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'provideWorkChunkHost(com.dreamsofts.neodm.execution.WorkEnqueuer,com.dreamsofts.neodm.execution.ResumeNotifier,com.dreamsofts.neodm.execution.ChunkIdStore,kotlinx.coroutines.flow.Flow<com.dreamsofts.neodm.execution.ChunkWorkState>)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'provideBootHandler(com.dreamsofts.neodm.execution.WorkChunkHost,com.dreamsofts.neodm.execution.ResumeNotifier)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'provideLinkRefresher()' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'provideChunkWorkStates(android.content.Context)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'provideDns(com.dreamsofts.neodm.data.EngineSettings)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'bindUidtScheduler(com.dreamsofts.neodm.execution.RealUidtScheduler)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'bindDownloadTotalsSource(com.dreamsofts.neodm.execution.RoomDownloadTotalsSource)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'bindUidtProgressNotifier(com.dreamsofts.neodm.execution.SystemUidtProgressNotifier)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'bindWorkEnqueuer(com.dreamsofts.neodm.execution.RealWorkEnqueuer)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'bindChunkIdStore(com.dreamsofts.neodm.execution.EngineSettingsChunkIdStore)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'bindResumeNotifier(com.dreamsofts.neodm.execution.SystemResumeNotifier)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'bindAlarmSource(com.dreamsofts.neodm.execution.RealAlarmSource)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'bindPresenceProvider(com.dreamsofts.neodm.presence.AppPresenceProvider)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+e: [ksp] BindingMethodProcessingStep was unable to process 'bindCaptureSink(com.dreamsofts.neodm.BrowserBridge)' because 'Dns' could not be resolved.
+
+Dependency trace:
+    => element (CLASS): com.dreamsofts.neodm.AppModule
+    => element (OBJECT): com.dreamsofts.neodm.AppModule.Companion
+    => element (METHOD): provideDns(com.dreamsofts.neodm.data.EngineSettings)
+    => type (ERROR return type): Dns
+
+If type 'Dns' is a generated type, check above for compilation errors that may have prevented the type from being generated. Otherwise, ensure that type 'Dns' is on your classpath.
+
+> Task :app:kspDebugKotlin FAILED
+
+[Incubating] Problems report is available at: file:///workspace/build/reports/problems/problems-report.html
+
+FAILURE: Build completed with 2 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':feature-downloads:compileDebugUnitTestKotlin' (registered by plugin 'com.android.internal.library').
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Kotlin compiler: UNRESOLVED_REFERENCE
+       Kotlin compiler error
+         Unresolved reference 'first'.
+         Location: /workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DiagnosticsTest.kt:71
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:kspDebugKotlin' (registered by plugin 'com.android.internal.application').
+> A failure occurred while executing com.google.devtools.ksp.gradle.KspAAWorkerAction
+   > KSP failed with exit code: PROCESSING_ERROR
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD FAILED in 8m 52s
+183 actionable tasks: 16 executed, 167 up-to-date
+Configuration cache entry stored.

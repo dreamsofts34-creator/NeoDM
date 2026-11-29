@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Macrobenchmark test APK manifest (Phase 2.13, T106).
+  The `com.android.test` plugin generates the instrumentation entry
+  targeting `:app`. No <uses-sdk> here: AGP 9 forbids SDK versions in
+  the manifest — minSdk/targetSdk live in build.gradle.kts.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" />

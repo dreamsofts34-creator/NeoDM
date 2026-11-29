@@ -1,0 +1,17 @@
+# NeoDM relay — Cloudflare Worker + Durable Objects (one DO per device).
+# Development ONLY on local `wrangler dev` / Miniflare until FR-738 is
+# decided (owner: whose Cloudflare account, hostname, deploy procedure).
+# Never deploy this to a real account without that decision.
+name = "neodm-relay"
+main = "src/index.ts"
+compatibility_date = "2026-11-29"
+workers_dev = true
+
+[durable_objects]
+bindings = [
+  { name = "DEVICE_DO", class_name = "DeviceDO" },
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DeviceDO"]

@@ -30,11 +30,15 @@ class ModuleSetTest {
         "core-runtime" to "com.dreamsofts.neodm.runtime.RuntimeModule",
         "core-data" to "com.dreamsofts.neodm.data.DataModule",
         "core-network" to "com.dreamsofts.neodm.network.NetworkModule",
-        "core-engine" to "com.dreamsofts.neodm.engine.Engine",
+        // Phase 1 replaced the Engine placeholder object with the Hilt
+        // wiring in di/EngineModule (T034).
+        "core-engine" to "com.dreamsofts.neodm.engine.di.EngineModule",
         "feature-downloads" to "com.dreamsofts.neodm.downloads.DownloadsFeature",
         "feature-browser" to "com.dreamsofts.neodm.browser.BrowserFeature",
         "feature-extractor" to "com.dreamsofts.neodm.extractor.ExtractorFeature",
         "automation" to "com.dreamsofts.neodm.automation.AutomationModule",
+        // Phase 7 (T091, Chunk 10): :mcp is the 11th module (FR-002).
+        "mcp" to "com.dreamsofts.neodm.mcp.McpModule",
     )
 
     private val expectedPackages = setOf(
@@ -43,12 +47,38 @@ class ModuleSetTest {
         "com.dreamsofts.neodm.data",
         "com.dreamsofts.neodm.network",
         "com.dreamsofts.neodm.engine",
+        "com.dreamsofts.neodm.engine.di",
         "com.dreamsofts.neodm.downloads",
+        "com.dreamsofts.neodm.downloads.navigation",
+        "com.dreamsofts.neodm.downloads.ui",
+        "com.dreamsofts.neodm.downloads.di",
         "com.dreamsofts.neodm.browser",
         "com.dreamsofts.neodm.extractor",
+        "com.dreamsofts.neodm.extractor.sites",
         "com.dreamsofts.neodm.torrent",
         "com.dreamsofts.neodm.automation",
+        // Phase 7 (T091, Chunk 10): :mcp's single package.
+        "com.dreamsofts.neodm.mcp",
         "com.dreamsofts.neodm.ui.theme",
+        // Spec 008 chunks 2 and 8: :app hosts + presence provider.
+        "com.dreamsofts.neodm.execution",
+        "com.dreamsofts.neodm.presence",
+        // Phase 3: :app notifications + onboarding (lane C).
+        "com.dreamsofts.neodm.notifications",
+        "com.dreamsofts.neodm.onboarding",
+        // Phase 3 (lane C): privacy screen (3.8), quick-access + QS
+        // tile (3.10), theme settings, Glance widget, tile service.
+        "com.dreamsofts.neodm.privacy",
+        "com.dreamsofts.neodm.quickaccess",
+        "com.dreamsofts.neodm.theme",
+        "com.dreamsofts.neodm.widget",
+        "com.dreamsofts.neodm.tile",
+        // NOTE: `com.dreamsofts.neodm.benchmark` is deliberately NOT
+        // here — the :macrobenchmark module is a separate test module,
+        // never on :app's runtime classpath.
+        // Phase 1 debug screens + foreground service (T035/T036/T054).
+        "com.dreamsofts.neodm.debug",
+        "com.dreamsofts.neodm.service",
     )
 
     @Test

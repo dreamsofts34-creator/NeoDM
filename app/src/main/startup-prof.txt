@@ -1,0 +1,12 @@
+# Startup Profile — INITIAL rules (Phase 2.13, T106, FR-1306).
+# The subset of the Baseline Profile that lays out DEX for cold start.
+# Hand-written like baseline-prof.txt; replaced by the collected
+# profile from `BaselineProfileGenerator` on the reference device.
+Lcom/dreamsofts/neodm/NeoDMApplication;
+Lcom/dreamsofts/neodm/NeoDMApplication;->onCreate()V
+Lcom/dreamsofts/neodm/MainActivity;
+Lcom/dreamsofts/neodm/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lcom/dreamsofts/neodm/ui/theme/ThemeKt;
+Landroidx/compose/runtime/ComposerKt;
+Landroidx/compose/ui/platform/ComposeView;
+Landroidx/activity/ComponentActivity;

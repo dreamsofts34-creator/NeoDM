@@ -1,0 +1,97 @@
+package com.dreamsofts.neodm.engine
+
+import com.dreamsofts.neodm.data.DownloadEntity
+import com.dreamsofts.neodm.data.SiteRuleEntity
+import com.dreamsofts.neodm.runtime.CredentialRef
+import com.dreamsofts.neodm.runtime.CredentialStore
+
+/**
+ * Per-site request headers (Phase 3.14, T097, FR-3.14-05/06).
+ *
+ * One place builds the headers every request carries, so the probe
+ * and every segment request send the same values: the row's Referer
+ * and User-Agent, the row's cookie (resolved from its alias), the
+ * site's extra headers, and the site credential as a preemptive Basic
+ * `Authorization` header.
+ *
+ * Rules:
+ * - The row wins over the site rule (an explicit per-download Referer
+ *   or UA beats the site's profile).
+ * - No credential value is ever logged or stored in Room — only the
+ *   alias travels in the row/rule; the value is resolved here, used
+ *   for one header, and the resolved array is wiped.
+ * - Basic auth only in this chunk: the stored value is `user:pass`.
+ *   Digest (RFC 7616 challenge-response) needs a 401 authenticator on
+ *   the download client and is a follow-up — the credential plumbing
+ *   (alias + store) already supports it.
+ * - A site credential that answers 401 fails fast: the engine never
+ *   retries an auth failure (2.4 rule), so a wrong credential costs
+ *   exactly one request.
+ */
+object HeaderProfiles {
+
+    /** The per-site rule source, looked up by host. Null = no rules. */
+    fun interface SiteRuleProvider {
+        suspend fun ruleFor(host: String): SiteRuleEntity?
+    }
+
+    /**
+     * Builds the request headers for [row].
+     *
+     * @param row the download row (referrer, userAgent, cookieRef).
+     * @param rule the site rule for the row's host, or null.
+     * @param credentialStore resolves aliases to values, or null when
+     *   no store is available (credential headers are then skipped —
+     *   never faked).
+     */
+    suspend fun headersFor(
+        row: DownloadEntity,
+        rule: SiteRuleEntity?,
+        credentialStore: CredentialStore?,
+    ): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        val referrer = row.referrer?.takeIf { it.isNotBlank() }
+        if (referrer != null) headers["Referer"] = referrer
+        val userAgent = row.userAgent?.takeIf { it.isNotBlank() }
+            ?: rule?.uaProfile?.takeIf { it.isNotBlank() }
+        if (userAgent != null) headers["User-Agent"] = userAgent
+        val cookieRef = row.cookieRef?.takeIf { it.isNotBlank() }
+        if (cookieRef != null && credentialStore != null) {
+            val value = credentialStore.resolve(CredentialRef(cookieRef))
+            if (value != null) {
+                try {
+                    val cookie = String(value).trim()
+                    if (cookie.isNotEmpty()) headers["Cookie"] = cookie
+                } finally {
+                    value.fill('\u0000')
+                }
+            }
+        }
+        val siteCredential = rule?.credentialRef?.takeIf { it.isNotBlank() }
+        if (siteCredential != null && credentialStore != null) {
+            val value = credentialStore.resolve(CredentialRef(siteCredential))
+            if (value != null) {
+                try {
+                    val plain = String(value)
+                    if (plain.contains(':')) {
+                        // Gate fix 2026-11-28: java.util.Base64, not
+                        // android.util.Base64 — the engine's unit tests
+                        // run on the JVM (isReturnDefaultValues=false),
+                        // where the Android stub throws "not mocked".
+                        // The standard encoder never line-wraps, which
+                        // is exactly Base64.NO_WRAP.
+                        val encoded = java.util.Base64.getEncoder()
+                            .encodeToString(plain.toByteArray(Charsets.UTF_8))
+                        headers["Authorization"] = "Basic $encoded"
+                    }
+                } finally {
+                    value.fill('\u0000')
+                }
+            }
+        }
+        return headers
+    }
+
+    /** The host of [url], or null when unparseable. */
+    fun hostOf(url: String): String? = SiteRuleEvaluator.hostOf(url)
+}

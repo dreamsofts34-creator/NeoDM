@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 3.12 (T084): app shortcuts. Both deep-link into MainActivity,
+     which routes them (Add opens the Add sheet; Pause all pauses every
+     RUNNING download through DownloadCommands). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="add_download"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_input_add"
+        android:shortcutShortLabel="@string/shortcut_add_download"
+        android:shortcutLongLabel="@string/shortcut_add_download">
+        <intent
+            android:action="com.dreamsofts.neodm.action.ADD_DOWNLOAD"
+            android:targetPackage="com.dreamsofts.neodm"
+            android:targetClass="com.dreamsofts.neodm.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="pause_all"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_media_pause"
+        android:shortcutShortLabel="@string/shortcut_pause_all"
+        android:shortcutLongLabel="@string/shortcut_pause_all">
+        <intent
+            android:action="com.dreamsofts.neodm.action.PAUSE_ALL"
+            android:targetPackage="com.dreamsofts.neodm"
+            android:targetClass="com.dreamsofts.neodm.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

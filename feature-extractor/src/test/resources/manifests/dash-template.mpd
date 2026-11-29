@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S" minBufferTime="PT1.5S">
+  <Period id="0" duration="PT30S">
+    <AdaptationSet id="1" mimeType="video/mp4" contentType="video">
+      <SegmentTemplate timescale="1000" duration="6000" initialization="init-$RepresentationID$.m4v" media="seg-$RepresentationID$-$Number$.m4v" startNumber="0"/>
+      <Representation id="v720" bandwidth="2800000" codecs="avc1.64001f" width="1280" height="720"/>
+      <Representation id="v480" bandwidth="1400000" codecs="avc1.64001e" width="854" height="480"/>
+    </AdaptationSet>
+    <AdaptationSet id="2" mimeType="audio/mp4" contentType="audio">
+      <SegmentTemplate timescale="1000" duration="6000" initialization="init-$RepresentationID$.m4a" media="seg-$RepresentationID$-$Number$.m4a" startNumber="0"/>
+      <Representation id="a128" bandwidth="128000" codecs="mp4a.40.2" audioSamplingRate="48000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>

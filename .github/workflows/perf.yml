@@ -1,0 +1,75 @@
+# Performance-budget gate (Phase 2.13, T108, FR-1307, contracts §9.7).
+#
+# FILE ONLY — this workflow is NEVER run in the combined Phase 2 build
+# (no device, no harness, no GitHub push until all phases are complete
+# locally). It runs on the reference device only, from a self-hosted
+# runner with the reference phone attached (`neodm-reference-device`).
+#
+# What it does:
+#   1. Runs the Macrobenchmark scenarios on the reference device.
+#   2. Reads the benchmark output JSON.
+#   3. Compares every measured value against the machine-readable
+#      budget table in `perf-budgets.md` (the single source of budgets).
+#   4. FAILS the build when a budget is exceeded, naming the budget
+#      and the measured value — or when a measurement is missing
+#      (a missing measurement is a failure, never a silent pass).
+#      `TBD` rows in perf-budgets.md are reported as OPEN, not enforced.
+#
+# The exact metric keys inside benchmarkData.json are calibrated on the
+# first reference-device run: the script searches the output recursively
+# for the documented metric names and fails loudly if one is absent,
+# so a schema drift can never turn into a false pass.
+
+name: Perf budgets
+
+on:
+  workflow_dispatch:
+    inputs:
+      download_url:
+        description: "Fault-injection harness URL for the 1 GiB file (e.g. http://<host>:18080/range-ok)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  macrobenchmark:
+    name: Macrobenchmark budgets
+    runs-on: [self-hosted, neodm-reference-device]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Start the 1 GiB fault-injection harness
+        run: |
+          ./gradlew :harness:installDist
+          harness-install/bin/harness --host 0.0.0.0 --file-size 1GiB > harness.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/__harness/connections > /dev/null; then
+              echo "harness up"; break
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:18080/__harness/connections || (echo "harness did not come up"; cat harness.log; exit 1)
+
+      - name: Run the Macrobenchmark scenarios
+        run: |
+          ./gradlew :macrobenchmark:connectedCheck \
+            -Pandroid.testInstrumentationRunnerArguments.downloadUrl="${{ inputs.download_url }}"
+
+      - name: Enforce the budgets in perf-budgets.md
+        run: python3 scripts/perf/check_budgets.py
+
+      - name: Stop the harness
+        if: always()
+        run: pkill -f "com.dreamsofts.neodm.harness.Main[K]t" || true

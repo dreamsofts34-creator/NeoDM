@@ -1,0 +1,21 @@
+{
+  "description": "NeoDM MCP relay: own Cloudflare Worker + Durable Objects (one DO per device). No download content stored \u2014 commands + results only.",
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261129.1",
+    "miniflare": "4.20260730.0",
+    "typescript": "5.9.3",
+    "wrangler": "4.169.0",
+    "esbuild": "0.28.2"
+  },
+  "name": "neodm-relay",
+  "private": true,
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --platform=neutral --external:cloudflare:workers --outfile=dist/worker.mjs",
+    "dev": "wrangler dev",
+    "pretest": "npm run build",
+    "test": "node --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

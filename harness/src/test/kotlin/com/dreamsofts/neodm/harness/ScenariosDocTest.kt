@@ -7,7 +7,7 @@ import java.io.File
 /**
  * Registry ↔ `SCENARIOS.md` consistency test (T024, FR-009, SC-006):
  * every scenario registered in [ScenarioRegistry] has a `SCENARIOS.md`
- * entry and vice versa — exactly 21 each, both ways.
+ * entry and vice versa — exactly 28 each, both ways.
  */
 class ScenariosDocTest {
 
@@ -31,7 +31,7 @@ class ScenariosDocTest {
     }
 
     @Test
-    fun `registry and SCENARIOS-md list exactly the same 21 scenarios`() {
+    fun `registry and SCENARIOS-md list exactly the same 28 scenarios`() {
         val registered = ScenarioRegistry.build().knownNames().toSet()
         val documented = documentedNames()
         assertEquals(ScenarioRegistry.EXPECTED_COUNT, registered.size)

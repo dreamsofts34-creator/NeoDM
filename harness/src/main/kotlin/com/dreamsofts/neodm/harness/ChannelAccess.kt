@@ -18,7 +18,15 @@ object ChannelAccess {
 
     /** The Netty `Channel` object for this call, or null if unreachable. */
     fun channelFor(call: ApplicationCall): Any? {
-        for (target in listOf(call.request, call)) {
+        // Ktor 3.x wraps the engine call in a RoutingCall when the request
+        // goes through routing (verified at runtime: the call is
+        // io.ktor.server.routing.RoutingCall) — the wrapper has no
+        // `context` of its own. Unwrap first: RoutingCall ->
+        // RoutingPipelineCall -> engine call (NettyApplicationCall),
+        // which owns the ChannelHandlerContext.
+        val engineCall = unwrapToEngineCall(call)
+        var lastFailure: Exception? = null
+        for (target in listOf(engineCall.request, engineCall)) {
             // Kotlin property `context` (ChannelHandlerContext) on
             // NettyApplicationRequest / NettyApplicationCall.
             try {
@@ -30,8 +38,8 @@ object ChannelAccess {
                     val context = getter.invoke(target)
                     if (context != null) return channelFromContext(context)
                 }
-            } catch (_: Exception) {
-                // Fall through to the field scan.
+            } catch (e: Exception) {
+                lastFailure = e
             }
             var clazz: Class<*>? = target.javaClass
             while (clazz != null) {
@@ -42,20 +50,58 @@ object ChannelAccess {
                         val value = field.get(target) ?: continue
                         if (field.name == "channel") return value
                         return channelFromContext(value)
-                    } catch (_: Exception) {
-                        // Try the next candidate.
+                    } catch (e: Exception) {
+                        lastFailure = e
                     }
                 }
                 clazz = clazz.superclass
             }
         }
+        // Diagnostic, not just a null: the caller prints a generic warning,
+        // so the actual cause (which reflective step failed, on which
+        // runtime classes) must be visible here.
+        System.err.println(
+            "harness: channelFor: could not reach the Netty channel " +
+                "(${call.javaClass.name} / ${call.request.javaClass.name})" +
+                (lastFailure?.let { "; last failure: $it" } ?: "; no exception captured"),
+        )
         return null
     }
 
-    private fun channelFromContext(context: Any): Any? = try {
-        context.javaClass.getMethod("channel").invoke(context)
-    } catch (_: Exception) {
-        null
+    /**
+     * Unwraps Ktor 3.x routing wrappers to the engine call:
+     * RoutingCall.getPipelineCall() -> RoutingPipelineCall.getEngineCall()
+     * -> NettyApplicationCall. Returns the call unchanged when it is not
+     * wrapped (or a step fails). Reflective on purpose, like the rest of
+     * this object — a Ktor upgrade changes the wrapper, not the build.
+     */
+    private fun unwrapToEngineCall(call: ApplicationCall): ApplicationCall {
+        var current: Any = call
+        for (methodName in listOf("getPipelineCall", "getEngineCall")) {
+            val next = try {
+                val method = current.javaClass.methods.firstOrNull {
+                    it.name == methodName && it.parameterCount == 0
+                } ?: break
+                method.isAccessible = true
+                method.invoke(current)
+            } catch (_: Exception) {
+                break
+            } ?: break
+            current = next
+        }
+        return current as? ApplicationCall ?: call
+    }
+
+    /**
+     * The `Channel` of a `ChannelHandlerContext`. The `channel()` method
+     * is declared on `AbstractChannelHandlerContext`, which is
+     * package-private — so the method must be made accessible first, or
+     * the invoke throws IllegalAccessException (verified at runtime).
+     */
+    private fun channelFromContext(context: Any): Any? {
+        val method = context.javaClass.getMethod("channel")
+        method.isAccessible = true
+        return method.invoke(context)
     }
 
     /** Flushes nothing; closes the channel — the peer sees a clean FIN. */
@@ -75,7 +121,10 @@ object ChannelAccess {
      * to [close] and reports the gap).
      */
     fun closeWithReset(channel: Any?): Boolean {
-        if (channel == null) return false
+        if (channel == null) {
+            System.err.println("harness: closeWithReset: no channel (channelFor returned null)")
+            return false
+        }
         return try {
             val config = channel.javaClass.getMethod("config").invoke(channel)
             val setSoLinger = config.javaClass.getMethod(
@@ -84,7 +133,10 @@ object ChannelAccess {
             setSoLinger.invoke(config, 0)
             channel.javaClass.getMethod("close").invoke(channel)
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // The caller prints a generic warning, so the actual cause
+            // must be visible here.
+            System.err.println("harness: closeWithReset failed: $e")
             false
         }
     }

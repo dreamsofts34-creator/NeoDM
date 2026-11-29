@@ -25,6 +25,20 @@ object DeterministicBytes {
         return out
     }
 
+    /**
+     * Phase 2.7 (T039): one chunk of generation-1 bytes with exactly one
+     * byte flipped — the byte at absolute offset [flipAt] (when it falls
+     * inside `[start, start + length)`) is incremented by 1 (mod 256).
+     * Same length as [chunk], so `Content-Length` and the ETag stay those
+     * of the true file.
+     */
+    fun flippedChunk(start: Long, length: Int, flipAt: Long): ByteArray {
+        val out = chunk(start, length, generation = 1)
+        val at = (flipAt - start).toInt()
+        if (at in 0 until length) out[at] = (out[at] + 1).toByte()
+        return out
+    }
+
     /** Chunks covering `[start, endInclusive]` in order. */
     fun chunks(start: Long, endInclusive: Long, generation: Int = 1): Sequence<ByteArray> = sequence {
         var offset = start

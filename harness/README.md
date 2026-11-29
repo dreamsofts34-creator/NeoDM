@@ -35,6 +35,7 @@ Common options (all of them: `./gradlew :harness:run --args="--help"`):
 | `--http-port` | `18080` | Cleartext HTTP port |
 | `--https-port` | `18443` | TLS port |
 | `--h2-port` | `18444` | TLS HTTP/2-only port |
+| `--ftp-port` | `18021` | FTP control port (explicit FTPS via `AUTH TLS` on the same port) |
 | `--file-size` | `10MiB` | Served file size |
 | `--fault-offset` | `50%` | Byte offset where drop/reset/truncate/change fire |
 | `--slow-rate` | `256 KiB/s` | `slow`-scenario rate |

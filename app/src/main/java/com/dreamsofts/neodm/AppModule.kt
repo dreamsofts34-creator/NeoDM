@@ -1,0 +1,270 @@
+package com.dreamsofts.neodm
+
+import android.content.Context
+import android.os.Build
+import androidx.work.WorkManager
+import com.dreamsofts.neodm.data.NeoDMDatabase
+import com.dreamsofts.neodm.engine.DuplicateCheck
+import com.dreamsofts.neodm.engine.ExecutionHost
+import com.dreamsofts.neodm.engine.LinkRefresher
+import com.dreamsofts.neodm.engine.RoomDownloadLookup
+import com.dreamsofts.neodm.network.OkHttpPartialHashFetcher
+import com.dreamsofts.neodm.execution.AlarmSource
+import com.dreamsofts.neodm.execution.BootHandler
+import com.dreamsofts.neodm.execution.ChunkIdStore
+import com.dreamsofts.neodm.execution.ChunkWorkState
+import com.dreamsofts.neodm.execution.DownloadTotalsSource
+import com.dreamsofts.neodm.execution.EngineSettingsChunkIdStore
+import com.dreamsofts.neodm.execution.FgsHost
+import com.dreamsofts.neodm.execution.HostSelector
+import com.dreamsofts.neodm.execution.RealAlarmSource
+import com.dreamsofts.neodm.execution.RealUidtScheduler
+import com.dreamsofts.neodm.execution.RealWorkEnqueuer
+import com.dreamsofts.neodm.execution.ResumeNotifier
+import com.dreamsofts.neodm.execution.RoomDownloadTotalsSource
+import com.dreamsofts.neodm.execution.SystemResumeNotifier
+import com.dreamsofts.neodm.execution.SystemUidtProgressNotifier
+import com.dreamsofts.neodm.execution.UidtHost
+import com.dreamsofts.neodm.execution.UidtJobState
+import com.dreamsofts.neodm.execution.UidtProgressNotifier
+import com.dreamsofts.neodm.execution.UidtScheduler
+import com.dreamsofts.neodm.execution.WorkChunkHost
+import com.dreamsofts.neodm.execution.WorkEnqueuer
+import com.dreamsofts.neodm.extractor.Extractor
+import com.dreamsofts.neodm.extractor.ExtractorLinkRefresh
+import com.dreamsofts.neodm.extractor.ExtractorRegistry
+import com.dreamsofts.neodm.extractor.FakeExtractor
+import com.dreamsofts.neodm.extractor.GenericManifestExtractor
+import com.dreamsofts.neodm.extractor.OkHttpManifestFetcher
+import com.dreamsofts.neodm.extractor.sites.SiteExtractors
+import com.dreamsofts.neodm.network.ProbeOkHttp
+import com.dreamsofts.neodm.browser.CaptureSink
+import com.dreamsofts.neodm.data.EngineSettings
+import com.dreamsofts.neodm.network.DohResolver
+import com.dreamsofts.neodm.presence.AppPresenceProvider
+import com.dreamsofts.neodm.runtime.PresenceProvider
+import dagger.Binds
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Singleton
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import kotlinx.coroutines.flow.map
+
+/**
+ * App-level Hilt bindings.
+ *
+ * Phase 2.8 (T073): the engine's [ExecutionHost] is the rung-1 host —
+ * the UIDT job on API 34+, the dataSync foreground service on
+ * API 29–33 — selected by [HostSelector]. The old Phase 1
+ * `ServiceExecutionHost` (always the FGS) is replaced by [FgsHost];
+ * the UIDT job ([UidtHost]) is the new API 34+ branch. The background
+ * chunk host ([WorkChunkHost]) and the exact-alarm host are separate
+ * singletons — the scheduler and the boot receiver drive them, not the
+ * engine — so they are bound here, not as the engine's host.
+ */
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class AppModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindUidtScheduler(scheduler: RealUidtScheduler): UidtScheduler
+
+    @Binds
+    @Singleton
+    abstract fun bindDownloadTotalsSource(source: RoomDownloadTotalsSource): DownloadTotalsSource
+
+    @Binds
+    @Singleton
+    abstract fun bindUidtProgressNotifier(notifier: SystemUidtProgressNotifier): UidtProgressNotifier
+
+    @Binds
+    @Singleton
+    abstract fun bindWorkEnqueuer(enqueuer: RealWorkEnqueuer): WorkEnqueuer
+
+    @Binds
+    @Singleton
+    abstract fun bindChunkIdStore(store: EngineSettingsChunkIdStore): ChunkIdStore
+
+    @Binds
+    @Singleton
+    abstract fun bindResumeNotifier(notifier: SystemResumeNotifier): ResumeNotifier
+
+    @Binds
+    @Singleton
+    abstract fun bindAlarmSource(source: RealAlarmSource): AlarmSource
+
+    /** Phase 2.5 (T025): the engine's presence source is the app provider. */
+    @Binds
+    @Singleton
+    abstract fun bindPresenceProvider(provider: AppPresenceProvider): PresenceProvider
+
+    /**
+     * Phase 4.2 (T031): the browser→engine handoff sink is the bridge
+     * (the 4.6 browser UI injects `CaptureSink` and passes it to the
+     * engine when it creates it).
+     */
+    @Binds
+    @Singleton
+    abstract fun bindCaptureSink(bridge: BrowserBridge): CaptureSink
+
+    companion object {
+        /** Rung-1 host selection (T073): UIDT on API 34+, dataSync FGS below. */
+        @Provides
+        @Singleton
+        fun provideExecutionHost(uidtHost: UidtHost, fgsHost: FgsHost): ExecutionHost =
+            HostSelector.select(Build.VERSION.SDK_INT, uidtHost, fgsHost)
+
+        /**
+         * The UIDT host (T072). Provided (not `@Inject`) because Dagger
+         * cannot provide the test seams (`sdkInt`, `scope`).
+         */
+        @Provides
+        @Singleton
+        fun provideUidtHost(
+            scheduler: UidtScheduler,
+            totals: DownloadTotalsSource,
+            jobState: UidtJobState,
+            notifier: UidtProgressNotifier,
+        ): UidtHost = UidtHost(scheduler, totals, jobState, notifier)
+
+        /**
+         * The chunk host (T075). Provided (not `@Inject`) because
+         * Dagger cannot provide the test seams (`nowMs`,
+         * `stallWindowMs`, `scope`).
+         */
+        @Provides
+        @Singleton
+        fun provideWorkChunkHost(
+            enqueuer: WorkEnqueuer,
+            notifier: ResumeNotifier,
+            chunkIdStore: ChunkIdStore,
+            workStates: Flow<@JvmSuppressWildcards ChunkWorkState>,
+        ): WorkChunkHost = WorkChunkHost(enqueuer, notifier, chunkIdStore, workStates)
+
+        /**
+         * The boot handler (T079). Provided (not `@Inject`) because
+         * Dagger cannot provide the test seam (`scope`).
+         */
+        @Provides
+        @Singleton
+        fun provideBootHandler(
+            chunkHost: WorkChunkHost,
+            notifier: ResumeNotifier,
+        ): BootHandler = BootHandler(chunkHost, notifier)
+
+        /**
+         * Phase 4.4 (T054): the single bound `LinkRefresher` is the
+         * composite router (FR-483, contracts §4.6). The browser
+         * implementor slot is null until lane 4A's `BrowserBridge` (T031)
+         * supplies the forwarded listener-event flow the browser
+         * implementor suspends on. Phase 5.5 (T133) fills the extractor
+         * slot: the composite routes `EXTRACTOR` rows to
+         * `ExtractorLinkRefresh`, which re-resolves the manifest and
+         * returns the fresh segment list. Until the browser slot is
+         * filled, a `BROWSER` refresh returns null and the download
+         * stays FAILED with LINK_EXPIRED — the same outcome as no
+         * binding, with the routing live in the graph.
+         */
+        @Provides
+        @Singleton
+        fun provideLinkRefresher(extractor: Extractor): LinkRefresher =
+            CompositeLinkRefresher(browser = null, extractor = ExtractorLinkRefresh(extractor))
+
+        /**
+         * Phase 5.1 (T100): the single bound [Extractor] is the
+         * registry (FR-501, contracts §9.1). The fake extractor is
+         * the debug/test seam — registered only in debug builds, so
+         * a release build never answers a real URL with canned data
+         * (the fake only handles its one `example.com` test URL, but
+         * even that must not ship as behaviour). Real extractors
+         * register here in their own chunks: the generic manifest
+         * extractor in 5.2/5.3, the site extractors in 5.6.
+         *
+         * Registration order is the precedence: the fake first (its
+         * one test URL), then the generic manifest extractor (the
+         * fallback for any `http(s)` URL — it claims everything, so
+         * it must come after every specific extractor). Site
+         * extractors (5.6) register between the fake and the generic.
+         */
+        @Provides
+        @Singleton
+        fun provideExtractor(@ProbeOkHttp probeClient: OkHttpClient): Extractor {
+            val registry = ExtractorRegistry()
+            val fetcher = OkHttpManifestFetcher(probeClient)
+            if (BuildConfig.DEBUG) registry.register(FakeExtractor())
+            // Phase 5.6 (T137/T138): site extractors before the generic
+            // fallback — they claim only their own hosts, the generic
+            // claims every http(s) URL and must come last.
+            SiteExtractors.registerInto(registry, fetcher)
+            registry.register(GenericManifestExtractor(fetcher))
+            return registry
+        }
+
+        /** The chunk work's observed state, for the host's stall machine (T074/T075). */
+        @Provides
+        @Singleton
+        @JvmSuppressWildcards
+        fun provideChunkWorkStates(@ApplicationContext context: Context): Flow<ChunkWorkState> =
+            WorkManager.getInstance(context)
+                .getWorkInfosForUniqueWorkFlow(WorkChunkHost.CHUNK_WORK_NAME)
+                .map { infos -> WorkChunkHost.mapStates(infos.map { it.state }) }
+
+        /**
+         * Phase 3.14 (T105): the DoH resolver behind the `Dns` binding
+         * the network clients take (optionally). The settings are read
+         * live per lookup through a 200 ms-bounded `first()` — the
+         * DataStore flow replays its current value from memory, so a
+         * Settings change applies without rebuilding the @Singleton
+         * OkHttp clients. The DoH query client is pinned to the system
+         * resolver, so the resolver never resolves its own endpoint
+         * through itself.
+         */
+        /**
+         * Phase 6.3 (T030): the duplicate check behind the add sheet's
+         * warning — the Room lookup + hash index + a ranged fetcher on
+         * the probe client (the same client the probe uses, so
+         * proxy/redirect rules match the download path).
+         */
+        @Provides
+        @Singleton
+        fun provideDuplicateCheck(
+            db: NeoDMDatabase,
+            @ProbeOkHttp probeClient: OkHttpClient,
+        ): DuplicateCheck = DuplicateCheck(
+            downloads = RoomDownloadLookup(db.downloadDao()),
+            hashIndex = db.hashIndexDao(),
+            fetcher = OkHttpPartialHashFetcher(probeClient),
+        )
+
+        @Provides
+        @Singleton
+        fun provideDns(settings: EngineSettings): Dns {
+            val dohHttp = OkHttpClient.Builder()
+                .dns(Dns.SYSTEM)
+                .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            return DohResolver(
+                httpClient = dohHttp,
+                settingsSource = DohResolver.DohSettingsSource {
+                    kotlinx.coroutines.runBlocking {
+                        val enabled = kotlinx.coroutines.withTimeoutOrNull(200) {
+                            settings.dohEnabled.first()
+                        } ?: false
+                        val endpoint = kotlinx.coroutines.withTimeoutOrNull(200) {
+                            settings.dohEndpoint.first()
+                        }
+                        DohResolver.DohSettings(enabled, endpoint)
+                    }
+                },
+            )
+        }
+    }
+}

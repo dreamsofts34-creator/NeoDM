@@ -33,6 +33,7 @@ GitHub Actions (`.github/workflows/ci.yml`).
 | `:feature-extractor` | `com.dreamsofts.neodm.extractor` | `:core-engine`, `:core-network`, `:core-runtime` |
 | `:feature-torrent` | `com.dreamsofts.neodm.torrent` | — (placeholder; real engine in Phase 9) |
 | `:automation` | `com.dreamsofts.neodm.automation` | `:core-engine`, `:core-data`, `:core-runtime` |
+| `:mcp` | `com.dreamsofts.neodm.mcp` | `:automation`, `:core-data`, `:core-engine`, `:core-runtime`, `:feature-browser` |
 
 `build-logic` holds the convention plugins (`neodm.android.library`,
 `neodm.android.application`, `neodm.compose`); it is not a product module.

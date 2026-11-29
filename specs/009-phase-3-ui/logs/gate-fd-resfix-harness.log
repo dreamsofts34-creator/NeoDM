@@ -1,0 +1,12 @@
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true
+SLF4J(W): No SLF4J providers were found.
+SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
+NeoDM fault-injection harness
+  cleartext : http://localhost:18080/  (LAN: http://198.19.0.2:18080/)
+  TLS       : https://localhost:18443/ (LAN: https://198.19.0.2:18443/)
+  HTTP/2-only: https://localhost:18444/
+  TLS-both  : https://localhost:18445/  (h2 + http/1.1)
+  FTP       : ftp://localhost:18021/  (LAN: ftp://198.19.0.2:18021/)  (FTPS via AUTH TLS on the same port)
+  HTTP proxy: http://localhost:18031/  (2nd: 18032, auth: 18033, SOCKS5: 18034)
+  test cert : harness-cert.pem  (install on test phones ? see harness/README.md)

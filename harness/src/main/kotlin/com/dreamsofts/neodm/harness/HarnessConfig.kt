@@ -10,6 +10,18 @@ data class HarnessConfig(
     val httpPort: Int = 18080,
     val httpsPort: Int = 18443,
     val h2Port: Int = 18444,
+    /** TLS listener offering both h2 and http/1.1 (SC-003b); default 18445. */
+    val tlsBothPort: Int = 18445,
+    /** FTP control port (explicit FTPS upgrades on this same port); default 18021. */
+    val ftpPort: Int = 18021,
+    /** HTTP proxy listener, no auth (Phase 2.10, T055 global-HTTP leg); default 18031. */
+    val httpProxyPort: Int = 18031,
+    /** Second HTTP proxy listener, no auth (Phase 2.10, T055 per-download-override leg); default 18032. */
+    val httpProxyPort2: Int = 18032,
+    /** HTTP proxy listener requiring Basic auth (Phase 2.10, T057); default 18033. */
+    val httpProxyAuthPort: Int = 18033,
+    /** SOCKS5 proxy listener, no auth (Phase 2.10, T055/T059); default 18034. */
+    val socksProxyPort: Int = 18034,
     /** Served file size in bytes; default 10 MiB. */
     val fileSize: Long = 10L * 1024 * 1024,
     /**
@@ -36,7 +48,17 @@ data class HarnessConfig(
 
     /** Startup validation — fails fast, before any listener binds. */
     fun validate() {
-        val ports = listOf("http" to httpPort, "https" to httpsPort, "h2" to h2Port)
+        val ports = listOf(
+            "http" to httpPort,
+            "https" to httpsPort,
+            "h2" to h2Port,
+            "tls-both" to tlsBothPort,
+            "ftp" to ftpPort,
+            "http-proxy" to httpProxyPort,
+            "http-proxy-2" to httpProxyPort2,
+            "http-proxy-auth" to httpProxyAuthPort,
+            "socks-proxy" to socksProxyPort,
+        )
         for ((name, port) in ports) {
             require(port in 0..65535) { "--$name-port must be 0-65535, got $port" }
         }

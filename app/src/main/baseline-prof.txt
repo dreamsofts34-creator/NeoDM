@@ -1,0 +1,24 @@
+# Baseline Profile — INITIAL rules (Phase 2.13, T106, FR-1306).
+# Hand-written so the app ships a profile before the first collection
+# run. The Macrobenchmark `BaselineProfileGenerator` replaces this file
+# with a collected profile on the reference device
+# (`:macrobenchmark:connectedCheck` in the combined Phase 2 gate).
+# These rules cover the cold-start path only; they are TARGETS of the
+# collection, not measurements.
+Lcom/dreamsofts/neodm/NeoDMApplication;
+Lcom/dreamsofts/neodm/NeoDMApplication;->onCreate()V
+Lcom/dreamsofts/neodm/MainActivity;
+Lcom/dreamsofts/neodm/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lcom/dreamsofts/neodm/ui/theme/ThemeKt;
+Lcom/dreamsofts/neodm/debug/DebugDownloadScreenKt;
+Lcom/dreamsofts/neodm/debug/HealthScreenKt;
+Lcom/dreamsofts/neodm/debug/SelfHealActivityScreenKt;
+Lcom/dreamsofts/neodm/engine/di/EngineModule;
+Lcom/dreamsofts/neodm/runtime/RuntimeModule;
+Lcom/dreamsofts/neodm/data/DataModule;
+Lcom/dreamsofts/neodm/network/NetworkModule;
+Landroidx/compose/runtime/ComposerKt;
+Landroidx/compose/ui/platform/ComposeView;
+Landroidx/compose/material3/MaterialThemeKt;
+Landroidx/activity/ComponentActivity;
+Landroidx/activity/compose/ComponentActivityKt;

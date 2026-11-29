@@ -11,6 +11,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -370,6 +371,74 @@ class ScenarioContractTest : HarnessTestBase() {
     }
 
     @Test
+    fun `forbidden-first-request answers 403 to the probe and to every request`() {
+        get("/forbidden-first-request/file.bin").use { response ->
+            assertEquals(403, response.code)
+            assertEquals("forbidden", extractJsonString(response.body.string(), "error"))
+        }
+        getWith(
+            httpUrl("/forbidden-first-request/file.bin"),
+            httpClient,
+            range = "bytes=0-99",
+        ).use { response ->
+            assertEquals(403, response.code)
+        }
+    }
+
+    @Test
+    fun `forbidden-all-connections serves the first request then 403s every connection after`() {
+        get("/forbidden-all-connections/file.bin").use { response ->
+            assertEquals(200, response.code)
+            assertEquals(expectedHash(), sha256Hex(response.body.bytes()))
+        }
+        getWith(
+            httpUrl("/forbidden-all-connections/file.bin"),
+            httpClient,
+            range = "bytes=0-99",
+        ).use { response ->
+            assertEquals(403, response.code)
+            assertEquals("forbidden", extractJsonString(response.body.string(), "error"))
+        }
+        get("/forbidden-all-connections/file.bin").use { response ->
+            assertEquals(403, response.code)
+        }
+    }
+
+    @Test
+    fun `reset-on-connect resets ranged requests at or after the fault offset and serves earlier ones`() {
+        // Default fault offset is 50% of 10 MiB = 5 MiB. An early range
+        // serves normally; a range starting at the offset is reset before
+        // any response byte — OkHttp surfaces it as an IOException whose
+        // message names the reset.
+        getWith(
+            httpUrl("/reset-on-connect/file.bin"),
+            httpClient,
+            range = "bytes=0-99",
+        ).use { response ->
+            assertEquals(206, response.code)
+        }
+        try {
+            getWith(
+                httpUrl("/reset-on-connect/file.bin"),
+                httpClient,
+                range = "bytes=5242880-5242979",
+            ).use { response ->
+                response.body.bytes()
+                fail("expected the reset request to throw, got ${response.code}")
+            }
+        } catch (e: IOException) {
+            // A plain close (FIN) would surface as "unexpected end of
+            // stream" — the contract is a TCP RST, so only a reset
+            // message proves the hook (see ChannelAccess: a degraded
+            // reset must be visible here, never silently relabeled).
+            assertTrue(
+                "expected a connection-reset failure, got: ${e.message}",
+                e.message?.contains("reset", ignoreCase = true) == true,
+            )
+        }
+    }
+
+    @Test
     fun `signed-url-expiry rejects unsigned URLs, serves signed ones, and rejects expired ones`() {
         get("/signed-url-expiry/file.bin").use { response ->
             assertEquals(403, response.code)
@@ -408,7 +477,12 @@ class ScenarioContractTest : HarnessTestBase() {
     fun `signed-url-expiry answers 410 after expiry`() {
         val shortLived = startServer(
             HarnessConfig(
-                httpPort = 0, httpsPort = 0, h2Port = 0,
+                httpPort = 0, httpsPort = 0, h2Port = 0, tlsBothPort = 0,
+                // The class server already holds the default FTP/proxy
+                // ports — this second server must not try to bind them
+                // (port 0 = ephemeral, allowed by validate()).
+                ftpPort = 0, httpProxyPort = 0, httpProxyPort2 = 0,
+                httpProxyAuthPort = 0, socksProxyPort = 0,
                 signedUrlTtl = 1,
                 certOut = certFile.absolutePath,
             ),
@@ -422,7 +496,16 @@ class ScenarioContractTest : HarnessTestBase() {
                 extractJsonString(response.body.string(), "url")
                     ?: throw AssertionError("sign response has no url")
             }
-            Thread.sleep(1600)
+            // `exp` is second-granularity: the URL is expired only once
+            // the clock's epoch second passes it, so a fixed sleep can
+            // land in the same second the URL was issued in (then the
+            // server still answers 200). Wait until past `exp` instead.
+            val exp = Regex("exp=(\\d+)").find(signedUrl)?.groupValues?.get(1)?.toLong()
+                ?: throw AssertionError("signed URL has no exp: $signedUrl")
+            val deadline = System.currentTimeMillis() + 10_000
+            while (Instant.now().epochSecond <= exp && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50)
+            }
             getWith(signedUrl, httpClient).use { response ->
                 assertEquals(410, response.code)
                 assertTrue(response.body.string().contains("\"link_expired\""))
@@ -463,6 +546,30 @@ class ScenarioContractTest : HarnessTestBase() {
     }
 
     @Test
+    fun `redirect-loop alternates file-bin and loop forever`() {
+        val hop1 = get("/redirect-loop/file.bin").use { response ->
+            assertEquals(302, response.code)
+            response.header("Location")
+                ?: throw AssertionError("hop 1 has no Location")
+        }
+        assertEquals(
+            "http://127.0.0.1:${server.urls.httpPort}/redirect-loop/loop",
+            hop1,
+        )
+        getWith(hop1, httpClient).use { response ->
+            assertEquals(302, response.code)
+            assertEquals(
+                "http://127.0.0.1:${server.urls.httpPort}/redirect-loop/file.bin",
+                response.header("Location"),
+            )
+        }
+        // A third hop proves the loop does not terminate server-side.
+        get("/redirect-loop/file.bin").use { response ->
+            assertEquals(302, response.code)
+        }
+    }
+
+    @Test
     fun `disk-full answers 507 naming simulated_disk_full and fills no real disk`() {
         get("/disk-full/file.bin").use { response ->
             assertEquals(507, response.code)
@@ -497,10 +604,15 @@ class ScenarioContractTest : HarnessTestBase() {
 
     @Test
     fun `h2-only listener serves HTTP2 and rejects HTTP-1-1-only clients at the handshake`() {
-        val h2Client = tlsClient(protocols = listOf(Protocol.HTTP_2))
+        // OkHttp rejects a bare [HTTP_2] protocol list ("protocols must
+        // contain h2_prior_knowledge or http/1.1") — HTTP_1_1 must be in
+        // the list. The h2-only server offers only "h2" in ALPN, so it
+        // still negotiates h2; assert the negotiated protocol to prove it.
+        val h2Client = tlsClient(protocols = listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         try {
             getWith(h2Url("/range-ok/file.bin"), h2Client).use { response ->
                 assertEquals(200, response.code)
+                assertEquals(Protocol.HTTP_2, response.protocol)
                 assertEquals(expectedHash(), sha256Hex(response.body.bytes()))
             }
         } finally {

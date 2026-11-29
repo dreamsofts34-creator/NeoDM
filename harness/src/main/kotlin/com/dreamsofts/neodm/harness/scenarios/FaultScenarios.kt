@@ -30,6 +30,47 @@ object FaultScenarios {
     )
 
     /**
+     * Phase 2.2 `slow-range` — range-ok behavior, but ONLY the request
+     * whose parsed Range start equals the `slowStart` query parameter is
+     * throttled to `slowRate` (contract `dynamic-resplitting.md` §3,
+     * research Decision 9). The probe (`bytes=0-0`) and any thief range
+     * (starting at a split point ≠ `slowStart`) are never throttled, so
+     * exactly one segment's connection is slow and stealing it shows a
+     * measurable speedup (SC-001). Query defaults: `slowStart` =
+     * `fileSize - fileSize / 4` (the last quarter), `slowRate` = 4 MiB/s;
+     * non-numeric or negative values fall back to the defaults instead
+     * of failing the request.
+     */
+    fun slowRange(): Scenario = Scenario(
+        name = "slow-range",
+        handler = { ctx, req ->
+            val size = ctx.config.fileSize
+            val slowStart = req.query["slowStart"]?.toLongOrNull()
+                ?.takeIf { it >= 0 } ?: (size - size / 4)
+            val slowRate = req.query["slowRate"]?.toLongOrNull()
+                ?.takeIf { it > 0 } ?: (4L * 1024 * 1024)
+            val result = serveDeterministic(ctx, req, "slow-range")
+            val start = when (val decision = RangeSupport.parseRange(req.range, size)) {
+                is RangeSupport.RangeDecision.Serve -> decision.range.start
+                else -> null
+            }
+            if (start != null && start == slowStart) {
+                result.copy(throttleBytesPerSecond = slowRate)
+            } else {
+                result
+            }
+        },
+        serverBehavior = "Behaves as range-ok, but only the request whose " +
+            "Range start equals the slowStart query parameter (default " +
+            "fileSize - fileSize / 4) is throttled to slowRate (default " +
+            "4 MiB/s); every other request runs full speed.",
+        expectedEngineBehavior = "The slow segment is stolen by freed " +
+            "workers; the download finishes clearly faster than the " +
+            "single-split baseline with a matching hash (SC-001/SC-002).",
+        usedByPhase = "Phase 2.2 dynamic re-splitting (SC-001)",
+    )
+
+    /**
      * 4. `dropped-connection` — stream to `--fault-offset` with NO
      * `Content-Length` declared, flush, close the connection (FIN). The
      * next request resumes normally with `Range` honored. Unlike
@@ -138,5 +179,46 @@ object FaultScenarios {
             "bytes than Content-Length) and never accepts the file as " +
             "complete; it retries/resumes instead.",
         usedByPhase = "Phase 1.4 integrity (short-read detection)",
+    )
+
+    /**
+     * Phase 2.4 (T023, FR-004 RST leg): `reset-on-connect` — a ranged
+     * request whose Range start is at or after `--fault-offset` (default
+     * 50% of the file) gets a TCP RST *before any byte* (no status line,
+     * no headers): the client's `call.execute()` throws a "Connection
+     * reset" `IOException`. Requests before the offset — the 1-byte probe
+     * (`bytes=0-0`), the early segments, un-ranged requests — serve
+     * normally, so a sibling is transferring when the reset lands and the
+     * engine classifies it as host-limit evidence, not a retry.
+     */
+    fun resetOnConnect(): Scenario = Scenario(
+        name = "reset-on-connect",
+        handler = { ctx, req ->
+            val size = ctx.config.fileSize
+            val offset = ctx.config.effectiveFaultOffset
+            val start = when (val decision = RangeSupport.parseRange(req.range, size)) {
+                is RangeSupport.RangeDecision.Serve -> decision.range.start
+                else -> null
+            }
+            if (start != null && start >= offset) {
+                ServeResult(
+                    status = 200,
+                    headers = fileHeaders(ctx, RangeSupport.strongEtag(size, 1)),
+                    body = Body.Bytes(start, size - 1, 1),
+                    scenario = "reset-on-connect",
+                    resetBeforeResponse = true,
+                )
+            } else {
+                serveDeterministic(ctx, req, "reset-on-connect")
+            }
+        },
+        serverBehavior = "A ranged request starting at or after " +
+            "--fault-offset (default 50%) is reset with a TCP RST before " +
+            "any response byte; earlier requests serve normally.",
+        expectedEngineBehavior = "The engine classifies the connect-time " +
+            "reset as host-limit evidence while a sibling transfers " +
+            "(FR-004), returns the segment to the planner at its durable " +
+            "offset, and consumes no retry attempt for it.",
+        usedByPhase = "Phase 2.4 retry policy (FR-004 evidence rule)",
     )
 }

@@ -1,0 +1,120 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as configuration cache cannot be reused because file 'automation/build.gradle.kts' has changed.
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:compileKotlin UP-TO-DATE
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:kspDebugKotlin UP-TO-DATE
+> Task :core-runtime:compileDebugKotlin UP-TO-DATE
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-runtime:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-runtime:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-data:kspDebugKotlin UP-TO-DATE
+> Task :core-data:compileDebugKotlin UP-TO-DATE
+> Task :core-data:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-runtime:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-data:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-data:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-network:generateDebugResources UP-TO-DATE
+> Task :core-network:packageDebugResources UP-TO-DATE
+> Task :core-network:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:generateDebugRFile UP-TO-DATE
+> Task :core-network:kspDebugKotlin UP-TO-DATE
+> Task :core-network:compileDebugKotlin UP-TO-DATE
+> Task :core-network:javaPreCompileDebug UP-TO-DATE
+> Task :core-network:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-network:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-network:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:kspDebugKotlin UP-TO-DATE
+> Task :core-engine:compileDebugKotlin UP-TO-DATE
+> Task :core-data:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-engine:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-network:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-engine:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-engine:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :feature-browser:generateDebugResources UP-TO-DATE
+> Task :feature-browser:packageDebugResources UP-TO-DATE
+> Task :feature-browser:processDebugNavigationResources UP-TO-DATE
+> Task :feature-browser:parseDebugLocalResources UP-TO-DATE
+> Task :feature-browser:generateDebugRFile UP-TO-DATE
+> Task :feature-browser:kspDebugKotlin UP-TO-DATE
+> Task :feature-browser:compileDebugKotlin
+e: Failed connecting to the daemon in 4 retries
+
+The message received from the daemon indicates that the daemon has disappeared.
+Build request sent: Build{id=e9cd2057-ea7a-40eb-aa5b-1af3ab354962, currentDir=/home/hatch/toolchain-scratch/lane-4a-build}
+Attempting to read last messages from the daemon log...
+Daemon pid: 19487
+  log file: /home/hatch/toolchain-scratch/lane-4a-gradle-home/daemon/9.9.2/daemon-19487.out.log
+----- Last 20 lines from daemon log file - daemon-19487.out.log -----
+2026-11-27T22:12:32.946+0000 [INFO] [org.gradle.launcher.daemon.server.DaemonRegistryUpdater] Marking the daemon as busy, address: [1f41b3de-7bff-4b36-a238-b7c14dc381a0 port:45335, addresses:[localhost/127.0.0.1]]
+2026-11-27T22:12:32.947+0000 [DEBUG] [org.gradle.launcher.daemon.registry.PersistentDaemonRegistry] Marking busy by address: [1f41b3de-7bff-4b36-a238-b7c14dc381a0 port:45335, addresses:[localhost/127.0.0.1]]
+2026-11-27T22:12:33.009+0000 [DEBUG] [org.gradle.cache.internal.DefaultFileLockManager] Waiting to acquire exclusive lock on daemon addresses registry.
+2026-11-27T22:12:33.016+0000 [DEBUG] [org.gradle.cache.internal.DefaultFileLockManager] Lock acquired on daemon addresses registry.
+2026-11-27T22:12:33.041+0000 [DEBUG] [org.gradle.cache.internal.DefaultFileLockManager] Releasing lock on daemon addresses registry.
+2026-11-27T22:12:33.115+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] resetting idle timer
+2026-11-27T22:12:33.118+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] daemon is running. Sleeping until state changes.
+2026-11-27T22:12:33.133+0000 [INFO] [org.gradle.launcher.daemon.server.exec.StartBuildOrRespondWithBusy] Daemon is about to start building Build{id=e9cd2057-ea7a-40eb-aa5b-1af3ab354962, currentDir=/home/hatch/toolchain-scratch/lane-4a-build}. Dispatching build started information...
+2026-11-27T22:12:33.138+0000 [DEBUG] [org.gradle.launcher.daemon.server.SynchronizedDispatchConnection] thread 22: dispatching org.gradle.launcher.daemon.protocol.BuildStarted@1a265d0c
+2026-11-27T22:12:33.209+0000 [DEBUG] [org.gradle.launcher.daemon.server.exec.LogToClient] About to start relaying all logs to the client via the connection.
+2026-11-27T22:12:33.210+0000 [INFO] [org.gradle.launcher.daemon.server.exec.LogToClient] The client will now receive all logging from the daemon (pid: 19487). The daemon log file: /home/hatch/toolchain-scratch/lane-4a-gradle-home/daemon/9.9.2/daemon-19487.out.log
+2026-11-27T22:12:33.225+0000 [DEBUG] [org.gradle.launcher.daemon.server.exec.ApplyClientEnvironmentVariables] Configuring env variables: [PATH, NO_PROXY, https_proxy, WGETRC, ANDROID_HOME, JARVIS_CD_PINNED, JARVIS_REQUEST_MODE, JARVIS_FQDN, NODE_USE_ENV_PROXY, PWD, JARVIS_MEMORY_SOCK, CURL_CA_BUNDLE, JARVIS_INFERENCE_PROXY_SOCK, AWS_CA_BUNDLE, REQUESTS_CA_BUNDLE, OLDPWD, ALL_PROXY, JARVIS_SECURITY_SOCK, GIT_SSL_CAINFO, JARVIS_DAEMON_EGRESS_APPROVAL_SOCK, JARVIS_EGRESS_APPROVAL_EVENTS_SOCK, JARVIS_PRESENTATION_LOCALE, JARVIS_HATCHLING_ID, HATCH_API_SOCKET, JARVIS_USER_TIMEZONE, SHLVL, JARVIS_INFERENCE_HOSTNAME, JARVIS_TIER, JAVA_HOME, JARVIS_TRACE_CONTEXT, JARVIS_BIN_DIR, HTTP_PROXY, JARVIS_HOME, JARVIS_IS_ASSIGNED, JARVIS_AUTHD_SOCK, JARVIS_SANDBOX_API_SOCK, JARVIS_CD_CHANNEL, SDKMANAGER_OPTS, GRADLE_USER_HOME, HTTPS_PROXY, JARVIS_STEFI_PROXY_SOCK, NODE_EXTRA_CA_CERTS, all_proxy, _, http_proxy, PYTHONNOUSERSITE, SSL_CERT_FILE, no_proxy, JARVIS_RESCUE_SIGNAL_SOCK, JARVIS_SESSION_ID, ANDROID_SDK_ROOT, JARVIS_TELEMETRY_PROXY_SOCK, JARVIS_EGRESS_APPROVAL_ADMIN_SOCK, JARVIS_SENTINEL_HTTP_API_SOCKET, JARVIS_TOOL_CALL_ID, JARVIS_AUTHD_INGRESS_ALLOWED_USERS, HOME]
+2026-11-27T22:12:33.334+0000 [DEBUG] [org.gradle.launcher.daemon.server.exec.RequestStopIfSingleUsedDaemon] Requesting daemon stop after processing Build{id=e9cd2057-ea7a-40eb-aa5b-1af3ab354962, currentDir=/home/hatch/toolchain-scratch/lane-4a-build}
+2026-11-27T22:12:33.335+0000 [LIFECYCLE] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] Daemon will be stopped at the end of the build 
+2026-11-27T22:12:33.335+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] Stop as soon as idle requested. The daemon is busy
+2026-11-27T22:12:33.340+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] daemon stop has been requested. Sleeping until state changes.
+2026-11-27T22:12:33.449+0000 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] The daemon has started executing the build.
+2026-11-27T22:12:33.518+0000 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] Executing build with daemon context: DefaultDaemonContext[uid=9f3fe0d8-53ab-4acf-8d29-8c5a228396d1,javaHome=/home/hatch/.local/jdk17,javaVersion=17,javaVendor=Eclipse Adoptium,daemonRegistryDir=/home/hatch/toolchain-scratch/lane-4a-gradle-home/daemon,pid=19487,idleTimeout=120000,priority=NORMAL,applyInstrumentationAgent=true,nativeServicesMode=ENABLED,daemonOpts=-XX:+UseParallelGC,-Xmx2g,-Dfile.encoding=UTF-8,-Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts,-Duser.country=US,-Duser.language=en,-Duser.variant]
+Calculating task graph as configuration cache cannot be reused because file 'automation/build.gradle.kts' has changed.
+e: Failed connecting to the daemon in 4 retries----- End of the daemon log -----
+
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Gradle build daemon disappeared unexpectedly (it may have been killed or may have crashed)
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
