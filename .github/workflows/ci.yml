@@ -9,7 +9,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Full suite (1,200+ tests incl. harness) takes >45 min on the runner:
+    # the 45-min limit cancelled the 2026-11-30 main run mid-test.
+    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v5
