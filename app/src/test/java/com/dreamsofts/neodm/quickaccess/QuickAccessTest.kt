@@ -1,0 +1,139 @@
+package com.dreamsofts.neodm.quickaccess
+
+import com.dreamsofts.neodm.automation.DownloadCommands
+import com.dreamsofts.neodm.data.DownloadEntity
+import com.dreamsofts.neodm.data.DownloadSort
+import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.engine.DownloadSummary
+import com.dreamsofts.neodm.engine.EnqueueRequest
+import com.dreamsofts.neodm.engine.ProxyOverride
+import com.dreamsofts.neodm.network.ProbeResult
+import com.dreamsofts.neodm.runtime.CredentialRef
+import com.dreamsofts.neodm.widget.DownloadsWidgetUpdater
+import com.dreamsofts.neodm.widget.WidgetDownloadState
+import java.io.File
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Quick-access tests (Phase 3.12, SC-3.12.2, T082).
+ *
+ * Tile tap logic + widget update coalescing, both against fakes —
+ * no Android service or Glance runtime needed. The widget leg also
+ * greps that no periodic wake exists anywhere in the widget code.
+ */
+class QuickAccessTest {
+
+    private class FakeCommands(
+        val summaries: List<DownloadSummary> = emptyList(),
+    ) : DownloadCommands {
+        val paused = mutableListOf<Long>()
+        val resumed = mutableListOf<Long>()
+
+        override fun list(): Flow<List<DownloadSummary>> = flowOf(summaries)
+        override fun observeBranch(
+            statuses: Set<DownloadStatus>?,
+            sort: DownloadSort,
+            groupByQueue: Boolean,
+        ): Flow<List<DownloadEntity>> = emptyFlow()
+        override suspend fun probe(url: String, proxyOverride: ProxyOverride?, ftpCredentialRef: CredentialRef?): ProbeResult =
+            throw UnsupportedOperationException("not used by this test")
+        override suspend fun add(request: EnqueueRequest): Long = 0
+        override suspend fun pause(id: Long) { paused += id }
+        override suspend fun resume(id: Long) { resumed += id }
+        override suspend fun remove(id: Long, deleteFiles: Boolean) = Unit
+        override suspend fun startQueue(queueId: Long?) = Unit
+        override suspend fun stopQueue(queueId: Long?) = Unit
+    }
+
+    private fun summary(id: Long, status: DownloadStatus) = DownloadSummary(
+        id = id,
+        fileName = "file-$id.bin",
+        status = status,
+        downloadedBytes = 0,
+        totalBytes = 100,
+    )
+
+    @Test
+    fun `tile tap pauses all running and flips to Resume all`() = runBlocking {
+        val summaries = listOf(
+            summary(1, DownloadStatus.RUNNING),
+            summary(2, DownloadStatus.RUNNING),
+            summary(3, DownloadStatus.COMPLETED),
+        )
+        assertEquals("Pause all", QuickAccessActions.tileLabel(summaries))
+        val commands = FakeCommands(summaries)
+        QuickAccessActions.toggleAll(commands, summaries)
+        assertEquals(listOf(1L, 2L), commands.paused)
+        assertTrue(commands.resumed.isEmpty())
+        // After pausing, the same rows read as paused: the label flips.
+        val pausedSummaries = listOf(
+            summary(1, DownloadStatus.PAUSED),
+            summary(2, DownloadStatus.PAUSED),
+            summary(3, DownloadStatus.COMPLETED),
+        )
+        assertEquals("Resume all", QuickAccessActions.tileLabel(pausedSummaries))
+    }
+
+    @Test
+    fun `tile tap resumes all paused when nothing is running`() = runBlocking {
+        val summaries = listOf(
+            summary(1, DownloadStatus.PAUSED),
+            summary(2, DownloadStatus.PAUSED),
+        )
+        assertEquals("Resume all", QuickAccessActions.tileLabel(summaries))
+        val commands = FakeCommands(summaries)
+        QuickAccessActions.toggleAll(commands, summaries)
+        assertEquals(listOf(1L, 2L), commands.resumed)
+        assertTrue(commands.paused.isEmpty())
+    }
+
+    @Test
+    fun `tile label is NeoDM when nothing is actionable`() {
+        assertEquals(
+            "NeoDM",
+            QuickAccessActions.tileLabel(
+                listOf(summary(1, DownloadStatus.COMPLETED), summary(2, DownloadStatus.FAILED)),
+            ),
+        )
+        assertEquals("NeoDM", QuickAccessActions.tileLabel(emptyList()))
+    }
+
+    @Test
+    fun `widget shows the active download progress within 5 s of a state change with no timer wake`() {
+        // The updater coalesces: a state change updates at once, a
+        // second change inside 5 s is held, the next one after 5 s
+        // goes through — no periodic job, no alarm.
+        val updated = mutableListOf<WidgetDownloadState>()
+        val updater = DownloadsWidgetUpdater { state -> updated += state }
+        updater.onStateChanged(nowMs = 1_000L, state = widgetState())
+        assertEquals(1, updated.size)
+        updater.onStateChanged(nowMs = 3_000L, state = widgetState())
+        assertEquals("inside 5 s: held", 1, updated.size)
+        updater.onStateChanged(nowMs = 6_000L, state = widgetState())
+        assertEquals(2, updated.size)
+        // The widget file must contain no periodic wake.
+        val moduleDir = File(System.getProperty("user.dir"))
+        val widgetFile = File(
+            moduleDir,
+            "src/main/java/com/dreamsofts/neodm/widget/DownloadsWidget.kt",
+        )
+        assertTrue(widgetFile.exists())
+        val text = widgetFile.readText()
+        for (forbidden in listOf("PeriodicWorkRequest", "setPeriodic", "AlarmManager", "setRepeating", "Handler(", "postDelayed")) {
+            assertTrue("widget must not use $forbidden (no timer wake)", !text.contains(forbidden))
+        }
+    }
+
+    private fun widgetState() = WidgetDownloadState(
+        fileName = "big.zip",
+        downloadedBytes = 10,
+        totalBytes = 100,
+        isRunning = true,
+    )
+}

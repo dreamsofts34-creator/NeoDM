@@ -10,7 +10,7 @@ import org.junit.Test
  * Extensibility test (T041, SC-005): register a trivial new scenario
  * through the documented pattern (one `Scenario` entry, no change to
  * `HarnessServer`, `RequestLog`, or `DeterministicBytes`), confirm the
- * harness serves it, and confirm all 21 existing scenarios still behave
+ * harness serves it, and confirm all 28 existing scenarios still behave
  * as documented afterwards.
  */
 class ExtensibilityTest : HarnessTestBase() {
@@ -34,14 +34,19 @@ class ExtensibilityTest : HarnessTestBase() {
         // The extra scenario is supplied at start; nothing in the server
         // core, log, or byte generator is touched.
         val registry = ScenarioRegistry.build(listOf(ping))
-        assertEquals(22, registry.knownNames().size)
+        assertEquals(29, registry.knownNames().size) // 28 registered + the extra one
         assertTrue(registry.knownNames().contains("test-ping"))
 
         // Start a server that carries the extra scenario via the public
         // start() extras parameter.
         val withExtra = HarnessServer.start(
             HarnessConfig(
-                httpPort = 0, httpsPort = 0, h2Port = 0,
+                httpPort = 0, httpsPort = 0, h2Port = 0, tlsBothPort = 0,
+                // The base server already holds ephemeral ports, but this
+                // second server must not try the fixed FTP/proxy defaults
+                // either (port 0 = ephemeral, allowed by validate()).
+                ftpPort = 0, httpProxyPort = 0, httpProxyPort2 = 0,
+                httpProxyAuthPort = 0, socksProxyPort = 0,
                 certOut = certFile.absolutePath,
             ),
             extraScenarios = listOf(ping),
@@ -53,8 +58,8 @@ class ExtensibilityTest : HarnessTestBase() {
                 assertEquals(200, response.code)
                 assertEquals("pong", response.body.string())
             }
-            // All 21 existing scenarios are still registered and serving.
-            assertEquals(21, ScenarioRegistry.build().knownNames().size)
+            // All 28 existing scenarios are still registered and serving.
+            assertEquals(28, ScenarioRegistry.build().knownNames().size)
             httpClient.newCall(
                 Request.Builder().url(withExtra.urls.httpBase + "/range-ok/file.bin").build(),
             ).execute().use { response ->

@@ -1,0 +1,311 @@
+lane7b gate attempt2 utc: 2026-11-29T02:39:04Z
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): A5:0D:EA:66:7C:CA:AD:25:80:B6:6E:2C:41:83:0B:A4:FD:AE:22:61:13:1F:AD:CF:AA:EA:58:56:A0:A0:0C:F1
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as configuration cache cannot be reused because file 'core-engine/build.gradle.kts' has changed.
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:compileKotlin UP-TO-DATE
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :automation:preBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :automation:processDebugNavigationResources UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-network:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :feature-browser:processDebugNavigationResources UP-TO-DATE
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:processDebugNavigationResources UP-TO-DATE
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :feature-extractor:processDebugNavigationResources UP-TO-DATE
+> Task :feature-torrent:preBuild UP-TO-DATE
+> Task :feature-torrent:preDebugBuild UP-TO-DATE
+> Task :feature-torrent:processDebugNavigationResources UP-TO-DATE
+> Task :mcp:preBuild UP-TO-DATE
+> Task :mcp:preDebugBuild UP-TO-DATE
+> Task :mcp:processDebugNavigationResources UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+> Task :automation:generateDebugResources UP-TO-DATE
+> Task :automation:packageDebugResources UP-TO-DATE
+> Task :automation:parseDebugLocalResources UP-TO-DATE
+> Task :automation:generateDebugRFile UP-TO-DATE
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:kspDebugKotlin
+> Task :core-runtime:compileDebugKotlin
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:compileDebugJavaWithJavac
+> Task :core-runtime:transformDebugClassesWithAsm
+> Task :core-runtime:bundleLibCompileToJarDebug
+> Task :core-data:kspDebugKotlin
+> Task :core-data:compileDebugKotlin
+> Task :core-data:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-runtime:bundleLibRuntimeToJarDebug
+> Task :core-data:transformDebugClassesWithAsm
+> Task :core-data:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :core-data:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-network:generateDebugResources UP-TO-DATE
+> Task :core-network:packageDebugResources UP-TO-DATE
+> Task :core-network:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:generateDebugRFile UP-TO-DATE
+> Task :core-network:kspDebugKotlin
+> Task :core-network:compileDebugKotlin
+> Task :core-network:javaPreCompileDebug UP-TO-DATE
+> Task :core-network:compileDebugJavaWithJavac
+> Task :core-network:transformDebugClassesWithAsm
+> Task :core-network:bundleLibCompileToJarDebug
+> Task :core-engine:kspDebugKotlin
+> Task :core-engine:compileDebugKotlin
+> Task :core-engine:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:compileDebugJavaWithJavac
+> Task :core-network:bundleLibRuntimeToJarDebug
+> Task :core-engine:transformDebugClassesWithAsm
+> Task :core-engine:bundleLibCompileToJarDebug
+> Task :automation:kspDebugKotlin
+> Task :automation:compileDebugKotlin
+> Task :automation:javaPreCompileDebug UP-TO-DATE
+> Task :automation:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-engine:bundleLibRuntimeToJarDebug
+> Task :automation:transformDebugClassesWithAsm
+> Task :automation:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-browser:compileDebugAidl UP-TO-DATE
+> Task :feature-browser:generateDebugResources UP-TO-DATE
+> Task :feature-browser:packageDebugResources UP-TO-DATE
+> Task :feature-browser:parseDebugLocalResources UP-TO-DATE
+> Task :feature-browser:generateDebugRFile UP-TO-DATE
+> Task :feature-browser:kspDebugKotlin
+> Task :feature-browser:compileDebugKotlin
+> Task :feature-browser:javaPreCompileDebug UP-TO-DATE
+> Task :feature-browser:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-browser:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-downloads:generateDebugResources UP-TO-DATE
+> Task :feature-downloads:packageDebugResources UP-TO-DATE
+> Task :feature-downloads:parseDebugLocalResources UP-TO-DATE
+> Task :feature-downloads:generateDebugRFile UP-TO-DATE
+> Task :automation:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-downloads:kspDebugKotlin
+> Task :feature-downloads:compileDebugKotlin
+> Task :feature-downloads:javaPreCompileDebug UP-TO-DATE
+> Task :feature-downloads:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-downloads:transformDebugClassesWithAsm
+> Task :feature-downloads:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-extractor:generateDebugResources UP-TO-DATE
+> Task :feature-extractor:packageDebugResources UP-TO-DATE
+> Task :feature-extractor:parseDebugLocalResources UP-TO-DATE
+> Task :feature-extractor:generateDebugRFile UP-TO-DATE
+> Task :feature-extractor:compileDebugKotlin
+> Task :feature-extractor:javaPreCompileDebug UP-TO-DATE
+> Task :feature-extractor:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-extractor:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-torrent:generateDebugResources UP-TO-DATE
+> Task :feature-torrent:packageDebugResources UP-TO-DATE
+> Task :feature-torrent:parseDebugLocalResources UP-TO-DATE
+> Task :feature-torrent:generateDebugRFile UP-TO-DATE
+> Task :feature-torrent:compileDebugKotlin NO-SOURCE
+> Task :feature-torrent:javaPreCompileDebug UP-TO-DATE
+> Task :feature-torrent:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-torrent:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :mcp:generateDebugResources UP-TO-DATE
+> Task :mcp:packageDebugResources UP-TO-DATE
+> Task :mcp:parseDebugLocalResources UP-TO-DATE
+> Task :mcp:generateDebugRFile UP-TO-DATE
+> Task :mcp:kspDebugKotlin
+> Task :mcp:compileDebugKotlin
+> Task :mcp:javaPreCompileDebug UP-TO-DATE
+> Task :mcp:compileDebugJavaWithJavac UP-TO-DATE
+> Task :mcp:transformDebugClassesWithAsm
+> Task :mcp:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:kspDebugKotlin
+> Task :app:compileDebugKotlin
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :app:compileDebugJavaWithJavac
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :automation:generateDebugAssets UP-TO-DATE
+> Task :automation:mergeDebugAssets UP-TO-DATE
+> Task :core-data:generateDebugAssets UP-TO-DATE
+> Task :core-data:mergeDebugAssets UP-TO-DATE
+> Task :core-engine:generateDebugAssets UP-TO-DATE
+> Task :core-engine:mergeDebugAssets UP-TO-DATE
+> Task :core-network:generateDebugAssets UP-TO-DATE
+> Task :core-network:mergeDebugAssets UP-TO-DATE
+> Task :core-runtime:generateDebugAssets UP-TO-DATE
+> Task :core-runtime:mergeDebugAssets UP-TO-DATE
+> Task :feature-browser:generateDebugAssets UP-TO-DATE
+> Task :feature-browser:mergeDebugAssets UP-TO-DATE
+> Task :feature-downloads:generateDebugAssets UP-TO-DATE
+> Task :feature-downloads:mergeDebugAssets UP-TO-DATE
+> Task :feature-extractor:generateDebugAssets UP-TO-DATE
+> Task :feature-extractor:mergeDebugAssets UP-TO-DATE
+> Task :feature-torrent:generateDebugAssets UP-TO-DATE
+> Task :feature-torrent:mergeDebugAssets UP-TO-DATE
+> Task :mcp:generateDebugAssets UP-TO-DATE
+> Task :mcp:mergeDebugAssets UP-TO-DATE
+> Task :app:mergeDebugAssets UP-TO-DATE
+> Task :app:compressDebugAssets UP-TO-DATE
+> Task :app:generateDebugGlobalSynthetics UP-TO-DATE
+> Task :app:compressDebugJavaRes UP-TO-DATE
+> Task :automation:compressDebugJavaRes UP-TO-DATE
+> Task :core-data:compressDebugJavaRes UP-TO-DATE
+> Task :core-engine:compressDebugJavaRes UP-TO-DATE
+> Task :core-network:compressDebugJavaRes UP-TO-DATE
+> Task :core-runtime:compressDebugJavaRes UP-TO-DATE
+> Task :feature-browser:compressDebugJavaRes UP-TO-DATE
+> Task :feature-downloads:compressDebugJavaRes UP-TO-DATE
+> Task :feature-extractor:compressDebugJavaRes UP-TO-DATE
+> Task :feature-torrent:compressDebugJavaRes NO-SOURCE
+> Task :mcp:compressDebugJavaRes UP-TO-DATE
+> Task :app:mergeDebugJavaResource UP-TO-DATE
+> Task :app:checkDebugDuplicateClasses UP-TO-DATE
+> Task :app:desugarDebugFileDependencies UP-TO-DATE
+> Task :app:mergeExtDexDebug
+ERROR: D8: java.lang.OutOfMemoryError: GC overhead limit exceeded
+
+com.android.builder.dexing.DexArchiveMergerException: Error while merging dex archives: 
+	at com.android.builder.dexing.D8DexArchiveMerger.getMergingExceptionToRethrow(D8DexArchiveMerger.java:231)
+	at com.android.builder.dexing.D8DexArchiveMerger.mergeDexArchives(D8DexArchiveMerger.java:219)
+	at com.android.build.gradle.internal.tasks.DexMergingWorkAction.merge(DexMergingTask.kt:819)
+	at com.android.build.gradle.internal.tasks.DexMergingWorkAction.run(DexMergingTask.kt:774)
+	at com.android.build.gradle.internal.profile.ProfileAwareWorkAction.execute(ProfileAwareWorkAction.kt:66)
+	at org.gradle.workers.internal.DefaultWorkerServer.execute(DefaultWorkerServer.java:68)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1$1.create(NoIsolationWorkerFactory.java:64)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1$1.create(NoIsolationWorkerFactory.java:61)
+	at org.gradle.internal.classloader.ClassLoaderUtils.executeInClassloader(ClassLoaderUtils.java:103)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1.lambda$execute$0(NoIsolationWorkerFactory.java:61)
+	at org.gradle.workers.internal.AbstractWorker$1.call(AbstractWorker.java:44)
+	at org.gradle.workers.internal.AbstractWorker$1.call(AbstractWorker.java:41)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:210)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:205)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:67)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:60)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:167)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:60)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:54)
+	at org.gradle.workers.internal.AbstractWorker.executeWrappedInBuildOperation(AbstractWorker.java:41)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1.execute(NoIsolationWorkerFactory.java:58)
+	at org.gradle.workers.internal.DefaultWorkerExecutor.lambda$submitWork$1(DefaultWorkerExecutor.java:169)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:264)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner.runExecution(DefaultConditionalExecutionQueue.java:191)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner.access$600(DefaultConditionalExecutionQueue.java:112)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner$1.run(DefaultConditionalExecutionQueue.java:168)
+	at org.gradle.internal.Factories$1.create(Factories.java:30)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.lambda$runAndReleaseLocks$0(DefaultWorkerLeaseService.java:291)
+	at org.gradle.internal.work.ResourceLockStatistics$1.measure(ResourceLockStatistics.java:43)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.runAndReleaseLocks(DefaultWorkerLeaseService.java:289)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.withLocksAcquired(DefaultWorkerLeaseService.java:285)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.withLocks(DefaultWorkerLeaseService.java:277)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.runAsWorkerThread(DefaultWorkerLeaseService.java:128)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.runAsWorkerThread(DefaultWorkerLeaseService.java:134)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner.runBatch(DefaultConditionalExecutionQueue.java:163)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner.run(DefaultConditionalExecutionQueue.java:125)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:539)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:264)
+	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:65)
+	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:47)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1136)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:635)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+Caused by: com.android.tools.r8.CompilationFailedException: Compilation failed to complete
+	at Version.fakeStackEntry(Version_9.5.29.java:0)
+	at com.android.tools.r8.v0.a(R8_9.5.29_448fc88b2e1e1454a58e153c34e186eefdbb08ea62a6ecd8cac2398449934d89:1)
+	at com.android.tools.r8.internal.zq0.a(R8_9.5.29_448fc88b2e1e1454a58e153c34e186eefdbb08ea62a6ecd8cac2398449934d89:81)
+	at com.android.tools.r8.internal.zq0.a(R8_9.5.29_448fc88b2e1e1454a58e153c34e186eefdbb08ea62a6ecd8cac2398449934d89:32)
+	at com.android.tools.r8.internal.zq0.b(R8_9.5.29_448fc88b2e1e1454a58e153c34e186eefdbb08ea62a6ecd8cac2398449934d89:2)
+	at com.android.tools.r8.D8.run(R8_9.5.29_448fc88b2e1e1454a58e153c34e186eefdbb08ea62a6ecd8cac2398449934d89:11)
+	at com.android.builder.dexing.D8DexArchiveMerger.mergeDexArchives(D8DexArchiveMerger.java:217)
+	... 41 more
+Caused by: java.lang.OutOfMemoryError: GC overhead limit exceeded
+
+
+> Task :app:mergeExtDexDebug FAILED
+
+[Incubating] Problems report is available at: file:///workspace/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:mergeExtDexDebug' (registered by plugin 'com.android.internal.application').
+> A failure occurred while executing com.android.build.gradle.internal.tasks.DexMergingTaskDelegate
+   > There was a failure while executing work items
+      > A failure occurred while executing com.android.build.gradle.internal.tasks.DexMergingWorkAction
+         > com.android.builder.dexing.DexArchiveMergerException: Error while merging dex archives: 
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD FAILED in 8m 23s
+155 actionable tasks: 38 executed, 117 up-to-date
+Configuration cache entry stored.
+LANE7B_GATE_ATTEMPT2_EXIT:1
+2026-11-29T02:47:37Z

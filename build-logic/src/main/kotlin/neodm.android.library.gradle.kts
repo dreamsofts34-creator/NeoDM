@@ -1,5 +1,6 @@
 import com.android.build.api.dsl.LibraryExtension
 import org.gradle.api.JavaVersion
+import org.gradle.api.tasks.testing.Test
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension
 
@@ -43,4 +44,26 @@ extensions.configure<KotlinAndroidProjectExtension> {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }
+}
+
+// Gate fix 2026-11-28 (combined Phase 3+4 gate): the unit-test JVM needs
+// the same egress proxy the Gradle daemon uses, or Robolectric cannot
+// fetch android-all (MavenArtifactFetcher fails with SSLException — the
+// cell blocks direct egress, so all ten Robolectric classes fail with
+// zero tests executed). The values come from gradle.properties
+// systemProps, which run-build.sh refreshes from the live proxy env
+// before every sandbox build; on CI / dev machines without those props
+// this is a no-op (tests run direct, as before). localhost stays direct
+// (the harness lives there) via http(s).nonProxyHosts.
+tasks.withType<Test>().configureEach {
+    listOf("http", "https").forEach { scheme ->
+        System.getProperty("$scheme.proxyHost")?.let { host ->
+            systemProperty("$scheme.proxyHost", host)
+            System.getProperty("$scheme.proxyPort")?.let { systemProperty("$scheme.proxyPort", it) }
+            System.getProperty("$scheme.proxyUser")?.let { systemProperty("$scheme.proxyUser", it) }
+            System.getProperty("$scheme.proxyPassword")?.let { systemProperty("$scheme.proxyPassword", it) }
+        }
+    }
+    System.getProperty("http.nonProxyHosts")?.let { systemProperty("http.nonProxyHosts", it) }
+    System.getProperty("https.nonProxyHosts")?.let { systemProperty("https.nonProxyHosts", it) }
 }

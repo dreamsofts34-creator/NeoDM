@@ -1,0 +1,48 @@
+
+Welcome to Gradle 9.9.2!
+
+Here are the highlights of this release:
+ - Performance improvements for Kotlin DSL compilation
+ - Test filtering for non-method JUnit Platform tests
+ - Wrapper settings preserved on upgrade
+ - Predefined groups in the Problems API
+
+For more details see https://docs.gradle.org/9.9.2/release-notes.html
+
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Could not connect to the Gradle daemon.
+Daemon uid: be2c3553-ee5d-4178-9724-831b129b5b7a with diagnostics:
+Daemon pid: 24644
+  log file: /home/hatch/toolchain-scratch/lane-4a-gradle-home/daemon/9.9.2/daemon-24644.out.log
+----- Last 20 lines from daemon log file - daemon-24644.out.log -----
+2026-11-27T20:15:35.784+0000 [DEBUG] [org.gradle.internal.remote.internal.inet.InetAddresses] Adding IP addresses for network interface lo
+2026-11-27T20:15:35.785+0000 [DEBUG] [org.gradle.internal.remote.internal.inet.InetAddresses] Is this a loopback interface? true
+2026-11-27T20:15:35.845+0000 [DEBUG] [org.gradle.internal.remote.internal.inet.InetAddresses] Adding loopback address /0:0:0:0:0:0:0:1%lo
+2026-11-27T20:15:35.846+0000 [DEBUG] [org.gradle.internal.remote.internal.inet.InetAddresses] Adding loopback address /127.0.0.1
+2026-11-27T20:15:35.977+0000 [INFO] [org.gradle.launcher.daemon.server.Daemon] start() called on daemon - DefaultDaemonContext[uid=be2c3553-ee5d-4178-9724-831b129b5b7a,javaHome=/home/hatch/.local/jdk17,javaVersion=17,javaVendor=Eclipse Adoptium,daemonRegistryDir=/home/hatch/toolchain-scratch/lane-4a-gradle-home/daemon,pid=24644,idleTimeout=120000,priority=NORMAL,applyInstrumentationAgent=true,nativeServicesMode=ENABLED,daemonOpts=-XX:+UseParallelGC,-Xmx4g,-Dfile.encoding=UTF-8,-Duser.country=US,-Duser.language=en,-Duser.variant]
+2026-11-27T20:15:36.083+0000 [DEBUG] [org.gradle.internal.remote.internal.inet.TcpIncomingConnector] Listening on [83ab5d19-ddbb-4bda-8aed-dbb8adf98051 port:41691, addresses:[localhost/127.0.0.1]].
+2026-11-27T20:15:36.277+0000 [DEBUG] [org.gradle.launcher.daemon.server.Daemon] Daemon starting at: Fri Nov 27 20:15:36 UTC 2026, with address: [83ab5d19-ddbb-4bda-8aed-dbb8adf98051 port:41691, addresses:[localhost/127.0.0.1]]
+2026-11-27T20:15:36.279+0000 [INFO] [org.gradle.launcher.daemon.server.DaemonRegistryUpdater] Advertising the daemon address to the clients: [83ab5d19-ddbb-4bda-8aed-dbb8adf98051 port:41691, addresses:[localhost/127.0.0.1]]
+2026-11-27T20:15:36.280+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonRegistryUpdater] Advertised daemon context: DefaultDaemonContext[uid=be2c3553-ee5d-4178-9724-831b129b5b7a,javaHome=/home/hatch/.local/jdk17,javaVersion=17,javaVendor=Eclipse Adoptium,daemonRegistryDir=/home/hatch/toolchain-scratch/lane-4a-gradle-home/daemon,pid=24644,idleTimeout=120000,priority=NORMAL,applyInstrumentationAgent=true,nativeServicesMode=ENABLED,daemonOpts=-XX:+UseParallelGC,-Xmx4g,-Dfile.encoding=UTF-8,-Duser.country=US,-Duser.language=en,-Duser.variant]
+2026-11-27T20:15:36.282+0000 [DEBUG] [org.gradle.launcher.daemon.registry.PersistentDaemonRegistry] Storing daemon address: [83ab5d19-ddbb-4bda-8aed-dbb8adf98051 port:41691, addresses:[localhost/127.0.0.1]], context: DefaultDaemonContext[uid=be2c3553-ee5d-4178-9724-831b129b5b7a,javaHome=/home/hatch/.local/jdk17,javaVersion=17,javaVendor=Eclipse Adoptium,daemonRegistryDir=/home/hatch/toolchain-scratch/lane-4a-gradle-home/daemon,pid=24644,idleTimeout=120000,priority=NORMAL,applyInstrumentationAgent=true,nativeServicesMode=ENABLED,daemonOpts=-XX:+UseParallelGC,-Xmx4g,-Dfile.encoding=UTF-8,-Duser.country=US,-Duser.language=en,-Duser.variant]
+2026-11-27T20:15:36.452+0000 [DEBUG] [org.gradle.cache.internal.DefaultFileLockManager] Waiting to acquire exclusive lock on daemon addresses registry.
+2026-11-27T20:15:36.480+0000 [DEBUG] [org.gradle.cache.internal.DefaultFileLockManager] Lock acquired on daemon addresses registry.
+2026-11-27T20:15:36.482+0000 [DEBUG] [org.gradle.cache.internal.DefaultFileLockManager] Releasing lock on daemon addresses registry.
+2026-11-27T20:15:36.485+0000 [DEBUG] [org.gradle.cache.internal.DefaultFileLockManager] Waiting to acquire exclusive lock on daemon addresses registry.
+2026-11-27T20:15:36.554+0000 [DEBUG] [org.gradle.cache.internal.DefaultFileLockManager] Lock acquired on daemon addresses registry.
+2026-11-27T20:15:36.575+0000 [DEBUG] [org.gradle.cache.internal.DefaultFileLockManager] Releasing lock on daemon addresses registry.
+2026-11-27T20:15:36.579+0000 [LIFECYCLE] [org.gradle.launcher.daemon.server.Daemon] Daemon server started.
+2026-11-27T20:15:36.680+0000 [DEBUG] [org.gradle.launcher.daemon.server.Daemon] stopOnExpiration() called on daemon
+2026-11-27T20:15:36.750+0000 [DEBUG] [org.gradle.launcher.daemon.server.Daemon] awaitExpiration() called on daemon
+2026-11-27T20:15:36.751+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] daemon is running. Sleeping until state changes.----- End of the daemon log -----
+
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.

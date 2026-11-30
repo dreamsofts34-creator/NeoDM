@@ -2,7 +2,7 @@ package com.dreamsofts.neodm.extractor
 
 /**
  * Placeholder for the :feature-extractor module shell (Phase 0.3).
- * Extraction service (NO YouTube / NewPipe / yt-dlp) arrives in Phase 4.
+ * Extraction service (NO YouTube / NewPipe / yt-dlp) arrives in Phase 5.
  */
 object ExtractorFeature {
     /** Package marker for the module shell. */

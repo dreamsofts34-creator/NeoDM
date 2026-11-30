@@ -1,0 +1,176 @@
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): 1A:95:8A:D7:C4:5A:04:D6:27:B0:FE:5B:91:95:35:FE:08:71:8B:33:E5:A5:40:A6:6A:27:00:EB:54:A6:42:81
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as no cached configuration is available for tasks: :app:processDebugResources
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders
+> Task :build-logic:extractPrecompiledScriptPluginPlugins
+> Task :build-logic:generateScriptPluginAdapters
+> Task :build-logic:pluginDescriptors
+> Task :build-logic:processResources
+> Task :build-logic:compilePluginsBlocks
+> Task :build-logic:generatePrecompiledScriptPluginAccessors
+> Task :build-logic:compileKotlin
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:classes
+> Task :build-logic:jar
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :automation:preBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-network:writeDebugAarMetadata
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-data:writeDebugAarMetadata
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :core-engine:writeDebugAarMetadata
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :automation:writeDebugAarMetadata
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :core-runtime:writeDebugAarMetadata
+> Task :feature-torrent:preBuild UP-TO-DATE
+> Task :feature-torrent:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:writeDebugAarMetadata
+> Task :feature-browser:writeDebugAarMetadata
+> Task :feature-extractor:writeDebugAarMetadata
+> Task :feature-torrent:writeDebugAarMetadata
+> Task :automation:processDebugNavigationResources
+> Task :core-data:processDebugNavigationResources
+> Task :core-engine:processDebugNavigationResources
+> Task :core-network:processDebugNavigationResources
+> Task :app:mapDebugSourceSetPaths
+> Task :core-runtime:processDebugNavigationResources
+> Task :feature-browser:processDebugNavigationResources
+> Task :feature-torrent:processDebugNavigationResources
+> Task :feature-extractor:processDebugNavigationResources
+> Task :feature-downloads:processDebugNavigationResources
+> Task :app:generateDebugResources
+> Task :automation:generateDebugResources
+> Task :core-data:generateDebugResources
+> Task :core-data:packageDebugResources
+> Task :core-engine:generateDebugResources
+> Task :core-engine:packageDebugResources
+> Task :core-network:generateDebugResources
+> Task :automation:packageDebugResources
+> Task :core-runtime:generateDebugResources
+> Task :core-runtime:packageDebugResources
+> Task :feature-browser:generateDebugResources
+> Task :core-network:packageDebugResources
+> Task :feature-downloads:generateDebugResources
+> Task :feature-browser:packageDebugResources
+> Task :feature-extractor:generateDebugResources
+> Task :feature-extractor:packageDebugResources
+> Task :feature-torrent:generateDebugResources
+> Task :feature-torrent:packageDebugResources
+> Task :feature-downloads:packageDebugResources
+> Task :app:packageDebugResources
+> Task :app:createDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksDebug
+> Task :automation:extractDeepLinksDebug
+> Task :app:processDebugNavigationResources
+> Task :app:checkDebugAarMetadata
+> Task :app:compileDebugNavigationResources
+> Task :core-data:extractDeepLinksDebug
+> Task :automation:processDebugManifest
+> Task :core-data:processDebugManifest
+> Task :core-engine:extractDeepLinksDebug
+> Task :core-network:extractDeepLinksDebug
+> Task :core-engine:processDebugManifest
+> Task :core-network:processDebugManifest
+> Task :core-runtime:extractDeepLinksDebug
+> Task :feature-browser:extractDeepLinksDebug
+> Task :core-runtime:processDebugManifest
+> Task :feature-browser:processDebugManifest
+> Task :feature-downloads:extractDeepLinksDebug
+> Task :feature-extractor:extractDeepLinksDebug
+> Task :feature-downloads:processDebugManifest
+> Task :feature-extractor:processDebugManifest
+> Task :feature-torrent:extractDeepLinksDebug
+> Task :app:parseDebugLocalResources
+> Task :automation:mapDebugSourceSetPaths
+> Task :feature-torrent:processDebugManifest
+> Task :automation:compileDebugLibraryResources
+> Task :automation:parseDebugLocalResources
+> Task :core-data:mapDebugSourceSetPaths
+> Task :core-data:compileDebugLibraryResources
+> Task :automation:generateDebugRFile
+> Task :core-engine:mapDebugSourceSetPaths
+> Task :core-engine:compileDebugLibraryResources
+> Task :core-data:parseDebugLocalResources
+> Task :core-engine:parseDebugLocalResources
+> Task :core-data:generateDebugRFile
+> Task :core-network:mapDebugSourceSetPaths
+> Task :core-engine:generateDebugRFile
+> Task :core-network:compileDebugLibraryResources
+> Task :core-runtime:mapDebugSourceSetPaths
+> Task :core-runtime:compileDebugLibraryResources
+> Task :core-network:parseDebugLocalResources
+> Task :core-network:generateDebugRFile
+> Task :feature-browser:mapDebugSourceSetPaths
+> Task :core-runtime:parseDebugLocalResources
+> Task :feature-browser:compileDebugLibraryResources
+> Task :feature-browser:parseDebugLocalResources
+> Task :core-runtime:generateDebugRFile
+> Task :feature-downloads:mapDebugSourceSetPaths
+> Task :feature-browser:generateDebugRFile
+> Task :feature-downloads:compileDebugLibraryResources
+> Task :feature-extractor:mapDebugSourceSetPaths
+> Task :feature-extractor:compileDebugLibraryResources
+> Task :feature-downloads:parseDebugLocalResources
+> Task :feature-extractor:parseDebugLocalResources
+> Task :app:processDebugMainManifest
+> Task :feature-downloads:generateDebugRFile
+> Task :feature-torrent:mapDebugSourceSetPaths
+> Task :feature-torrent:compileDebugLibraryResources
+> Task :feature-extractor:generateDebugRFile
+> Task :feature-torrent:parseDebugLocalResources
+> Task :feature-torrent:generateDebugRFile
+> Task :app:processDebugManifest
+> Task :app:processDebugManifestForPackage
+> Task :app:mergeDebugResources
+> Task :app:processDebugResources
+
+[Incubating] Problems report is available at: file:///workspace/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 2m 7s
+114 actionable tasks: 114 executed
+Configuration cache entry stored.
+sandbox build exit: 0

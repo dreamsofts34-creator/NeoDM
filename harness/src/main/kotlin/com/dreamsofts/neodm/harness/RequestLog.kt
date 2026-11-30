@@ -16,10 +16,21 @@ data class LogEntry(
     /** Path + query, verbatim except the `sig` value, which is redacted. */
     val path: String,
     val range: String?,
+    /** The request's `If-Range` header, if any (T045: the real harness
+     * dropped it, so resume-validator tests could never prove If-Range
+     * was sent — the fake logs it). */
+    val ifRange: String?,
     val status: Int,
     val bytesServed: Long,
     /** Scenario name, or null for `__harness` / unknown paths. */
     val scenario: String?,
+    /**
+     * Phase 3.14 (T096): the whitelisted request headers (see
+     * [whitelistHeaders]) — Referer/User-Agent verbatim, auth/cookie
+     * as `<present>` only. Empty when the transport did not capture
+     * them (the fake harness always does).
+     */
+    val headers: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -72,6 +83,8 @@ class RequestLog {
         status: Int,
         bytesServed: Long,
         scenario: String?,
+        ifRange: String? = null,
+        headers: Map<String, String> = emptyMap(),
     ): LogEntry {
         val entry = LogEntry(
             sequence = sequence.incrementAndGet(),
@@ -79,9 +92,11 @@ class RequestLog {
             method = method,
             path = redactSig(path),
             range = range,
+            ifRange = ifRange,
             status = status,
             bytesServed = bytesServed,
             scenario = scenario,
+            headers = headers,
         )
         queue.add(entry)
         while (queue.size > MAX_ENTRIES) queue.poll()
@@ -103,9 +118,17 @@ class RequestLog {
             sb.append("\"method\":").append(jsonString(e.method)).append(',')
             sb.append("\"path\":").append(jsonString(e.path)).append(',')
             sb.append("\"range\":").append(e.range?.let { jsonString(it) } ?: "null").append(',')
+            sb.append("\"ifRange\":").append(e.ifRange?.let { jsonString(it) } ?: "null").append(',')
             sb.append("\"status\":").append(e.status).append(',')
             sb.append("\"bytesServed\":").append(e.bytesServed).append(',')
             sb.append("\"scenario\":").append(e.scenario?.let { jsonString(it) } ?: "null")
+            // Phase 3.14 (T096): flat header fields — the log parsers
+            // are flat-object regexes, so no nested object may appear
+            // here. Auth/cookie record presence only, never a value.
+            sb.append(",\"referer\":").append(e.headers["Referer"]?.let { jsonString(it) } ?: "null")
+            sb.append(",\"userAgent\":").append(e.headers["User-Agent"]?.let { jsonString(it) } ?: "null")
+            sb.append(",\"hasAuthorization\":").append(e.headers.containsKey("Authorization"))
+            sb.append(",\"hasCookie\":").append(e.headers.containsKey("Cookie"))
             sb.append('}')
         }
         sb.append(']')

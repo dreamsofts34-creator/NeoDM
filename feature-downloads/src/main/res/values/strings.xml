@@ -1,0 +1,224 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phase 3.3 detail screen. Professional English only; minimal copy. -->
+    <string name="detail_back">Back</string>
+    <string name="detail_not_found">Download not found</string>
+    <string name="detail_downloaded">downloaded</string>
+    <string name="detail_pause">Pause</string>
+    <string name="detail_resume">Resume</string>
+    <string name="detail_remove">Remove</string>
+    <string name="detail_host">Host</string>
+    <string name="detail_expected_hash">Expected hash</string>
+    <string name="detail_verified_hash">Verified hash</string>
+    <!-- Phase 3.3 notifications off banner. -->
+    <string name="notifications_off">Notifications off</string>
+    <string name="notifications_off_open_settings">Open settings</string>
+    <!-- Phase 3.3.3 (T032): the first-download reason row. The reason
+         line itself reuses `onboarding_notifications_body`. -->
+    <string name="notifications_not_now">Not now</string>
+    <!-- Phase 3.4 queues screen. -->
+    <string name="queue_counts">%1$d running · %2$d queued</string>
+    <string name="queue_cap">Up to %1$d at once</string>
+    <string name="queue_cap_tier">Up to %1$d at once — device limit</string>
+    <string name="queue_start">Start</string>
+    <string name="queue_stop">Stop</string>
+    <string name="queue_create">New queue</string>
+    <string name="queue_rename">Rename</string>
+    <string name="queue_delete">Delete</string>
+    <string name="queue_create_title">New queue</string>
+    <string name="queue_rename_title">Rename queue</string>
+    <string name="queue_name">Queue name</string>
+    <string name="queue_save">Save</string>
+    <string name="queue_cancel">Cancel</string>
+
+    <!-- Phase 3.14 (T087 fix): lane-C strings the T087 migration
+         wrote to the app module, where library code cannot see them.
+         A library screen resolves R against this module only. -->
+    <string name="batch_add_n">Add %1$d</string>
+    <string name="batch_links_desc">Links</string>
+    <string name="batch_links_label">Links, one per line</string>
+    <string name="batch_probe">Probe</string>
+    <string name="batch_probe_failed_n">%1$s — %2$s</string>
+    <string name="batch_probed_n">Probed %1$d of %2$d</string>
+    <string name="bulk_delete_files">Delete files</string>
+    <string name="bulk_keep_files_note">Files will be kept unless you choose to delete them.</string>
+    <string name="bulk_pause_all">Pause all</string>
+    <string name="bulk_remove_all">Remove all</string>
+    <string name="bulk_remove_confirm_n">Remove %1$d downloads?</string>
+    <string name="bulk_selected_n">%1$d selected</string>
+    <string name="bulk_start_all">Start all</string>
+    <string name="common_cancel">Cancel</string>
+    <string name="common_clear">Clear</string>
+    <string name="common_delete">Delete</string>
+    <string name="common_load_more">Load more</string>
+    <string name="common_remove">Remove</string>
+    <string name="common_skip">Skip</string>
+    <string name="diagnostics_export">Export diagnostics</string>
+    <string name="diagnostics_no_rebuilds">No rebuilds</string>
+    <string name="diagnostics_rebuilt_n">Database rebuilt — %1$d downloads restored</string>
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="help_honest_limit">NeoDM cannot keep itself alive — Android may still stop downloads on some devices. These steps reduce that.</string>
+    <string name="help_open_battery">Open battery settings</string>
+    <string name="help_step_n">%1$d. %2$s</string>
+    <string name="help_title">Help: downloads stop</string>
+    <string name="history_search_hint">Search history</string>
+    <string name="onboarding_allow_notifications">Allow notifications</string>
+    <string name="onboarding_crash_reporting">Crash reporting</string>
+    <string name="onboarding_nia">Neo Intelligence Algorithm (NIA)</string>
+    <string name="onboarding_nia_desc">Neo Intelligence Algorithm</string>
+    <string name="onboarding_notifications_body">NeoDM shows download progress and completion in notifications. Allow notifications to see them.</string>
+    <string name="onboarding_privacy">Privacy</string>
+    <string name="onboarding_privacy_policy">Privacy policy</string>
+    <string name="onboarding_stay_informed">Stay informed</string>
+    <string name="onboarding_welcome">Welcome to NeoDM</string>
+    <string name="onboarding_welcome_body">NeoDM downloads files you ask for. You are responsible for what you download and for respecting copyright.</string>
+    <string name="options_checksum_desc">Checksum</string>
+    <string name="options_checksum_label">Checksum (MD5 / SHA-1 / SHA-256)</string>
+    <string name="options_cookie_label">Cookie reference</string>
+    <string name="options_filename_label">File name</string>
+    <string name="options_folder_label">Folder</string>
+    <string name="options_referer_label">Referer</string>
+    <string name="options_sequential">Sequential (preview-friendly)</string>
+    <string name="options_sequential_desc">Sequential</string>
+    <string name="options_sequential_note">Slower: segments fill in order, so a slow start delays the rest.</string>
+    <string name="options_title">Options</string>
+    <string name="options_user_agent_label">User-Agent</string>
+    <string name="postprocess_extract">Extract</string>
+    <string name="postprocess_extracted_n">Extracted %1$d files.</string>
+    <string name="postprocess_extracting_desc">Extracting, %1$d percent</string>
+    <string name="postprocess_extracting_n">Extracting… %1$d KiB of %2$d KiB</string>
+    <string name="postprocess_open_with">Open with</string>
+    <string name="postprocess_password_label">Password</string>
+    <string name="postprocess_password_needed">This archive needs a password.</string>
+    <string name="postprocess_rar_unsupported">RAR archives are not supported.</string>
+    <string name="postprocess_ready">Ready</string>
+    <string name="postprocess_try_again">Try again</string>
+    <string name="postprocess_verify">Verify checksum</string>
+    <string name="preview_desc">Preview</string>
+    <string name="preview_empty_archive">Empty archive</string>
+    <string name="preview_files_n">%1$d files</string>
+    <string name="preview_image_failed">Could not load image.</string>
+    <string name="preview_no_preview">No preview for this file type.</string>
+    <string name="preview_playing_prefix">Playing from the start while the rest downloads.</string>
+    <string name="preview_preparing">Preparing preview…</string>
+    <string name="preview_seek">Seek</string>
+    <string name="preview_time_n">%1$ds / %2$ds</string>
+    <string name="scheduler_data_cap">Data cap</string>
+    <string name="scheduler_day_desc">Day %1$s</string>
+    <string name="scheduler_honest_copy">Downloads run in a window, not at an exact minute.</string>
+    <string name="scheduler_hours_label">Hours</string>
+    <string name="scheduler_mb_label">MB per period</string>
+    <string name="scheduler_schedule_desc">Schedule %1$s</string>
+    <string name="scheduler_start_desc">Window start time</string>
+    <string name="scheduler_start_label">Start</string>
+    <string name="scheduler_stop_desc">Window stop time</string>
+    <string name="scheduler_stop_label">Stop</string>
+    <string name="settings_allow_metered">Allow metered</string>
+    <string name="settings_app_lock">App lock</string>
+    <string name="settings_away_note">Applies 1 minute after you step away. Caps return when you\'re back.</string>
+    <string name="settings_charging_only">Charging only</string>
+    <string name="settings_credential_ref">Credential reference</string>
+    <string name="settings_full_speed_when_away">Full speed when away</string>
+    <string name="settings_hide_filenames">Hide filenames on lock screen</string>
+    <string name="settings_many_connections">Many connections</string>
+    <string name="settings_nia">Neo Intelligence Algorithm (NIA)</string>
+    <string name="settings_nia_note">Off by default. When on, NeoDM adapts to your network and device, on-device only.</string>
+    <string name="settings_privacy">Privacy</string>
+    <string name="settings_proxy">Proxy</string>
+    <string name="settings_proxy_host">Host</string>
+    <string name="settings_proxy_http">HTTP</string>
+    <string name="settings_proxy_port">Port</string>
+    <string name="settings_proxy_socks">SOCKS</string>
+    <string name="settings_speed_hint">KiB/s, empty means unlimited</string>
+    <string name="settings_speed_limit">Speed limit</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_wifi_only">Wi-Fi only</string>
+    <string name="storage_autodelete_desc">Auto-delete old files</string>
+    <string name="storage_autodelete_n">Auto-delete old files (%1$d)</string>
+    <string name="storage_autodelete_note">Only completed downloads older than 30 days are listed.</string>
+    <string name="storage_biggest">Biggest files</string>
+    <string name="storage_delete_confirm_n">Delete %1$d old files?</string>
+    <string name="storage_delete_files_only">Files only</string>
+    <string name="storage_delete_files_records">Files and records</string>
+    <string name="storage_duplicates_n">%1$d duplicate groups (same name and size)</string>
+    <string name="storage_file_row_n">%1$s — %2$s</string>
+    <string name="storage_title">Storage</string>
+    <string name="storage_total_n">Downloads use %1$s</string>
+
+    <!-- Phase 3.14 power screen + profiles/DoH rows. -->
+    <string name="power_queues">Queues</string>
+    <string name="power_no_queues">No queues yet.</string>
+    <string name="power_priority">Priority</string>
+    <string name="power_no_downloads">No downloads yet.</string>
+    <string name="power_conflict">If the file exists</string>
+    <string name="power_conflict_skip_note">Skip fails the download and leaves the existing file untouched.</string>
+    <string name="power_site_rules">Site rules</string>
+    <string name="power_no_site_rules">No site rules yet.</string>
+    <string name="power_delete">Delete</string>
+    <string name="power_mirrors">Mirrors</string>
+    <string name="power_no_mirrors">No mirrors yet.</string>
+    <string name="power_mirrors_note">A mirror is tried only when the first link fails, and only when it serves the same file.</string>
+    <string name="power_backup">Backup</string>
+    <string name="power_export">Export</string>
+    <string name="power_import">Import</string>
+    <string name="power_backup_note">Backup holds your queue and settings, never passwords or keys. Restore re-queues, never auto-starts.</string>
+    <string name="settings_bandwidth_profiles">Bandwidth profiles</string>
+    <string name="settings_night_cap">Night cap (KiB/s)</string>
+    <string name="settings_night_window">Night window</string>
+    <string name="settings_doh">Private DNS (DoH)</string>
+    <string name="settings_doh_endpoint">DoH endpoint</string>
+    <string name="options_conflict_default">Default</string>
+    <!-- Phase 3.1 (T013/T014/T016): the add-download sheet. "File URL"
+         and "Start" are the benchmark's UiAutomator anchors (T011) —
+         keep their text exact. -->
+    <string name="add_title">Add download</string>
+    <string name="add_file_url">File URL</string>
+    <string name="add_paste">Paste</string>
+    <string name="add_hint">Paste a link to check it first.</string>
+    <string name="add_checking">Checking link…</string>
+    <string name="add_resumable">Resumable</string>
+    <string name="add_unknown_size">unknown size</string>
+    <string name="add_start_now">Start now</string>
+    <string name="add_later">Later</string>
+    <string name="add_start">Start</string>
+    <string name="add_retry">Retry</string>
+    <string name="add_file_info">File info</string>
+    <string name="add_name">Name</string>
+    <string name="add_category">Category</string>
+    <string name="add_queue">Queue</string>
+    <string name="add_save">Save</string>
+    <string name="add_cancel">Cancel</string>
+    <string name="add_delete">Delete</string>
+    <!-- Phase 6.2 (T026): the suggestion's one-line reason, shown under the probe card. -->
+    <string name="add_suggestion_reason">Suggested: %1$s</string>
+    <!-- Phase 6.3 (T032, FR-637): the duplicate warning. The scope line states the index covers only this app's downloads (G-23). -->
+    <string name="add_duplicate_title">Already downloaded</string>
+    <string name="add_duplicate_same_url">This link is already in NeoDM.</string>
+    <string name="add_duplicate_same_name_size">A file with this name and size is already in NeoDM.</string>
+    <string name="add_duplicate_partial_hash">This file matches one you already downloaded.</string>
+    <string name="add_duplicate_original">First downloaded %1$s</string>
+    <string name="add_duplicate_scope">This check covers only downloads in NeoDM, not files already on your device.</string>
+    <string name="add_duplicate_download_anyway">Download anyway</string>
+    <!-- Phase 3.2 (T023): the categories screen. -->
+    <string name="categories_title">Categories</string>
+    <string name="categories_new">New category</string>
+    <string name="categories_builtin">Built-in</string>
+    <string name="categories_delete_title">Delete category?</string>
+    <string name="categories_edit_title">Edit category</string>
+    <string name="categories_name">Name</string>
+    <string name="categories_extensions">Extensions (comma-separated)</string>
+    <string name="categories_folder">Folder</string>
+    <!-- Phase 7.5 (T065): "Connect to Muse" row. -->
+    <string name="settings_muse_connect">Connect to Muse</string>
+    <string name="settings_muse_connected_name">Connected: %1$s</string>
+    <string name="settings_muse_not_connected">Pair this phone with Muse</string>
+    <!-- Phase 7.8 (T074): audit-log row. -->
+    <string name="settings_audit_log">Audit log</string>
+    <string name="settings_audit_log_note">Every AI action, newest first</string>
+    <!-- Phase 7.7 (T072): AI-access toggles. -->
+    <string name="settings_ai_access">AI access</string>
+    <string name="settings_ai_downloads">Downloads</string>
+    <string name="settings_ai_queue">Queue</string>
+    <string name="settings_ai_browser">Browser</string>
+    <string name="settings_ai_access_note">Only the categories you turn on. All off by default.</string>
+</resources>

@@ -35,7 +35,14 @@ open class HarnessTestBase {
 
     /** Override to start the harness with non-default parameters. */
     protected open fun buildConfig(certOut: String): HarnessConfig =
-        HarnessConfig(httpPort = 0, httpsPort = 0, h2Port = 0, certOut = certOut)
+        HarnessConfig(
+            httpPort = 0, httpsPort = 0, h2Port = 0, tlsBothPort = 0, ftpPort = 0,
+            // Proxy ports must be 0 too (chunk 6 added them with fixed
+            // defaults): a second server started inside a test would
+            // otherwise collide on 18031-18034 with this base server.
+            httpProxyPort = 0, httpProxyPort2 = 0, httpProxyAuthPort = 0, socksProxyPort = 0,
+            certOut = certOut,
+        )
 
     /** Starts a harness with a custom config (for tests that need one). */
     protected fun startServer(config: HarnessConfig): HarnessServer =
@@ -67,8 +74,10 @@ open class HarnessTestBase {
     /**
      * TLS client trusting ONLY the harness's exported test certificate
      * (test-only trust — never in app code). [protocols] selects the ALPN
-     * offer: `[HTTP_2]` for the HTTP/2 client, `[HTTP_1_1]` for the
-     * HTTP/1.1-only client (T035).
+     * offer: `[HTTP_2, HTTP_1_1]` for the HTTP/2 client (OkHttp rejects
+     * a bare `[HTTP_2]` list — HTTP_1_1 or H2_PRIOR_KNOWLEDGE must be
+     * present; the h2-only server still negotiates h2 since it offers
+     * only h2), `[HTTP_1_1]` for the HTTP/1.1-only client (T035).
      */
     protected fun tlsClient(
         protocols: List<Protocol> = listOf(Protocol.HTTP_2, Protocol.HTTP_1_1),

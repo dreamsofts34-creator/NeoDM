@@ -1,0 +1,441 @@
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): 16:C6:03:01:9C:99:8E:05:12:F5:31:48:B7:08:DD:AC:7C:B2:C5:BC:43:F5:52:D5:64:D4:06:7A:0A:2B:73:F7
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as no cached configuration is available for tasks: :core-engine:testDebugUnitTest :core-data:testDebugUnitTest :core-network:testDebugUnitTest :core-runtime:testDebugUnitTest :feature-downloads:testDebugUnitTest :feature-browser:testDebugUnitTest :feature-extractor:testDebugUnitTest :automation:testDebugUnitTest :app:testDebugUnitTest :harness:test
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:compileKotlin UP-TO-DATE
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-network:generateDebugResources UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:packageDebugResources UP-TO-DATE
+> Task :core-network:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:javaPreCompileDebug UP-TO-DATE
+> Task :core-network:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-engine:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :core-data:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-data:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :core-network:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-network:generateDebugRFile UP-TO-DATE
+> Task :core-network:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :core-network:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-engine:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-data:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-runtime:preDebugUnitTestBuild UP-TO-DATE
+> Task :automation:preBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :core-runtime:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :automation:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :automation:generateDebugResources UP-TO-DATE
+> Task :automation:javaPreCompileDebug UP-TO-DATE
+> Task :automation:packageDebugResources UP-TO-DATE
+> Task :automation:parseDebugLocalResources UP-TO-DATE
+> Task :feature-downloads:processDebugNavigationResources UP-TO-DATE
+> Task :feature-downloads:generateDebugResources UP-TO-DATE
+> Task :automation:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:kspDebugKotlin UP-TO-DATE
+> Task :feature-downloads:preDebugUnitTestBuild UP-TO-DATE
+> Task :feature-downloads:javaPreCompileDebug UP-TO-DATE
+> Task :feature-downloads:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :feature-browser:preDebugUnitTestBuild UP-TO-DATE
+> Task :feature-browser:generateDebugResources UP-TO-DATE
+> Task :feature-downloads:packageDebugResources UP-TO-DATE
+> Task :feature-downloads:parseDebugLocalResources UP-TO-DATE
+> Task :feature-browser:packageDebugResources UP-TO-DATE
+> Task :feature-browser:processDebugNavigationResources UP-TO-DATE
+> Task :feature-browser:parseDebugLocalResources UP-TO-DATE
+> Task :feature-browser:generateDebugRFile UP-TO-DATE
+> Task :feature-downloads:generateDebugRFile UP-TO-DATE
+> Task :feature-browser:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:compileDebugKotlin UP-TO-DATE
+> Task :core-runtime:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-browser:compileDebugAidl UP-TO-DATE
+> Task :feature-browser:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-runtime:compressDebugJavaRes UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :feature-browser:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :feature-extractor:generateDebugResources UP-TO-DATE
+> Task :feature-extractor:processDebugNavigationResources UP-TO-DATE
+> Task :feature-extractor:javaPreCompileDebug UP-TO-DATE
+> Task :feature-extractor:preDebugUnitTestBuild UP-TO-DATE
+> Task :feature-extractor:packageDebugResources UP-TO-DATE
+> Task :feature-extractor:parseDebugLocalResources UP-TO-DATE
+> Task :feature-extractor:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :automation:preDebugUnitTestBuild UP-TO-DATE
+> Task :feature-extractor:generateDebugRFile UP-TO-DATE
+> Task :automation:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :feature-extractor:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :automation:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :feature-torrent:preBuild UP-TO-DATE
+> Task :feature-torrent:preDebugBuild UP-TO-DATE
+> Task :feature-torrent:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:transformDebugClassesWithAsm UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :core-runtime:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-runtime:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-downloads:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-network:kspDebugKotlin UP-TO-DATE
+> Task :core-runtime:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :core-data:kspDebugKotlin UP-TO-DATE
+> Task :core-runtime:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :core-runtime:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :core-runtime:extractDebugUnitTestJavaRes UP-TO-DATE
+> Task :core-runtime:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :core-runtime:hiltCollectClassesDebugUnitTest UP-TO-DATE
+> Task :core-network:compileDebugKotlin UP-TO-DATE
+> Task :core-network:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-network:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-network:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-network:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-data:compileDebugKotlin UP-TO-DATE
+> Task :core-data:compressDebugJavaRes UP-TO-DATE
+> Task :core-data:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-network:compressDebugJavaRes UP-TO-DATE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :core-runtime:hiltAggregateDepsDebugUnitTest UP-TO-DATE
+> Task :core-runtime:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+> Task :feature-torrent:generateDebugResources UP-TO-DATE
+> Task :core-network:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :feature-torrent:packageDebugResources UP-TO-DATE
+> Task :core-network:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :core-network:hiltCollectClassesDebugUnitTest UP-TO-DATE
+> Task :core-runtime:transformDebugUnitTestClassesWithAsm UP-TO-DATE
+> Task :core-network:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :core-network:extractDebugUnitTestJavaRes UP-TO-DATE
+> Task :core-network:hiltAggregateDepsDebugUnitTest UP-TO-DATE
+> Task :feature-torrent:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :core-network:transformDebugUnitTestClassesWithAsm UP-TO-DATE
+> Task :feature-torrent:generateDebugRFile UP-TO-DATE
+> Task :core-data:transformDebugClassesWithAsm UP-TO-DATE
+> Task :feature-torrent:compileDebugKotlin NO-SOURCE
+> Task :core-data:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-data:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:kspDebugKotlin UP-TO-DATE
+> Task :core-engine:compileDebugKotlin UP-TO-DATE
+> Task :core-engine:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-data:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :core-engine:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-engine:compressDebugJavaRes UP-TO-DATE
+> Task :core-engine:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-engine:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :core-data:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :core-data:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :core-data:extractDebugUnitTestJavaRes UP-TO-DATE
+> Task :core-data:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :core-data:hiltCollectClassesDebugUnitTest UP-TO-DATE
+> Task :core-engine:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :core-engine:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :core-engine:extractDebugUnitTestJavaRes UP-TO-DATE
+> Task :core-engine:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :core-engine:hiltCollectClassesDebugUnitTest UP-TO-DATE
+> Task :core-engine:hiltAggregateDepsDebugUnitTest UP-TO-DATE
+> Task :core-data:hiltAggregateDepsDebugUnitTest UP-TO-DATE
+> Task :core-engine:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :core-data:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :core-data:transformDebugUnitTestClassesWithAsm UP-TO-DATE
+> Task :core-engine:transformDebugUnitTestClassesWithAsm UP-TO-DATE
+
+> Task :core-runtime:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :core-network:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :automation:kspDebugKotlin UP-TO-DATE
+
+> Task :core-data:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :automation:compileDebugKotlin UP-TO-DATE
+
+> Task :core-engine:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :automation:compileDebugJavaWithJavac UP-TO-DATE
+> Task :automation:transformDebugClassesWithAsm UP-TO-DATE
+> Task :automation:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :automation:compressDebugJavaRes UP-TO-DATE
+> Task :automation:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-browser:kspDebugKotlin UP-TO-DATE
+> Task :feature-browser:compileDebugKotlin UP-TO-DATE
+> Task :feature-browser:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-browser:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-browser:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-browser:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :feature-browser:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :feature-browser:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :feature-browser:compressDebugJavaRes UP-TO-DATE
+> Task :feature-browser:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :feature-browser:extractDebugUnitTestJavaRes UP-TO-DATE
+
+> Task :feature-browser:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :feature-downloads:kspDebugKotlin
+> Task :feature-extractor:compileDebugKotlin UP-TO-DATE
+> Task :feature-extractor:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-extractor:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-extractor:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-extractor:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :feature-extractor:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :feature-extractor:compressDebugJavaRes UP-TO-DATE
+> Task :feature-extractor:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :feature-extractor:extractDebugUnitTestJavaRes UP-TO-DATE
+
+> Task :feature-extractor:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :automation:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :automation:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :automation:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :automation:extractDebugUnitTestJavaRes UP-TO-DATE
+> Task :automation:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :automation:hiltCollectClassesDebugUnitTest UP-TO-DATE
+> Task :automation:hiltAggregateDepsDebugUnitTest UP-TO-DATE
+> Task :automation:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :automation:transformDebugUnitTestClassesWithAsm UP-TO-DATE
+
+> Task :automation:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :feature-torrent:javaPreCompileDebug UP-TO-DATE
+> Task :feature-torrent:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-torrent:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :feature-torrent:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :automation:writeDebugAarMetadata UP-TO-DATE
+> Task :core-data:writeDebugAarMetadata UP-TO-DATE
+> Task :core-engine:writeDebugAarMetadata UP-TO-DATE
+> Task :core-network:writeDebugAarMetadata UP-TO-DATE
+> Task :core-runtime:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-browser:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-downloads:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-extractor:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-torrent:writeDebugAarMetadata UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :app:compileDebugNavigationResources UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :automation:extractDeepLinksDebug UP-TO-DATE
+> Task :automation:processDebugManifest UP-TO-DATE
+> Task :core-data:extractDeepLinksDebug UP-TO-DATE
+> Task :core-data:processDebugManifest UP-TO-DATE
+> Task :core-engine:extractDeepLinksDebug UP-TO-DATE
+> Task :core-engine:processDebugManifest UP-TO-DATE
+> Task :core-network:extractDeepLinksDebug UP-TO-DATE
+> Task :core-network:processDebugManifest UP-TO-DATE
+> Task :core-runtime:extractDeepLinksDebug UP-TO-DATE
+> Task :core-runtime:processDebugManifest UP-TO-DATE
+> Task :feature-browser:extractDeepLinksDebug UP-TO-DATE
+> Task :feature-browser:processDebugManifest UP-TO-DATE
+> Task :feature-downloads:extractDeepLinksDebug UP-TO-DATE
+> Task :feature-downloads:processDebugManifest UP-TO-DATE
+> Task :feature-extractor:extractDeepLinksDebug UP-TO-DATE
+> Task :feature-extractor:processDebugManifest UP-TO-DATE
+> Task :feature-torrent:extractDeepLinksDebug UP-TO-DATE
+> Task :feature-torrent:processDebugManifest UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :automation:mapDebugSourceSetPaths UP-TO-DATE
+> Task :automation:compileDebugLibraryResources UP-TO-DATE
+> Task :core-data:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-data:compileDebugLibraryResources UP-TO-DATE
+> Task :core-engine:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-engine:compileDebugLibraryResources UP-TO-DATE
+> Task :core-network:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-network:compileDebugLibraryResources UP-TO-DATE
+> Task :core-runtime:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-runtime:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-browser:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-browser:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-downloads:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-downloads:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-extractor:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-extractor:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-torrent:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-torrent:compileDebugLibraryResources UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :feature-torrent:compressDebugJavaRes NO-SOURCE
+> Task :harness:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :harness:compileKotlin UP-TO-DATE
+> Task :harness:compileJava NO-SOURCE
+> Task :harness:processResources NO-SOURCE
+> Task :harness:classes UP-TO-DATE
+> Task :harness:jar UP-TO-DATE
+> Task :harness:compileTestKotlin UP-TO-DATE
+> Task :harness:compileTestJava NO-SOURCE
+> Task :harness:processTestResources NO-SOURCE
+> Task :harness:testClasses UP-TO-DATE
+> Task :harness:test UP-TO-DATE
+> Task :feature-downloads:compileDebugKotlin
+> Task :feature-downloads:compressDebugJavaRes UP-TO-DATE
+> Task :feature-downloads:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-downloads:transformDebugClassesWithAsm
+> Task :feature-downloads:bundleLibRuntimeToJarDebug
+> Task :feature-downloads:bundleLibCompileToJarDebug
+> Task :feature-downloads:kspDebugUnitTestKotlin
+> Task :feature-downloads:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :feature-downloads:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :feature-downloads:extractDebugUnitTestJavaRes UP-TO-DATE
+> Task :feature-downloads:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :feature-downloads:hiltCollectClassesDebugUnitTest
+> Task :feature-downloads:hiltAggregateDepsDebugUnitTest UP-TO-DATE
+> Task :feature-downloads:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :feature-downloads:transformDebugUnitTestClassesWithAsm
+> Task :app:kspDebugKotlin
+> Task :app:compileDebugKotlin UP-TO-DATE
+> Task :app:compileDebugJavaWithJavac UP-TO-DATE
+> Task :app:hiltCollectClassesDebug UP-TO-DATE
+
+> Task :feature-downloads:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :app:hiltAggregateDepsDebug UP-TO-DATE
+> Task :app:hiltJavaCompileDebug UP-TO-DATE
+> Task :app:transformDebugClassesWithAsm
+> Task :app:bundleDebugClassesToRuntimeJar UP-TO-DATE
+> Task :app:compressDebugJavaRes UP-TO-DATE
+> Task :app:bundleDebugClassesToCompileJar UP-TO-DATE
+> Task :app:kspDebugUnitTestKotlin
+> Task :app:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :app:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :app:extractDebugUnitTestJavaRes UP-TO-DATE
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:hiltCollectClassesDebugUnitTest
+> Task :app:hiltAggregateDepsDebugUnitTest UP-TO-DATE
+> Task :app:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :app:transformDebugUnitTestClassesWithAsm
+
+> Task :app:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :core-engine:testDebugUnitTest
+
+EngineHarnessTest > sc007 checkpointing costs less than five percent and writes only on checkpoint triggers FAILED
+    java.lang.AssertionError at EngineHarnessTest.kt:2530
+
+QueueHarnessTest > nextToStart respects priority order then age FAILED
+    java.lang.AssertionError at QueueHarnessTest.kt:171
+
+QueueHarnessTest > a failing item retries at the queue end and rests FAILED after three retries FAILED
+    java.lang.AssertionError at QueueHarnessTest.kt:430
+
+RetryHarnessTest > mid-download expiry with a mismatching fresh URL restarts from zero without splicing FAILED
+    kotlinx.coroutines.TimeoutCancellationException at CoroutineDebugging.kt:42
+        Caused by: kotlinx.coroutines.TimeoutCancellationException at Timeout.kt:281
+
+RetryHarnessTest > forbidden-all-connections enters REFRESHING_LINK with no host-limit event FAILED
+    java.lang.AssertionError at RetryHarnessTest.kt:1020
+
+RetryHarnessTest > host-limited segment relaunched after siblings finish completes and is not misrouted to REFRESHING_LINK FAILED
+    kotlinx.coroutines.TimeoutCancellationException at CoroutineDebugging.kt:42
+        Caused by: kotlinx.coroutines.TimeoutCancellationException at Timeout.kt:281
+
+SpeedLimiterHarnessTest > re-split under a cap shares one bucket FAILED
+    java.lang.IllegalStateException at SpeedLimiterHarnessTest.kt:365
+        Caused by: java.lang.IllegalStateException at SpeedLimiterHarnessTest.kt:326
+
+SpeedLimiterHarnessTest > presence flip gates the bypass FAILED
+    kotlinx.coroutines.TimeoutCancellationException at CoroutineDebugging.kt:42
+        Caused by: kotlinx.coroutines.TimeoutCancellationException at Timeout.kt:281
+
+339 tests completed, 8 failed, 1 skipped
+
+> Task :core-engine:testDebugUnitTest FAILED
+
+[Incubating] Problems report is available at: file:///workspace/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':core-engine:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///workspace/core-engine/build/reports/tests/testDebugUnitTest/index.html
+
+* Try:
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD FAILED in 22m 34s
+269 actionable tasks: 21 executed, 248 up-to-date
+Configuration cache entry stored.

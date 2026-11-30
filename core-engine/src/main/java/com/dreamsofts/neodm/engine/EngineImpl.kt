@@ -1,0 +1,6627 @@
+package com.dreamsofts.neodm.engine
+
+import com.dreamsofts.neodm.runtime.CredentialRef
+import com.dreamsofts.neodm.runtime.CredentialStore
+import com.dreamsofts.neodm.data.CategoryRepository
+import com.dreamsofts.neodm.data.DataStoreEngineSettings
+import com.dreamsofts.neodm.data.DatabaseHealth
+import com.dreamsofts.neodm.data.DownloadEntity
+import com.dreamsofts.neodm.data.DownloadRepository
+import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.EngineSettings
+import com.dreamsofts.neodm.data.HashIndexDao
+import com.dreamsofts.neodm.data.HashIndexEntity
+import com.dreamsofts.neodm.data.NeoDMDatabase
+import com.dreamsofts.neodm.data.PlaylistSegmentDao
+import com.dreamsofts.neodm.data.PlaylistSegmentEntity
+import com.dreamsofts.neodm.data.PublishState
+import com.dreamsofts.neodm.data.QueueEntity
+import com.dreamsofts.neodm.data.SegmentEntity
+import com.dreamsofts.neodm.data.SegmentState
+import com.dreamsofts.neodm.data.TransferKind
+import com.dreamsofts.neodm.network.FileNameSanitizer
+import com.dreamsofts.neodm.network.FtpProbeClient
+import com.dreamsofts.neodm.network.OkHttpProbeClient
+import com.dreamsofts.neodm.network.ProbeClient
+import com.dreamsofts.neodm.network.ProbeResult
+import com.dreamsofts.neodm.network.ProxyClientFactory
+import com.dreamsofts.neodm.network.ProxyConfig
+import com.dreamsofts.neodm.network.ProxyKind
+import com.dreamsofts.neodm.network.ProxyUnsupportedException
+import com.dreamsofts.neodm.network.SpeedLimiter
+import com.dreamsofts.neodm.network.ThrottledSource
+import com.dreamsofts.neodm.runtime.BufferPool
+import com.dreamsofts.neodm.runtime.DefaultPresenceProvider
+import com.dreamsofts.neodm.runtime.DeviceProfile
+import com.dreamsofts.neodm.runtime.DeviceSignals
+import com.dreamsofts.neodm.runtime.DeviceTier
+import com.dreamsofts.neodm.runtime.Doctor
+import com.dreamsofts.neodm.runtime.DoctorHealth
+import com.dreamsofts.neodm.runtime.DoctorRebuildOutcome
+import com.dreamsofts.neodm.runtime.DoctorReconcileOutcome
+import com.dreamsofts.neodm.runtime.FaultHooks
+import com.dreamsofts.neodm.runtime.HealLog
+import com.dreamsofts.neodm.runtime.Health
+import com.dreamsofts.neodm.runtime.HealthBus
+import com.dreamsofts.neodm.runtime.HealthReport
+import com.dreamsofts.neodm.runtime.JournalSnapshot
+import com.dreamsofts.neodm.runtime.PresenceProvider
+import com.dreamsofts.neodm.runtime.PressureReactor
+import com.dreamsofts.neodm.runtime.QueueCapStore
+import com.dreamsofts.neodm.runtime.RestUnsupportedException
+import com.dreamsofts.neodm.runtime.SnapshotDownload
+import com.dreamsofts.neodm.runtime.SnapshotSegment
+import com.dreamsofts.neodm.runtime.TransportConnection
+import com.dreamsofts.neodm.runtime.TransportRange
+import com.dreamsofts.neodm.runtime.TransportValidators
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okio.BufferedSource
+import okio.Source
+import okio.buffer
+import okio.source
+
+private val workerThreadCounter = AtomicLong(0)
+
+/**
+ * Dedicated segment-worker dispatcher (research Decision 6, FR-014).
+ *
+ * Phase 2.13 (contracts §9.3, research Decision 2.13-2): a FIXED pool
+ * bounded by the tier knob (`profile.maxConcurrentWorkers` — LOW 32 /
+ * MID 96 / HIGH 128), replacing the old unbounded cached pool. The
+ * bound is what keeps a many-download burst from exploding the thread
+ * count on a low-end device; HIGH's 128 keeps the 2.1 SC-003
+ * 128-connection proof intact. Threads are named `neodm-worker-*`
+ * (the T056 peak-thread sampler counts that prefix) and daemon, so a
+ * test JVM exits without an explicit shutdown. Production provides one
+ * `@Singleton` instance via [di.EngineModule]; tests own one per kit.
+ */
+internal fun newWorkerDispatcher(
+    profile: DeviceProfile = DeviceProfile(DeviceTier.MID, 2_000),
+): CoroutineDispatcher =
+    Executors.newFixedThreadPool(profile.maxConcurrentWorkers) { runnable ->
+        Thread(runnable, "neodm-worker-${workerThreadCounter.incrementAndGet()}").apply {
+            isDaemon = true
+        }
+    }.asCoroutineDispatcher()
+
+/**
+ * Phase 3.14 (T103): the WAITING_NETWORK re-check delay — the 2.4
+ * backoff plus a deterministic per-download stagger (0–4 s by row
+ * id), so twenty rows parked for the same reason do not all re-check
+ * in the same second when the network returns.
+ */
+/**
+ * Phase 2.11 resume delay (FR-1102, contracts §7.3): the 2.4 backoff
+ * numbers, reused unchanged (2 s doubling, 60 s cap, ±25% jitter).
+ * The resumes are staggered BY that jitter — each download draws its
+ * own jitter, never a thundering herd.
+ *
+ * Gate fix 2026-11-28: the old form added an `(id % 5) * 1_000` stagger
+ * (0–4 s) on top of the backoff. That invented a new timing number the
+ * spec forbids ("no new numbers are invented for it", research line 54)
+ * and pushed real delays to 2.5–6.5 s for ids 1–4 — outside the
+ * specced 1.5–2.5 s window the NetworkPolicy tests assert. Removed;
+ * the jitter alone staggers.
+ */
+internal fun resumeDelayMs(attempt: Int, random: () -> Double = Math::random): Long =
+    ErrorClassifier.backoffMs(attempt, random)
+
+/**
+ * Segmented download worker (T030–T032, contracts/engine-2.1-delta.md).
+ *
+ * The supervisor ([runWorker]) owns one [WorkerHandle] per download and
+ * fans out over the [SegmentPlanner] table: one segment worker per
+ * segment on the dedicated [workerDispatcher] pool, each issuing
+ * `Range: bytes=<start>-<stored endByte>` (the stored endByte is
+ * INCLUSIVE) and writing at absolute offsets into the shared `.part`
+ * through one [SegmentWriter] per download (positional writes are
+ * thread-safe). A finished-early worker steals half of the largest
+ * remaining segment (Phase 2.2 work-stealing): the supervisor clips the
+ * victim at the split point, records the split in one Room transaction,
+ * and launches the thief on the freed slot. The supervisor awaits ALL
+ * workers before failing on a terminal failure (no fail-fast sibling
+ * cancellation — FR-024, SC-003a determinism).
+ *
+ * The Phase 1 single-stream path ([runSingleStream]) is unchanged for
+ * `STREAM` downloads (no range support, sub-2 MiB, unknown length).
+ * The Phase 1 launch-then-register race fix is preserved: the
+ * supervisor handle is registered via atomic `putIfAbsent` before
+ * launch, and every segment handle the same way
+ * (`segmentHandles.putIfAbsent`, handle passed as a parameter,
+ * `remove(key, handle)` semantics).
+ *
+ * Resume (T031/FR-026): the supervisor re-probes once per run when
+ * durable bytes exist; a segment worker resumes from its durable
+ * offset (`start = startByte + downloadedBytes`), sends `If-Range`
+ * with the stored strong ETag (or Last-Modified fallback), and on a
+ * 200 discards only that segment's partials, re-probes, and — when
+ * the validators match — slice-consumes the plain GET body into the
+ * segment's range. A validator mismatch restarts the WHOLE download
+ * (never splice); 416 resets the segment to zero and re-requests,
+ * bounded to 2 restarts.
+ *
+ * Progress events are conflated to the checkpoint cadence (LOW 3 s /
+ * MID 2 s / HIGH 1 s) via a shared per-download emitter with a
+ * `Mutex.tryLock` skip — never per buffer write, never per worker.
+ */
+class EngineImpl(
+    private val repository: DownloadRepository,
+    private val probeClient: ProbeClient,
+    private val downloadClient: Call.Factory,
+    private val partDir: File,
+    private val deviceProfile: DeviceProfile,
+    private val healthBus: HealthBus,
+    private val healLog: HealLog,
+    private val spacePreflight: SpacePreflight,
+    private val publisher: Publisher,
+    private val recovery: Recovery,
+    private val linkRefresher: LinkRefresher?,
+    private val executionHost: ExecutionHost?,
+    private val faultHooks: FaultHooks?,
+    private val scope: CoroutineScope,
+    /** Injectable delay (tests record it instead of waiting). Defaults to real `delay`. */
+    private val delayMs: suspend (Long) -> Unit = { delay(it) },
+    /**
+     * Stall-watchdog silence threshold (FR-033: 20 s in production).
+     * Injectable for the same reason as [delayMs]: the watchdog runs on
+     * real time, so with the 20 s default a stalled attempt costs a real
+     * 20 s and the full retry sequence can exceed a test's 60 s window
+     * even though the engine is recovering correctly. Tests pass a short
+     * threshold (2 s); production keeps the default.
+     */
+    private val stallWatchdogThresholdMs: Long = StallWatchdog.DEFAULT_THRESHOLD_MS,
+    /**
+     * Phase 2.2 test seam (research Decision 11): dynamic re-splitting
+     * (work stealing) is always on in production. Tests pass `false` for
+     * the single-split baseline (SC-001). Never read from Settings, never
+     * exposed in UI, never flipped in production code. `internal` (not
+     * private) so tests can assert the default-on seam (FR-002/FR-017).
+     */
+    internal val resplittingEnabled: Boolean = true,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val random: () -> Double = Math::random,
+    /**
+     * Phase 2.3 test seam (contract §9.1, FR-017): the no-fsync variant.
+     * When false, `SegmentWriter.force()` is a no-op while the engine
+     * still commits — the exact commit-without-force path, used only to
+     * prove the ordering rule matters (SC-008). Constructor-only, default
+     * on, never read from Settings, never exposed in UI, never flipped in
+     * production code. `internal` (not private) so tests can assert the
+     * default-on seam, like [resplittingEnabled].
+     */
+    internal val fsyncEnabled: Boolean = true,
+    /**
+     * Phase 2.3 test seam (contract §9.2, research Decision 13): the
+     * bytes-since-checkpoint threshold (spec value 4 MiB). The SC-007
+     * suppressed run sets it to `Long.MAX_VALUE` together with
+     * `checkpointIntervalMs = Long.MAX_VALUE` on the test `DeviceProfile`.
+     */
+    private val checkpointBytesThreshold: Long = CHECKPOINT_BYTES,
+    /**
+     * Phase 8.1 (FR-804–FR-807): the checkpoint coordinator's tuning —
+     * which optimisation candidates are on. Production uses the default
+     * (all three on); the gate A/B toggles individual flags to measure
+     * one candidate alone. Constructor-only, never read from Settings,
+     * never exposed in UI, never flipped in production code.
+     */
+    private val checkpointTuning: CheckpointTuning = CheckpointTuning.DEFAULT,
+    private val writerFactory: (File) -> SegmentWriter = { SegmentWriter(it, fsyncEnabled) },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** DataStore toggle for the 128-connection ceiling (FR-020); null in unit tests that do not set it. */
+    private val engineSettings: EngineSettings? = null,
+    /**
+     * Dedicated segment-worker dispatcher (FR-014): one bounded pool for
+     * the whole app (Phase 2.13: fixed size from the tier knob, never
+     * the old unbounded cached pool). Defaults to a fresh pool per
+     * engine; production provides one `@Singleton` instance via
+     * [di.EngineModule].
+     */
+    private val workerDispatcher: CoroutineDispatcher = newWorkerDispatcher(deviceProfile),
+    /**
+     * Phase 2.3 (contract §7.3): the database health check, run in
+     * `ready` before `reconcile()`. Production wires the real
+     * `DatabaseHealthGate` here via [di.EngineModule]; null (the default)
+     * skips the gate — unit tests that do not construct a Room database.
+     */
+    private val healthCheck: (suspend () -> DatabaseHealth)? = null,
+    /**
+     * Phase 2.5 (contracts §1.9): user-presence source for the
+     * full-speed-when-away bypass. Null = no provider registered:
+     * presence defaults to present (caps apply — the safe default).
+     * Production passes the app's `AppPresenceProvider` via
+     * [di.EngineModule].
+     */
+    private val presenceProvider: PresenceProvider? = null,
+    /**
+     * Phase 2.5 (contracts §1.1): the speed limiter (one global bucket
+     * + one per-download bucket per running download). Tests pass a
+     * prebuilt limiter; production lets the engine build one from
+     * [presenceProvider] and the live full-speed-when-away toggle.
+     */
+    private val speedLimiter: SpeedLimiter? = null,
+    /**
+     * Phase 2.6 (contracts §2): per-host learned limits — the read/write
+     * side of the one `host_history` table. Null = no learning (tests
+     * that do not construct one, and any engine built before 2.6):
+     * the launch gate, evidence consumer, and completion consumer all
+     * no-op. Tests pass a prebuilt [HostHistory] over an in-memory DAO;
+     * production wires the Room-backed one via [di.EngineModule].
+     */
+    private val hostHistory: HostHistory? = null,
+    /**
+     * Phase 2.9 (FR-901, contracts §5): the non-HTTP transports
+     * (FTP/FTPS adapters). HTTP is never in this list — the engine
+     * builds its [HttpTransport] from [downloadClient] itself — so an
+     * engine built without FTP wiring behaves exactly as before.
+     * Tests pass prebuilt adapters; production wires them via
+     * [di.EngineModule].
+     */
+    private val transports: List<Transport> = emptyList(),
+    /**
+     * Phase 2.9 (US-9.1): the FTP/FTPS probe. Null = no FTP probe
+     * wired (engines built before 2.9): an `ftp(s)://` URL falls
+     * through to the HTTP probe, which fails it exactly as before.
+     * Production wires the Commons Net probe via [di.EngineModule].
+     */
+    private val ftpProbeClient: FtpProbeClient? = null,
+    /**
+     * Phase 2.10 (FR-1001–FR-1006, contracts §6): the proxy factory
+     * — builds per-download proxied clients (HTTP/SOCKS) and
+     * per-download FTP transports/probes from the live proxy config.
+     * Null = no proxy support (engines built before 2.10): the engine
+     * behaves exactly as before, using the injected [transports] and
+     * the singleton [httpTransport]. Production wires the factory via
+     * [di.EngineModule]; tests pass one built from the kit's base
+     * clients. A null factory with a proxy configured in settings is
+     * impossible in production — the factory is always wired there —
+     * so a proxy can never be silently ignored for lack of a factory.
+     */
+    private val proxyClientFactory: ProxyClientFactory? = null,
+    /**
+     * Phase 2.11 (contracts §7, FR-1101–FR-1109): the connectivity
+     * source for the network policy — the `WAITING_NETWORK` entry/exit
+     * rules, the Wi-Fi-only / metered evaluations, and the captive-
+     * portal detection all read it. Null = no policy wired (engines
+     * built before 2.11, and tests that do not construct one): every
+     * network is allowed and the engine behaves exactly as before.
+     * Production wires the `ConnectivityManager` implementation via
+     * [di.EngineModule]; tests pass a [FakeNetworkPolicy].
+     */
+    private val networkPolicy: NetworkPolicy? = null,
+    /**
+     * Phase 2.12 (T084, contracts §8.3): the mirror hook for the stall
+     * ladder. Null = no implementor in this phase: the ladder skips
+     * the step with a HealLog entry, never faked as a recovery.
+     * Tests pass a fake to prove the hook's wiring; production passes
+     * null until a phase adds mirrors.
+     */
+    private val mirrorProvider: MirrorProvider? = null,
+    /**
+     * Phase 3.14 (T097/T100): the 3.6 credential store, for resolving
+     * header values (Cookie, site Basic auth) from their aliases.
+     * Null = no store wired (engines built before 3.6): credential
+     * headers are skipped, never faked.
+     */
+    private val credentialStore: CredentialStore? = null,
+    /**
+     * Phase 3.14 (T097): the per-site rule source, by host. Null = no
+     * rules wired: the row's own Referer/User-Agent still apply.
+     */
+    private val siteRuleProvider: HeaderProfiles.SiteRuleProvider? = null,
+    /**
+     * Phase 3.5 (T044, contracts §5.4): the queue data-cap store — the
+     * read side of the `queues` cap columns. Null = no cap support
+     * wired (engines built before 3.5, and tests that do not construct
+     * one): the cap path no-ops and no download ever parks for a
+     * limit. The write side is the checkpoint transaction itself
+     * (core-data `checkpointSegmentsTx`), never this engine.
+     */
+    private val queueCapStore: QueueCapStore? = null,
+    /**
+     * Phase 2.12 (T086/T087, contracts §8.4–§8.5): the startup
+     * Doctor, injected by tests that drive it with fake steps. Null
+     * in production construction — [di.EngineModule] passes the
+     * journal snapshot + database instead, and the engine builds the
+     * Doctor itself in [ready] from those pieces (the Doctor's
+     * reconcile step must close over this engine's `recovery` +
+     * event emission, which do not exist yet at construction time).
+     * Null in tests that do not construct one: the legacy inline
+     * health-gate + reconcile path runs exactly as before.
+     */
+    private val doctor: Doctor? = null,
+    /**
+     * Phase 2.12 (T087): the journal snapshot (atomic JSON file).
+     * The engine writes it on state change (throttled to 5 min) and
+     * the Doctor reads it only when Room is corrupt. Null = no
+     * snapshots (engines built before 2.12, and tests that do not
+     * construct one).
+     */
+    private val journalSnapshot: JournalSnapshot? = null,
+    /**
+     * Phase 2.12 (T087, contracts §8.5): the Room database, for the
+     * snapshot rebuild (close → quarantine the corrupt file →
+     * re-insert snapshot rows). Null = no rebuild possible: a corrupt
+     * database fails safe exactly as before 2.12.
+     */
+    private val database: NeoDMDatabase? = null,
+    /**
+     * Phase 2.12 (T087): the database file (`neodm.db`), for the
+     * rebuild's quarantine step. Null = no rebuild possible.
+     */
+    private val databaseFile: File? = null,
+    /**
+     * Phase 2.13 (T101, contracts §9.2): the shared read-buffer pool
+     * (tier-sized). Null = the engine builds one from [deviceProfile]
+     * (tests that do not construct one, and engines built before
+     * 2.13): the read loops and the publish copy still pool — the
+     * pool is never optional, only its construction site is.
+     * Production passes the `@Singleton` pool via [di.EngineModule],
+     * shared with the publisher.
+     */
+    private val bufferPool: BufferPool? = null,
+    /**
+     * Phase 2.13 (T104, contracts §9.5): the live device signals
+     * (trim memory, thermal, battery saver, charging). Null = no
+     * reactions (engines built before 2.13, and tests that do not
+     * construct one): the engine behaves exactly as before, with no
+     * pressure caps and no start refusals. Production wires the
+     * Android implementation via [di.EngineModule]; tests pass a
+     * [FakeDeviceSignals].
+     */
+    private val deviceSignals: DeviceSignals? = null,
+    /**
+     * Phase 2.13 (T104): the reaction policy over [deviceSignals] +
+     * the pool. Null = built from the pool + signals when signals are
+     * present; tests pass a prebuilt reactor to drive it directly.
+     */
+    private val pressureReactor: PressureReactor? = null,
+    /**
+     * Phase 3.4 (T034, FR-3.4-02): per-queue concurrency cap source — the
+     * queue row's `maxConcurrent` (1–8), by queue id (null = Main). Null =
+     * no queue table readable yet (before the v3→v4 migration lands):
+     * promotion uses the spec default cap 4. Production wires this to the
+     * queue row (EngineModule, T034) — a suspend lambda, because it reads
+     * Room. Tests pass a plain lambda to pin a queue's cap without a
+     * database (a non-suspend lambda is a valid suspend lambda).
+     */
+    private val queueMaxConcurrent: (suspend (Long?) -> Int?)? = null,
+    /**
+     * Phase 3.2 (T024, FR-3.2-02/06): the category table, read at
+     * publish time to resolve `categoryId` → target folder. Null = no
+     * category table readable (engines built before 3.2, and tests
+     * that do not construct one): every publish lands in `Download/`,
+     * exactly as before. Production wires the Room-backed repository
+     * via [di.EngineModule]; tests pass a prebuilt one.
+     */
+    private val categoryRepository: CategoryRepository? = null,
+    /**
+     * Phase 5.3 (FR-511/512, T114/T115): the playlist segment DAO —
+     * the read/write side of `playlist_segments`. Null = no playlist
+     * support wired (engines built before 5.3, and tests that do not
+     * construct one): a PLAYLIST enqueue is rejected at enqueue time
+     * (`PLAYLIST_UNSUPPORTED`), and the playlist run path never runs.
+     * Production wires the Room DAO via [di.EngineModule]; the
+     * engine resolves it from [database] when the param is null, so a
+     * production engine built with a database always has it.
+     */
+    private val playlistSegmentDao: PlaylistSegmentDao? = null,
+    /**
+     * Phase 6.3 (T031, FR-636, contract §4.5): the `hash_index` write
+     * side. At completion the engine writes the whole-file SHA-256 +
+     * partial hash in the same single pass as the 2.7 verify (the
+     * hashes ride `PublishResult`), and looks the SHA-256 up first —
+     * a row owned by another download emits
+     * [DownloadEvent.DuplicateDetected]. Null = no index (tests that
+     * do not construct one, and any engine built before 6.3):
+     * completion behaves exactly as before. Production wires the Room
+     * DAO via [di.EngineModule].
+     */
+    private val hashIndexDao: HashIndexDao? = null,
+    /**
+     * Phase 2.3 fail-safe flag (contract §7.3): false after the health
+     * gate fails; [enqueue] / [resume] / [startWorker] / [pause] then
+     * reject immediately with reason `DB_CORRUPT` instead of touching
+     * Room, while read-only observation is untouched. Constructor-
+     * injected, default true in tests.
+     */
+    @Volatile
+    var databaseHealthy: Boolean = true,
+) : DownloadEngine {
+
+    /**
+     * Phase 2.9 (FR-901): the HTTP transport, built from the existing
+     * download client. HTTP behaviour is unchanged — the request
+     * construction moved into [HttpTransport] verbatim.
+     */
+    private val httpTransport = HttpTransport(downloadClient)
+
+    /**
+     * Phase 2.10 (FR-1001–FR-1003, contracts §6.1/§6.3): the
+     * effective proxy config for [row] — the row's per-download
+     * override (host + port, both set) wins; otherwise the global
+     * config from [engineSettings]. The kind always comes from the
+     * global `proxy_type` setting (there is no per-download kind —
+     * see `ProxySupport.kt`). Null = no proxy (or an incomplete
+     * global config: host without port, or port without host — the
+     * config is not complete yet, e.g. between the UI's two setter
+     * calls, so it is treated as unset rather than failing every
+     * download; the Phase 3 UI enforces both-or-neither at write
+     * time, like the row rule). Reads the live settings on every
+     * call, so a proxy change applies to new connections only
+     * (FR-1006) — a download already running keeps the client it
+     * started with.
+     */
+    private suspend fun proxyConfigFor(row: DownloadEntity): ProxyConfig? =
+        proxyConfigFor(row.proxyHost, row.proxyPort, row.proxyCredentialRef)
+
+    /**
+     * Phase 3.1 (T006/Q1): the row-less core — a probe without a row
+     * passes its override (or nulls) here, and the same both-or-neither
+     * rule applies: an override with both host and port wins, anything
+     * else falls through to the global settings. The kind is always the
+     * global `proxy_type` — there is no per-download or per-probe kind.
+     */
+    private suspend fun proxyConfigFor(
+        host: String?,
+        port: Int?,
+        credentialRef: String?,
+    ): ProxyConfig? {
+        val rowOverride = host != null && port != null
+        val resolvedHost = if (rowOverride) host else engineSettings?.proxyHost?.first()
+        val resolvedPort = if (rowOverride) port else engineSettings?.proxyPort?.first()
+        if (resolvedHost == null || resolvedPort == null) return null
+        val kind = when (engineSettings?.proxyType?.first()?.lowercase()) {
+            "socks" -> ProxyKind.SOCKS
+            else -> ProxyKind.HTTP
+        }
+        val credential = if (rowOverride) {
+            credentialRef?.takeIf { it.isNotEmpty() }?.let { CredentialRef(it) }
+        } else {
+            engineSettings?.proxyCredentialRef?.first()
+                ?.takeIf { it.isNotEmpty() }?.let { CredentialRef(it) }
+        }
+        return ProxyConfig(resolvedHost, resolvedPort, kind, credential)
+    }
+
+    /**
+     * Phase 2.9: the transport for a URL, by scheme. An injected
+     * transport wins when it claims the scheme; HTTP(S) falls back to
+     * [httpTransport]. An unknown scheme fails loudly — the engine
+     * never silently downloads a scheme it does not understand over
+     * HTTP.
+     *
+     * Phase 2.10 (FR-1001–FR-1003, contracts §6.1–§6.3): when a proxy
+     * is configured for this download, the transports are built fresh
+     * from [proxyClientFactory] with that download's config — the
+     * per-download OkHttp client (proxy selector + authenticator) for
+     * HTTP(S), a fresh FTP/FTPS transport carrying the SOCKS factory
+     * for FTP(S). An HTTP-only proxy + FTP(S) throws
+     * [ProxyUnsupportedException] here, before any connection (the
+     * worker's `IOException` catch turns it into terminal
+     * `PROXY_UNSUPPORTED`). When no proxy is configured, this is
+     * exactly the pre-2.10 path — the injected transports and the
+     * singleton [httpTransport] — so proxy-less downloads are
+     * untouched.
+     */
+    private suspend fun transportFor(row: DownloadEntity, url: String): Transport {
+        // Follow-up fix 2026-11-27: URI, not URL — URL rejects `ftps`
+        // (see enqueue above); a failed parse still yields "".
+        val scheme = try {
+            java.net.URI(url).scheme?.lowercase() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val factory = proxyClientFactory
+        val config = factory?.let { proxyConfigFor(row) }
+        if (factory != null && config != null) {
+            if (scheme == "http" || scheme == "https") {
+                return HttpTransport(factory.downloadClientFor(config))
+            }
+            if (scheme == "ftp" || scheme == "ftps") {
+                if (config.kind == ProxyKind.HTTP) {
+                    throw ProxyUnsupportedException(
+                        "FTP requires a SOCKS proxy; the configured proxy is HTTP-only",
+                    )
+                }
+                return if (scheme == "ftp") {
+                    FtpTransportAdapter(factory.ftpTransportFor(config))
+                } else {
+                    FtpsTransportAdapter(factory.ftpsTransportFor(config))
+                }
+            }
+            throw IllegalArgumentException("unsupported URL scheme '$scheme'")
+        }
+        transports.firstOrNull { scheme in it.schemes }?.let { return it }
+        if (scheme == "http" || scheme == "https") return httpTransport
+        throw IllegalArgumentException("unsupported URL scheme '$scheme'")
+    }
+
+    /**
+     * Phase 2.9: the probe for a URL — the FTP probe for `ftp(s)://`
+     * URLs when one is wired, else the HTTP probe. The FTP probe logs
+     * in with the same credential the transfer will use.
+     *
+     * Phase 2.10 (FR-1001, contracts §6.1/§6.2): the probe goes
+     * through the download's proxy too — a probe that bypassed the
+     * proxy would be a request the proxy never saw, and the SC-10.1
+     * proof ("every request appears in the proxy log") would be
+     * false. When a proxy is configured, the probe client is built
+     * fresh from [proxyClientFactory] with this download's config;
+     * an HTTP-only proxy + FTP(S) fails here with
+     * `PROXY_UNSUPPORTED` without connecting. When no proxy is
+     * configured, this is exactly the pre-2.10 path.
+     */
+    private suspend fun probeFor(
+        url: String,
+        credential: CredentialRef?,
+        proxyConfig: ProxyConfig?,
+        row: DownloadEntity? = null,
+    ): ProbeResult {
+        // Follow-up fix 2026-11-27: URI, not URL — URL rejects `ftps`
+        // (see enqueue above); a failed parse still yields "".
+        val scheme = try {
+            java.net.URI(url).scheme?.lowercase() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val factory = proxyClientFactory
+        val config = proxyConfig
+        if (scheme == "ftp" || scheme == "ftps") {
+            if (config?.kind == ProxyKind.HTTP) {
+                return failedProbe(url, "PROXY_UNSUPPORTED")
+            }
+            if (factory != null && config != null) {
+                return factory.ftpProbeClientFor(config).probe(url, credential)
+            }
+            if (ftpProbeClient != null) {
+                return ftpProbeClient.probe(url, credential)
+            }
+            return probeClient.probe(url)
+        }
+        if (factory != null && config != null) {
+            return OkHttpProbeClient(factory.probeClientFor(config))
+                .probe(url, headersFor(row))
+        }
+        return probeClient.probe(url, headersFor(row))
+    }
+
+    /**
+     * Phase 3.14 (T097): the request headers for [row] — its Referer
+     * and User-Agent, its cookie, and its site's auth/profile headers.
+     * Null row (the standalone [DownloadEngine.probe], which runs
+     * before any row exists) sends no custom headers; every row-backed
+     * probe passes the row, so the probe carries the same Referer /
+     * credentials as the transfer (gate fix 2026-11-28: probeWithRetry
+     * used to drop the row, and the probe went out header-less).
+     */
+    private suspend fun headersFor(row: DownloadEntity?): Map<String, String> {
+        if (row == null) return emptyMap()
+        val host = HeaderProfiles.hostOf(row.finalUrl ?: row.url)
+        val rule = if (host != null) {
+            runCatching { siteRuleProvider?.ruleFor(host) }.getOrNull()
+        } else {
+            null
+        }
+        return HeaderProfiles.headersFor(row, rule, credentialStore)
+    }
+
+    /** A failed [ProbeResult] with [reason] (mirrors the FTP probe's `failed()`). */
+    private fun failedProbe(url: String, reason: String): ProbeResult = ProbeResult(
+        finalUrl = url,
+        redirectTrail = emptyList(),
+        totalBytes = null,
+        rangeSupported = false,
+        etag = null,
+        etagWeak = null,
+        lastModified = null,
+        fileName = "download",
+        mimeType = null,
+        isTrap = false,
+        failureReason = reason,
+    )
+
+    /** Phase 2.9: the row's stored credential reference, if any. */
+    private fun credentialFor(row: DownloadEntity): CredentialRef? =
+        row.ftpCredentialRef?.takeIf { it.isNotEmpty() }?.let { CredentialRef(it) }
+
+    private class WorkerHandle(
+        /** Set by [startWorker] right after launch; null only in the
+         * microsecond before that assignment, which no caller can observe
+         * (the id is not returned until `enqueue` finishes). */
+        @Volatile var job: Job? = null,
+        @Volatile var pauseRequested: Boolean = false,
+        @Volatile var cancelRequested: Boolean = false,
+        val currentCall: AtomicReference<TransportConnection?> = AtomicReference(null),
+        @Volatile var lastByteAtMs: Long = 0,
+        /**
+         * Phase 2.5 (T027, contracts §1.7): epoch ms of the last
+         * throttle-wait slice — the stall watchdog reads
+         * max(`lastByteAtMs`, `throttleWaitAtMs`), so a throttled worker
+         * never looks stalled. 0 = never throttled.
+         */
+        @Volatile var throttleWaitAtMs: Long = 0,
+        /**
+         * Phase 2.5 (T029, FR-514): true once any read of this download
+         * waited for throttle tokens. 2.6's completion path reads it to
+         * exclude throttled downloads from `avgThroughput`.
+         */
+        @Volatile var wasThrottled: Boolean = false,
+        /**
+         * Phase 3.2 (T006/Q4, FR-3.2-03): the last emitted progress
+         * rate (bytes/sec) for this download. [observeAll] merges it
+         * into the summary; a stopped worker leaves no handle, so a
+         * non-running row reads 0. Written only by [emit], the single
+         * event choke point.
+         */
+        @Volatile var lastBytesPerSecond: Long = 0,
+        /**
+         * Phase 2.6 (T033/T035, FR-603/FR-604): true once host-limit
+         * evidence fired during this run. The completion consumer reads
+         * it to suppress the +1 raise for an evidence run (SC-6.1) —
+         * a run that shed connections must not raise the limit it just
+         * lowered. Reset per run: the handle is per `startWorker` call.
+         */
+        @Volatile var hostLimitEvidenceSeen: Boolean = false,
+        /**
+         * Phase 2.11 (T063, contracts §7.1–§7.3): true once a network
+         * change (or the runWorker gate, or a portal answer) asked this
+         * run to park in `WAITING_NETWORK`. The read loops and the
+         * retry-wait path check it alongside `pauseRequested` /
+         * `cancelRequested` — cancel wins, then pause, then the network
+         * wait — and stop transferring at the next check instead of
+         * opening (or keeping open) a connection the policy forbids.
+         * The park itself is written by [parkForNetwork]; this flag is
+         * only the in-flight signal. Reset per run: the handle is per
+         * `startWorker` call.
+         */
+        @Volatile var networkWaitRequested: Boolean = false,
+        /**
+         * Phase 2.11 (T063): the wait reason the park carries
+         * (`WIFI_ONLY` / `METERED_NOT_ALLOWED` / `CAPTIVE_PORTAL` /
+         * null for plain loss) — set together with
+         * [networkWaitRequested] by [requestNetworkPark], read by the
+         * finalizer. Null until a park is requested.
+         */
+        @Volatile var networkWaitReason: NetworkWaitReason? = null,
+        /**
+         * Phase 3.5 (T044, contracts §5.4): true once a checkpoint
+         * found this run's queue cap spent and asked this run to park
+         * in `WAITING_LIMIT`. Mirrors [networkWaitRequested]: the read
+         * loops and the retry-wait path check it alongside
+         * `pauseRequested` / `cancelRequested` — cancel wins, then
+         * pause, then the network wait, then the limit park — and the
+         * park itself is written by [parkForLimit]; this flag is only
+         * the in-flight signal. Reset per run: the handle is per
+         * `startWorker` call.
+         */
+        @Volatile var limitParkRequested: Boolean = false,
+        /**
+         * Phase 2.6 (T035, FR-605): epoch ms when this run's transfer
+         * started (set in [runWorker] just before the fan-out). The
+         * completion consumer derives the throughput sample from it.
+         * 0 = this run never transferred (e.g. a VERIFYING-recovery
+         * row) — no sample is recorded for those runs.
+         */
+        @Volatile var transferStartedAtMs: Long = 0,
+        /**
+         * Phase 2.4 (T018): epoch ms just before `call.execute()` for the
+         * current attempt. A sibling counts as actively transferring iff
+         * its `lastByteAtMs > attemptBeganMs` (FR-004).
+         */
+        @Volatile var attemptBeganMs: Long = 0,
+        /**
+         * Phase 2.12 (T083/T095, contracts §8.2): set by the stall
+         * watchdog when a connection goes silent past the threshold.
+         * The segment/single-stream retry loop reads it to run the
+         * heal ladder; the ladder's Recovered path clears it.
+         */
+        @Volatile var stallDetected: Boolean = false,
+        /**
+         * Phase 2.12 (T095): one-shot chaos guards — each injected
+         * fault fires at most once per download run, so a chaos test
+         * is deterministic (the fault fires, the heal runs, the
+         * download recovers or fails honestly — never an infinite
+         * fault loop). Reset per run: the handle is per `startWorker`
+         * call.
+         */
+        @Volatile var stallInjected: Boolean = false,
+        @Volatile var workerKilled: Boolean = false,
+        @Volatile var partDamagedInjected: Boolean = false,
+        @Volatile var diskFullInjected: Boolean = false,
+        @Volatile var flapInjected: Boolean = false,
+        /**
+         * Phase 2.12 (T083): epoch ms of the last stall-ladder run for
+         * this download. The episode rule: the ladder runs again only
+         * when bytes flowed since the last run (`lastByteAtMs >
+         * stallLadderRunAtMs`) — a stall that never recovers does not
+         * re-run the ladder forever; the normal retry episode ends it.
+         * 0 = the ladder never ran for this run.
+         */
+        @Volatile var stallLadderRunAtMs: Long = 0,
+        /**
+         * Phase 2.12 (T083, FR-1201): the ladder's run-local connection
+         * reduction for this download (halved per reduce step, floor
+         * 1). Bounds relaunches/steals for the rest of the run; never
+         * a learned-limit change, never host-limit evidence (T036).
+         * Null = no reduction applied this run.
+         */
+        @Volatile var healConnectionCap: Int? = null,
+    )
+
+    private sealed interface AttemptOutcome {
+        data class Downloaded(val totalDownloaded: Long) : AttemptOutcome
+        data class Retryable(
+            val reason: String,
+            val status: Int?,
+            val retryAfter: String?,
+            /** Parsed Retry-After wait in ms (probe failures only). */
+            val retryAfterMs: Long? = null,
+        ) : AttemptOutcome
+        data class Terminal(val reason: String) : AttemptOutcome
+        data class RestartFromZero(val reason: String) : AttemptOutcome
+        data class Paused(val reason: String? = null) : AttemptOutcome
+        data object Cancelled : AttemptOutcome
+        /**
+         * Phase 2.4 (T038, contract §4): the retryable episode is
+         * exhausted (5 attempts) — distinct from never-retry [Terminal].
+         * The caller hands the download to the queue-level re-try
+         * handler, it does not fail it outright.
+         */
+        data class EpisodeExhausted(val reason: String) : AttemptOutcome
+        /**
+         * Phase 2.4 (T026, contract §3): the link expired (403/410
+         * classified AUTH_EXPIRED). The caller enters the supervisor-level
+         * `REFRESHING_LINK` flow.
+         */
+        data object LinkExpired : AttemptOutcome
+        /**
+         * Phase 2.11 (T063/T067, contracts §7): the network policy asked
+         * this run to park in `WAITING_NETWORK` — the network was lost,
+         * became a disallowed one, or answered a captive-portal page.
+         * [reason] is null for a plain loss. The caller parks the row
+         * (never fails it) and ends the worker; the resume loop restarts
+         * it after the staggered backoff delay.
+         */
+        data class NetworkWait(val reason: NetworkWaitReason?) : AttemptOutcome
+    }
+
+    /** One segment worker's identity in [segmentHandles]. */
+    private data class SegmentKey(val downloadId: Long, val segmentIndex: Int)
+
+    /** Per-segment worker handle — the segment-level twin of [WorkerHandle]. */
+    private class SegmentHandle(
+        /** Set by the supervisor right after launch; the worker runs with this handle as a parameter. */
+        @Volatile var job: Job? = null,
+        val currentCall: AtomicReference<TransportConnection?> = AtomicReference(null),
+        @Volatile var lastByteAtMs: Long = 0,
+        /**
+         * Phase 2.5 (T027, contracts §1.7): epoch ms of the last
+         * throttle-wait slice — the stall watchdog reads
+         * max(`lastByteAtMs`, `throttleWaitAtMs`), so a throttled segment
+         * worker never looks stalled. 0 = never throttled.
+         */
+        @Volatile var throttleWaitAtMs: Long = 0,
+        /** In-memory per-segment attempts counter (FR-024: max 5 per episode). */
+        @Volatile var attempts: Int = 0,
+        /** In-memory progress for this segment (durable + in-flight bytes). */
+        @Volatile var downloadedBytes: Long = 0,
+        /**
+         * Phase 2.2 (T017): split point (exclusive end) set by the
+         * supervisor, or null. Volatile; advisory until recorded in Room.
+         * Only the victim's own worker reads it, once per chunk iteration.
+         */
+        @Volatile var clippedEndExclusive: Long? = null,
+        /**
+         * Phase 2.4 (T018): epoch ms just before `call.execute()` for the
+         * current attempt (FR-004 evidence rule).
+         */
+        @Volatile var attemptBeganMs: Long = 0,
+        /**
+         * Gate fix (Phase 2, FR-004): this attempt's starting byte
+         * count (`downloadedBytes` at attempt start). A sibling counts
+         * as transferring only when it received a byte in this attempt
+         * (`downloadedBytes > attemptStartBytes`) — `lastByteAtMs` is
+         * also set at attempt start (for the stall watchdog), so it
+         * alone cannot prove a byte arrived: a sibling that merely
+         * started after the failing attempt would otherwise count as
+         * transferring and a 403 on every connection would
+         * misclassify as host-limit evidence instead of AUTH_EXPIRED.
+         */
+        @Volatile var attemptStartBytes: Long = 0,
+        /**
+         * Phase 2.4 (T014/FR-018): true while this segment's worker is
+         * parked in retry backoff. A backoff segment is never a steal
+         * candidate — only segments with a live RUNNING worker are.
+         */
+        @Volatile var inBackoff: Boolean = false,
+        /**
+         * Phase 2.12 (T083, contracts §8.2): set by this segment's
+         * stall watchdog when its connection goes silent past the
+         * threshold. The segment retry loop reads it to run the heal
+         * ladder; the ladder's Recovered path clears it.
+         */
+        @Volatile var stallDetected: Boolean = false,
+    )
+
+    /** What one segment worker returns to the supervisor. */
+    private sealed interface SegmentOutcome {
+        data object Done : SegmentOutcome
+        data class Terminal(val reason: String) : SegmentOutcome
+        data class Paused(val reason: String? = null) : SegmentOutcome
+        data object Cancelled : SegmentOutcome
+        /** Validators mismatched on re-probe: the supervisor restarts the whole download. */
+        data class FileChanged(val probe: ProbeResult) : SegmentOutcome
+        /** The link expired and a refresher exists: the supervisor refreshes and restarts. */
+        data object LinkExpired : SegmentOutcome
+        /**
+         * Phase 2.4 (T038, contract §4): this segment's retryable episode
+         * is exhausted (5 attempts). The supervisor awaits all live
+         * workers first, then hands the download to the queue-level
+         * re-try handler — it is not a terminal failure.
+         */
+        data class EpisodeExhausted(val reason: String) : SegmentOutcome
+        /**
+         * Phase 2.4 (T021, FR-004): a new connection failed with
+         * 403/429/RST while a sibling transfers — host-limit evidence,
+         * not an error. No retry attempt is consumed; the segment returns
+         * to the planner at its durable offset.
+         */
+        data class HostLimit(val signal: String, val host: String) : SegmentOutcome
+        /**
+         * Phase 2.2 (T017): the victim stopped exactly at the supervisor's
+         * clip point; the supervisor records the split (contract §2.3).
+         */
+        data object Split : SegmentOutcome
+        /**
+         * Phase 2.11 (T063/T067, contracts §7): a segment worker parked
+         * for the network (see [AttemptOutcome.NetworkWait]). The
+         * supervisor records the reason, stops launching new workers,
+         * and returns [ParallelOutcome.NetworkWait] once every live
+         * worker has settled — the download parks, it never fails.
+         */
+        data class NetworkWait(val reason: NetworkWaitReason?) : SegmentOutcome
+    }
+
+    /** What one segment HTTP attempt returns to its worker loop. */
+    private sealed interface SegmentAttemptOutcome {
+        data object Done : SegmentAttemptOutcome
+        data class Retryable(val reason: String, val status: Int?, val retryAfter: String?) : SegmentAttemptOutcome
+        data class Terminal(val reason: String) : SegmentAttemptOutcome
+        data class Paused(val reason: String? = null) : SegmentAttemptOutcome
+        data object Cancelled : SegmentAttemptOutcome
+        /** 416: reset this segment to zero and re-request, bounded to 2 restarts. */
+        data class RestartSegment(val reason: String) : SegmentAttemptOutcome
+        /** Validators mismatched on the re-probe after a 200: restart the whole download. */
+        data class FileChanged(val probe: ProbeResult) : SegmentAttemptOutcome
+        /** 410 with a refresher: the supervisor refreshes and restarts the whole download. */
+        data object LinkExpired : SegmentAttemptOutcome
+        /** Phase 2.4 (FR-004): host-limit evidence — no retry consumed, segment returns to the planner. */
+        data class HostLimit(val signal: String) : SegmentAttemptOutcome
+        /**
+         * Phase 2.11 (T063/T067, contracts §7): the network policy asked
+         * this segment to park in `WAITING_NETWORK` (see
+         * [AttemptOutcome.NetworkWait]). The worker maps it immediately
+         * to [SegmentOutcome.NetworkWait] with no retry loop.
+         */
+        data class NetworkWait(val reason: NetworkWaitReason?) : SegmentAttemptOutcome
+        /**
+         * Phase 2.2 (T017): the victim stopped exactly at the supervisor's
+         * clip point. `runSegment` maps this immediately to
+         * [SegmentOutcome.Split] with no retry loop.
+         */
+        data object Split : SegmentAttemptOutcome
+    }
+
+    /** What the supervisor's segment fan-out returns to [runParallel]. */
+    private sealed interface ParallelOutcome {
+        data object Completed : ParallelOutcome
+        data class Paused(val reason: String? = null) : ParallelOutcome
+        data object Cancelled : ParallelOutcome
+        data class Failed(val reason: String) : ParallelOutcome
+        data class FileChanged(val probe: ProbeResult) : ParallelOutcome
+        data object LinkExpired : ParallelOutcome
+        /** Phase 2.4 (T038): a segment's episode is exhausted — queue-level re-try, not FAILED. */
+        data class EpisodeExhausted(val reason: String) : ParallelOutcome
+        /**
+         * Phase 2.11 (T063/T067, contracts §7): the segment fan-out
+         * parked for the network (see [AttemptOutcome.NetworkWait]).
+         * The caller parks the row and ends the worker.
+         */
+        data class NetworkWait(val reason: NetworkWaitReason?) : ParallelOutcome
+    }
+
+    /** The supervisor's resume re-probe decision (FR-026). */
+    private sealed interface ReprobeDecision {
+        data object Ok : ReprobeDecision
+        data class Restart(val probe: ProbeResult) : ReprobeDecision
+        data class Retryable(val outcome: AttemptOutcome.Retryable) : ReprobeDecision
+        data class Terminal(val reason: String) : ReprobeDecision
+        /** Phase 2.4 (T020/FR-006): the re-probe answered 403/410 — auth/expired, refresh flow. */
+        data object AuthExpired : ReprobeDecision
+        /**
+         * Phase 2.11 (T067, contracts §7.5): the re-probe answered a
+         * captive-portal page (`isTrap` with a non-HTML file expected).
+         * The caller parks in `WAITING_NETWORK` with `CAPTIVE_PORTAL`
+         * instead of restarting or failing.
+         */
+        data object Portal : ReprobeDecision
+    }
+
+    /**
+     * Shared per-download progress state (T032a): throttles Progress
+     * events to the checkpoint cadence across all segment workers.
+     * `lastEmitMs` starts at run start, so the first periodic emit waits
+     * a full interval; the final emit at completion is unconditional
+     * (callers emit it directly, not through here).
+     *
+     * Phase 2.2: the total is `baseBytes + settledBytes + liveTotal()`
+     * (research Decision 8) — `baseBytes` is DONE bytes from previous
+     * runs, `settledBytes` is bytes moved from "live" to "settled" when a
+     * worker's outcome is processed (added BEFORE its handle is removed,
+     * under [mutex], so the total never dips at a steal and is never
+     * double-counted), and `liveTotal()` sums the live handles.
+     * `segmentCount` / `segmentRanges` carry the supervisor's Room
+     * snapshot at emit time (FR-012).
+     */
+    private class DownloadProgress(
+        val intervalMs: Long,
+        @Volatile var lastEmitMs: Long,
+        @Volatile var lastBytes: Long,
+        val baseBytes: Long,
+        val liveTotal: () -> Long,
+        @Volatile var settledBytes: Long = 0,
+        @Volatile var segmentCount: Int = 0,
+        @Volatile var segmentRanges: List<Pair<Long, Long>> = emptyList(),
+        val mutex: Mutex = Mutex(),
+    ) {
+        /** Supervisor-side snapshot refresh (FR-012): called whenever the Room table changes. */
+        fun updateSegments(segments: List<SegmentEntity>) {
+            segmentCount = segments.size
+            segmentRanges = segments.sortedBy { it.startByte }
+                .map { it.startByte to (it.endByte?.plus(1) ?: Long.MAX_VALUE) }
+        }
+    }
+
+    /** Conflated emit: skips when inside the interval or another worker is emitting. */
+    private suspend fun DownloadProgress.maybeEmit(
+        id: Long,
+        totalBytes: Long?,
+        now: Long,
+        // Phase 6.1 (T037): the run's adaptive controller (null when
+        // NIA is off). Fed the windowed aggregate throughput on every
+        // emitted tick — one sample per progress interval, from
+        // whichever worker hits the tick first.
+        controller: AdaptiveController? = null,
+    ) {
+        if (now - lastEmitMs < intervalMs) return
+        if (!mutex.tryLock()) return
+        try {
+            if (now - lastEmitMs < intervalMs) return
+            val totalDownloaded = baseBytes + settledBytes + liveTotal()
+            val elapsed = (now - lastEmitMs).coerceAtLeast(1)
+            val bps = (totalDownloaded - lastBytes) * 1_000 / elapsed
+            lastEmitMs = now
+            lastBytes = totalDownloaded
+            controller?.observeThroughput(bps.toDouble())
+            emit(id, DownloadEvent.Progress(totalDownloaded, totalBytes, bps, segmentCount, segmentRanges))
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    private val workers = ConcurrentHashMap<Long, WorkerHandle>()
+    /** Live segment handles, keyed per download+segment (pause/cancel reach them here). */
+    private val segmentHandles = ConcurrentHashMap<SegmentKey, SegmentHandle>()
+    /**
+     * Phase 2.4 (FR-013, contract §5): per-host `Retry-After` not-before
+     * map, shared by every download. In-memory only, never persisted.
+     */
+    private val hostWaitRegistry = HostWaitRegistry(nowMs)
+    /**
+     * Phase 2.4 (T027, research Decision 6): engine-scope refresh
+     * awaits, one per download parked in `REFRESHING_LINK`. Gives
+     * [cancel] a handle on a wait that has no worker; a cancelled await
+     * discards any fresh link that arrives afterwards.
+     */
+    private val refreshJobs = ConcurrentHashMap<Long, Job>()
+    /**
+     * Phase 2.4 (FR-010): downloads whose link was just refreshed. A
+     * 403/410 on first use of the fresh URL is a failed refresh
+     * (FAILED `LINK_EXPIRED`), never a second refresh loop. Consumed on
+     * first use — a later expiry is a new expiry.
+     */
+    private val refreshedIds = ConcurrentHashMap.newKeySet<Long>()
+    /**
+     * Phase 2.4 (T021, FR-005): per-run host-limit caps, one per live
+     * download run. Set when host-limit evidence is emitted (the count
+     * of live transferring workers at that moment); the supervisor launch
+     * gate becomes `liveWorkers >= min(plannedCap, observedHostLimit)`.
+     * Dies with the run, never persisted, never shared across downloads.
+     */
+    private val observedHostLimits = ConcurrentHashMap<Long, Int>()
+    /**
+     * Phase 2.2 (T022b, contract §2.5): peak live-worker count per
+     * download, updated on every segment-handle register — the SC-004
+     * measurement. Entries are tiny (one Int per download id) and are
+     * read by tests after the run, so they are kept for the engine's
+     * lifetime rather than reaped at fan-out end.
+     */
+    private val peakLiveWorkers = ConcurrentHashMap<Long, Int>()
+    private val events = MutableSharedFlow<Pair<Long, DownloadEvent>>(extraBufferCapacity = 256)
+
+    /**
+     * Phase 2.5 (contracts §1.9): live read of the full-speed-when-away
+     * toggle, kept in step with `EngineSettings.fullSpeedWhenAway` by
+     * the observer in `ready`. Read by the limiter's bypass lambda.
+     */
+    @Volatile
+    private var fullSpeedWhenAwayEnabled: Boolean = false
+
+    /**
+     * Phase 2.5 (contracts §1.1): the speed limiter — one global bucket
+     * + one per-download bucket per running download. Tests pass a
+     * prebuilt limiter via the constructor; otherwise one is built from
+     * the (optional) presence provider, defaulting to always-present.
+     */
+    private val limiter: SpeedLimiter = speedLimiter ?: SpeedLimiter(
+        presenceProvider ?: DefaultPresenceProvider(),
+    ) { fullSpeedWhenAwayEnabled }
+
+    /**
+     * Phase 2.13 (T101, contracts §9.2): the shared read-buffer pool.
+     * One pool for the whole engine (read loops + publish copy share
+     * it through the publisher wiring) — a per-download pool would
+     * defeat the reuse the pool exists for. Built from the tier knob
+     * when the constructor did not pass one.
+     */
+    internal val pool: BufferPool = bufferPool ?: BufferPool(
+        bufferSizeBytes = deviceProfile.bufferSizeBytes,
+        maxPooled = deviceProfile.maxConcurrentWorkers + 2,
+    )
+
+    /**
+     * Phase 2.13 (T104, contracts §9.5): the reaction policy. Built
+     * from the pool + signals when signals are present; null when no
+     * signals are wired — the reactions no-op exactly as before 2.13.
+     */
+    private val reactor: PressureReactor? = pressureReactor
+        ?: deviceSignals?.let { PressureReactor(pool, it) }
+
+    /**
+     * Phase 2.13 (T104): live read of the charging-only option, kept
+     * in step with `EngineSettings.chargingOnlyDownloads` by the
+     * observer in `ready` (same pattern as `fullSpeedWhenAwayEnabled`).
+     */
+    @Volatile
+    private var chargingOnlyEnabled: Boolean = false
+
+    /**
+     * Phase 6.0 (T018, FR-601/FR-602, contract §1.2): the NIA gate —
+     * live read of `EngineSettings.niaEnabled`, kept in step by the
+     * observer in `ready` (same pattern as `fullSpeedWhenAwayEnabled`).
+     * OFF = the fixed-defaults path only: no adaptive code path may
+     * run while this is false. ON = the adaptive paths (6.1–6.4) are
+     * allowed. Read at download start; the controller hook (T037)
+     * re-reads it live per evaluation, so an OFF flip mid-download
+     * falls back to fixed defaults without failing the download.
+     * Default false — a missing `nia_enabled` key reads as OFF.
+     */
+    @Volatile
+    private var niaEnabled: Boolean = false
+
+    /**
+     * Phase 6.0 (T017/T018) test seam: the live gate value. The
+     * controller-engagement behaviour is proven by
+     * `AdaptiveControllerTest` (T034, Chunk 4); this accessor only
+     * proves the gate itself was read.
+     */
+    internal val niaGateEnabled: Boolean get() = niaEnabled
+
+    /**
+     * Phase 2.13 (T104): downloads refused a start by the pressure
+     * gate (thermal ≥ moderate, or charging-only with no charger).
+     * A refused start is a deferral, never a drop: when the signals
+     * allow starts again, exactly these ids are resumed — nothing
+     * else is ever auto-started by a signal change (the T048
+     * boot/recovery rule: recovery never auto-starts).
+     */
+    private val pressureDeferredIds = ConcurrentHashMap.newKeySet<Long>()
+
+    /**
+     * Phase 2.13 (T104): whether a NEW transfer may start right now.
+     * Thermal ≥ moderate refuses; charging-only refuses while the
+     * device is not charging. With no signals wired everything is
+     * allowed (the pre-2.13 behaviour — a signal we cannot read must
+     * not block a download).
+     */
+    private fun canStartNewDownloads(): Boolean {
+        if (reactor?.newStartsAllowed == false) return false
+        if (chargingOnlyEnabled && deviceSignals?.isCharging?.value == false) return false
+        return true
+    }
+
+    /** Phase 2.13 (T104): resumes exactly the pressure-deferred ids that are still QUEUED. */
+    private suspend fun resumePressureDeferred() {
+        val ids = pressureDeferredIds.toList()
+        for (id in ids) {
+            pressureDeferredIds.remove(id)
+            val row = repository.get(id) ?: continue
+            // Phase 3.4 (T034): a deferred row re-enters its queue's
+            // promotion — it competes for a slot like any QUEUED row.
+            if (row.status == DownloadStatus.QUEUED) promoteQueue(row.queueId)
+        }
+    }
+
+    /**
+     * Phase 2.13 (T104): the supervisor's fan-out cap under the live
+     * pressure factors (thermal/battery). The factors only ever shrink
+     * the cap — a cool device with the saver off returns the base cap
+     * unchanged — and in-flight workers are never killed by a cap
+     * change (the cap only bounds future launches/steals).
+     */
+    private fun pressureCap(baseCap: Int): Int = reactor?.connectionCap(baseCap) ?: baseCap
+
+    /** Test-visible peak live-worker count for one download (0 when never run). */
+    internal fun peakLiveWorkers(downloadId: Long): Int = peakLiveWorkers[downloadId] ?: 0
+
+    /** Records a register: peak = max(peak, live handle count for this download). */
+    private fun noteWorkerRegistered(downloadId: Long) {
+        val live = segmentHandles.keys.count { it.downloadId == downloadId }
+        peakLiveWorkers.compute(downloadId) { _, current -> maxOf(current ?: 0, live) }
+    }
+
+    /**
+     * Startup reconcile (Recovery) + health report; every public call
+     * awaits it. Phase 2.3 (contract §7–§8): the database health gate
+     * runs BEFORE `reconcile()` — on anything but Healthy, reconcile is
+     * skipped entirely, HealthBus reports FAILED with `DB_CORRUPT` /
+     * `DB_CHECK_TIMEOUT`, and the engine enters fail-safe mode
+     * ([databaseHealthy] = false); no `.part` file is touched on that
+     * path and no rebuild is attempted. Otherwise the `RecoveryReport`
+     * is emitted as a [DownloadEvent.RecoveryReport] event, one redacted
+     * HealLog entry per finding, and a HealthBus report (OK when clean,
+     * DEGRADED `RECOVERY_PARTIAL` when any finding needs the user to
+     * know); crashed RUNNING rows rest at PAUSED (research Decision 8,
+     * option B — no auto-start is built in this phase).
+     */
+    private val ready = scope.async(ioDispatcher) {
+        // Phase 2.5 (T023, contracts §1.8/§1.9): observe the global-cap
+        // and full-speed-when-away Flows live. The collectors are
+        // children of `scope`, not of this async, so they keep running
+        // after reconcile finishes; the next acquire uses the new rate
+        // (existing tokens kept, capacity recomputed by the bucket).
+        if (engineSettings != null) {
+            scope.launch {
+                engineSettings.globalSpeedLimitBps.collect { limiter.setGlobalRate(it) }
+            }
+            scope.launch {
+                engineSettings.fullSpeedWhenAway.collect { fullSpeedWhenAwayEnabled = it }
+            }
+            // Phase 2.13 (T104): live read of the charging-only option.
+            scope.launch {
+                engineSettings.chargingOnlyDownloads.collect { chargingOnlyEnabled = it }
+            }
+            // Phase 6.0 (T018, FR-601/FR-602): live read of the NIA
+            // gate — same pattern as the charging-only option above.
+            scope.launch {
+                engineSettings.niaEnabled.collect { niaEnabled = it }
+            }
+        }
+        try {
+            // Phase 2.12 (T086): the Doctor owns startup when one is
+            // wired (an explicit [doctor] from tests, or one built
+            // from the journal snapshot + database in production) —
+            // health check, snapshot rebuild when corrupt, reconcile
+            // (time-budgeted, large repairs in the background). Without
+            // a Doctor the legacy inline path runs exactly as before.
+            val activeDoctor = doctor
+                ?: if (journalSnapshot != null || database != null) buildDoctor() else null
+            val republishIds: List<Long>
+            if (activeDoctor != null) {
+                val doctorReport = activeDoctor.runAtStartup()
+                when (doctorReport.health) {
+                    DoctorHealth.CHECK_TIMED_OUT -> {
+                        databaseHealthy = false
+                        reportHealth(Health.FAILED, "DB_CHECK_TIMEOUT")
+                        healLog.log("core-engine", "DB_CHECK_TIMEOUT", "REPORTED", "APP_ALIVE")
+                        return@async
+                    }
+                    DoctorHealth.CORRUPT -> when (val rebuilt = doctorReport.rebuilt) {
+                        is DoctorRebuildOutcome.FailedSafe,
+                        DoctorRebuildOutcome.NothingToRebuild -> {
+                            databaseHealthy = false
+                            reportHealth(Health.FAILED, "DB_CORRUPT")
+                            healLog.log("core-engine", "DB_CORRUPT", "REPORTED", "APP_ALIVE")
+                            return@async
+                        }
+                        is DoctorRebuildOutcome.Rebuilt -> {
+                            // The database is fresh and reconcile already
+                            // ran inside the Doctor. The user is told on
+                            // the HealthBus (the RebuildNotifier posts
+                            // it) and on the Self-heal activity screen
+                            // (the Doctor's DB_REBUILD HealLog entry).
+                            reportHealth(Health.DEGRADED, "DB_REBUILT")
+                        }
+                        null -> {
+                            databaseHealthy = false
+                            reportHealth(Health.FAILED, "DB_CORRUPT")
+                            return@async
+                        }
+                    }
+                    DoctorHealth.HEALTHY -> Unit
+                }
+                // A reconcile that went to the background re-publishes
+                // on the next start (its rows are still VERIFYING then);
+                // nothing is lost by not starting them now.
+                republishIds = doctorReport.reconcile?.republishIds.orEmpty()
+            } else {
+                when (val health = healthCheck?.invoke()) {
+                    null, DatabaseHealth.Healthy -> Unit
+                    is DatabaseHealth.Corrupt -> {
+                        databaseHealthy = false
+                        reportHealth(Health.FAILED, "DB_CORRUPT")
+                        healLog.log("core-engine", "DB_CORRUPT", "REPORTED", "APP_ALIVE")
+                        return@async
+                    }
+                    DatabaseHealth.CheckTimedOut -> {
+                        databaseHealthy = false
+                        reportHealth(Health.FAILED, "DB_CHECK_TIMEOUT")
+                        healLog.log("core-engine", "DB_CHECK_TIMEOUT", "REPORTED", "APP_ALIVE")
+                        return@async
+                    }
+                }
+                republishIds = runRecoveryStep().republishIds
+            }
+            // Journal snapshot (T087): a fresh snapshot at startup —
+            // forced, so the rebuild source exists even when the last
+            // write was recent.
+            noteStateChange(force = true)
+            // Disk-full auto-resume on engine start (T091).
+            resumeIfSpaceAvailableInternal()
+            // Phase 3.5 (T044): cap-period auto-resume on engine start —
+            // WAITING_LIMIT rows whose period rolled over restart
+            // without a user tap (the cap paused them, not a crash).
+            resumeLimitParked()
+            for (id in republishIds) startWorker(id)
+            // Phase 2.4 (T032/FR-012, T040): REFRESHING_LINK rows re-enter
+            // the refresh wait — LinkExpired is re-emitted once per engine
+            // start so the expiry notification is re-posted once — and
+            // QUEUED re-try rows whose nextRetryAt is already past are
+            // startable by a later engine start. Recovery itself never
+            // auto-starts them; this engine start does.
+            for (row in repository.getByStatus(DownloadStatus.REFRESHING_LINK)) {
+                emit(row.id, DownloadEvent.LinkExpired(row.referrer, row.fileName, row.totalBytes, row.etag))
+                if (linkRefresher == null) {
+                    failRow(row, "LINK_EXPIRED")
+                } else {
+                    launchRefreshAwait(row)
+                }
+            }
+            // Phase 3.4 (T034, FR-3.4-02/03): engine start promotes every
+            // queue — due re-try rows restart in priority order, up to each
+            // queue's cap, and a row with a future nextRetryAt is never
+            // promotable (the 2.4 rule, replicated in QueuePromotion).
+            // Recovery itself still starts nothing; this engine start does,
+            // through the dispatcher. The old loop started due rows
+            // directly, without a cap.
+            promoteAllQueues()
+            // Phase 2.11 (T063/T065/T069): observe the network policy
+            // and the two global network rules live. The collectors are
+            // children of `scope`, not of this async, so they keep
+            // running after reconcile finishes. They launch AFTER
+            // reconcile: re-evaluation reads and writes rows, and must
+            // never race the startup clamp. The snapshot flow emits its
+            // current value on collect, so a WAITING_NETWORK row that
+            // is already eligible schedules its resume at startup
+            // (FR-1108: recovery leaves it waiting; the policy — not
+            // recovery — restarts it). With no policy wired the engine
+            // behaves exactly as before (the collectors do not exist).
+            if (networkPolicy != null) {
+                scope.launch {
+                    networkPolicy.snapshot.collect { reevaluateNetworkPolicy(mergedSnapshot()) }
+                }
+                if (engineSettings != null) {
+                    scope.launch {
+                        engineSettings.wifiOnlyGlobal.collect {
+                            wifiOnlyGlobal = it
+                            reevaluateNetworkPolicy(mergedSnapshot())
+                        }
+                    }
+                    scope.launch {
+                        engineSettings.allowMeteredGlobal.collect {
+                            allowMeteredGlobal = it
+                            reevaluateNetworkPolicy(mergedSnapshot())
+                        }
+                    }
+                }
+            }
+            // Phase 2.13 (T104): wire the pressure reactions. The
+            // collectors are children of `scope`, so they keep running
+            // after reconcile finishes. When the signals allow starts
+            // again, exactly the pressure-deferred downloads resume —
+            // nothing else is ever auto-started by a signal change.
+            reactor?.collectIn(scope)
+            if (deviceSignals != null) {
+                scope.launch {
+                    deviceSignals.thermalStatus.collect {
+                        if (canStartNewDownloads()) resumePressureDeferred()
+                        // Phase 3.14 (T103): a thermal change is also a
+                        // policy change — a cooled device un-parks
+                        // THERMAL_LIMIT rows.
+                        reevaluateNetworkPolicy(mergedSnapshot())
+                    }
+                }
+                scope.launch {
+                    deviceSignals.isCharging.collect {
+                        if (canStartNewDownloads()) resumePressureDeferred()
+                        // Phase 3.14 (T103): plugging in un-parks
+                        // CHARGING_REQUIRED rows (staggered resume).
+                        reevaluateNetworkPolicy(mergedSnapshot())
+                    }
+                }
+                scope.launch {
+                    deviceSignals.batteryPct.collect {
+                        // Phase 3.14 (T103): crossing the minimum
+                        // un-parks BATTERY_LOW rows.
+                        reevaluateNetworkPolicy(mergedSnapshot())
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reportHealth(Health.DEGRADED, "RECOVERY_FAILED")
+            healLog.log("core-engine", "RECOVERY_FAILED", "REPORTED", "APP_ALIVE")
+        }
+    }
+
+    /** Fail-safe rejection (contract §7.3): mutating entry points refuse when the database is unhealthy. */
+    private fun requireDatabaseHealthy() {
+        if (!databaseHealthy) throw IllegalStateException("DB_CORRUPT")
+    }
+
+    // ---- Phase 2.11 network policy (contracts §7, FR-1101–FR-1109) ----
+
+    /**
+     * Phase 2.11 (T063/T065/T069): live read of the global Wi-Fi-only
+     * rule, kept in step with `EngineSettings.wifiOnlyGlobal` by the
+     * observer in `ready`. Read by [currentPolicyDecision].
+     */
+    @Volatile
+    private var wifiOnlyGlobal: Boolean = false
+
+    /**
+     * Phase 2.11 (T063/T065/T069): live read of the global metered
+     * permission, kept in step with `EngineSettings.allowMeteredGlobal`
+     * by the observer in `ready`. Read by [currentPolicyDecision].
+     */
+    @Volatile
+    private var allowMeteredGlobal: Boolean = true
+
+    /**
+     * Phase 2.11 (T063, FR-1101): engine-scope resume jobs, one per
+     * download parked in `WAITING_NETWORK`. Gives [pause]/[cancel] and
+     * [parkForNetwork] a handle on a wait that has no worker; a
+     * cancelled job never restarts its download. A flapping network
+     * never stacks resumes: [scheduleResume] cancels the previous job
+     * for the id before scheduling a new one.
+     */
+    private val resumeJobs = ConcurrentHashMap<Long, Job>()
+
+    /**
+     * Phase 2.11 (T063, FR-1101): per-download resume-attempt counts
+     * for the staggered backoff. Grows only when a resume actually
+     * fires (see [scheduleResume]) — a flap that cancels the job
+     * before it fires never inflates the delay. Reset when a transfer
+     * starts (the runWorker gate), on pause, and on cancel.
+     */
+    private val resumeAttempts = ConcurrentHashMap<Long, Int>()
+
+    /** The wait reasons the policy stores (a stale `errorReason` is cleared from this set on a gate-pass). */
+    private val networkWaitReasons = setOf(
+        "WIFI_ONLY", "METERED_NOT_ALLOWED", "CAPTIVE_PORTAL",
+        // Phase 3.14 (T103): the power + VPN wait reasons.
+        "CHARGING_REQUIRED", "BATTERY_LOW", "THERMAL_LIMIT", "VPN_REQUIRED",
+    )
+
+    /**
+     * The pure policy decision for [row] on the current snapshot.
+     * A null policy (engines built before 2.11, tests without one)
+     * allows everything — the engine behaves exactly as before.
+     */
+    /**
+     * Phase 3.14 (T103): the snapshot the policy actually evaluates —
+     * the connectivity snapshot overlaid with the live device signals
+     * (charging, battery, thermal). The network policy owns the
+     * network half; DeviceSignals owns the power half; the engine is
+     * the only place that sees both. Without signals the base snapshot
+     * stands (its power defaults are permissive).
+     */
+    private fun mergedSnapshot(): ConnectivitySnapshot {
+        val base = networkPolicy?.snapshot?.value ?: ConnectivitySnapshot.NO_NETWORK
+        val signals = deviceSignals ?: return base
+        return base.copy(
+            isCharging = signals.isCharging.value,
+            batteryPct = signals.batteryPct.value,
+            thermalStatus = signals.thermalStatus.value,
+        )
+    }
+
+    private fun currentPolicyDecision(row: DownloadEntity): NetworkDecision {
+        val policy = networkPolicy ?: return NetworkDecision.Allowed
+        return evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, mergedSnapshot())
+    }
+
+    /**
+     * Re-evaluates every download against one connectivity snapshot
+     * (contracts §7.1–§7.3, FR-1105/FR-1107). Called on every snapshot
+     * emission and every global-rule change.
+     *
+     * - A RUNNING download that may no longer transfer parks at once
+     *   ([requestNetworkPark]); an allowed one keeps transferring.
+     * - A WAITING_NETWORK row that became eligible schedules its
+     *   staggered resume; one still waiting under a different reason
+     *   updates the reason (same wait, new name); the same reason is
+     *   a no-op.
+     * - QUEUED / PROBING / RETRY_WAIT / PAUSED rows are deliberately
+     *   untouched: QUEUED and PROBING cannot legally enter
+     *   WAITING_NETWORK (no table edge), PAUSED is a user decision the
+     *   network must never override, and a RETRY_WAIT row parks when
+     *   its delay elapses ([waitForRetry]'s post-delay check) — the
+     *   legal path is RETRY_WAIT → RUNNING → WAITING_NETWORK.
+     */
+    private suspend fun reevaluateNetworkPolicy(snapshot: ConnectivitySnapshot) {
+        for (row in repository.getByStatus(DownloadStatus.RUNNING)) {
+            when (val decision = evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot)) {
+                is NetworkDecision.Wait -> requestNetworkPark(row.id, decision.reason)
+                NetworkDecision.Allowed -> Unit
+            }
+        }
+        for (row in repository.getByStatus(DownloadStatus.WAITING_NETWORK)) {
+            when (val decision = evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot)) {
+                NetworkDecision.Allowed -> scheduleResume(row.id)
+                is NetworkDecision.Wait -> {
+                    val reasonName = decision.reason?.name
+                    if (row.errorReason != reasonName) {
+                        repository.update(row.copy(errorReason = reasonName, updatedAt = nowMs()))
+                        emit(row.id, DownloadEvent.StateChanged(DownloadStatus.WAITING_NETWORK, reasonName))
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Asks a running download to park (contracts §7.1–§7.3): sets the
+     * in-flight flag + reason on its handle, cancels its live calls,
+     * and cancels its job — the same wake-up pattern as [pause].
+     * The worker's read loops and the `runWorker`
+     * `CancellationException` catch converge on
+     * [finalizeNetworkWait], which writes the park. The supervisor job
+     * itself is NOT cancelled by the portal path (see the
+     * `SegmentOutcome.NetworkWait` handling in [runSegmentWorkers]):
+     * that path sets the flag and cancels the segment calls directly,
+     * and the supervisor awaits every live worker before returning
+     * the park.
+     */
+    private fun requestNetworkPark(id: Long, reason: NetworkWaitReason?) {
+        val handle = workers[id] ?: return
+        handle.networkWaitReason = reason
+        handle.networkWaitRequested = true
+        handle.currentCall.get()?.cancel()
+        cancelSegmentCalls(id)
+        handle.job?.cancel()
+    }
+
+    /**
+     * The single durable writer for the network wait (contracts
+     * §7.1–§7.3). RUNNING → WAITING_NETWORK with the reason in
+     * `errorReason` (null for plain loss); an already-waiting row only
+     * updates its reason. The episode counters are discarded (a resume
+     * starts a fresh episode — the wait is not a failure), the
+     * next-retry instant is cleared, and a stale resume job is
+     * cancelled so a flapping network cannot stack resumes. The resume
+     * backoff is NOT bumped here — it grows only when a resume
+     * actually fires (see [scheduleResume]). Invalid sources (QUEUED /
+     * PROBING / RETRY_WAIT / PAUSED / terminal) are logged, never
+     * silently accepted — the table has no edge into WAITING_NETWORK
+     * from them.
+     */
+    private suspend fun parkForNetwork(row: DownloadEntity, reason: NetworkWaitReason?) {
+        val current = repository.get(row.id) ?: return
+        val reasonName = reason?.name
+        if (current.status == DownloadStatus.WAITING_NETWORK) {
+            if (current.errorReason != reasonName) {
+                repository.update(current.copy(errorReason = reasonName, updatedAt = nowMs()))
+                emit(row.id, DownloadEvent.StateChanged(DownloadStatus.WAITING_NETWORK, reasonName))
+            }
+            return
+        }
+        if (current.status != DownloadStatus.RUNNING) {
+            healLog.log("core-engine", "INVALID_TRANSITION", "REPORTED", "APP_ALIVE")
+            return
+        }
+        resumeJobs[row.id]?.cancel()
+        repository.update(
+            current.copy(
+                status = DownloadStatus.WAITING_NETWORK,
+                errorReason = reasonName,
+                retryCount = 0,
+                nextRetryAt = null,
+                updatedAt = nowMs(),
+            ),
+        )
+        emit(row.id, DownloadEvent.StateChanged(DownloadStatus.WAITING_NETWORK, reasonName))
+        // Gate fix 2026-11-28 (Phase 3+4 verification — the
+        // portal-transfer resume stall, proven by the NetworkPolicy
+        // diagnostic run): a park that lands while the current snapshot
+        // ALREADY allows the row is immediately stale, and the row
+        // strands — the snapshot collector only fires on snapshot
+        // CHANGES, so no later emission will ever resume it. The case
+        // that proved it: the resume's transfer got the harness's
+        // one-shot portal page and re-parked AFTER the test had cleared
+        // the portal; the single scheduleResume from the clear had
+        // already fired, and nothing else could fire again. Schedule
+        // the normal staggered resume here instead; the worker's gate
+        // re-checks the policy at fire time and re-parks if the portal
+        // is still intercepting, and the backoff grows per attempt
+        // (resumeAttempts is bumped only when a resume fires), so a
+        // persistently-intercepting portal backs off instead of
+        // spinning. Guarded on a non-null policy: without one there is
+        // no snapshot to disagree with, and the pre-existing behaviour
+        // (park sticks until an external resume) is preserved.
+        val parked = repository.get(row.id) ?: return
+        if (networkPolicy != null &&
+            currentPolicyDecision(parked) is NetworkDecision.Allowed
+        ) {
+            scheduleResume(row.id)
+        }
+    }
+
+    /**
+     * The worker-end finalizer for a network park — the twin of
+     * [finalizePause]. Writes the wait (via [parkForNetwork]; a row
+     * [waitForRetry] already parked is a no-op there), then releases
+     * the worker slot. Runs under NonCancellable: the worker job was
+     * cancelled to wake it ([requestNetworkPark]), so the write must
+     * complete anyway — exactly like the pause path. [reason] defaults
+     * to the handle's requested reason; outcome paths pass their own.
+     */
+    private suspend fun finalizeNetworkWait(
+        row: DownloadEntity,
+        handle: WorkerHandle,
+        reason: NetworkWaitReason? = handle.networkWaitReason,
+    ) {
+        withContext(NonCancellable) {
+            parkForNetwork(row, reason)
+        }
+        workers.remove(row.id, handle)
+        maybeStopHost()
+    }
+
+    // ---- Phase 3.5 data cap (T044, contracts §5.4) ----
+
+    /**
+     * Checks the queue cap after a committed checkpoint and asks this
+     * run to park when it is spent. A store read failure is treated as
+     * "not spent" — the accounting already committed in the checkpoint
+     * transaction, so a failed read must never park a download or crash
+     * the worker; the next checkpoint re-checks.
+     */
+    private suspend fun maybeParkForLimit(row: DownloadEntity) {
+        val store = queueCapStore ?: return
+        val queueId = row.queueId ?: return
+        val spent = runCatching { store.isCapSpent(queueId, nowMs()) }.getOrDefault(false)
+        if (spent) requestLimitPark(row.id)
+    }
+
+    /**
+     * Asks a running download to park for a spent cap (mirrors
+     * [requestNetworkPark]): sets the in-flight flag, cancels its live
+     * calls, and cancels its job — the worker's `CancellationException`
+     * catch converges on [finalizeLimitPark], which writes the park.
+     */
+    private fun requestLimitPark(id: Long) {
+        val handle = workers[id] ?: return
+        handle.limitParkRequested = true
+        handle.currentCall.get()?.cancel()
+        cancelSegmentCalls(id)
+        handle.job?.cancel()
+    }
+
+    /**
+     * The single durable writer for the limit park (contracts §5.4):
+     * RUNNING → WAITING_LIMIT with reason `CAP_SPENT` in `errorReason`.
+     * An already-waiting row is a no-op. Invalid sources (QUEUED /
+     * PROBING / RETRY_WAIT / PAUSED / terminal) are logged, never
+     * silently accepted — the table has no edge into WAITING_LIMIT
+     * from them.
+     */
+    private suspend fun parkForLimit(row: DownloadEntity) {
+        val current = repository.get(row.id) ?: return
+        if (current.status == DownloadStatus.WAITING_LIMIT) return
+        if (current.status != DownloadStatus.RUNNING) {
+            healLog.log("core-engine", "INVALID_TRANSITION", "REPORTED", "APP_ALIVE")
+            return
+        }
+        repository.update(
+            current.copy(
+                status = DownloadStatus.WAITING_LIMIT,
+                errorReason = "CAP_SPENT",
+                updatedAt = nowMs(),
+            ),
+        )
+        emit(row.id, DownloadEvent.StateChanged(DownloadStatus.WAITING_LIMIT, "CAP_SPENT"))
+        healLog.log("core-engine", "CAP_SPENT", "PARKED", "APP_ALIVE")
+    }
+
+    /** Finalizes a limit park requested mid-run (mirrors [finalizeNetworkWait]). */
+    private suspend fun finalizeLimitPark(row: DownloadEntity, handle: WorkerHandle) {
+        withContext(NonCancellable) {
+            parkForLimit(row)
+        }
+        workers.remove(row.id, handle)
+        maybeStopHost()
+    }
+
+    /**
+     * Auto-resumes WAITING_LIMIT rows whose queue cap is no longer
+     * spent (contracts §5.4): the cap paused them, not a crash, so the
+     * next period restarts them without a user tap — WAITING_LIMIT →
+     * QUEUED, then the worker starts (the manual-resume path). A row
+     * whose cap is still spent stays parked. No store wired → no-op.
+     * Called on engine start and on every worker start (any engine
+     * activity re-checks the parked rows).
+     */
+    private suspend fun resumeLimitParked() {
+        val store = queueCapStore ?: return
+        for (row in repository.getByStatus(DownloadStatus.WAITING_LIMIT)) {
+            val queueId = row.queueId ?: continue
+            val spent = runCatching { store.isCapSpent(queueId, nowMs()) }.getOrDefault(true)
+            if (!spent) {
+                val current = repository.get(row.id) ?: continue
+                if (current.status != DownloadStatus.WAITING_LIMIT) continue
+                repository.update(
+                    current.copy(
+                        status = DownloadStatus.QUEUED,
+                        errorReason = null,
+                        updatedAt = nowMs(),
+                    ),
+                )
+                emit(row.id, DownloadEvent.StateChanged(DownloadStatus.QUEUED))
+                healLog.log("core-engine", "CAP_RESET", "RESUMED", "APP_ALIVE")
+                startWorker(row.id)
+            }
+        }
+    }
+
+    /**
+     * Schedules one staggered resume for a parked download (FR-1101):
+     * the delay is the 2.4 backoff number
+     * ([ErrorClassifier.backoffMs] — 2 s doubling, 60 s cap, ±25%
+     * jitter) at the download's resume-attempt count, so resumes
+     * spread instead of thundering-herding the network. A previous
+     * pending resume for the id is cancelled first (exactly one
+     * pending resume per download). The attempt count grows only when
+     * the resume actually fires — a flap that cancels the job before
+     * it fires never inflates the delay. After the delay the row is
+     * re-read and restarted only if it is still WAITING_NETWORK (the
+     * runWorker gate re-checks the policy, so a stale resume can never
+     * start a transfer on a disallowed network).
+     */
+    private fun scheduleResume(id: Long) {
+        resumeJobs[id]?.cancel()
+        val job = scope.launch {
+            try {
+                delayMs(resumeDelayMs(resumeAttempts[id] ?: 0, random))
+                val current = repository.get(id) ?: return@launch
+                if (current.status != DownloadStatus.WAITING_NETWORK) return@launch
+                resumeAttempts[id] = (resumeAttempts[id] ?: 0) + 1
+                startWorker(id)
+            } finally {
+                resumeJobs.remove(id, coroutineContext[Job])
+            }
+        }
+        resumeJobs[id] = job
+    }
+
+    /**
+     * Phase 2.11 (T067, contracts §7.5): true when a 2xx response
+     * carries a `text/html` body for a file that is not HTML — a
+     * captive-portal answer, never the file. FTP transports return
+     * null for `Content-Type`, so the check is HTTP-only by
+     * construction. The `text/html` prefix match tolerates parameters
+     * (`text/html; charset=utf-8`).
+     */
+    private fun isPortalAnswer(conn: TransportConnection, row: DownloadEntity): Boolean {
+        val contentType = conn.header("Content-Type") ?: return false
+        if (!contentType.lowercase().startsWith("text/html")) return false
+        return !isHtmlExpected(row)
+    }
+
+    // ---- DownloadEngine ----
+
+    override suspend fun enqueue(request: EnqueueRequest): Long {
+        ready.await()
+        requireDatabaseHealthy()
+        // Follow-up fix 2026-11-27: parse with java.net.URI, not
+        // java.net.URL — URL rejects the `ftps` scheme (unknown
+        // protocol) the engine itself supports (FR-901–FR-908), so
+        // every FTPS enqueue threw "malformed URL". URI accepts any
+        // scheme; the scheme allow-list lives in transportForScheme.
+        // A missing scheme is still malformed (URL rejected it too).
+        val parsedUrl = try {
+            java.net.URI(request.url)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("malformed URL: ${request.url}")
+        }
+        val scheme = parsedUrl.scheme?.lowercase()
+            ?: throw IllegalArgumentException("malformed URL: ${request.url}")
+        val url = parsedUrl.toString()
+        // Phase 2.9 (FR-906): a password embedded in an FTP(S) URL
+        // would land in Room (the row stores the URL) — reject it.
+        // Credentials come only from a CredentialRef, never from the URL.
+        if (scheme == "ftp" || scheme == "ftps") {
+            val userInfo = parsedUrl.userInfo
+            require(userInfo == null || ':' !in userInfo) {
+                "FTP URL must not embed a password; use a credential reference"
+            }
+        }
+        request.expectedHash?.let {
+            // Phase 2.7 (FR-703): 32/40/64-char lowercase hex
+            // (MD5/SHA-1/SHA-256) — one rule, shared with the repository
+            // write path (DownloadValidation), so a hash accepted here is
+            // accepted at insert and a malformed one never reaches
+            // verification.
+            require(com.dreamsofts.neodm.data.DownloadValidation.isValidExpectedHash(it)) {
+                "expectedHash must be 32/40/64-char lowercase hex (MD5/SHA-1/SHA-256)"
+            }
+        }
+        // Phase 2.10 (FR-1003): the per-download proxy override is
+        // all-or-nothing — host without port (or port without host) is
+        // a caller error, not a half-configured proxy (same rule as
+        // the row write-time check in DownloadValidation).
+        require((request.proxyHost == null) == (request.proxyPort == null)) {
+            "proxyHost and proxyPort must both be set or both null"
+        }
+        val now = nowMs()
+        // Phase 3.4 (T034): a null queueId means Main, but it must not
+        // stay null on the row — the v3→v4 migration backfills old rows'
+        // NULL to Main's id, so a new row left NULL would split Main into
+        // two promotion groups (null-rows and Main-id rows), each with
+        // its own cap. Resolve null to Main's id here: enqueue is the
+        // single choke point (every row is created through it). When the
+        // database is absent (unit tests over InMemoryRepository, no
+        // queues table) the row stays null and promotion treats null as
+        // Main with the default cap.
+        val queueId = request.queueId ?: resolveMainQueueId()
+        // Phase 5.3 (FR-511/512, T114): a playlist never probes and
+        // never plans byte ranges — its own enqueue path below.
+        if (request.transferKind == TransferKind.PLAYLIST) {
+            return enqueuePlaylist(request, url, queueId)
+        }
+        val id = repository.insert(
+            DownloadEntity(
+                url = url,
+                fileName = request.fileNameOverride ?: "download",
+                partPath = "",
+                expectedHash = request.expectedHash,
+                // Phase 3.11 (FR-3.11-05, T079): sequential mode.
+                sequential = request.sequential,
+                // Phase 3.14 (T095): the row carries the effective
+                // conflict policy — the per-download override, else the
+                // global setting at enqueue time — so publishStep
+                // never re-reads a setting that may since have changed.
+                conflictPolicy = request.conflictPolicy
+                    ?: engineSettings?.conflictPolicy?.first() ?: "RENAME",
+                // Phase 2.9 (T048/T053): the transport for this URL's
+                // scheme, and the credential reference (never the
+                // value) the transfer will resolve at connect time.
+                transport = transportForScheme(url),
+                ftpCredentialRef = request.ftpCredentialRef?.alias,
+                // Phase 2.10 (FR-1003): the per-download proxy
+                // override (host/port/ref, all nullable — null/null
+                // means "use the global proxy").
+                proxyHost = request.proxyHost,
+                proxyPort = request.proxyPort,
+                proxyCredentialRef = request.proxyCredentialRef?.alias,
+                // Phase 2.11 (FR-1103/FR-1104): the per-download
+                // network rules — evaluated by the network policy on
+                // every network change.
+                wifiOnly = request.wifiOnly,
+                allowMetered = request.allowMetered,
+                // Phase 4.2 (FR-411): the browser handoff fields — the
+                // row columns already exist; the request carries them.
+                // cookieRef is the alias only, never a cookie value.
+                referrer = request.referrer,
+                cookieRef = request.cookieRef?.alias,
+                userAgent = request.userAgent,
+                sourceType = request.sourceType,
+                // Phase 3.1 (FR-3.1-01/02, FR-3.2-02): the queue,
+                // category, and explicit destination the add sheet
+                // carries; nulls mean Main / extension-resolved /
+                // category folder (T024). The queue null is resolved to
+                // Main's id above (T034), so the row never stores it.
+                queueId = queueId,
+                categoryId = request.categoryId,
+                destination = request.destination,
+                status = DownloadStatus.QUEUED,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        val partFile = File(partDir, "$id.part")
+        var row = repository.get(id)!!
+            .copy(partPath = partFile.absolutePath, status = DownloadStatus.PROBING, updatedAt = nowMs())
+        repository.update(row)
+        emit(id, DownloadEvent.StateChanged(DownloadStatus.PROBING))
+
+        val probe = probeWithRetry(url, request.ftpCredentialRef, proxyConfigFor(row), row)
+        if (probe == null || probe.failureReason != null) {
+            val reason = probe?.failureReason ?: "NETWORK_ERROR"
+            // Phase 2.4 (T020/FR-006): a 403/410 on the very first request
+            // (probe) is AUTH_EXPIRED by definition — refresh flow, no
+            // retry episode, never a retry loop.
+            if (probe != null && isAuthExpiredReason(reason)) {
+                val running = transition(row, DownloadStatus.RUNNING) ?: return id
+                enterRefreshingLink(running)
+                return id
+            }
+            // Gate fix 2026-11-28: a 404 on the probe is the same "file
+            // gone from this host" as a 404 on the transfer — route it
+            // through failRow, which tries the next mirror before
+            // failing (PROBING → FAILED is a legal transition; failRow
+            // owns the outcome — mirror switch, or FAILED + event).
+            if (reason == "NOT_FOUND") {
+                failRow(row, reason)
+                return id
+            }
+            row = row.copy(status = DownloadStatus.FAILED, errorReason = reason, updatedAt = nowMs())
+            repository.update(row)
+            emit(id, DownloadEvent.Failed(reason))
+            return id
+        }
+        if (probe.isTrap) {
+            // Phase 2.11 (T067, contracts §7.5): the probe answered
+            // HTML where a non-HTML file was expected — a captive
+            // portal, not a trap file. The download parks in
+            // WAITING_NETWORK with CAPTIVE_PORTAL (the state event is
+            // the notifier's trigger) and resumes when the portal
+            // clears; it never fails fast, and no portal byte is ever
+            // written. The row passes through RUNNING first: the table
+            // has no PROBING → WAITING_NETWORK row (same pattern as
+            // enterRefreshingLink). A genuine HTML download is NOT a
+            // trap at all: the row is fresh here (applyProbeAndPlan
+            // has not run), so isHtmlExpected(row) sees only the
+            // URL-derived name — but the probe's own filename (from
+            // Content-Disposition, e.g. page.html) is the evidence.
+            // The portal page carries no filename; the genuine file
+            // does. Follow-up fix 2026-11-27 (SC-11.3): consult the
+            // probe's filename too, and let a genuine .html download
+            // fall through to applyProbeAndPlan. The old HTML_TRAP
+            // failure for expected-HTML rows is removed — it
+            // contradicted T066, which requires a genuine .html
+            // download to complete, not fail.
+            val genuineHtml = isHtmlExpected(row) || isHtmlFileName(probe.fileName)
+            if (!genuineHtml) {
+                val running = transition(row, DownloadStatus.RUNNING) ?: return id
+                if (!request.startNow) {
+                    // Phase 3.1 (FR-3.1-02): a "Later" add behind a
+                    // portal rests held (PAUSED), never parked — a
+                    // parked row would auto-resume when the portal
+                    // clears, which breaks the Later promise.
+                    transition(running, DownloadStatus.PAUSED)
+                    noteStateChange()
+                    return id
+                }
+                parkForNetwork(running, NetworkWaitReason.CAPTIVE_PORTAL)
+                return id
+            }
+        }
+        row = applyProbeAndPlan(row, probe, request.fileNameOverride, request.requestedConnections)
+        if (!request.startNow) {
+            // Phase 3.1 (FR-3.1-02): "Later" — the row rests PAUSED
+            // via the QUEUED → PAUSED hold (see DownloadStateMachine)
+            // and is never auto-promoted until the user starts it.
+            // No StateChanged(QUEUED) is emitted: the row was never
+            // offered to promotion.
+            transition(row, DownloadStatus.PAUSED)
+            noteStateChange()
+            return id
+        }
+        emit(id, DownloadEvent.StateChanged(DownloadStatus.QUEUED))
+        // Phase 3.4 (T034, FR-3.4-02): the queue dispatcher decides whether
+        // this row starts now — a full queue leaves it QUEUED until a slot
+        // frees (a completion, a cancel, or a cap change promotes it).
+        promoteQueue(row.queueId)
+        // Phase 2.12 (T087): an enqueue is a snapshot moment.
+        noteStateChange()
+        return id
+    }
+
+    /**
+     * Phase 5.3 (FR-511/512, contracts §10.2, T114): the playlist
+     * enqueue path — one enqueue path, no probe, no byte-range planner.
+     * The manifest URL is not the file: the row's `totalBytes` stays
+     * null (honest unknown — the UI shows segments done/total, never a
+     * faked byte total), the file name is the picker's title (or the
+     * `download` fallback for a direct engine call), and the segment
+     * rows are written to `playlist_segments` before the row is offered
+     * to promotion. The preflight here is the estimate rule (G-8):
+     * max(512 MiB, 3 × estimate) when the picker knows an estimate,
+     * else the 512 MiB floor — a shortfall fails the row with
+     * `OUT_OF_SPACE` before any segment is fetched. The run-time floor
+     * re-check lives in the downloader.
+     */
+    private suspend fun enqueuePlaylist(
+        request: EnqueueRequest,
+        url: String,
+        queueId: Long?,
+    ): Long {
+        val segments = request.segments
+        require(!segments.isNullOrEmpty()) {
+            "PLAYLIST enqueue requires a non-empty segment list"
+        }
+        val dao = playlistSegmentDao ?: database?.playlistSegmentDao()
+            ?: throw IllegalStateException("PLAYLIST_UNSUPPORTED: no playlist DAO wired")
+        // A key URI without an IV is a malformed input — the parsers
+        // always derive one (explicit IV, else the media-sequence IV),
+        // so a null here means the caller built the request by hand
+        // and missed a field. Reject before any row exists.
+        segments.forEach { segment ->
+            require(segment.keyUri == null || segment.keyIvHex != null) {
+                "playlist segment with a key URI requires its IV hex"
+            }
+        }
+        val now = nowMs()
+        val id = repository.insert(
+            DownloadEntity(
+                url = url,
+                fileName = request.fileNameOverride ?: "download",
+                partPath = "",
+                expectedHash = request.expectedHash,
+                sequential = request.sequential,
+                conflictPolicy = request.conflictPolicy
+                    ?: engineSettings?.conflictPolicy?.first() ?: "RENAME",
+                transport = transportForScheme(url),
+                ftpCredentialRef = request.ftpCredentialRef?.alias,
+                proxyHost = request.proxyHost,
+                proxyPort = request.proxyPort,
+                proxyCredentialRef = request.proxyCredentialRef?.alias,
+                wifiOnly = request.wifiOnly,
+                allowMetered = request.allowMetered,
+                referrer = request.referrer,
+                cookieRef = request.cookieRef?.alias,
+                userAgent = request.userAgent,
+                sourceType = request.sourceType,
+                queueId = queueId,
+                categoryId = request.categoryId,
+                destination = request.destination,
+                transferKind = TransferKind.PLAYLIST,
+                liveRecording = request.liveRecording,
+                status = DownloadStatus.QUEUED,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        val partFile = File(partDir, "$id.part")
+        val row = repository.get(id)!!
+            .copy(partPath = partFile.absolutePath, updatedAt = nowMs())
+        repository.update(row)
+        dao.insertAll(
+            segments.mapIndexed { index, segment ->
+                PlaylistSegmentEntity(
+                    downloadId = id,
+                    segmentIndex = index,
+                    url = segment.url,
+                    byteRange = segment.byteRange?.let {
+                        PlaylistSegmentCodec.encodeByteRange(it)
+                    },
+                    keyRef = segment.keyUri?.let {
+                        PlaylistSegmentCodec.encodeKey(it, segment.keyIvHex!!)
+                    },
+                    initSegmentRef = segment.initSegmentRef?.let {
+                        PlaylistSegmentCodec.encodeInit(it, segment.initSegmentByteRange)
+                    },
+                    tempFile = File(partDir, "$id.seg$index.tmp").absolutePath,
+                    state = SegmentState.PENDING,
+                    durationMs = segment.durationMs,
+                )
+            },
+        )
+        // Preflight (G-8): the estimate rule, at enqueue — the only
+        // moment the estimate exists.
+        val required = request.estimatedTotalBytes?.let {
+            maxOf(PlaylistDownloader.PREFLIGHT_FLOOR_BYTES, it * 3)
+        } ?: PlaylistDownloader.PREFLIGHT_FLOOR_BYTES
+        if (spacePreflight.availableBytes(partDir) < required) {
+            failRow(row, "OUT_OF_SPACE")
+            return id
+        }
+        if (!request.startNow) {
+            // Phase 3.1 (FR-3.1-02): "Later" — the same QUEUED →
+            // PAUSED hold as a byte-range row.
+            transition(row, DownloadStatus.PAUSED)
+            noteStateChange()
+            return id
+        }
+        emit(id, DownloadEvent.StateChanged(DownloadStatus.QUEUED))
+        promoteQueue(row.queueId)
+        noteStateChange()
+        return id
+    }
+
+    override suspend fun probe(
+        url: String,
+        proxyOverride: ProxyOverride?,
+        ftpCredentialRef: CredentialRef?,
+    ): ProbeResult {
+        // Same URL validation as enqueue: a malformed URL is a caller
+        // error, never a ProbeResult (the add sheet validates first
+        // via DownloadValidation.isValidUrl and never calls this with
+        // one — this is the belt-and-braces guard).
+        val parsedUrl = try {
+            java.net.URI(url)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("malformed URL: $url")
+        }
+        parsedUrl.scheme?.lowercase()
+            ?: throw IllegalArgumentException("malformed URL: $url")
+        // The probe never creates a row, never touches Room, and never
+        // starts a worker — it only runs the engine's probe path with
+        // the caller's proxy override (or the global proxy when null).
+        val config = if (proxyOverride != null) {
+            val kind = when (engineSettings?.proxyType?.first()?.lowercase()) {
+                "socks" -> ProxyKind.SOCKS
+                else -> ProxyKind.HTTP
+            }
+            ProxyConfig(
+                proxyOverride.host,
+                proxyOverride.port,
+                kind,
+                proxyOverride.credentialRef,
+            )
+        } else {
+            proxyConfigFor(null, null, null)
+        }
+        // probeWithRetry returns null only when the probe itself threw
+        // (transport error outside the ProbeResult contract) — the
+        // caller still gets a result with a failure reason, never null.
+        return probeWithRetry(url, ftpCredentialRef, config)
+            ?: failedProbe(url, "NETWORK_ERROR")
+    }
+
+    override suspend fun pause(id: Long) {
+        ready.await()
+        requireDatabaseHealthy()
+        val row = repository.get(id) ?: return
+        // Phase 2.11 (T062): a download parked in WAITING_NETWORK has
+        // no worker handle — pausing it is a direct row transition (the
+        // user decision wins over the network wait). The pending resume
+        // job is cancelled so the network returning cannot revive it,
+        // and the resume backoff is reset (a later resume starts a
+        // fresh episode). The wait reason is kept on the row, like
+        // finalizePause keeps a pause reason.
+        if (row.status == DownloadStatus.WAITING_NETWORK) {
+            resumeJobs[id]?.cancel()
+            resumeAttempts.remove(id)
+            repository.update(
+                row.copy(
+                    status = DownloadStatus.PAUSED,
+                    retryCount = 0,
+                    nextRetryAt = null,
+                    updatedAt = nowMs(),
+                ),
+            )
+            emit(id, DownloadEvent.StateChanged(DownloadStatus.PAUSED))
+            // Phase 2.12 (T087): a user pause is a snapshot moment.
+            noteStateChange()
+            return
+        }
+        val handle = workers[id] ?: return // Not running → no-op.
+        if (row.status != DownloadStatus.RUNNING && row.status != DownloadStatus.RETRY_WAIT) return
+        handle.pauseRequested = true
+        handle.currentCall.get()?.cancel()
+        cancelSegmentCalls(id)
+        // If the worker is parked in a retry delay, cancelling the job
+        // wakes it; the worker finalizes the pause (fsync + checkpoint)
+        // before the job ends. Joining the job is what makes pause()
+        // return only after the checkpoint is committed (FR-024).
+        // RANGE mode: a segment may be parked in a per-segment retry
+        // delay (up to 60 s) — cancelling the supervisor job wakes it,
+        // and its CancellationException path checkpoints the durable
+        // offset first. STREAM keeps the exact Phase 1 behaviour.
+        val segments = runCatching { repository.getSegments(id) }.getOrNull().orEmpty()
+        val isParallel = row.transferKind == TransferKind.RANGE && segments.size > 1
+        if (row.status == DownloadStatus.RETRY_WAIT || isParallel) handle.job?.cancel()
+        try {
+            handle.job?.join()
+        } catch (_: CancellationException) {
+            // pause() itself was cancelled; the worker still finalizes.
+        }
+    }
+
+    override suspend fun resume(id: Long) {
+        ready.await()
+        requireDatabaseHealthy()
+        val row = repository.get(id) ?: return
+        if (row.status == DownloadStatus.COMPLETED ||
+            row.status == DownloadStatus.FAILED ||
+            row.status == DownloadStatus.CANCELLED
+        ) {
+            return // No-op on terminal rows (a retry after FAILED is a fresh enqueue).
+        }
+        if (row.status == DownloadStatus.RUNNING || row.status == DownloadStatus.PROBING) return
+        if (workers.containsKey(id)) return
+        // Phase 3.1 (T006/Q2): a QUEUED row resumes through promotion,
+        // never straight to a worker — a direct start would bypass the
+        // queue cap (the promotion re-reads the snapshot and starts
+        // only up to the cap; rows beyond it stay QUEUED and promote
+        // when a slot frees, exactly like an enqueue). Held rows
+        // (PAUSED / RETRY_WAIT / WAITING_*) keep the direct start: a
+        // manual resume of held work bypasses promotion by design
+        // (see promoteQueue's KDoc).
+        //
+        // Gate fix 2026-11-28 (Phase 3+4 verification): promotion
+        // skips rows whose nextRetryAt is in the future (QueuePromotion
+        // .nextToStart + promoteQueue's own check — the 2.4 ready()
+        // rule). Routing resume() through promotion WITHOUT clearing
+        // the wait therefore made a manual resume of a retry-parked
+        // row a no-op: RetryHarnessTest's queue-bound leg and
+        // RecoveryTest's resume-QUEUED leg both timed out on it (the
+        // row stayed QUEUED past the wait, and nothing re-promoted it
+        // afterwards — ready()'s auto-start is one-shot at startup).
+        // A manual resume IS the bypass: clear the wait (targeted
+        // write, same pattern as setStatus) before promoting. The
+        // queueRetryCount is untouched — the bound survives the
+        // resume, only the wait is waived; a fresh failure re-parks
+        // the row with a new nextRetryAt.
+        if (row.status == DownloadStatus.QUEUED) {
+            if (row.nextRetryAt != null) {
+                repository.setNextRetryAt(id, null, nowMs())
+            }
+            promoteQueue(row.queueId)
+            noteStateChange()
+            return
+        }
+        // Phase 2.11 (T063): a manual resume cancels any pending
+        // scheduled resume for this download (the stale job's later
+        // startWorker would be a no-op via putIfAbsent, but it must
+        // never revive a download the user has since paused or
+        // cancelled) and resets the resume backoff — a manual resume
+        // starts a fresh episode.
+        resumeJobs[id]?.cancel()
+        resumeAttempts.remove(id)
+        startWorker(id)
+        // Phase 2.12 (T087): a resume is a snapshot moment.
+        noteStateChange()
+    }
+
+    override suspend fun cancel(id: Long) {
+        ready.await()
+        // Phase 2.4 (T027/T030): cancelling a download parked in
+        // REFRESHING_LINK cancels its engine-scope refresh await; any
+        // fresh link arriving afterwards is discarded.
+        refreshJobs[id]?.cancel()
+        // Phase 2.11 (T063): cancelling a download parked in
+        // WAITING_NETWORK cancels its pending scheduled resume the same
+        // way, and resets the resume backoff.
+        resumeJobs[id]?.cancel()
+        resumeAttempts.remove(id)
+        val handle = workers[id]
+        val row = repository.get(id) ?: return
+        if (DownloadStateMachine.isTerminal(row.status)) return
+        if (handle != null) {
+            handle.cancelRequested = true
+            handle.currentCall.get()?.cancel()
+            cancelSegmentCalls(id)
+            handle.job?.cancel()
+            try {
+                handle.job?.join()
+            } catch (_: CancellationException) {
+                // Join rethrows if the job was cancelled; finalize below anyway.
+            }
+        }
+        val current = repository.get(id) ?: return
+        if (current.status != DownloadStatus.CANCELLED) {
+            deletePartAndPending(current)
+            repository.update(
+                current.copy(
+                    status = DownloadStatus.CANCELLED,
+                    errorReason = null,
+                    updatedAt = nowMs(),
+                ),
+            )
+            emit(id, DownloadEvent.StateChanged(DownloadStatus.CANCELLED))
+        }
+        // Remove only if this handle is still the registered one: a
+        // finished worker must never drop a newer worker's handle.
+        if (handle != null) workers.remove(id, handle)
+        maybeStopHost()
+    }
+
+    override suspend fun setDownloadSpeedLimit(id: Long, bytesPerSec: Long?) {
+        ready.await()
+        requireDatabaseHealthy()
+        // Contracts §1.8 / FR-507: the floor is 1 KiB/s — the same clamp
+        // DataStoreEngineSettings applies to the global cap, so a stored
+        // cap always equals the enforced cap. Null/0 = unlimited.
+        val clamped = when {
+            bytesPerSec == null || bytesPerSec == 0L -> null
+            bytesPerSec < DataStoreEngineSettings.MIN_SPEED_LIMIT_BPS ->
+                DataStoreEngineSettings.MIN_SPEED_LIMIT_BPS
+            else -> bytesPerSec
+        }
+        // Targeted single-column write (not a whole-row update): this API
+        // is called while the download is RUNNING, and a whole-row write
+        // could clobber a concurrent status transition by the worker.
+        repository.setSpeedLimitBytesPerSec(id, clamped, nowMs())
+        // Swap the live bucket only for a running download: a queued
+        // download's cap is applied when its worker starts (runWorker),
+        // and swapping here would leak a bucket until its first run.
+        if (workers.containsKey(id)) limiter.setDownloadRate(id, clamped)
+    }
+
+    override fun observe(id: Long): Flow<DownloadEvent> = flow {
+        val row = repository.get(id)
+        if (row != null) emit(DownloadEvent.StateChanged(row.status, row.errorReason))
+        events.filter { it.first == id }.map { it.second }.collect { emit(it) }
+    }
+
+    override fun observeAll(): Flow<List<DownloadSummary>> =
+        repository.observeAll().map { rows ->
+            rows.map {
+                DownloadSummary(
+                    id = it.id,
+                    fileName = it.fileName,
+                    status = it.status,
+                    downloadedBytes = it.downloadedBytes,
+                    totalBytes = it.totalBytes,
+                    // Phase 3.2 (T006/Q4): the live rate from the
+                    // worker handle (0 when no worker is running);
+                    // the queue/category ride from the row itself.
+                    bytesPerSecond = workers[it.id]?.lastBytesPerSecond ?: 0,
+                    categoryId = it.categoryId,
+                    queueId = it.queueId,
+                )
+            }
+        }
+
+    // ---- Worker ----
+
+    private fun startWorker(id: Long) {
+        // Fail-safe mode (contract §7.3): no worker starts on an
+        // unhealthy database — the public entry points already reject,
+        // this is the belt-and-braces guard for the ready republish loop.
+        if (!databaseHealthy) return
+        // Register the handle BEFORE launching: the old launch-then-put
+        // order let the worker coroutine run first, see no handle in the
+        // map and return silently, stranding the row in QUEUED forever
+        // (proven by a timeout diagnostic: QUEUED row, probe only, no
+        // download request, no retries). putIfAbsent is the atomic guard
+        // against two concurrent starts for the same id.
+        val handle = WorkerHandle()
+        if (workers.putIfAbsent(id, handle) != null) return
+        // Phase 3.5 (T044): any engine activity re-checks the parked
+        // rows — a WAITING_LIMIT row whose cap period rolled over
+        // resumes without a user tap. Async and store-guarded (no-op
+        // without a cap store), so it never blocks the start.
+        scope.launch { resumeLimitParked() }
+        handle.job = scope.launch(ioDispatcher) { runWorker(id, handle) }
+    }
+
+    /** Main's row id, or null when the database/queue is absent (tests). */
+    private suspend fun resolveMainQueueId(): Long? =
+        runCatching { database?.queueDao()?.getByName(QueueEntity.MAIN_NAME)?.id }.getOrNull()
+
+    /**
+     * Phase 3.4 (T034, FR-3.4-02/03, contracts §4.2): queue promotion —
+     * the only place concurrency is enforced. Starts QUEUED rows for one
+     * queue, in `priority DESC, createdAt ASC` order, up to the queue's
+     * effective cap. The decision (which ids) comes from one Room
+     * transaction ([DownloadRepository.getPromotionSnapshot]); the
+     * `startWorker` calls happen after, idempotent via `putIfAbsent`.
+     *
+     * The running count unions the Room RUNNING rows with the live worker
+     * handles in a transfer state (RUNNING/PROBING): a worker registers
+     * its handle synchronously in [startWorker], before its row reaches
+     * RUNNING, so the row count alone lags a burst of enqueues and would
+     * over-promote (the SC-3.4.1 "never exceed 4 RUNNING" leg enqueues 10
+     * items at once). A handle for a VERIFYING/PUBLISHING row holds no
+     * transfer slot and is not counted.
+     *
+     * Each picked id is re-read fresh before starting: the snapshot is
+     * stale the moment it is read, and a user pause/cancel in between
+     * must win over promotion. Rows with a future `nextRetryAt` are never
+     * promotable (the 2.4 `ready()` rule, replicated in
+     * [QueuePromotion.nextToStart]).
+     *
+     * Deliberately NOT gated here (documented edges, see the chunk log):
+     * manual `resume()` of a PAUSED row, `scheduleResume` of a
+     * WAITING_NETWORK row, and `resumeAfterRefresh` of a REFRESHING_LINK
+     * row start their worker directly — they resume held work, and the
+     * state table has no PAUSED → QUEUED row for a resume to go through.
+     * The 2.4 delayed restart also stays a direct `startWorker` (T039):
+     * the 30 s delay IS the due-ness, and routing it through promotion
+     * would strand the item when the delay elapses early.
+     */
+    private suspend fun promoteQueue(queueId: Long?) {
+        if (!databaseHealthy) return
+        val snapshot = runCatching { repository.getPromotionSnapshot(queueId) }.getOrNull() ?: return
+        val effectiveCap = QueuePromotion.effectiveCap(
+            queueMaxConcurrent?.invoke(queueId),
+            deviceProfile.parallelFiles,
+        )
+        // Live transfer handles for this queue (see the KDoc above).
+        val liveTransfer = workers.keys.count { id ->
+            val row = runCatching { repository.get(id) }.getOrNull() ?: return@count false
+            row.queueId == queueId &&
+                (row.status == DownloadStatus.RUNNING || row.status == DownloadStatus.PROBING)
+        }
+        val runningCount = maxOf(snapshot.runningCount, liveTransfer)
+        val toStart = QueuePromotion.nextToStart(snapshot.queued, runningCount, effectiveCap, nowMs())
+        for (id in toStart) {
+            val current = runCatching { repository.get(id) }.getOrNull() ?: continue
+            if (current.status != DownloadStatus.QUEUED) continue
+            if (current.queueId != queueId) continue
+            if ((current.nextRetryAt ?: 0L) > nowMs()) continue
+            startWorker(id)
+        }
+    }
+
+    /**
+     * Phase 3.4 (T034): promote every queue that has QUEUED rows (the
+     * null key is Main). Used at engine start and wherever the affected
+     * queue is not known; single-queue triggers call [promoteQueue].
+     */
+    private suspend fun promoteAllQueues() {
+        val queued = runCatching { repository.getByStatus(DownloadStatus.QUEUED) }.getOrNull() ?: return
+        for (queueId in queued.map { it.queueId }.distinct()) {
+            promoteQueue(queueId)
+        }
+    }
+
+    private suspend fun runWorker(id: Long, handle: WorkerHandle) {
+        try {
+            if (faultHooks?.failDbOpen == true) {
+                throw IOException("injected: db open failed")
+            }
+            var row = repository.get(id) ?: return
+            if (DownloadStateMachine.isTerminal(row.status)) return
+
+            // Publish-recovery rows go straight to publish (T033).
+            if (row.status == DownloadStatus.VERIFYING) {
+                publishStep(row, handle)
+                return
+            }
+
+            // Phase 2.4 (T032): a REFRESHING_LINK row re-enters the refresh
+            // wait — it must not start transferring, only resume waiting.
+            // A wait already running (started by `ready`) is not doubled.
+            if (row.status == DownloadStatus.REFRESHING_LINK) {
+                if (!refreshJobs.containsKey(id)) {
+                    emit(id, DownloadEvent.LinkExpired(row.referrer, row.fileName, row.totalBytes, row.etag))
+                    if (linkRefresher == null) {
+                        failRow(row, "LINK_EXPIRED")
+                    } else {
+                        launchRefreshAwait(row)
+                    }
+                }
+                return
+            }
+
+            // Free-space preflight (FR-018): insufficient → do not start.
+            // Phase 2.13 (T104): the pressure gate runs before the
+            // preflight — thermal ≥ moderate or charging-only without a
+            // charger refuses the start. The row stays QUEUED and the id
+            // is deferred until the signals allow starts again (the
+            // VERIFYING / REFRESHING_LINK paths above are not gated:
+            // finishing a verified publish costs no transfer).
+            if (!canStartNewDownloads()) {
+                pressureDeferredIds.add(id)
+                return
+            }
+            val totalBytes = row.totalBytes
+            if (totalBytes != null) {
+                when (val pre = spacePreflight.check(partDir, totalBytes)) {
+                    is PreflightResult.Insufficient -> {
+                        failRow(row, "OUT_OF_SPACE")
+                        return
+                    }
+                    else -> Unit
+                }
+                if (!spacePreflight.reserve(File(row.partPath), totalBytes)) {
+                    failRow(row, "OUT_OF_SPACE")
+                    return
+                }
+            }
+
+            executionHost?.start()
+            reportHealth(Health.OK, null)
+            // The table's path is QUEUED → PROBING → RUNNING (data-model.md):
+            // a fresh download is QUEUED after its probe, so it must pass
+            // through PROBING — QUEUED → RUNNING is not a legal transition
+            // and would silently strand the row in QUEUED forever. A resume
+            // (PAUSED → RUNNING) is legal directly. A refresh-resumed row
+            // is ALREADY RUNNING (contract §3: REFRESHING_LINK → RUNNING
+            // is persisted by applyRefreshedLink before the worker starts)
+            // — the table has no RUNNING → RUNNING self-loop, so the
+            // transition must be skipped, not attempted: attempting it
+            // returns null and the worker returns silently, stranding the
+            // resumed download in RUNNING with no worker.
+            if (row.status == DownloadStatus.QUEUED) {
+                row = transition(row, DownloadStatus.PROBING) ?: return
+            }
+            if (row.status != DownloadStatus.RUNNING) {
+                row = transition(row, DownloadStatus.RUNNING) ?: return
+            }
+            // Phase 2.4 (FR-014): a re-try restart leaves RETRY_WAIT /
+            // queue-end behind — its nextRetryAt must not linger on a
+            // RUNNING row.
+            if (row.nextRetryAt != null) {
+                row = row.copy(nextRetryAt = null, updatedAt = nowMs())
+                repository.update(row)
+            }
+
+            // Phase 2.11 (T063, contracts §7.1–§7.3): the network gate
+            // — the single place a worker decides whether this run may
+            // transfer. A download that cannot start on the current
+            // network parks in WAITING_NETWORK instead of opening a
+            // connection it must not use. The gate is re-checked on
+            // every worker start (resume, refresh, scheduled resume),
+            // so a stale park can never start a transfer. A gate-pass
+            // clears a stale wait reason left by an earlier park (until
+            // a transfer starts, the row's errorReason is the last
+            // wait's reason) and resets the resume backoff: this run
+            // earned a transfer. No bucket is created for a parked
+            // download (the limiter setup below never runs for it).
+            // Invariant: every row reaching a worker was probed at
+            // enqueue (the probe runs synchronously before the first
+            // startWorker), so finalUrl is always set here — there is
+            // no unprobed resume path to handle.
+            when (val decision = currentPolicyDecision(row)) {
+                is NetworkDecision.Wait -> {
+                    parkForNetwork(row, decision.reason)
+                    return
+                }
+                NetworkDecision.Allowed -> Unit
+            }
+            if (row.errorReason in networkWaitReasons) {
+                row = row.copy(errorReason = null, updatedAt = nowMs())
+                repository.update(row)
+            }
+            resumeAttempts.remove(id)
+
+            // Phase 2.12 (T095): chaos `.part` damage — once per run,
+            // the file is deleted or truncated before the transfer
+            // starts (simulates external damage while the app was
+            // dead, discovered mid-run). The worker writes at absolute
+            // offsets from the durable offset, so the damaged range is
+            // a hole: the next start's reconcile clamps it and
+            // re-downloads only the affected part, and a hole that
+            // survives to publish fails the hash check honestly
+            // (nothing is published from a damaged file).
+            if (faultHooks?.deletePart == true && !handle.partDamagedInjected) {
+                handle.partDamagedInjected = true
+                runCatching { File(row.partPath).delete() }
+            } else if (faultHooks?.truncatePart == true && !handle.partDamagedInjected) {
+                handle.partDamagedInjected = true
+                runCatching {
+                    val partFile = File(row.partPath)
+                    if (partFile.exists()) {
+                        RandomAccessFile(partFile, "rw").use { it.setLength(it.length() / 2) }
+                    }
+                }
+            }
+
+            // Phase 2.5 (T019): the per-download bucket is created when
+            // the download enters RUNNING, from the row's stored cap
+            // (null = no bucket). A resume re-applies the stored cap; a
+            // mid-download change swaps it live via
+            // [setDownloadSpeedLimit]. The bucket is pruned in the
+            // finally below when the download leaves RUNNING, so no
+            // bucket leaks past its download (FR-511).
+            // Gate fix 2026-11-27: re-read the row here — the `row`
+            // above was read before the probe, so a cap set by
+            // setDownloadSpeedLimit while the worker was probing would
+            // be read as null and the live-swapped bucket silently
+            // removed, leaving the download uncapped (proven by the
+            // presence test: the harness served all 64 MiB in ~1 s at
+            // a 2 MiB/s cap, then the test's Progress window never saw
+            // a sample). The DB is the source of truth for the cap at
+            // RUNNING entry; a later setDownloadSpeedLimit still swaps
+            // it live (workers.containsKey is true by then).
+            limiter.setDownloadRate(id, repository.get(id)?.speedLimitBytesPerSec)
+
+            // Phase 2.6 (T035/FR-605): the transfer clock starts here —
+            // the completion consumer derives the throughput sample from
+            // this timestamp and the final byte count.
+            handle.transferStartedAtMs = nowMs()
+
+            // Phase 5.3 (FR-511/512, T115): a PLAYLIST row runs the
+            // segment coordinator — the pressure gate, network gate,
+            // and limiter setup above apply unchanged; the totalBytes
+            // preflight above is skipped (a playlist's byte total is
+            // unknown until it completes).
+            if (row.transferKind == TransferKind.PLAYLIST) {
+                runPlaylist(row, handle)
+                return
+            }
+
+            // Parallel fan-out (T030): RANGE with >1 planned segments runs
+            // the supervisor + segment workers; anything else keeps the
+            // exact Phase 1 single-stream path.
+            val segments = repository.getSegments(id)
+            val isParallel = row.transferKind == TransferKind.RANGE && segments.size > 1
+            if (isParallel) {
+                runParallel(row, handle)
+            } else {
+                runSingleStream(row, handle)
+            }
+        } catch (e: CancellationException) {
+            // pause()/cancel() woke the worker: finalize, then end quietly.
+            // Phase 2.11 (T063): a network park wakes it the same way
+            // (requestNetworkPark cancels the job) — cancel wins, then
+            // pause, then the network wait.
+            val row = runCatching { repository.get(id) }.getOrNull()
+            if (row != null) {
+                if (handle.cancelRequested) finalizeCancel(row, handle)
+                else if (handle.pauseRequested) finalizePause(row, handle)
+                else if (handle.networkWaitRequested) finalizeNetworkWait(row, handle)
+                else if (handle.limitParkRequested) finalizeLimitPark(row, handle)
+            }
+            workers.remove(id, handle)
+            maybeStopHost()
+        } catch (e: Exception) {
+            reportHealth(Health.FAILED, "WORKER_FAILED")
+            healLog.log("core-engine", "WORKER_FAILED", "REPORTED", "APP_ALIVE")
+            val row = runCatching { repository.get(id) }.getOrNull()
+            if (row != null && !DownloadStateMachine.isTerminal(row.status)) {
+                val reason = if (e is IOException && e.message?.contains("injected: db open") == true) {
+                    "DB_OPEN_FAILED"
+                } else {
+                    "WORKER_FAILED"
+                }
+                failRow(row, reason)
+            }
+        } finally {
+            // Phase 2.5 (T019): the download leaves RUNNING here — terminal,
+            // pause, cancel, queue-end, refresh — so its per-download bucket
+            // is dropped. Restarts never reach this finally, so bucket state
+            // survives a retry/refresh (FR-511).
+            limiter.prune(id)
+            workers.remove(id, handle)
+            // Phase 3.4 (T034, FR-3.4-02): the worker freed a run slot —
+            // promote the next queued item in this download's queue.
+            // NonCancellable: the worker may be ending because it was
+            // cancelled (pause/cancel), and the promotion reads must still
+            // complete. Best-effort: a failed promotion leaves the slot
+            // for the next trigger (enqueue, resume, engine start).
+            // The queue id is read fresh — the row may have been deleted
+            // (remove) or re-pointed (queue delete) while it ran; a null
+            // read promotes Main, which is harmless (its own cap check
+            // applies, and no slot is taken without one being free).
+            withContext(NonCancellable) {
+                runCatching {
+                    val queueId = repository.get(id)?.queueId
+                    promoteQueue(queueId)
+                }
+            }
+            maybeStopHost()
+        }
+    }
+
+    /**
+     * Phase 5.3 (FR-511/512, T115/T116/T118/T119/T120): the playlist
+     * run — maps the coordinator's outcome onto the engine's
+     * finalizers, exactly as `runSingleStream` maps its outcomes.
+     * The segment temps + DAO rows are deleted only on COMPLETED
+     * (after a successful publish) or CANCELLED; on FAILED / PAUSED /
+     * queue-end / refresh they stay, so a resume reuses the DONE
+     * segments and re-fetches only the unfinished ones.
+     */
+    private suspend fun runPlaylist(row: DownloadEntity, handle: WorkerHandle) {
+        val downloader = playlistDownloader()
+        if (downloader == null) {
+            failRow(row, "PLAYLIST_UNSUPPORTED")
+            return
+        }
+        when (val outcome = downloader.run(row)) {
+            is PlaylistOutcome.AllDone -> {
+                // Phase 5.4 (T126/T127): the remux outcome is the
+                // observable record — emitted before the publish, so
+                // the "remuxing…" state resolves to its result.
+                emit(row.id, DownloadEvent.RemuxFinished(outcome.remuxed, outcome.remuxReason))
+                publishStep(row, handle)
+                val current = repository.get(row.id)
+                if (current?.status == DownloadStatus.COMPLETED) {
+                    downloader.deleteAll(row.id)
+                }
+            }
+            is PlaylistOutcome.Paused -> {
+                if (outcome.reason != null) pauseWithReason(row.id, outcome.reason)
+                val current = repository.get(row.id) ?: return
+                finalizePause(current, handle)
+            }
+            is PlaylistOutcome.Cancelled -> {
+                downloader.deleteAll(row.id)
+                val current = repository.get(row.id) ?: return
+                finalizeCancel(current, handle)
+            }
+            is PlaylistOutcome.NetworkWait -> {
+                val current = repository.get(row.id) ?: return
+                finalizeNetworkWait(current, handle, outcome.reason)
+            }
+            is PlaylistOutcome.Failed -> failRow(row, outcome.reason)
+            is PlaylistOutcome.EpisodeExhausted -> handleEpisodeExhausted(row, outcome.reason)
+            is PlaylistOutcome.LinkExpired -> enterRefreshingLink(row)
+        }
+    }
+
+    /** Builds the playlist coordinator, or null when no DAO is wired. */
+    private fun playlistDownloader(): PlaylistDownloader? {
+        val dao = playlistSegmentDao ?: database?.playlistSegmentDao() ?: return null
+        return PlaylistDownloader(
+            playlistDao = dao,
+            partDir = partDir,
+            deviceProfile = deviceProfile,
+            spacePreflight = spacePreflight,
+            bufferPool = pool,
+            source = EnginePlaylistSegmentSource(),
+            host = EnginePlaylistHost(),
+            // Phase 5.4 (T124–T127): the remux step — the free-space
+            // function is the preflight's, so the step's re-check
+            // reads the same source as the enqueue preflight.
+            remuxStep = RemuxStep { dir -> spacePreflight.availableBytes(dir) },
+            nowMs = nowMs,
+            delayMs = delayMs,
+            random = random,
+        )
+    }
+
+    /**
+     * Phase 5.3 (T114): the engine side of the playlist host seam —
+     * the downloader's only way to reach the engine's private state.
+     * Every method looks the handle up in `workers` by id, so
+     * [WorkerHandle] / [throttledSource] / [emit] stay private.
+     */
+    private inner class EnginePlaylistHost : PlaylistHost {
+
+        override fun throttled(source: Source, downloadId: Long): BufferedSource {
+            val handle = workers[downloadId] ?: return source.buffer()
+            return throttledSource(source, downloadId, handle, null)
+        }
+
+        override suspend fun headersFor(row: DownloadEntity): Map<String, String> =
+            this@EngineImpl.headersFor(row)
+
+        override fun isPaused(downloadId: Long): Boolean =
+            workers[downloadId]?.pauseRequested == true
+
+        override fun isCancelled(downloadId: Long): Boolean =
+            workers[downloadId]?.cancelRequested == true
+
+        override fun isNetworkWait(downloadId: Long): Boolean =
+            workers[downloadId]?.networkWaitRequested == true
+
+        override fun networkWaitReason(downloadId: Long): NetworkWaitReason? =
+            workers[downloadId]?.networkWaitReason
+
+        override fun noteBytes(downloadId: Long) {
+            workers[downloadId]?.let { it.lastByteAtMs = nowMs() }
+        }
+
+        override suspend fun emit(downloadId: Long, event: DownloadEvent) {
+            this@EngineImpl.emit(downloadId, event)
+        }
+
+        override suspend fun noteHostLimitEvidence(
+            downloadId: Long,
+            host: String,
+            signal: String,
+        ) {
+            // Phase 2.6 (T033/FR-603): the same one-evidence-costs-one-
+            // connection rule as the byte-range path — recorded on the
+            // host row, and the run is marked so the completion
+            // consumer suppresses its +1 raise (SC-6.1).
+            val handle = workers[downloadId] ?: return
+            if (host.isNotEmpty()) {
+                hostHistory?.recordEvidence(host, nowMs())
+                handle.hostLimitEvidenceSeen = true
+            }
+            emit(downloadId, DownloadEvent.HostLimitEvidence(host, signal, nowMs()))
+        }
+    }
+
+    /**
+     * Phase 5.3 (T114): the engine side of the segment source seam —
+     * segments and keys go through [transportFor] (the same HTTP/FTP
+     * transports, proxy factory, and header rules as a byte range),
+     * never a second downloader.
+     */
+    private inner class EnginePlaylistSegmentSource : PlaylistSegmentSource {
+
+        override suspend fun openSegment(
+            row: DownloadEntity,
+            url: String,
+            range: LongRange?,
+            headers: Map<String, String>,
+        ): TransportConnection {
+            val transport = transportFor(row, url)
+            val credential = credentialFor(row)
+            return if (range != null) {
+                transport.openRange(
+                    url,
+                    TransportRange(range.first, range.last),
+                    credential,
+                    null,
+                    headers,
+                )
+            } else {
+                transport.openStream(url, credential, headers)
+            }
+        }
+
+        override suspend fun fetchKey(keyUri: String, row: DownloadEntity): ByteArray? {
+            return try {
+                transportFor(row, keyUri)
+                    .openStream(keyUri, credentialFor(row), headersFor(row))
+                    .use { conn ->
+                        if (conn.status != 200) return null
+                        // A key is exactly 16 bytes — read bounded: any
+                        // longer body is not a key.
+                        val buf = ByteArray(17)
+                        var read = 0
+                        while (read < 17) {
+                            val n = conn.body.read(buf, read, 17 - read)
+                            if (n == -1) break
+                            read += n
+                        }
+                        if (read != 16) null else buf.copyOf(16)
+                    }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    /**
+     * The Phase 1 single-stream loop, unchanged (T030): one connection,
+     * resume-from-offset with re-probe, bounded restarts and retries.
+     * Used for `STREAM` downloads and for a single planned segment.
+     */
+    private suspend fun runSingleStream(row: DownloadEntity, handle: WorkerHandle) {
+        val id = row.id
+        var currentRow = row
+        var attempt = 0
+        var restarts = 0
+        while (true) {
+            if (handle.cancelRequested) return finalizeCancel(currentRow, handle)
+            if (handle.pauseRequested) return finalizePause(currentRow, handle)
+            // Phase 2.11 (T063): the network asked this run to park
+            // (requestNetworkPark set the flag) — cancel wins, then
+            // pause, then the network wait.
+            if (handle.networkWaitRequested) return finalizeNetworkWait(currentRow, handle)
+            // Phase 3.5 (T044): the cap asked this run to park
+            // (requestLimitPark set the flag) — after the network wait.
+            if (handle.limitParkRequested) return finalizeLimitPark(currentRow, handle)
+            currentRow = repository.get(id) ?: return
+            if (DownloadStateMachine.isTerminal(currentRow.status)) return
+
+            var offset = trustedOffset(currentRow)
+            var restartReason: String? = null
+            if (offset > 0) {
+                // Safe resume: re-probe and compare validators before any byte is written.
+                val reprobe = probeFor(currentRow.finalUrl ?: currentRow.url, credentialFor(currentRow), proxyConfigFor(currentRow), row = currentRow)
+                if (reprobe.failureReason != null) {
+                    // Phase 2.4 (T020): a 403/410 on the resume re-probe is
+                    // AUTH_EXPIRED — refresh flow, unless the link was just
+                    // refreshed (FR-010: a fresh URL dead on first use fails).
+                    if (isAuthExpiredReason(reprobe.failureReason)) {
+                        if (refreshedIds.contains(id)) {
+                            failRow(currentRow, "LINK_EXPIRED")
+                            return
+                        }
+                        enterRefreshingLink(currentRow)
+                        return
+                    }
+                    val outcome = handleProbeFailure(currentRow, reprobe, attempt)
+                    if (outcome is AttemptOutcome.Terminal) {
+                        failRow(currentRow, outcome.reason)
+                        return
+                    }
+                    attempt++
+                    if (!waitForRetry(currentRow, outcome as AttemptOutcome.Retryable, attempt)) {
+                        // Phase 2.11 (T063): the wait ended in a network
+                        // park, not a pause/cancel — park, never hand an
+                        // in-flight download to the queue end.
+                        if (handle.networkWaitRequested) return finalizeNetworkWait(currentRow, handle)
+                        if (handle.limitParkRequested) return finalizeLimitPark(currentRow, handle)
+                        if (handle.pauseRequested) return finalizePause(currentRow, handle)
+                        if (handle.cancelRequested) return finalizeCancel(currentRow, handle)
+                        // Phase 2.4 (T038): the resume re-probe's episode is
+                        // exhausted — the download is in flight, so it goes
+                        // to the queue end (FR-011 carve-out does not apply).
+                        handleEpisodeExhausted(currentRow, outcome.reason)
+                        return
+                    }
+                    currentRow = repository.get(id) ?: return
+                    continue
+                }
+                // Phase 2.11 (T067, contracts §7.5): the re-probe
+                // answered a portal page — park, never restart or fail
+                // on a portal answer.
+                if (reprobe.isTrap && !isHtmlExpected(currentRow)) {
+                    return finalizeNetworkWait(currentRow, handle, NetworkWaitReason.CAPTIVE_PORTAL)
+                }
+                when {
+                    currentRow.etag != null && reprobe.etag != currentRow.etag -> restartReason = "FILE_CHANGED"
+                    currentRow.etag == null && currentRow.lastModified != null &&
+                        reprobe.lastModified != currentRow.lastModified -> restartReason = "FILE_CHANGED"
+                    // Follow-up fix 2026-11-27 (SC-9.1): FTP(S) has no
+                    // ETag/Last-Modified by design — resume safety rests
+                    // on the probe's SIZE (FtpTransport doc, FR-903). A
+                    // matching SIZE is the validator; a changed SIZE is
+                    // FILE_CHANGED; a missing SIZE cannot validate the
+                    // resume. (The data Transport class shares its simple
+                    // name with the engine's Transport interface, so it
+                    // is referenced fully qualified here.)
+                    currentRow.transport == com.dreamsofts.neodm.data.Transport.FTP ||
+                        currentRow.transport == com.dreamsofts.neodm.data.Transport.FTPS -> {
+                        if (reprobe.totalBytes == null) {
+                            restartReason = "RESUME_UNSAFE_NO_VALIDATOR"
+                        } else if (reprobe.totalBytes != currentRow.totalBytes) {
+                            restartReason = "FILE_CHANGED"
+                        }
+                    }
+                    currentRow.etag == null && currentRow.lastModified == null -> restartReason = "RESUME_UNSAFE_NO_VALIDATOR"
+                }
+                if (restartReason != null) {
+                    restartDownload(currentRow)
+                    offset = 0
+                }
+            }
+
+            // Phase 2.13 (T101, FR-1302): the pooled buffer is borrowed
+            // here and released in the finally — every outcome below
+            // releases it.
+            val buffer = pool.acquire()
+            val outcome = try {
+                downloadAttempt(currentRow, offset, handle, buffer)
+            } finally {
+                pool.release(buffer)
+            }
+            when (outcome) {
+                is AttemptOutcome.Downloaded -> {
+                    publishStep(repository.get(id) ?: return, handle)
+                    return
+                }
+                is AttemptOutcome.Paused -> {
+                    if (outcome.reason == "OUT_OF_SPACE" || outcome.reason == "CHECKPOINT_FAILED") {
+                        pauseWithReason(id, outcome.reason)
+                    }
+                    return finalizePause(currentRow, handle)
+                }
+                is AttemptOutcome.Cancelled -> return finalizeCancel(currentRow, handle)
+                is AttemptOutcome.RestartFromZero -> {
+                    restarts++
+                    if (restarts > 2) {
+                        failRow(currentRow, "OFFSET_REJECTED")
+                        return
+                    }
+                    restartDownload(currentRow)
+                }
+                is AttemptOutcome.Retryable -> {
+                    // Phase 2.12 (T083, contracts §8.2): the single-stream
+                    // twin of the segment ladder hook — a watchdog-
+                    // detected stall runs the heal ladder once per stall
+                    // episode before the normal retry backoff.
+                    if (handle.stallDetected && stallLadderDue(handle, handle.lastByteAtMs)) {
+                        when (val healed = runStallLadder(currentRow, handle)) {
+                            is StallLadderResult.Recovered -> {
+                                handle.stallDetected = false
+                                currentRow = repository.get(id) ?: return
+                                continue
+                            }
+                            is StallLadderResult.Failed -> {
+                                failRow(currentRow, healed.reason)
+                                return
+                            }
+                        }
+                    }
+                    attempt++
+                    val delay = outcome.retryAfterMs ?: ErrorClassifier.retryDelayMs(
+                        outcome.status, outcome.retryAfter, attempt - 1, nowMs(), random,
+                    )
+                    if (delay == null) {
+                        // Phase 2.4 (T038): the episode is exhausted — queue
+                        // end, not FAILED (FR-011).
+                        handleEpisodeExhausted(currentRow, outcome.reason)
+                        return
+                    }
+                    if (!waitForRetry(currentRow, outcome, attempt, delay)) {
+                        // Phase 2.11 (T063): the wait ended in a network
+                        // park, not a pause/cancel — park, never hand an
+                        // in-flight download to the queue end.
+                        if (handle.networkWaitRequested) return finalizeNetworkWait(currentRow, handle)
+                        if (handle.limitParkRequested) return finalizeLimitPark(currentRow, handle)
+                        if (handle.pauseRequested) return finalizePause(currentRow, handle)
+                        if (handle.cancelRequested) return finalizeCancel(currentRow, handle)
+                        handleEpisodeExhausted(currentRow, outcome.reason)
+                        return
+                    }
+                    currentRow = repository.get(id) ?: return
+                }
+                is AttemptOutcome.Terminal -> {
+                    failRow(currentRow, outcome.reason)
+                    return
+                }
+                // Phase 2.11 (T063/T067): the attempt parked for the
+                // network (lost/disallowed network, or a portal answer)
+                // — park the row, never fail it.
+                is AttemptOutcome.NetworkWait -> {
+                    return finalizeNetworkWait(currentRow, handle, outcome.reason)
+                }
+                // Phase 2.4 (T026/T038): the supervisor-level refresh flow
+                // owns the link now; the episode handler owns exhaustion.
+                is AttemptOutcome.LinkExpired -> {
+                    enterRefreshingLink(currentRow)
+                    return
+                }
+                is AttemptOutcome.EpisodeExhausted -> {
+                    handleEpisodeExhausted(currentRow, outcome.reason)
+                    return
+                }
+            }
+        }
+    }
+
+    /**
+     * The parallel supervisor (T030–T032): re-probes once per run when
+     * durable bytes exist, fans out over the segment table, and owns the
+     * whole-download restart decisions (file changed, link expired).
+     * Whole-download restarts are bounded to 2; a third means the file
+     * keeps changing under us and the download FAILS with FILE_CHANGED.
+     */
+    private suspend fun runParallel(row: DownloadEntity, handle: WorkerHandle) {
+        val id = row.id
+        var currentRow = row
+        var wholeRestarts = 0
+        var probeAttempts = 0
+        while (true) {
+            if (handle.cancelRequested) return finalizeCancel(currentRow, handle)
+            if (handle.pauseRequested) return finalizePause(currentRow, handle)
+            // Phase 2.11 (T063): the network asked this run to park —
+            // cancel wins, then pause, then the network wait.
+            if (handle.networkWaitRequested) return finalizeNetworkWait(currentRow, handle)
+            currentRow = repository.get(id) ?: return
+            if (DownloadStateMachine.isTerminal(currentRow.status)) return
+            var segments = repository.getSegments(id)
+            // Resume re-probe once per run when durable bytes exist (FR-026).
+            val durable = segments.sumOf { it.downloadedBytes }
+            if (durable > 0) {
+                when (val decision = reProbeForResume(currentRow)) {
+                    is ReprobeDecision.Restart -> {
+                        wholeRestarts++
+                        if (wholeRestarts > 2) {
+                            failRow(currentRow, "FILE_CHANGED")
+                            return
+                        }
+                        // Validator mismatch: the whole download restarts
+                        // from zero with a clear file-changed reason (T042,
+                        // FR-026) — never splice, no segment keeps durable
+                        // bytes from the old file.
+                        currentRow = restartDownload(currentRow, decision.probe, "FILE_CHANGED")
+                        continue
+                    }
+                    is ReprobeDecision.Retryable -> {
+                        probeAttempts++
+                        if (!waitForRetry(currentRow, decision.outcome, probeAttempts)) {
+                            // Phase 2.11 (T063): the wait ended in a
+                            // network park, not a pause/cancel — park,
+                            // never hand an in-flight download to the
+                            // queue end.
+                            if (handle.networkWaitRequested) return finalizeNetworkWait(currentRow, handle)
+                            if (handle.pauseRequested) return finalizePause(currentRow, handle)
+                            if (handle.cancelRequested) return finalizeCancel(currentRow, handle)
+                            // Phase 2.4 (T038): a resume re-probe's episode
+                            // is exhausted — the download is in flight, so
+                            // it goes to the queue end (FR-011).
+                            handleEpisodeExhausted(currentRow, decision.outcome.reason)
+                            return
+                        }
+                        currentRow = repository.get(id) ?: return
+                        continue
+                    }
+                    is ReprobeDecision.Terminal -> {
+                        failRow(currentRow, decision.reason)
+                        return
+                    }
+                    // Phase 2.11 (T067, contracts §7.5): the resume
+                    // re-probe answered a portal page — park, never
+                    // restart or fail on a portal answer.
+                    is ReprobeDecision.Portal -> {
+                        return finalizeNetworkWait(currentRow, handle, NetworkWaitReason.CAPTIVE_PORTAL)
+                    }
+                    // Phase 2.4 (T020/FR-006): the resume re-probe answered
+                    // 403/410 — auth/expired, refresh flow (unless the
+                    // link was just refreshed: fresh URL dead on first use
+                    // is a failed refresh, FR-010).
+                    is ReprobeDecision.AuthExpired -> {
+                        enterRefreshingLink(currentRow)
+                        return
+                    }
+                    is ReprobeDecision.Ok -> Unit
+                }
+                segments = repository.getSegments(id)
+            }
+            when (val outcome = runSegmentWorkers(currentRow, handle, segments)) {
+                is ParallelOutcome.Completed -> {
+                    val total = currentRow.totalBytes
+                    if (total != null) {
+                        // Final emit carries the finished table (FR-012).
+                        val finalSegments = repository.getSegments(id)
+                        emit(
+                            id,
+                            DownloadEvent.Progress(
+                                total, total, 0,
+                                segmentCount = finalSegments.size,
+                                segmentRanges = finalSegments.sortedBy { it.startByte }
+                                    .map { it.startByte to (it.endByte?.plus(1) ?: total) },
+                            ),
+                        )
+                    }
+                    publishStep(repository.get(id) ?: return, handle)
+                    return
+                }
+                is ParallelOutcome.Paused -> {
+                    if (outcome.reason == "OUT_OF_SPACE" || outcome.reason == "CHECKPOINT_FAILED") {
+                        pauseWithReason(id, outcome.reason)
+                    }
+                    return finalizePause(currentRow, handle)
+                }
+                is ParallelOutcome.Cancelled -> return finalizeCancel(currentRow, handle)
+                // Phase 2.11 (T063/T067): the segment fan-out parked for
+                // the network — park the row, never fail it.
+                is ParallelOutcome.NetworkWait -> {
+                    return finalizeNetworkWait(currentRow, handle, outcome.reason)
+                }
+                is ParallelOutcome.Failed -> {
+                    failRow(currentRow, outcome.reason)
+                    return
+                }
+                is ParallelOutcome.FileChanged -> {
+                    // The segment table is planned for the row's size; a
+                    // size change makes it stale — fail clearly instead
+                    // of downloading stale ranges (FR-026).
+                    val probeTotalBytes = outcome.probe.totalBytes
+                    val rowTotalBytes = currentRow.totalBytes
+                    if (probeTotalBytes != null && rowTotalBytes != null &&
+                        probeTotalBytes != rowTotalBytes
+                    ) {
+                        failRow(currentRow, "FILE_CHANGED")
+                        return
+                    }
+                    wholeRestarts++
+                    if (wholeRestarts > 2) {
+                        failRow(currentRow, "FILE_CHANGED")
+                        return
+                    }
+                    // Segment-level validator mismatch with matching size:
+                    // same whole-download restart with a clear reason.
+                    currentRow = restartDownload(currentRow, outcome.probe, "FILE_CHANGED")
+                }
+                is ParallelOutcome.LinkExpired -> {
+                    // Phase 2.4 (T026/T031): the supervisor-level refresh
+                    // flow is the exactly-one refresh call site — the old
+                    // inline call in the attempt loop is gone.
+                    enterRefreshingLink(currentRow)
+                    return
+                }
+                // Phase 2.4 (T038): an episode is exhausted — queue end,
+                // not FAILED (FR-011).
+                is ParallelOutcome.EpisodeExhausted -> {
+                    handleEpisodeExhausted(currentRow, outcome.reason)
+                    return
+                }
+            }
+        }
+    }
+
+    /**
+     * The parallel supervisor (Phase 2.2): a completion-driven loop over
+     * an outcome [Channel] (contract §2.4, research Decision 7). Each
+     * segment worker sends exactly one outcome on completion and then
+     * returns; the supervisor owns all launch/record/steal decisions.
+     * On a Done or Split outcome it attempts one steal ([trySteal]): the
+     * largest remaining live segment is clipped at its midpoint and, once
+     * the victim reports Split, the split is recorded in one Room
+     * transaction and the thief launched. The loop ends when no worker is
+     * running AND no PENDING/RUNNING segment remains in Room; then the
+     * existing completion gate runs unchanged (all DONE + total ==
+     * totalBytes, else `SEGMENT_INCOMPLETE`). Terminal / FileChanged /
+     * LinkExpired / Paused / Cancelled outcomes keep their 2.1 handling:
+     * no fail-fast sibling cancellation (the supervisor awaits all live
+     * workers before failing, FR-024) and no steal is attempted after a
+     * terminal outcome.
+     *
+     * Progress accounting (research Decision 8): when an outcome is
+     * processed, the finishing handle's final `downloadedBytes` is added
+     * to `progress.settledBytes` BEFORE the handle is removed, under the
+     * progress mutex, so the reported total never dips at a steal.
+     * Replaces the fixed `awaitAll` fan-out (T030/T031), which cannot
+     * host steals — the worker set is dynamic.
+     */
+    private suspend fun runSegmentWorkers(
+        row: DownloadEntity,
+        handle: WorkerHandle,
+        segments: List<SegmentEntity>,
+    ): ParallelOutcome {
+        val id = row.id
+        val partFile = File(row.partPath)
+        val writer = writerFactory(partFile)
+        try {
+            if (faultHooks?.failPartOpen == true) throw IOException("injected: part open failed")
+            writer.open()
+        } catch (e: IOException) {
+            reportHealth(Health.FAILED, "PART_OPEN_FAILED")
+            healLog.log("core-engine", "PART_OPEN_FAILED", "REPORTED", "APP_ALIVE")
+            return ParallelOutcome.Failed("PART_OPEN_FAILED")
+        }
+        // Phase 8.1 (FR-804–FR-806): one checkpoint coordinator per
+        // download (per `.part` file). Segment workers report their
+        // offset at their tick; the coordinator turns the per-segment
+        // ticks into one force() + one Room transaction per download
+        // tick, carrying every active segment's offset. The durability
+        // order (bytes → force → commit) is unchanged.
+        val checkpointCoordinator = CheckpointCoordinator(
+            downloadId = id,
+            intervalMs = deviceProfile.checkpointIntervalMs,
+            bytesThreshold = checkpointBytesThreshold,
+            tuning = checkpointTuning,
+            force = { writer.force() },
+            commitSegments = ::commitCheckpointSegments,
+            afterCommit = { maybeParkForLimit(row) },
+        )
+        // Bytes already DONE in a previous run have no worker this run;
+        // they still count toward the progress total.
+        val doneBytes = segments.filter { it.state == SegmentState.DONE }
+            .sumOf { it.endByte?.let { end -> end - it.startByte + 1 } ?: 0L }
+        val progress = DownloadProgress(
+            // Phase 2.13 (FR-1304, contracts §9.4): the conflated emit
+            // interval is the tier progress tick, not the checkpoint
+            // cadence — LOW 1 Hz / MID 2 Hz / HIGH 4 Hz.
+            deviceProfile.progressTickIntervalMs, nowMs(), doneBytes,
+            baseBytes = doneBytes, liveTotal = { segmentHandlesTotal(id) },
+        )
+        progress.updateSegments(segments)
+        val todo = segments.filter { it.state != SegmentState.DONE }
+        // Per-file cap for this run (FR-006): live workers never exceed
+        // the initial fan-out — one worker per freed slot, never more.
+        // Phase 2.6 (T032/FR-606): the supervisor launch gate — a
+        // download to a host opens at most the learned limit's
+        // concurrent connections. Only a KNOWN host is capped
+        // ([HostHistory.knownLimit] returns null for an unknown host):
+        // the planner already applies the tier default for unknown
+        // hosts, and capping one at 8 would break the 128-connection
+        // advanced path (2.1 SC-003). The 2.4 per-run cap still governs
+        // within the run; the running download is never re-planned
+        // mid-flight — the gate only bounds the initial fan-out and
+        // every relaunch/steal after it.
+        val learnedLimit = hostHistory?.knownLimit(
+            HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "",
+        ) ?: todo.size
+        // Phase 6.1 (T037, FR-612–FR-614): the adaptive controller,
+        // created once per run when NIA is on. It starts at the
+        // host_history starting count for the host (the learned limit,
+        // or the tier default — 8 for an unknown host) and its live
+        // count joins the per-run cap, so the controller's decisions
+        // apply without ever editing the row. The ceiling is the
+        // planned segment count — the planner already applied the tier
+        // ceiling when it built the segments, and a run can never use
+        // more workers than segments. The planner itself is untouched:
+        // it runs before the run (and before any controller exists), so
+        // the per-run cap is the enforcement point, not the plan.
+        // NIA OFF: null, and every hook below falls back to the exact
+        // pre-6.1 behaviour.
+        val adaptiveController = if (niaEnabled) {
+            AdaptiveController(
+                startingCount = hostHistory?.startingLimit(
+                    HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "",
+                ) ?: AdaptiveController.DEFAULT_STARTING_COUNT,
+                ceiling = todo.size,
+                nowMs = nowMs,
+            )
+        } else {
+            null
+        }
+        // Phase 2.13 (T104): the initial fan-out also honours the live
+        // pressure factors — a hot device starts fewer workers.
+        val cap = pressureCap(
+            minOf(todo.size, learnedLimit, adaptiveController?.currentConnections ?: todo.size),
+        )
+        val results = Channel<SegmentResult>(Channel.UNLIMITED)
+        val launched = mutableListOf<Pair<SegmentEntity, SegmentHandle>>()
+        var terminalReason: String? = null
+        var fileChangedProbe: ProbeResult? = null
+        var linkExpired = false
+        var episodeExhaustedReason: String? = null
+        var pausedReason: String? = null
+        var cancelled = false
+        // Phase 2.11 (T063/T067): the network-wait reason, once any
+        // segment parks for the network. Stops steals and relaunches
+        // (like the other ending outcomes) and selects the
+        // ParallelOutcome.NetworkWait return below.
+        var networkWaitReason: NetworkWaitReason? = null
+        try {
+            coroutineScope {
+                var liveWorkers = 0
+                // The supervisor's Room snapshot (FR-012): refreshed after
+                // every recorded split; steal candidates are built from it.
+                var table = repository.getSegments(id)
+
+                /** Register-before-launch (Phase 1 rule, per segment) + launch. */
+                fun launchWorker(segment: SegmentEntity, inheritAttempts: Int = 0) {
+                    // Gate fix (FR-004): seed the attempt-start byte
+                    // count with the durable offset (refreshed per
+                    // attempt in segmentAttempt) — a fresh handle must
+                    // not look like it already received a byte.
+                    val startBytes = trustedSegmentBytes(partFile, segment)
+                    val segHandle = SegmentHandle(
+                        downloadedBytes = startBytes,
+                        attemptStartBytes = startBytes,
+                        // Phase 2.4 (T014/FR-018, research Decision 13): a
+                        // split thief inherits the victim's attempt count
+                        // (a split never resets a retry budget); every
+                        // worker seeds from the row's persisted retryCount,
+                        // so an episode survives a restart instead of
+                        // resetting. Seeding from the max is conservative:
+                        // it can only shorten an episode, never extend it.
+                        attempts = maxOf(inheritAttempts, row.retryCount),
+                    )
+                    val key = SegmentKey(id, segment.segmentIndex)
+                    val existing = segmentHandles.putIfAbsent(key, segHandle)
+                    val handleToUse = existing ?: segHandle
+                    launched.add(segment to handleToUse)
+                    noteWorkerRegistered(id)
+                    liveWorkers++
+                    handleToUse.job = async(workerDispatcher) {
+                        val outcome = try {
+                            runSegment(
+                                segment, handleToUse, handle, writer, progress, row, doneBytes,
+                                checkpointCoordinator = checkpointCoordinator,
+                                controller = adaptiveController,
+                            )
+                        } catch (e: CancellationException) {
+                            // Follow-up fix 2026-11-27 (SC-11.3): the
+                            // supervisor awaits exactly one outcome per
+                            // launched worker, and the NonCancellable
+                            // send below only runs when runSegment
+                            // returns normally. A sibling cancelled
+                            // mid-read throws CancellationException out
+                            // of the IOException catch's checkpoint (a
+                            // suspend Room write in a cancelled
+                            // coroutine) before the flag check can
+                            // return NetworkWait — so no outcome was
+                            // ever sent, the supervisor waited on
+                            // receive() forever, runWorker never
+                            // returned, the handle stayed registered,
+                            // and the later resume's startWorker was a
+                            // putIfAbsent no-op: the row stranded in
+                            // WAITING_NETWORK with no worker and no
+                            // further resume trigger. Report the outcome
+                            // the flags ask for; only rethrow when no
+                            // flag is set (a genuine shutdown).
+                            if (handle.cancelRequested) SegmentOutcome.Cancelled
+                            else if (handle.pauseRequested) SegmentOutcome.Paused()
+                            else if (handle.networkWaitRequested) {
+                                SegmentOutcome.NetworkWait(handle.networkWaitReason)
+                            } else throw e
+                        }
+                        // Phase 2.11 (T063): the outcome delivery is
+                        // NonCancellable — when the supervisor wakes a
+                        // sibling by cancelling its segment job (network
+                        // park), the outcome must still reach the
+                        // supervisor, or the supervisor would wait on
+                        // `results.receive()` forever for a worker that
+                        // already settled. The channel is UNLIMITED, so
+                        // the send never suspends; this only guards the
+                        // delivery against the cancel.
+                        withContext(NonCancellable) {
+                            results.send(SegmentResult(segment, handleToUse, outcome))
+                        }
+                    }
+                }
+
+                /**
+                 * Phase 2.2 steal (contract §2.2, T019): called only from
+                 * the supervisor's outcome-processing loop, on a Done or
+                 * Split outcome. Picks the largest remaining LIVE segment
+                 * (PENDING segments with no live handle are never
+                 * candidates, FR-001 as amended), computes the midpoint
+                 * of its remaining range, and sets the victim's clip —
+                 * fire-and-forget; the record happens on the victim's
+                 * Split outcome. Serialized by construction: only this
+                 * single supervisor coroutine calls it, one completion at
+                 * a time (research Decision 4, FR-017).
+                 */
+                fun trySteal() {
+                    if (!resplittingEnabled) return
+                    if (terminalReason != null) return
+                    // Phase 2.4 (T021): the per-run host-limit cap — never
+                    // more live workers than the observed host limit.
+                    // Phase 2.12 (T083): the ladder's run-local reduction
+                    // joins the same bound — a heal-driven cap on
+                    // relaunches/steals for the rest of the run. Never a
+                    // learned-limit change, never host-limit evidence
+                    // (T036). In-flight workers are not killed by a heal.
+                    // Phase 2.13 (T104): the live pressure factors join
+                    // too — a thermal rise mid-run stops further steals
+                    // (in-flight workers are not killed by a cap change).
+                    val effectiveCap = minOf(
+                        cap,
+                        observedHostLimits[id] ?: cap,
+                        handle.healConnectionCap ?: cap,
+                        pressureCap(cap),
+                        // Phase 6.1 (T037): the controller's live count
+                        // bounds steals — a steal never opens a worker
+                        // past the count the controller currently allows.
+                        adaptiveController?.currentConnections ?: cap,
+                    )
+                    if (liveWorkers >= effectiveCap) return
+                    // Phase 2.11 (T063): a run parking for the network
+                    // never steals — no new worker starts into the park.
+                    if (handle.pauseRequested || handle.cancelRequested || handle.networkWaitRequested) return
+                    val candidates = table
+                        .filter { it.state == SegmentState.RUNNING }
+                        .mapNotNull { seg ->
+                            val segHandle = segmentHandles[SegmentKey(id, seg.segmentIndex)]
+                                ?: return@mapNotNull null
+                            // Already clipped: its Split is already in
+                            // flight — never clip the same segment twice.
+                            if (segHandle.clippedEndExclusive != null) return@mapNotNull null
+                            // Phase 2.4 (T014/FR-018): a segment parked in
+                            // retry backoff is never a steal candidate —
+                            // only segments with a live RUNNING worker are.
+                            if (segHandle.inBackoff) return@mapNotNull null
+                            val endExclusive = seg.endByte?.plus(1) ?: return@mapNotNull null
+                            val length = endExclusive - seg.startByte
+                            val live = segHandle.downloadedBytes.coerceIn(0, length)
+                            SplitCandidate(seg.id, seg.segmentIndex, seg.startByte, endExclusive, live)
+                        }
+                    val victim = SegmentPlanner.pickVictim(
+                        candidates,
+                        // Phase 3.11 (FR-3.11-05, T079): sequential mode
+                        // never steals — the segments fill in order.
+                        sequential = row.sequential,
+                    ) ?: return
+                    val firstHalf = SegmentPlanner.splitFirstHalfBytes(victim.remainingBytes)
+                        ?: return
+                    val splitPoint = victim.startByte + victim.liveDownloadedBytes + firstHalf
+                    val victimHandle = segmentHandles[SegmentKey(id, victim.segmentIndex)]
+                        ?: return
+                    victimHandle.clippedEndExclusive = splitPoint
+                }
+
+                /**
+                 * Relaunch the ORIGINAL segment from its durable offset.
+                 * Used when the split record failed (the transaction is
+                 * atomic, so the original row is intact) and when a
+                 * successful split leaves the victim RUNNING (T020a). The
+                 * victim's bytes were settled at its Split outcome; the
+                 * relaunch moves them back to "live" (the relaunched
+                 * handle starts at the durable offset and grows to the
+                 * clip length), so no byte is counted twice. The only
+                 * transient dip is the clip-to-durable gap, inside the
+                 * FR-015 checkpoint bound, and only on this fault path.
+                 */
+                suspend fun relaunchOriginal(segment: SegmentEntity, settledBytes: Long, inheritAttempts: Int = 0) {
+                    progress.mutex.withLock {
+                        progress.settledBytes -= settledBytes
+                    }
+                    launchWorker(segment, inheritAttempts)
+                }
+
+                /**
+                 * Phase 2.2 split recording (contract §2.3, T020/T020a):
+                 * on `SegmentOutcome.Split`, read the split point back
+                 * from the victim handle's `clippedEndExclusive` (never
+                 * recompute it), record the split in one Room transaction,
+                 * and launch the thief. Victim-completed-first (null)
+                 * re-picks once; a thrown transaction relaunches the
+                 * original segment; a victim left RUNNING gets its
+                 * original (shortened) segment relaunched as well as the
+                 * thief. If pause/cancel lands between the clip and the
+                 * record, the split is abandoned cleanly: the victim's
+                 * checkpoint at the clip stands and resume continues the
+                 * original segment from its durable offset (FR-011).
+                 */
+                suspend fun handleSplit(result: SegmentResult) {
+                    // Phase 2.11 (T063): if a park is in progress, the
+                    // split is abandoned cleanly like the pause/cancel
+                    // case below — the victim's checkpoint at the clip
+                    // stands and resume continues the original segment
+                    // from its durable offset (FR-011); no thief is ever
+                    // launched into a park.
+                    if (handle.pauseRequested || handle.cancelRequested || handle.networkWaitRequested) return
+                    val splitPoint = result.handle.clippedEndExclusive ?: return
+                    val victimRow = table.firstOrNull {
+                        it.segmentIndex == result.segment.segmentIndex
+                    } ?: return
+                    val newIndex = (table.maxOfOrNull { it.segmentIndex } ?: -1) + 1
+                    val newId = try {
+                        repository.splitSegment(id, victimRow.id, splitPoint, newIndex, nowMs())
+                    } catch (_: Exception) {
+                        relaunchOriginal(victimRow, result.handle.downloadedBytes, result.handle.attempts)
+                        return
+                    }
+                    table = repository.getSegments(id)
+                    progress.updateSegments(table)
+                    if (newId == null) {
+                        // Victim completed first (Room re-check): the
+                        // victim's durable bytes may exceed what was
+                        // settled at its Split outcome — settle the
+                        // difference, then re-pick once.
+                        val victimAfter = table.firstOrNull { it.id == victimRow.id }
+                        if (victimAfter != null) {
+                            val extra = victimAfter.downloadedBytes - result.handle.downloadedBytes
+                            if (extra > 0) {
+                                progress.mutex.withLock { progress.settledBytes += extra }
+                            }
+                        }
+                        trySteal()
+                        return
+                    }
+                    val victimAfter = table.firstOrNull { it.id == victimRow.id }
+                    if (victimAfter?.state == SegmentState.RUNNING) {
+                        relaunchOriginal(victimAfter, result.handle.downloadedBytes, result.handle.attempts)
+                    }
+                    val thiefRow = table.firstOrNull { it.id == newId } ?: return
+                    // Phase 2.4 (T014/FR-018): the thief inherits the
+                    // victim's attempt count — a split never resets a
+                    // retry budget.
+                    launchWorker(thiefRow, result.handle.attempts)
+                }
+
+                for (segment in todo.take(cap)) launchWorker(segment)
+                while (true) {
+                    if (liveWorkers == 0) {
+                        // An ending outcome was already recorded: the run
+                        // is failing/pausing/cancelling — never relaunch a
+                        // stranded segment into it. Without this guard a
+                        // terminally failed segment is relaunched forever
+                        // (its row stays RUNNING in Room): a persistent
+                        // failure (h2-only TLS, never-retry thief) loops
+                        // until the test times out, and a one-shot fault
+                        // (404/507) is silently "repaired" by a second
+                        // request instead of failing the download at once.
+                        if (terminalReason != null || pausedReason != null || cancelled ||
+                            fileChangedProbe != null || linkExpired || episodeExhaustedReason != null ||
+                            networkWaitReason != null
+                        ) break
+                        // No worker running: a PENDING/RUNNING segment
+                        // with no worker would strand its range — relaunch
+                        // it (defensive; the steal paths always launch).
+                        val fresh = repository.getSegments(id)
+                        val stranded = fresh.filter {
+                            it.state == SegmentState.PENDING || it.state == SegmentState.RUNNING
+                        }
+                        if (stranded.isEmpty()) break
+                        // Phase 2.4 (T021): relaunch within the per-run
+                        // host-limit cap — a host-limited segment is never
+                        // relaunched past the observed limit.
+                        // Phase 6.1 (T037): the controller's live count
+                        // joins the same bound.
+                        val effectiveCap = minOf(
+                            cap,
+                            observedHostLimits[id] ?: cap,
+                            adaptiveController?.currentConnections ?: cap,
+                        )
+                        for (segment in stranded) {
+                            if (liveWorkers >= effectiveCap) break
+                            launchWorker(segment)
+                        }
+                        continue
+                    }
+                    val result = results.receive()
+                    liveWorkers--
+                    // Settle the finishing handle's bytes BEFORE removing
+                    // it, under the progress mutex (Decision 8).
+                    progress.mutex.withLock {
+                        progress.settledBytes += result.handle.downloadedBytes
+                        segmentHandles.remove(
+                            SegmentKey(id, result.segment.segmentIndex), result.handle,
+                        )
+                    }
+                    // Refresh the supervisor's Room snapshot after every
+                    // received outcome: the snapshot taken before launch
+                    // holds every row as PENDING (workers mark rows
+                    // RUNNING only after they start), so trySteal built
+                    // from the stale snapshot never finds a RUNNING
+                    // victim and no steal ever happens. Candidates,
+                    // victimRow and newIndex all read this fresh table.
+                    table = repository.getSegments(id)
+                    when (val outcome = result.outcome) {
+                        is SegmentOutcome.Done -> trySteal()
+                        is SegmentOutcome.Split -> {
+                            handleSplit(result)
+                            trySteal()
+                        }
+                        is SegmentOutcome.Terminal ->
+                            if (terminalReason == null) terminalReason = outcome.reason
+                        is SegmentOutcome.FileChanged ->
+                            if (fileChangedProbe == null) fileChangedProbe = outcome.probe
+                        SegmentOutcome.LinkExpired -> linkExpired = true
+                        is SegmentOutcome.EpisodeExhausted ->
+                            if (episodeExhaustedReason == null) episodeExhaustedReason = outcome.reason
+                        is SegmentOutcome.HostLimit -> {
+                            // Phase 2.4 (T021/FR-004): the segment returns
+                            // to the planner at its durable offset, no
+                            // retry attempt consumed. Record the evidence
+                            // and the per-run cap (live transferring
+                            // workers at this moment, at least 1); the
+                            // segment is relaunched by the stranded guard
+                            // within the cap once its siblings finish.
+                            val segRow = table.firstOrNull {
+                                it.segmentIndex == result.segment.segmentIndex
+                            }
+                            if (segRow != null && segRow.state != SegmentState.DONE) {
+                                repository.updateSegment(segRow.copy(state = SegmentState.PENDING))
+                            }
+                            // The failed handle was already removed from
+                            // segmentHandles above, so the map holds only
+                            // the other live workers; count the ones
+                            // actually transferring (not in backoff) — that
+                            // is the host's observed limit at this moment.
+                            val live = segmentHandles.count { (key, handle) ->
+                                key.downloadId == id && !handle.inBackoff
+                            }
+                            observedHostLimits[id] = maxOf(1, live)
+                            // Phase 2.6 (T033/FR-603): one evidence event
+                            // costs exactly one connection (floor 1) —
+                            // recorded on the host row. No other event
+                            // writes the limit: not stalls, pauses, heals,
+                            // or non-limit failures. The flag marks this
+                            // run as an evidence run so the completion
+                            // consumer suppresses its +1 raise (SC-6.1).
+                            if (outcome.host.isNotEmpty()) {
+                                hostHistory?.recordEvidence(outcome.host, nowMs())
+                                handle.hostLimitEvidenceSeen = true
+                            }
+                            emit(id, DownloadEvent.HostLimitEvidence(outcome.host, outcome.signal, nowMs()))
+                            // Phase 6.1 (T037, FR-616): the 429 feeds
+                            // the controller too — the live count drops
+                            // by one and the back-off starts. The 2.4
+                            // evidence rule wins any disagreement: the
+                            // controller never touches host_history, and
+                            // the back-off is enforced by the host gate,
+                            // not by blocking relaunches in this loop
+                            // (a zero cap with no live workers would
+                            // deadlock the supervisor on results.receive).
+                            // The wait is the server's own Retry-After
+                            // when one was recorded; when the 429 carries
+                            // none, the controller's default is recorded
+                            // into the gate so the back-off is still
+                            // honoured — a headerless 429 binds the host
+                            // for 5 s, the same way a Retry-After does.
+                            adaptiveController?.let { controller ->
+                                val waitMs = hostWaitRegistry.waitMs(outcome.host)
+                                if (waitMs == null && outcome.host.isNotEmpty()) {
+                                    hostWaitRegistry.record(
+                                        outcome.host,
+                                        AdaptiveController.DEFAULT_RATE_LIMIT_BACKOFF_MS,
+                                    )
+                                }
+                                controller.onRateLimited(
+                                    waitMs ?: AdaptiveController.DEFAULT_RATE_LIMIT_BACKOFF_MS,
+                                )
+                            }
+                        }
+                        is SegmentOutcome.Paused ->
+                            if (pausedReason == null) pausedReason = outcome.reason
+                        SegmentOutcome.Cancelled -> cancelled = true
+                        is SegmentOutcome.NetworkWait -> {
+                            if (networkWaitReason == null) {
+                                networkWaitReason = outcome.reason
+                                // Park the run: no new workers, no
+                                // steals. The siblings' in-flight reads
+                                // end at once (their calls are cancelled
+                                // — the read loops checkpoint and return
+                                // NetworkWait) and any sibling parked in
+                                // retry backoff is woken by cancelling its
+                                // segment job (its delay catch returns
+                                // NetworkWait the same way). The supervisor
+                                // job itself is NOT cancelled — it awaits
+                                // every live worker before returning the
+                                // park, the FR-024 pattern (cancelling it
+                                // here would abort the supervisor loop
+                                // mid-await). The outcome send is
+                                // NonCancellable (see launchWorker), so a
+                                // woken sibling's outcome is never lost
+                                // to the cancel.
+                                handle.networkWaitReason = outcome.reason
+                                handle.networkWaitRequested = true
+                                cancelSegmentCalls(id)
+                                for ((key, segHandle) in segmentHandles) {
+                                    if (key.downloadId == id) segHandle.job?.cancel()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return when {
+                cancelled -> ParallelOutcome.Cancelled
+                pausedReason != null -> ParallelOutcome.Paused(pausedReason)
+                // Phase 2.11 (T063/T067): the fan-out parked for the
+                // network. Pause wins over the park (the user decision
+                // outranks the network, as in the runWorker catch);
+                // the park wins over a terminal failure (a portal or a
+                // lost network is a wait, never a failure).
+                networkWaitReason != null -> ParallelOutcome.NetworkWait(networkWaitReason)
+                terminalReason != null -> ParallelOutcome.Failed(terminalReason)
+                fileChangedProbe != null -> ParallelOutcome.FileChanged(fileChangedProbe)
+                linkExpired -> ParallelOutcome.LinkExpired
+                episodeExhaustedReason != null -> ParallelOutcome.EpisodeExhausted(episodeExhaustedReason)
+                else -> {
+                    // All workers Done: verify the Room state (all DONE +
+                    // total == totalBytes) before completing (FR-019).
+                    val freshSegments = repository.getSegments(id)
+                    val total = freshSegments.sumOf { it.downloadedBytes }
+                    val complete = freshSegments.all { it.state == SegmentState.DONE } &&
+                        (row.totalBytes == null || total == row.totalBytes)
+                    if (complete) ParallelOutcome.Completed
+                    else ParallelOutcome.Failed("SEGMENT_INCOMPLETE")
+                }
+            }
+        } finally {
+            try {
+                writer.close()
+            } catch (_: Exception) {
+                // Close failures are non-fatal; bytes were fsynced at the checkpoint.
+            }
+            for ((segment, segHandle) in launched) {
+                segmentHandles.remove(SegmentKey(id, segment.segmentIndex), segHandle)
+            }
+        }
+    }
+
+    /** One worker's outcome, with the segment + handle it belongs to. */
+    private data class SegmentResult(
+        val segment: SegmentEntity,
+        val handle: SegmentHandle,
+        val outcome: SegmentOutcome,
+    )
+
+    /**
+     * One segment worker (T031): loops attempts for its segment until
+     * Done / Terminal / Paused / Cancelled / FileChanged / LinkExpired.
+     * Retries are per segment (max 5 per episode, FR-024) with the
+     * shared backoff; a segment retry never touches other segments.
+     * Segment workers never throw except [CancellationException] — every
+     * other failure becomes an outcome the supervisor decides on.
+     */
+    private suspend fun runSegment(
+        segment: SegmentEntity,
+        segHandle: SegmentHandle,
+        supervisorHandle: WorkerHandle,
+        writer: SegmentWriter,
+        progress: DownloadProgress,
+        row: DownloadEntity,
+        doneBytes: Long,
+        // Phase 8.1: the download's checkpoint coordinator (one per
+        // `.part` file) — threaded to the attempt's tick checkpoints.
+        checkpointCoordinator: CheckpointCoordinator,
+        // Phase 6.1 (T037): the run's adaptive controller (null when
+        // NIA is off) — threaded to the attempt's progress feed.
+        controller: AdaptiveController? = null,
+    ): SegmentOutcome {
+        val id = row.id
+        var restarts = 0
+        while (true) {
+            if (supervisorHandle.cancelRequested) return SegmentOutcome.Cancelled
+            if (supervisorHandle.pauseRequested) return SegmentOutcome.Paused()
+            // Phase 2.11 (T063): the network asked this run to park —
+            // cancel wins, then pause, then the network wait.
+            if (supervisorHandle.networkWaitRequested) {
+                return SegmentOutcome.NetworkWait(supervisorHandle.networkWaitReason)
+            }
+            val current = repository.getSegments(id)
+                .firstOrNull { it.segmentIndex == segment.segmentIndex }
+                ?: return SegmentOutcome.Terminal("SEGMENT_MISSING")
+            if (current.state == SegmentState.DONE) return SegmentOutcome.Done
+            when (val outcome = segmentAttempt(current, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator, controller)) {
+                is SegmentAttemptOutcome.Done -> return SegmentOutcome.Done
+                is SegmentAttemptOutcome.Split -> return SegmentOutcome.Split
+                is SegmentAttemptOutcome.Paused -> return SegmentOutcome.Paused(outcome.reason)
+                is SegmentAttemptOutcome.Cancelled -> return SegmentOutcome.Cancelled
+                // Phase 2.11 (T063/T067): the attempt parked for the
+                // network — no retry loop, straight to the supervisor.
+                is SegmentAttemptOutcome.NetworkWait -> return SegmentOutcome.NetworkWait(outcome.reason)
+                is SegmentAttemptOutcome.Terminal -> return SegmentOutcome.Terminal(outcome.reason)
+                is SegmentAttemptOutcome.FileChanged -> return SegmentOutcome.FileChanged(outcome.probe)
+                is SegmentAttemptOutcome.LinkExpired -> return SegmentOutcome.LinkExpired
+                is SegmentAttemptOutcome.HostLimit -> return SegmentOutcome.HostLimit(
+                    outcome.signal,
+                    HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "",
+                )
+                is SegmentAttemptOutcome.RestartSegment -> {
+                    restarts++
+                    if (restarts > 2) return SegmentOutcome.Terminal("OFFSET_REJECTED")
+                    resetSegment(current)
+                }
+                is SegmentAttemptOutcome.Retryable -> {
+                    // Phase 2.12 (T083, contracts §8.2): a watchdog-
+                    // detected stall runs the heal ladder once per stall
+                    // episode, before the normal retry backoff. A
+                    // recovered ladder retries immediately (no backoff
+                    // consumed, no attempt consumed); an unrecovered
+                    // ladder fails the download with the recorded reason.
+                    if (segHandle.stallDetected && stallLadderDue(supervisorHandle, segHandle.lastByteAtMs)) {
+                        when (val healed = runStallLadder(row, supervisorHandle)) {
+                            is StallLadderResult.Recovered -> {
+                                segHandle.stallDetected = false
+                                continue
+                            }
+                            is StallLadderResult.Failed -> return SegmentOutcome.Terminal(healed.reason)
+                        }
+                    }
+                    segHandle.attempts++
+                    if (segHandle.attempts > ErrorClassifier.MAX_ATTEMPTS_PER_EPISODE) {
+                        // Phase 2.4 (T038): the episode is exhausted —
+                        // queue end, not a terminal failure (FR-011).
+                        return SegmentOutcome.EpisodeExhausted(outcome.reason)
+                    }
+                    val delay = ErrorClassifier.retryDelayMs(
+                        outcome.status, outcome.retryAfter, segHandle.attempts - 1, nowMs(), random,
+                    ) ?: return SegmentOutcome.EpisodeExhausted(outcome.reason)
+                    updateRetryCount(id, segHandle.attempts)
+                    // Phase 2.4 (T047/FR-014): every scheduled retry is
+                    // emitted with its reason, attempt, and next retry time.
+                    emit(id, DownloadEvent.RetryScheduled(outcome.reason, segHandle.attempts, nowMs() + delay))
+                    segHandle.inBackoff = true
+                    try {
+                        delayMs(delay)
+                    } catch (e: CancellationException) {
+                        segHandle.inBackoff = false
+                        if (supervisorHandle.pauseRequested) return SegmentOutcome.Paused()
+                        if (supervisorHandle.cancelRequested) return SegmentOutcome.Cancelled
+                        // Phase 2.11 (T063): the supervisor woke this
+                        // segment from its backoff to park the run (its
+                        // job was cancelled) — park, never rethrow into
+                        // the supervisor (the outcome must reach it).
+                        if (supervisorHandle.networkWaitRequested) {
+                            return SegmentOutcome.NetworkWait(supervisorHandle.networkWaitReason)
+                        }
+                        throw e
+                    }
+                    segHandle.inBackoff = false
+                    if (supervisorHandle.pauseRequested) return SegmentOutcome.Paused()
+                    if (supervisorHandle.cancelRequested) return SegmentOutcome.Cancelled
+                    // Phase 2.11 (T063): the network asked for a park
+                    // while this segment was in backoff.
+                    if (supervisorHandle.networkWaitRequested) {
+                        return SegmentOutcome.NetworkWait(supervisorHandle.networkWaitReason)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * One segment HTTP attempt (T031): a ranged GET with
+     * `Range: bytes=<start>-<stored endByte>` and `If-Range` from the
+     * stored strong ETag (else Last-Modified), from the segment's
+     * durable offset. 206 → stream into the segment's range; 200 →
+     * [handleRangeIgnored]; 416 → reset the segment and re-request.
+     */
+    private suspend fun segmentAttempt(
+        segment: SegmentEntity,
+        segHandle: SegmentHandle,
+        supervisorHandle: WorkerHandle,
+        writer: SegmentWriter,
+        progress: DownloadProgress,
+        row: DownloadEntity,
+        doneBytes: Long,
+        // Phase 8.1: the download's checkpoint coordinator (one per
+        // `.part` file) — the tick and stop checkpoints go through it.
+        checkpointCoordinator: CheckpointCoordinator,
+        // Phase 6.1 (T037): the run's adaptive controller (null when
+        // NIA is off) — threaded to the progress feed.
+        controller: AdaptiveController? = null,
+    ): SegmentAttemptOutcome {
+        // Debug fault hook (mirrors downloadAttempt): the parallel worker
+        // must honour it too — without this, the hook only fires on the
+        // single-stream path and the fault suite cannot go green on a
+        // parallel download (proven by EngineFaultTest on the real harness).
+        if (faultHooks?.throwInWorker == true) {
+            throw RuntimeException("injected: worker fault")
+        }
+        val id = row.id
+        val partFile = File(row.partPath)
+        val startByte = segment.startByte
+        val endByteExclusive = segment.endByte?.plus(1) ?: row.totalBytes
+            ?: return SegmentAttemptOutcome.Terminal("NO_LENGTH")
+        val length = endByteExclusive - startByte
+        if (length <= 0) return SegmentAttemptOutcome.Terminal("BAD_SEGMENT")
+        val offset = startByte + trustedSegmentBytes(partFile, segment)
+        segHandle.downloadedBytes = offset - startByte
+        // Gate fix (FR-004): snapshot the starting byte count — the
+        // evidence rule compares against it (see siblingTransferring).
+        segHandle.attemptStartBytes = segHandle.downloadedBytes
+        repository.updateSegment(segment.copy(state = SegmentState.RUNNING))
+        // Phase 2.4 (T043/FR-013): the host gate — no new request to a
+        // host under a Retry-After wait starts before it elapses.
+        awaitHostGate(row.finalUrl ?: row.url)
+        segHandle.lastByteAtMs = nowMs()
+        // Phase 2.4 (T018): the attempt's start instant — the FR-004
+        // evidence rule judges siblings against it.
+        segHandle.attemptBeganMs = nowMs()
+        // Phase 2.9 (T047): the transport opens the connection; the
+        // watchdog cancels whatever connection is live at the time.
+        // (The connection is assigned after open returns — a stall
+        // *during* connect is bounded by the transport's own connect
+        // timeout instead.)
+        var connection: TransportConnection? = null
+        // Phase 2.5 (T027, contracts §1.7): liveness is max(last byte,
+        // last throttle-wait slice) — a throttled worker never trips the
+        // watchdog for throttling.
+        val watchdog = StallWatchdog(stallWatchdogThresholdMs).watch(scope, lastByteAtMs = { maxOf(segHandle.lastByteAtMs, segHandle.throttleWaitAtMs) }) {
+            // Phase 2.12 (T083): the stall flag is the ladder's trigger —
+            // the retry loop reads it to run the heal ladder.
+            segHandle.stallDetected = true
+            connection?.cancel()
+        }
+        try {
+            val opened = try {
+                // Phase 2.12 (T095): chaos network flap — once per run,
+                // the open fails with a transient IOException. The
+                // IOException catch below turns it into a retryable
+                // failure; the ladder does not run (no stall was
+                // detected — a flap is not a stall). Follow-up fix
+                // 2026-11-27: the flap must throw INSIDE this try —
+                // thrown before it, it escaped segmentAttempt (the
+                // outer try catches only CancellationException) and
+                // failed the download with WORKER_FAILED instead of
+                // retrying (proven by the diagnostic run: flap-caught
+                // then failRow WORKER_FAILED, no outcome, no retry).
+                if (faultHooks?.flapNetwork == true && !supervisorHandle.flapInjected) {
+                    supervisorHandle.flapInjected = true
+                    throw IOException("injected: network flap")
+                }
+                // Phase 2.9: the ranged request is built by the
+                // transport (Range + If-Range for HTTP, REST for FTP);
+                // the end is the stored inclusive endByte, else the
+                // file's last byte, else open-ended.
+                val rangeEnd = segment.endByte ?: row.totalBytes?.minus(1)
+                transportFor(row, row.finalUrl ?: row.url).openRange(
+                    row.finalUrl ?: row.url,
+                    TransportRange(offset, rangeEnd),
+                    credentialFor(row),
+                    TransportValidators(row.etag, row.lastModified),
+                    headersFor(row),
+                )
+            } catch (e: RestUnsupportedException) {
+                // Phase 2.9 (FR-903): the server does not support REST
+                // — fall back to single-stream for this segment (never
+                // pretend to resume). Recorded in the HealLog; the
+                // fallback re-probes and slice-consumes.
+                healLog.log("core-engine", "REST_UNSUPPORTED", "FALLBACK_SINGLE_STREAM", "APP_ALIVE")
+                return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator, controller)
+            } catch (e: IOException) {
+                if (!checkpointCoordinator.checkpoint(segment.id, offset - startByte, nowMs(), flushNow = true)) {
+                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+                }
+                return ioFailureSegment(e, supervisorHandle, id, segment.segmentIndex, segHandle.attemptBeganMs, applyEvidence = true)
+            }
+            connection = opened
+            segHandle.currentCall.set(opened)
+            opened.use { conn ->
+                val status = conn.status
+                // Phase 2.11 (T067, contracts §7.5): a 2xx answer with
+                // a text/html body where a non-HTML file was expected
+                // is a captive portal — park before the status branches
+                // (a portal answers 200, and its bytes must never reach
+                // the segment writer).
+                if (status in 200..299 && isPortalAnswer(conn, row)) {
+                    return SegmentAttemptOutcome.NetworkWait(NetworkWaitReason.CAPTIVE_PORTAL)
+                }
+                when {
+                    status == 416 -> {
+                        // Out-of-range offset: reset the segment and
+                        // re-request from zero, no retry loop (FR-027).
+                        return SegmentAttemptOutcome.RestartSegment("OFFSET_REJECTED")
+                    }
+                    status == 410 -> {
+                        // Phase 2.4 (T022): a 410 is always AUTH_EXPIRED
+                        // (link expired), never HOST_LIMIT — unless the
+                        // link was just refreshed (FR-010: a fresh URL
+                        // dead on first use fails).
+                        return if (refreshedIds.contains(id)) {
+                            SegmentAttemptOutcome.Terminal("LINK_EXPIRED")
+                        } else {
+                            SegmentAttemptOutcome.LinkExpired
+                        }
+                    }
+                    status == 403 -> {
+                        // Phase 2.4 (T019/FR-004/FR-006): the evidence
+                        // rule decides — host limit or expired link.
+                        // Gate fix: the body is read for the explicit
+                        // `connection_limit` signal (see
+                        // [connectionLimitNamed]) — a launch-time 403
+                        // otherwise always misclassifies as expired.
+                        return when (
+                            classifyFailure(
+                                403, null, id, segment.segmentIndex,
+                                segHandle.attemptBeganMs, isFirstRequest = false,
+                                bodyNamesConnectionLimit = connectionLimitNamed(conn),
+                            )
+                        ) {
+                            EvidenceOutcome.HOST_LIMIT ->
+                                SegmentAttemptOutcome.HostLimit("FORBIDDEN_403")
+                            EvidenceOutcome.AUTH_EXPIRED ->
+                                if (refreshedIds.contains(id)) {
+                                    SegmentAttemptOutcome.Terminal("LINK_EXPIRED")
+                                } else {
+                                    SegmentAttemptOutcome.LinkExpired
+                                }
+                            else -> SegmentAttemptOutcome.Terminal("FORBIDDEN")
+                        }
+                    }
+                    status == 429 || status == 503 || ErrorClassifier.classifyStatus(status) == FailureClass.RETRYABLE -> {
+                        // Phase 2.4 (T044/FR-013): a Retry-After on 429/503
+                        // binds the whole host, not just this worker.
+                        recordRetryAfterHeader(row, conn.header("Retry-After"))
+                        // Phase 2.4 (T019/FR-004): a 429 while a sibling
+                        // transfers is host-limit evidence, not a retry.
+                        return when (
+                            classifyFailure(
+                                status, null, id, segment.segmentIndex,
+                                segHandle.attemptBeganMs, isFirstRequest = false,
+                            )
+                        ) {
+                            EvidenceOutcome.HOST_LIMIT ->
+                                SegmentAttemptOutcome.HostLimit(signalFor(status, null))
+                            else -> SegmentAttemptOutcome.Retryable(
+                                ErrorClassifier.reasonForStatus(status),
+                                status,
+                                conn.header("Retry-After"),
+                            )
+                        }
+                    }
+                    status !in 200..299 -> {
+                        return SegmentAttemptOutcome.Terminal(ErrorClassifier.reasonForStatus(status))
+                    }
+                    status == 200 -> {
+                        // Range ignored: verify the file didn't change,
+                        // then fetch this segment's slice from a plain GET.
+                        conn.close()
+                        return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator, controller)
+                    }
+                    status == 206 -> {
+                        val start = parseRangeStart(conn.header("Content-Range"))
+                        if (start != null && start != offset) {
+                            return SegmentAttemptOutcome.RestartSegment("OFFSET_MISMATCH")
+                        }
+                    }
+                }
+                // Phase 2.13 (T101, FR-1302): the pooled buffer is
+                // borrowed here and released in the finally — every
+                // return path below releases it, including pauses,
+                // cancels, and failures.
+                val buffer = pool.acquire()
+                try {
+                    return streamIntoSegment(
+                        conn.body.source(), segment, segHandle, supervisorHandle, writer, progress, row, doneBytes,
+                        bodyStartOffset = offset, initialDownloaded = offset - startByte,
+                        buffer = buffer,
+                        checkpointCoordinator = checkpointCoordinator,
+                        controller = controller,
+                    )
+                } finally {
+                    pool.release(buffer)
+                }
+            }
+        } finally {
+            watchdog.cancel()
+            segHandle.currentCall.set(null)
+        }
+    }
+
+    /**
+     * Streams one response body into its segment's range (T031/T032):
+     * tier-sized pooled chunks, positional writes at absolute file offsets, only
+     * the overlap with `[startByte, endByte)` is written (a plain GET
+     * body is slice-consumed the same way). Checkpoints happen on tier
+     * cadence (or every 4 MiB), fsync-before-commit, never per buffer
+     * write. EOF before the segment is complete → TRUNCATED_BODY retry.
+     */
+    /**
+     * Phase 2.5 (T018, contracts §1.2–§1.3/§1.5/§1.7): wraps a response
+     * body source in a [ThrottledSource] — post-acquire charging through
+     * the per-download + global buckets, one wrap per attempt (never per
+     * read). The probe never reaches this helper, and the verify+publish
+     * pass reads from disk, so neither is throttled.
+     *
+     * The liveness predicate is flag-based (`pauseRequested` /
+     * `cancelRequested` on the supervisor handle): a throttle wait ends
+     * within one slice on pause/cancel, and the read sites convert that
+     * [CancellationException] into Paused/Cancelled outcomes. Every wait
+     * slice advances the throttle heartbeat on both handles (the
+     * watchdog reads max(last byte, throttle wait)) and marks the
+     * download throttled (FR-514, for 2.6's `avgThroughput` exclusion).
+     */
+    private fun throttledSource(
+        delegate: Source,
+        downloadId: Long,
+        supervisorHandle: WorkerHandle,
+        segmentHandle: SegmentHandle?,
+    ): okio.BufferedSource = ThrottledSource(
+        delegate = delegate,
+        limiter = limiter,
+        downloadId = downloadId,
+        isActive = { !supervisorHandle.pauseRequested && !supervisorHandle.cancelRequested },
+        onWaitSlice = {
+            val now = nowMs()
+            supervisorHandle.throttleWaitAtMs = now
+            segmentHandle?.throttleWaitAtMs = now
+            supervisorHandle.wasThrottled = true
+        },
+    ).buffer()
+
+    private suspend fun streamIntoSegment(
+        bodySource: Source,
+        segment: SegmentEntity,
+        segHandle: SegmentHandle,
+        supervisorHandle: WorkerHandle,
+        writer: SegmentWriter,
+        progress: DownloadProgress,
+        row: DownloadEntity,
+        doneBytes: Long,
+        bodyStartOffset: Long,
+        initialDownloaded: Long,
+        /**
+         * Phase 2.13 (T101, FR-1302): the read buffer, borrowed from the
+         * engine's pool by the caller and released there — the pool is
+         * the only source of read buffers, so this function never
+         * allocates one itself.
+         */
+        buffer: ByteArray,
+        // Phase 8.1: the download's checkpoint coordinator (one per
+        // `.part` file) — the tick and stop checkpoints go through it.
+        checkpointCoordinator: CheckpointCoordinator,
+        // Phase 6.1 (T037): the run's adaptive controller (null when
+        // NIA is off) — threaded to the progress feed.
+        controller: AdaptiveController? = null,
+    ): SegmentAttemptOutcome {
+        val id = row.id
+        val segStart = segment.startByte
+        val segEnd = segment.endByte?.plus(1) ?: row.totalBytes
+            ?: return SegmentAttemptOutcome.Terminal("NO_LENGTH")
+        val segLength = segEnd - segStart
+        var downloaded = initialDownloaded
+        var filePos = bodyStartOffset
+        var lastCheckpointMs = nowMs()
+        var lastCheckpointBytes = downloaded
+        // Phase 2.5 (T018, contracts §1.2): the response source is wrapped
+        // once per attempt — the probe never reaches this function.
+        val source = throttledSource(bodySource, id, supervisorHandle, segHandle)
+        while (true) {
+            if (supervisorHandle.cancelRequested) return SegmentAttemptOutcome.Cancelled
+            if (supervisorHandle.pauseRequested) {
+                if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
+                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+                }
+                return SegmentAttemptOutcome.Paused()
+            }
+            // Phase 2.11 (T063): the network asked this run to park —
+            // checkpoint first, exactly like the loop-top pause path
+            // (a failed checkpoint is a pause with a reason, never a
+            // wait — the offsets must stay at the last good commit).
+            if (supervisorHandle.networkWaitRequested) {
+                if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
+                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+                }
+                return SegmentAttemptOutcome.NetworkWait(supervisorHandle.networkWaitReason)
+            }
+            // Phase 2.2 clip (contract §2.1, research Decision 3): the
+            // effective end is min(segEnd, clip). The write is clipped in
+            // the same iteration the bound is computed, so no byte is ever
+            // written past the split point.
+            val effectiveEnd = minOf(segEnd, segHandle.clippedEndExclusive ?: segEnd)
+            // Segment complete (or clipped): stop reading even if the server sends more.
+            if (downloaded >= effectiveEnd - segStart) break
+            val read = try {
+                // Phase 2.12 (T095): chaos fault injection — each flag
+                // fires at most once per download run (the per-run
+                // guards on the supervisor handle), so a chaos test is
+                // deterministic. The IOException is caught by the
+                // handler below, exactly like a real failure:
+                // - stall: no bytes arrive; the watchdog fires, cancels
+                //   the connection, and this loop exits with an
+                //   IOException, so the stall surfaces as a retryable
+                //   failure with stall evidence — exactly like a real
+                //   stalled server.
+                // - worker kill: the attempt fails and the supervisor
+                //   re-attempts the segment from its durable offset.
+                // - disk-full: ENOSPC → the handler pauses with
+                //   OUT_OF_SPACE (see the catch below).
+                if (faultHooks?.stallReads == true && !supervisorHandle.stallInjected) {
+                    supervisorHandle.stallInjected = true
+                    while (!segHandle.stallDetected) {
+                        delay(100)
+                    }
+                    throw IOException("injected: stalled read")
+                }
+                if (faultHooks?.killWorker == true && !supervisorHandle.workerKilled) {
+                    supervisorHandle.workerKilled = true
+                    throw IOException("injected: worker killed")
+                }
+                if (faultHooks?.diskFull == true && !supervisorHandle.diskFullInjected) {
+                    supervisorHandle.diskFullInjected = true
+                    throw IOException("injected: disk full (ENOSPC)")
+                }
+                source.read(buffer)
+            } catch (e: CancellationException) {
+                // Phase 2.5: the throttle wait ended on pause/cancel (the
+                // flag predicate went false) — checkpoint first, exactly
+                // like the loop-top pause path. A genuine job cancellation
+                // (no flag set) rethrows so the supervisor cancels cleanly.
+                if (supervisorHandle.cancelRequested) {
+                    return SegmentAttemptOutcome.Cancelled
+                }
+                if (supervisorHandle.pauseRequested) {
+                    if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
+                        return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+                    }
+                    return SegmentAttemptOutcome.Paused()
+                }
+                // Phase 2.11 (T063): the throttle wait ended on a network
+                // park (the flag predicate went false) — checkpoint
+                // first, exactly like the pause path.
+                if (supervisorHandle.networkWaitRequested) {
+                    if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
+                        return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+                    }
+                    return SegmentAttemptOutcome.NetworkWait(supervisorHandle.networkWaitReason)
+                }
+                throw e
+            } catch (e: IOException) {
+                if (isOutOfSpace(e)) {
+                    // FR-015/FR-010: the failing read itself is the
+                    // disk-full signal (ENOSPC surfaces here when the
+                    // body throws, not at the write). Checkpoint the
+                    // bytes that landed first — best effort, so if the
+                    // checkpoint throws the durable offset simply stays
+                    // at its previous value — then stop cleanly with
+                    // OUT_OF_SPACE, never CHECKPOINT_FAILED.
+                    checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
+                    return SegmentAttemptOutcome.Paused("OUT_OF_SPACE")
+                }
+                // Commit the durable offset before retrying: the next
+                // attempt resumes from these bytes by range instead of
+                // re-fetching them from zero (FR-035).
+                if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
+                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+                }
+                // Mid-body drop: an ordinary retryable failure, never host-
+                // limit evidence — the FR-004 rule is about a *new*
+                // connection failing, and this connection was transferring.
+                return ioFailureSegment(e, supervisorHandle, id, segment.segmentIndex, segHandle.attemptBeganMs, applyEvidence = false)
+            }
+            if (read == -1) break
+            segHandle.lastByteAtMs = nowMs()
+            val chunkStart = filePos
+            val chunkEnd = filePos + read
+            val writeStart = maxOf(chunkStart, segStart)
+            val writeEnd = minOf(chunkEnd, effectiveEnd)
+            if (writeEnd > writeStart) {
+                // Phase 2.13 (FR-1302): the slice is written straight
+                // from the pooled buffer — no per-chunk copyOfRange.
+                try {
+                    writer.write(
+                        buffer,
+                        (writeStart - chunkStart).toInt(),
+                        (writeEnd - writeStart).toInt(),
+                        writeStart,
+                    )
+                } catch (e: IOException) {
+                    if (isOutOfSpace(e)) {
+                        // FR-015: checkpoint the bytes that landed before
+                        // the failing write first, then stop cleanly.
+                        checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
+                        return SegmentAttemptOutcome.Paused("OUT_OF_SPACE")
+                    }
+                    return SegmentAttemptOutcome.Retryable(
+                        ErrorClassifier.reasonForException(e), null, null,
+                    )
+                }
+                downloaded = writeEnd - segStart
+                segHandle.downloadedBytes = downloaded
+            }
+            filePos = chunkEnd
+            val now = nowMs()
+            if (now - lastCheckpointMs >= deviceProfile.checkpointIntervalMs ||
+                downloaded - lastCheckpointBytes >= checkpointBytesThreshold
+            ) {
+                // Phase 8.1: the tick goes through the download's
+                // coordinator — it records this segment's offset and
+                // flushes (one force + one transaction, every active
+                // segment) only when the download's tick is due.
+                if (!checkpointCoordinator.checkpoint(segment.id, downloaded, now)) {
+                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+                }
+                lastCheckpointMs = now
+                lastCheckpointBytes = downloaded
+            }
+            progress.maybeEmit(id, row.totalBytes, now, controller)
+        }
+        // Phase 2.2 Split check — BEFORE the EOF short-read check
+        // (contract §2.1): if a clip was reached, checkpoint at the clip
+        // length and report Split. Without this ordering a victim stopping
+        // exactly at the clip would be misread as a truncated body and
+        // retried. The handle is pinned to the clip length first: a chunk
+        // written before the clip was set may have carried `downloaded`
+        // up to one 8 KiB chunk past the clip, and the supervisor settles
+        // exactly the clip length (the thief overwrites those identical
+        // bytes). If the checkpoint at the clip fails (DB error), the
+        // victim STILL returns Split — the clip is a fact about the bytes
+        // already in the `.part` file, not about the DB commit — and the
+        // split transaction's RUNNING outcome triggers the T020a relaunch,
+        // which resumes the shortened original from its durable offset
+        // and re-downloads at most the clip-to-durable gap (inside the
+        // FR-015 checkpoint bound). The checkpoint failure must never be
+        // reported as a retryable/terminal outcome instead of Split, or
+        // the steal would be silently lost.
+        val clip = segHandle.clippedEndExclusive
+        if (clip != null && downloaded >= clip - segStart) {
+            val clipLength = clip - segStart
+            segHandle.downloadedBytes = clipLength
+            try {
+                if (faultHooks?.failCheckpointAtClip == true) {
+                    throw IOException("injected: checkpoint at clip failed")
+                }
+                checkpointSegment(writer, row, segment.id, clipLength)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The clip stands; the T020a relaunch covers the gap.
+                // Widened from IOException (2.3, contract §4): a Room
+                // throw is not an IOException.
+            }
+            return SegmentAttemptOutcome.Split
+        }
+        // EOF: a short read never completes (FR-019 size check).
+        if (downloaded != segLength) {
+            if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
+                return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+            }
+            return SegmentAttemptOutcome.Retryable("TRUNCATED_BODY", null, null)
+        }
+        // FR-006: completion is atomic — fsync, then one transaction
+        // setting DONE with the final bytes (completeSegment). The old
+        // checkpoint-then-updateSegment two-write path must not survive.
+        try {
+            writer.force()
+            repository.completeSegment(row.id, segment.id, downloaded, nowMs())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+        }
+        return SegmentAttemptOutcome.Done
+    }
+
+    /**
+     * A 200 to a segment's ranged request (T031/FR-026): discard only
+     * this segment's partial bytes, re-probe, and — when the validators
+     * match — slice-consume a plain GET into the segment's range. A
+     * validator mismatch restarts the WHOLE download (never splice);
+     * without validators a mid-download change is undetectable either
+     * way, so the 200 body is no less safe than a 206.
+     */
+    private suspend fun handleRangeIgnored(
+        segment: SegmentEntity,
+        segHandle: SegmentHandle,
+        supervisorHandle: WorkerHandle,
+        writer: SegmentWriter,
+        progress: DownloadProgress,
+        row: DownloadEntity,
+        doneBytes: Long,
+        // Phase 8.1: the download's checkpoint coordinator (one per
+        // `.part` file) — threaded to the slice fetch.
+        checkpointCoordinator: CheckpointCoordinator,
+        // Phase 6.1 (T037): the run's adaptive controller (null when
+        // NIA is off) — threaded to the slice fetch's progress feed.
+        controller: AdaptiveController? = null,
+    ): SegmentAttemptOutcome {
+        resetSegment(segment)
+        segHandle.downloadedBytes = 0
+        val probe = try {
+            probeFor(row.finalUrl ?: row.url, credentialFor(row), proxyConfigFor(row), row = row)
+        } catch (_: Exception) {
+            null
+        }
+        if (probe == null || probe.failureReason != null) {
+            return SegmentAttemptOutcome.Retryable(probe?.failureReason ?: "NETWORK_ERROR", null, null)
+        }
+        // Phase 2.11 (T067, contracts §7.5): the re-probe answered a
+        // portal page — park, never fetch a slice of portal HTML.
+        if (probe.isTrap && !isHtmlExpected(row)) {
+            return SegmentAttemptOutcome.NetworkWait(NetworkWaitReason.CAPTIVE_PORTAL)
+        }
+        if (row.etag != null && probe.etag != row.etag) return SegmentAttemptOutcome.FileChanged(probe)
+        if (row.etag == null && row.lastModified != null &&
+            probe.lastModified != row.lastModified
+        ) {
+            return SegmentAttemptOutcome.FileChanged(probe)
+        }
+        return fetchSegmentSlice(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator, controller)
+    }
+
+    /** Plain GET + slice-consume into one segment's range (the 200 path of [handleRangeIgnored]). */
+    private suspend fun fetchSegmentSlice(
+        segment: SegmentEntity,
+        segHandle: SegmentHandle,
+        supervisorHandle: WorkerHandle,
+        writer: SegmentWriter,
+        progress: DownloadProgress,
+        row: DownloadEntity,
+        doneBytes: Long,
+        // Phase 8.1: the download's checkpoint coordinator (one per
+        // `.part` file) — threaded to the slice's stream.
+        checkpointCoordinator: CheckpointCoordinator,
+        // Phase 6.1 (T037): the run's adaptive controller (null when
+        // NIA is off) — threaded to the progress feed.
+        controller: AdaptiveController? = null,
+    ): SegmentAttemptOutcome {
+        // Phase 2.4 (T043/FR-013): the host gate, as in segmentAttempt.
+        awaitHostGate(row.finalUrl ?: row.url)
+        segHandle.lastByteAtMs = nowMs()
+        segHandle.attemptBeganMs = nowMs()
+        // Phase 2.9 (T047): the plain-GET connection comes from the
+        // transport (no REST here — this IS the single-stream fallback).
+        var connection: TransportConnection? = null
+        // Phase 2.5 (T027, contracts §1.7): liveness is max(last byte,
+        // last throttle-wait slice) — a throttled worker never trips the
+        // watchdog for throttling.
+        val watchdog = StallWatchdog(stallWatchdogThresholdMs).watch(scope, lastByteAtMs = { maxOf(segHandle.lastByteAtMs, segHandle.throttleWaitAtMs) }) {
+            // Phase 2.12 (T083): the stall flag is the ladder's trigger —
+            // the retry loop reads it to run the heal ladder.
+            segHandle.stallDetected = true
+            connection?.cancel()
+        }
+        try {
+            val opened = try {
+                transportFor(row, row.finalUrl ?: row.url).openStream(
+                    row.finalUrl ?: row.url,
+                    credentialFor(row),
+                    headersFor(row),
+                )
+            } catch (e: IOException) {
+                return ioFailureSegment(e, supervisorHandle, row.id, segment.segmentIndex, segHandle.attemptBeganMs, applyEvidence = true)
+            }
+            connection = opened
+            segHandle.currentCall.set(opened)
+            opened.use { conn ->
+                val status = conn.status
+                // Phase 2.11 (T067, contracts §7.5): a 2xx answer with
+                // a text/html body where a non-HTML file was expected
+                // is a captive portal — park before the status branches
+                // (a portal answers 200, and its bytes must never be
+                // slice-consumed into the segment).
+                if (status in 200..299 && isPortalAnswer(conn, row)) {
+                    return SegmentAttemptOutcome.NetworkWait(NetworkWaitReason.CAPTIVE_PORTAL)
+                }
+                when {
+                    status == 410 -> {
+                        // Phase 2.4 (T022): always AUTH_EXPIRED.
+                        return if (refreshedIds.contains(row.id)) {
+                            SegmentAttemptOutcome.Terminal("LINK_EXPIRED")
+                        } else {
+                            SegmentAttemptOutcome.LinkExpired
+                        }
+                    }
+                    status == 403 -> {
+                        return when (
+                            classifyFailure(
+                                403, null, row.id, segment.segmentIndex,
+                                segHandle.attemptBeganMs, isFirstRequest = false,
+                                bodyNamesConnectionLimit = connectionLimitNamed(conn),
+                            )
+                        ) {
+                            EvidenceOutcome.HOST_LIMIT ->
+                                SegmentAttemptOutcome.HostLimit("FORBIDDEN_403")
+                            EvidenceOutcome.AUTH_EXPIRED ->
+                                if (refreshedIds.contains(row.id)) {
+                                    SegmentAttemptOutcome.Terminal("LINK_EXPIRED")
+                                } else {
+                                    SegmentAttemptOutcome.LinkExpired
+                                }
+                            else -> SegmentAttemptOutcome.Terminal("FORBIDDEN")
+                        }
+                    }
+                    status == 429 || status == 503 || ErrorClassifier.classifyStatus(status) == FailureClass.RETRYABLE -> {
+                        recordRetryAfterHeader(row, conn.header("Retry-After"))
+                        return when (
+                            classifyFailure(
+                                status, null, row.id, segment.segmentIndex,
+                                segHandle.attemptBeganMs, isFirstRequest = false,
+                            )
+                        ) {
+                            EvidenceOutcome.HOST_LIMIT ->
+                                SegmentAttemptOutcome.HostLimit(signalFor(status, null))
+                            else -> SegmentAttemptOutcome.Retryable(
+                                ErrorClassifier.reasonForStatus(status),
+                                status,
+                                conn.header("Retry-After"),
+                            )
+                        }
+                    }
+                    status !in 200..299 -> {
+                        return SegmentAttemptOutcome.Terminal(ErrorClassifier.reasonForStatus(status))
+                    }
+                }
+                // A 206 to a plain GET is malformed; honour its
+                // Content-Range start if present, else treat the body
+                // as starting at 0.
+                val bodyStart = if (status == 206) {
+                    parseRangeStart(conn.header("Content-Range")) ?: 0
+                } else {
+                    0
+                }
+                // Phase 2.13 (T101, FR-1302): the pooled buffer is
+                // borrowed here and released in the finally — every
+                // return path below releases it.
+                val buffer = pool.acquire()
+                try {
+                    return streamIntoSegment(
+                        conn.body.source(), segment, segHandle, supervisorHandle, writer, progress, row, doneBytes,
+                        bodyStartOffset = bodyStart, initialDownloaded = 0,
+                        buffer = buffer,
+                        checkpointCoordinator = checkpointCoordinator,
+                        controller = controller,
+                    )
+                } finally {
+                    pool.release(buffer)
+                }
+            }
+        } finally {
+            watchdog.cancel()
+            segHandle.currentCall.set(null)
+        }
+    }
+
+    private fun ioFailureSegment(
+        e: IOException,
+        supervisorHandle: WorkerHandle,
+        downloadId: Long,
+        segmentIndex: Int?,
+        attemptBeganMs: Long,
+        /** True only for failures establishing the connection (`call.execute()`): the FR-004 evidence rule is about a *new* connection failing, not a mid-body drop. */
+        applyEvidence: Boolean,
+    ): SegmentAttemptOutcome {
+        if (supervisorHandle.cancelRequested) return SegmentAttemptOutcome.Cancelled
+        if (supervisorHandle.pauseRequested) return SegmentAttemptOutcome.Paused()
+        // Phase 2.11 (T063): the network asked this run to park — cancel
+        // wins, then pause, then the network wait.
+        if (supervisorHandle.networkWaitRequested) {
+            return SegmentAttemptOutcome.NetworkWait(supervisorHandle.networkWaitReason)
+        }
+        if (isOutOfSpace(e)) return SegmentAttemptOutcome.Paused("OUT_OF_SPACE")
+        // Never-retry transport failures (e.g. TLS errors — FR-024) fail at
+        // once instead of burning all 5 attempts; classifyException is the
+        // contract for this (ErrorClassifierTest), it was previously unused.
+        if (ErrorClassifier.classifyException(e) == FailureClass.NEVER_RETRY) {
+            return SegmentAttemptOutcome.Terminal(ErrorClassifier.reasonForException(e))
+        }
+        // Phase 2.4 (T019/FR-004): a reset on a new connection while a
+        // sibling transfers is host-limit evidence, not a retry.
+        if (applyEvidence && ErrorClassifier.isReset(e)) {
+            val evidence = classifyFailure(null, e, downloadId, segmentIndex, attemptBeganMs, isFirstRequest = false)
+            if (evidence == EvidenceOutcome.HOST_LIMIT) {
+                return SegmentAttemptOutcome.HostLimit("CONNECTION_RESET")
+            }
+        }
+        return SegmentAttemptOutcome.Retryable(ErrorClassifier.reasonForException(e), null, null)
+    }
+
+    /** fsync first, then the Room batched checkpoint commit — never the reverse (FR-035). */
+    /**
+     * Phase 8.1: the coordinator's batched commit — one Room transaction
+     * carrying every pending segment offset for a download. A named
+     * method (not a lambda) so the write-audit stack frame keeps the
+     * site name `commitCheckpointSegments` (the sc007 audit counts it).
+     */
+    private suspend fun commitCheckpointSegments(
+        downloadId: Long,
+        checkpoints: Map<Long, Long>,
+        now: Long,
+    ) {
+        repository.checkpointSegments(downloadId, checkpoints, now)
+    }
+
+    private suspend fun checkpointSegment(
+        writer: SegmentWriter,
+        row: DownloadEntity,
+        segmentId: Long,
+        downloaded: Long,
+    ) {
+        writer.force()
+        repository.checkpointSegments(row.id, mapOf(segmentId to downloaded), nowMs())
+        // Phase 3.5 (T044, contracts §5.4): the checkpoint just
+        // committed the bytes (the cap accounting ran in the same
+        // transaction) — if the queue's cap is now spent, this run
+        // parks in WAITING_LIMIT instead of writing another byte.
+        maybeParkForLimit(row)
+    }
+
+    /**
+     * Records a pause with a machine-readable reason on the row and the
+     * event channel (`OUT_OF_SPACE`, `CHECKPOINT_FAILED`). Plain pauses
+     * carry no reason. `finalizePause` (called after) preserves the
+     * reason — it re-reads the row and only flips the status.
+     */
+    private suspend fun pauseWithReason(id: Long, reason: String) {
+        val current = repository.get(id) ?: return
+        repository.update(
+            current.copy(
+                status = DownloadStatus.PAUSED,
+                errorReason = reason,
+                updatedAt = nowMs(),
+            ),
+        )
+        emit(id, DownloadEvent.StateChanged(DownloadStatus.PAUSED, reason))
+        if (reason == "CHECKPOINT_FAILED") {
+            healLog.log("core-engine", "CHECKPOINT_FAILED", "REPORTED", "APP_ALIVE")
+        }
+    }
+
+    // ---- Phase 2.12 self-heal core (contracts §8) ----
+
+    /**
+     * Phase 2.12 (T083, contracts §8.2): the episode rule — the stall
+     * ladder runs at most once per stall detection. A second run needs
+     * bytes to have flowed since the last run (`lastByteAtMs` past the
+     * ladder's run instant): a stall that never recovers does not
+     * re-run the ladder forever; the normal retry episode ends it.
+     */
+    private fun stallLadderDue(handle: WorkerHandle, lastByteAtMs: Long): Boolean {
+        val lastRun = handle.stallLadderRunAtMs
+        if (lastRun == 0L) return true
+        return lastByteAtMs > lastRun
+    }
+
+    /**
+     * Phase 2.12 (T083): runs the stall ladder for [row] — recycle →
+     * reduce → refresh → mirror → FAILED. The reduce step applies the
+     * run-local connection cap (never a learned-limit change, never
+     * host-limit evidence — T036). The refresh step applies a fresh
+     * link through [applyRefreshedLink] and re-probes it.
+     */
+    private suspend fun runStallLadder(row: DownloadEntity, handle: WorkerHandle): StallLadderResult {
+        handle.stallLadderRunAtMs = nowMs()
+        val ladder = StallLadder(
+            healLog = healLog,
+            recycleProbe = { download ->
+                probeFor(
+                    download.finalUrl ?: download.url,
+                    credentialFor(download),
+                    proxyConfigFor(download),
+                    row = download,
+                ).failureReason == null
+            },
+            reduceConnections = { download -> applyHealConnectionCap(handle, download) },
+            linkRefresher = linkRefresher,
+            mirrorProvider = mirrorProvider,
+            applyMirror = { download, alternate ->
+                val current = repository.get(download.id) ?: return@StallLadder false
+                runCatching {
+                    repository.update(current.copy(finalUrl = alternate, updatedAt = nowMs()))
+                }.isSuccess
+            },
+            applyRefreshedLink = { _, fresh ->
+                val current = repository.get(row.id) ?: return@StallLadder false
+                applyRefreshedLink(current, fresh)
+                probeFor(fresh.url, credentialFor(current), proxyConfigFor(current), row = current).failureReason == null
+            },
+        )
+        return ladder.run(row)
+    }
+
+    /**
+     * Phase 2.12 (T083): the ladder's reduce step — halves this run's
+     * fan-out cap for the download's host (floor 1), starting from the
+     * learned limit (or the tier default for an unknown host). The cap
+     * is run-local only: it bounds relaunches/steals in
+     * [runSegmentWorkers] and is never written to `host_history` and
+     * never emits `HostLimitEvidence` (FR-603 — evidence comes only
+     * from the 2.4 rule; the T036 chaos leg pins this).
+     */
+    private suspend fun applyHealConnectionCap(handle: WorkerHandle, row: DownloadEntity) {
+        val host = HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: ""
+        val current = handle.healConnectionCap
+            ?: hostHistory?.knownLimit(host)
+            ?: deviceProfile.connectionsDefault
+        handle.healConnectionCap = maxOf(1, current / 2)
+        // No HealLog entry here: the ladder's runStep logs the step's
+        // outcome (RECOVERED/FAILED) after the re-probe — logging here
+        // would claim a recovery before the probe proves it.
+    }
+
+    /**
+     * Phase 2.12 (T091, contracts §8.7, FR-1208, SC-12.4): disk-full
+     * auto-resume. For every row paused with `OUT_OF_SPACE`: resume
+     * it when free space covers the remaining bytes + max(64 MiB, 10%
+     * of remaining) — and the startup preflight agrees (a resume that
+     * would fail the preflight stays paused instead of flipping to
+     * FAILED). A row that still lacks space stays paused with the same
+     * reason. Checked on engine start (from [ready]) and on this
+     * explicit call from app start; never a background poll.
+     */
+    override suspend fun resumeIfSpaceAvailable() {
+        ready.await()
+        resumeIfSpaceAvailableInternal()
+    }
+
+    /** The check itself (no `ready.await()` — [ready] calls this directly; awaiting itself would deadlock). */
+    private suspend fun resumeIfSpaceAvailableInternal() {
+        if (!databaseHealthy) return
+        for (row in repository.getByStatus(DownloadStatus.PAUSED)) {
+            if (row.errorReason != "OUT_OF_SPACE") continue
+            val remaining = row.totalBytes?.let { (it - row.downloadedBytes).coerceAtLeast(0L) }
+            val margin = if (remaining != null) {
+                maxOf(DISK_FULL_RESUME_MARGIN_MIN_BYTES, remaining / 10)
+            } else {
+                DISK_FULL_RESUME_MARGIN_MIN_BYTES
+            }
+            val needed = (remaining ?: 0L) + margin
+            if (spacePreflight.availableBytes(partDir) < needed) continue
+            // The startup preflight is the second gate: resuming into a
+            // download the preflight would refuse flips the row to
+            // FAILED instead of resuming it — stay paused instead.
+            val totalBytes = row.totalBytes
+            if (totalBytes != null &&
+                spacePreflight.check(partDir, totalBytes) is PreflightResult.Insufficient
+            ) {
+                continue
+            }
+            healLog.log("core-engine", "DISK_FULL", "AUTO_RESUME", "RECOVERED")
+            resume(row.id)
+        }
+    }
+
+    /**
+     * Phase 2.12 (T096): the Supervisor's restart for the
+     * `core-engine` module — re-runs startup recovery. Idempotent: a
+     * second reconcile returns all-`UNCHANGED` and changes no row.
+     * Awaits the first `ready()` so a restart never races startup.
+     */
+    override suspend fun restartModule() {
+        ready.await()
+        if (!databaseHealthy) return
+        runRecoveryStep()
+    }
+
+    // ---- Phase 2.12 Doctor wiring (T086/T087, contracts §8.4–§8.5) ----
+
+    /**
+     * Builds the Doctor from this engine's pieces (the reconcile step
+     * must close over this engine's `recovery` + event emission, which
+     * do not exist yet at construction time — hence the Doctor is
+     * built here, not injected whole). A test that passes an explicit
+     * [doctor] uses that one instead.
+     */
+    private fun buildDoctor(): Doctor = Doctor(
+        healthCheck = {
+            // Phase 2.12 (T095): the DB-corrupt chaos hook — forces
+            // the Doctor down the corrupt path (rebuild from the
+            // snapshot) without faking the health gate itself.
+            if (faultHooks?.corruptDb == true) {
+                DoctorHealth.CORRUPT
+            } else when (val health = healthCheck?.invoke()) {
+                null, DatabaseHealth.Healthy -> DoctorHealth.HEALTHY
+                is DatabaseHealth.Corrupt -> DoctorHealth.CORRUPT
+                DatabaseHealth.CheckTimedOut -> DoctorHealth.CHECK_TIMED_OUT
+            }
+        },
+        reconcile = {
+            val report = runRecoveryStep()
+            DoctorReconcileOutcome(report.downloadsChecked, report.downloadsRepaired, report.republishIds)
+        },
+        rebuildFromSnapshot = { rebuildDatabaseFromSnapshot() },
+        healLog = healLog,
+        backgroundScope = scope,
+    )
+
+    /**
+     * The startup reconcile, shared by [ready], [restartModule], and
+     * the Doctor's reconcile step: runs `Recovery.reconcile()`, emits
+     * the report event, logs one HealLog entry per non-trivial
+     * finding, and reports OK / DEGRADED `RECOVERY_PARTIAL` on the
+     * HealthBus. Returns the report (its `republishIds` drive the
+     * republish starts in [ready]).
+     */
+    private suspend fun runRecoveryStep(): RecoveryReport {
+        val report = recovery.reconcile()
+        emit(RECOVERY_REPORT_ID, DownloadEvent.RecoveryReport(report))
+        for (finding in report.perDownload) {
+            if (finding.finding == RecoveryFindingKind.UNCHANGED) continue
+            healLog.log(
+                "core-engine",
+                "RECOVERY_${finding.finding}",
+                "REPORTED",
+                "APP_ALIVE",
+            )
+        }
+        if (report.perDownload.any { it.finding.needsUserNotice() }) {
+            reportHealth(Health.DEGRADED, "RECOVERY_PARTIAL")
+        } else {
+            reportHealth(Health.OK, null)
+        }
+        return report
+    }
+
+    /**
+     * Phase 2.12 (T087, contracts §8.5): rebuilds a corrupt database
+     * from the journal snapshot + `.part` scan. Steps: close Room,
+     * quarantine the corrupt files (never delete — the `.corrupt-<ts>`
+     * siblings are kept for forensics), reopen (Room recreates a
+     * fresh database), re-insert the snapshot's rows + segment table.
+     * The Doctor's reconcile runs right after and does the `.part`
+     * scan/clamp + orphan resolution + stuck-state repair; the
+     * validator check is deferred to the resume-time re-probe, exactly
+     * like `Recovery`'s `VALIDATOR_MISMATCH_PENDING`.
+     *
+     * Restored rows: only non-terminal downloads (a COMPLETED row's
+     * `.part` is gone and its publish cannot be restored from the
+     * snapshot, which carries no publish fields; FAILED/CANCELLED rows
+     * were ended by a decision). RUNNING/VERIFYING/PUBLISHING rows
+     * rest at PAUSED — crash leftovers, same rule as `Recovery`.
+     * A rebuild that cannot be completed returns [FailedSafe]: nothing
+     * was deleted, the caller stays in fail-safe mode, and the next
+     * start sees the same corrupt database and the same outcome — no
+     * restart loop.
+     */
+    private suspend fun rebuildDatabaseFromSnapshot(): DoctorRebuildOutcome {
+        val db = database ?: return DoctorRebuildOutcome.FailedSafe("no database handle")
+        val file = databaseFile ?: return DoctorRebuildOutcome.FailedSafe("no database file")
+        val snapshot = journalSnapshot?.read()
+            ?: return DoctorRebuildOutcome.NothingToRebuild
+        return withContext(ioDispatcher) {
+            try {
+                runCatching { db.close() }
+                val stamp = nowMs()
+                for (suffix in listOf("", "-wal", "-shm")) {
+                    val corrupt = File(file.path + suffix)
+                    if (corrupt.exists()) {
+                        corrupt.renameTo(File(file.path + ".corrupt-$stamp$suffix"))
+                    }
+                }
+                // Touch the fresh database so Room creates it now (any
+                // later access would do the same); the handle stays open
+                // for the engine's subsequent Room calls.
+                db.openHelper.writableDatabase
+                var restored = 0
+                for (snap in snapshot.downloads) {
+                    if (restoreSnapshotDownload(snap)) restored++
+                }
+                DoctorRebuildOutcome.Rebuilt(restored)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DoctorRebuildOutcome.FailedSafe(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    /**
+     * Re-inserts one snapshot download (row + segment table) with its
+     * snapshot id — Room honours an explicitly set id even with
+     * `autoGenerate`, and the `.part` file is named by that id, so the
+     * restored row points at the same file. Returns false when the row
+     * is terminal (not restored — see [rebuildDatabaseFromSnapshot])
+     * or unparseable.
+     */
+    private suspend fun restoreSnapshotDownload(snap: SnapshotDownload): Boolean {
+        val status = try {
+            DownloadStatus.valueOf(snap.status)
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+        if (DownloadStateMachine.isTerminal(status)) return false
+        val restoredStatus = when (status) {
+            DownloadStatus.RUNNING, DownloadStatus.VERIFYING, DownloadStatus.PUBLISHING ->
+                DownloadStatus.PAUSED
+            else -> status
+        }
+        val now = nowMs()
+        val row = DownloadEntity(
+            id = snap.id,
+            url = snap.url,
+            finalUrl = snap.finalUrl,
+            fileName = snap.fileName,
+            totalBytes = snap.totalBytes,
+            etag = snap.etag,
+            lastModified = snap.lastModified,
+            status = restoredStatus,
+            downloadedBytes = snap.downloadedBytes,
+            partPath = File(partDir, "${snap.id}.part").absolutePath,
+            createdAt = now,
+            updatedAt = now,
+        )
+        repository.insert(row)
+        for (segment in snap.segments) {
+            val state = try {
+                SegmentState.valueOf(segment.state)
+            } catch (_: IllegalArgumentException) {
+                SegmentState.PENDING
+            }
+            repository.insertSegment(
+                SegmentEntity(
+                    downloadId = snap.id,
+                    segmentIndex = segment.segmentIndex,
+                    startByte = segment.startByte,
+                    endByte = segment.endByte,
+                    downloadedBytes = segment.downloadedBytes,
+                    state = state,
+                ),
+            )
+        }
+        return true
+    }
+
+    /**
+     * Phase 2.12 (T087): records the active downloads in the journal
+     * snapshot on state change, throttled to at most every 5 minutes
+     * by [JournalSnapshot] itself. The cheap [JournalSnapshot.dueForWrite]
+     * pre-check keeps the repository reads out of the hot path: when
+     * no write is due, nothing is read. Never throws — a missing
+     * snapshot only means the Doctor falls back to fail-safe.
+     */
+    private suspend fun noteStateChange(force: Boolean = false) {
+        val snapshot = journalSnapshot ?: return
+        try {
+            if (!force && !snapshot.dueForWrite()) return
+            val rows = repository.getByStatuses(
+                listOf(
+                    DownloadStatus.QUEUED,
+                    DownloadStatus.PAUSED,
+                    DownloadStatus.RUNNING,
+                    DownloadStatus.VERIFYING,
+                    DownloadStatus.PUBLISHING,
+                    DownloadStatus.RETRY_WAIT,
+                    DownloadStatus.REFRESHING_LINK,
+                    DownloadStatus.WAITING_NETWORK,
+                ),
+            )
+            val downloads = rows.map { row ->
+                val segments = runCatching { repository.getSegments(row.id) }.getOrDefault(emptyList())
+                SnapshotDownload(
+                    id = row.id,
+                    url = row.url,
+                    finalUrl = row.finalUrl,
+                    fileName = row.fileName,
+                    totalBytes = row.totalBytes,
+                    etag = row.etag,
+                    lastModified = row.lastModified,
+                    status = row.status.name,
+                    downloadedBytes = row.downloadedBytes,
+                    segments = segments.map { segment ->
+                        SnapshotSegment(
+                            segmentIndex = segment.segmentIndex,
+                            startByte = segment.startByte,
+                            endByte = segment.endByte,
+                            downloadedBytes = segment.downloadedBytes,
+                            state = segment.state.name,
+                        )
+                    },
+                )
+            }
+            snapshot.write(downloads, force = force)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Discard a segment's partial bytes: durable offset 0, state PENDING. */
+    private suspend fun resetSegment(segment: SegmentEntity) {
+        repository.checkpointSegments(segment.downloadId, mapOf(segment.id to 0L), nowMs())
+        val current = repository.getSegments(segment.downloadId)
+            .firstOrNull { it.id == segment.id }
+        if (current != null && current.state != SegmentState.PENDING) {
+            repository.updateSegment(current.copy(state = SegmentState.PENDING))
+        }
+    }
+
+    /** The supervisor's resume re-probe (FR-026): validator mismatch → restart, size change → fail. */
+    private suspend fun reProbeForResume(row: DownloadEntity): ReprobeDecision {
+        // Phase 2.4 (T043/FR-013): the host gate, as before every new request.
+        awaitHostGate(row.finalUrl ?: row.url)
+        val reprobe = probeFor(row.finalUrl ?: row.url, credentialFor(row), proxyConfigFor(row), row = row)
+        if (reprobe.failureReason != null) {
+            // Phase 2.4 (T020/FR-006): a 403/410 on the re-probe is
+            // AUTH_EXPIRED — refresh flow, unless the link was just
+            // refreshed (FR-010: a fresh URL dead on first use fails).
+            if (isAuthExpiredReason(reprobe.failureReason)) {
+                return if (refreshedIds.contains(row.id)) {
+                    ReprobeDecision.Terminal("LINK_EXPIRED")
+                } else {
+                    ReprobeDecision.AuthExpired
+                }
+            }
+            val outcome = handleProbeFailure(row, reprobe, 0)
+            return when (outcome) {
+                is AttemptOutcome.Terminal -> ReprobeDecision.Terminal(outcome.reason)
+                is AttemptOutcome.Retryable -> ReprobeDecision.Retryable(outcome)
+                else -> ReprobeDecision.Terminal("PROBE_FAILED")
+            }
+        }
+        // Phase 2.11 (T067, contracts §7.5): the re-probe answered a
+        // portal page — park, never restart or fail on a portal answer.
+        if (reprobe.isTrap && !isHtmlExpected(row)) return ReprobeDecision.Portal
+        when {
+            row.etag != null && reprobe.etag != row.etag -> return ReprobeDecision.Restart(reprobe)
+            row.etag == null && row.lastModified != null &&
+                reprobe.lastModified != row.lastModified -> return ReprobeDecision.Restart(reprobe)
+            // Follow-up fix 2026-11-27 (SC-12.2): a recovery-seeded row
+            // has no validators to compare — restarting the whole
+            // download would re-fetch bytes already on disk (the
+            // truncated-part leg re-requested all 64 MiB for a 32 MiB
+            // tail). Adopt the server's fresh validators (T085) and
+            // resume from the durable offsets; the adopted validators
+            // are persisted so later resumes compare against them.
+            row.etag == null && row.lastModified == null -> {
+                repository.update(
+                    row.copy(
+                        etag = reprobe.etag,
+                        lastModified = reprobe.lastModified,
+                        updatedAt = nowMs(),
+                    ),
+                )
+                return ReprobeDecision.Ok
+            }
+        }
+        val reprobeTotalBytes = reprobe.totalBytes
+        val rowTotalBytes = row.totalBytes
+        if (reprobeTotalBytes != null && rowTotalBytes != null &&
+            reprobeTotalBytes != rowTotalBytes
+        ) {
+            return ReprobeDecision.Terminal("FILE_CHANGED")
+        }
+        return ReprobeDecision.Ok
+    }
+
+    /** Cancel every in-flight segment call for a download (pause/cancel fast-path). */
+    private fun cancelSegmentCalls(downloadId: Long) {
+        for ((key, segHandle) in segmentHandles) {
+            if (key.downloadId == downloadId) segHandle.currentCall.get()?.cancel()
+        }
+    }
+
+    /** Sum of the live segment handles' in-memory progress for one download. */
+    private fun segmentHandlesTotal(downloadId: Long): Long {
+        var total = 0L
+        for ((key, segHandle) in segmentHandles) {
+            if (key.downloadId == downloadId) total += segHandle.downloadedBytes
+        }
+        return total
+    }
+
+    /**
+     * A segment's durable offset: the Room value clamped to the bytes
+     * actually on disk (T040). Delegates to [Recovery]'s trust rule so
+     * the resume path and the startup reconcile can never diverge.
+     */
+    private fun trustedSegmentBytes(partFile: File, segment: SegmentEntity): Long {
+        return recovery.trustedBytes(segment, if (partFile.exists()) partFile.length() else null)
+    }
+
+    /** Record the worst per-segment attempt count on the row (diagnostics; the max across segments). */
+    private suspend fun updateRetryCount(downloadId: Long, attempts: Int) {
+        val current = repository.get(downloadId) ?: return
+        if (attempts > current.retryCount) {
+            repository.update(current.copy(retryCount = attempts, updatedAt = nowMs()))
+        }
+    }
+
+    // ---- Phase 2.4 helpers (FR-004/FR-006/FR-011/FR-013, contract §2–§5) ----
+
+    /**
+     * FR-004: a sibling worker counts as actively transferring iff it
+     * received at least one byte since the failing attempt began
+     * (`lastByteAtMs > attemptBeganMs`). [excludeSegmentIndex] is the
+     * failing segment itself (null for the single-stream worker, whose
+     * own handle can never count — its `lastByteAtMs` is set at attempt
+     * start, so `>` is false). A sibling in backoff or stalled has a
+     * stale timestamp and fails the check automatically.
+     */
+    private fun siblingTransferring(
+        downloadId: Long,
+        excludeSegmentIndex: Int?,
+        attemptBeganMs: Long,
+    ): Boolean {
+        for ((key, segHandle) in segmentHandles) {
+            if (key.downloadId != downloadId) continue
+            if (excludeSegmentIndex != null && key.segmentIndex == excludeSegmentIndex) continue
+            // Gate fix (FR-004): a byte must actually have arrived in
+            // this attempt (`downloadedBytes` past its starting count).
+            // `lastByteAtMs` is also set at attempt start (for the
+            // stall watchdog), so on its own it proves only that the
+            // sibling started — a sibling that merely started after
+            // the failing attempt would otherwise count as
+            // transferring, and a 403 on every connection would
+            // misclassify as host-limit evidence (gate round 3:
+            // forbidden-all emitted HostLimitEvidence).
+            if (segHandle.downloadedBytes > segHandle.attemptStartBytes &&
+                segHandle.lastByteAtMs > attemptBeganMs
+            ) return true
+        }
+        val workerHandle = workers[downloadId]
+        if (workerHandle != null && workerHandle.lastByteAtMs > attemptBeganMs) return true
+        return false
+    }
+
+    /** The `HostLimitEvidence` signal name for a failure (contract §2). */
+    private fun signalFor(status: Int?, exception: Throwable?): String = when {
+        status == 403 -> "FORBIDDEN_403"
+        status == 429 -> "RATE_LIMITED_429"
+        exception != null && ErrorClassifier.isReset(exception) -> "CONNECTION_RESET"
+        status == 503 -> "RATE_LIMITED_429"
+        else -> "CONNECTION_RESET"
+    }
+
+    /**
+     * Gate fix (FR-004, Phase 2 combined gate): reads a 403 response
+     * body (bounded: 512 bytes) for the literal `connection_limit`
+     * code. The harness `connection-limit` scenario — and any real host
+     * that reports its limit this way — names the refusal in the body;
+     * that explicit signal is host-limit evidence even when no sibling
+     * has received a byte yet (a launch-time 403 always arrives first).
+     * Any read failure means "no signal" — never a failure of its own.
+     * Only the 403 branches call this, and they return immediately
+     * after, so the consumed body is never read again.
+     */
+    private fun connectionLimitNamed(conn: TransportConnection): Boolean {
+        return try {
+            val bytes = conn.body.readNBytes(512)
+            String(bytes, Charsets.UTF_8).contains("connection_limit")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Classifies one failure at the moment it happens (T019): the three
+     * failure sites ([segmentAttempt], [fetchSegmentSlice],
+     * [downloadAttempt]) and the probe path all funnel through here.
+     */
+    private fun classifyFailure(
+        status: Int?,
+        exception: Throwable?,
+        downloadId: Long,
+        segmentIndex: Int?,
+        attemptBeganMs: Long,
+        isFirstRequest: Boolean,
+        bodyNamesConnectionLimit: Boolean = false,
+    ): EvidenceOutcome = ErrorClassifier.classifyWithEvidence(
+        status = status,
+        exception = exception,
+        isFirstRequest = isFirstRequest,
+        siblingTransferring = siblingTransferring(downloadId, segmentIndex, attemptBeganMs),
+        bodyNamesConnectionLimit = bodyNamesConnectionLimit,
+    )
+
+    /** Records a parsed `Retry-After` wait for the row's host (FR-013/T044). */
+    private fun recordRetryAfterMs(row: DownloadEntity, waitMs: Long?) {
+        if (waitMs == null) return
+        val host = HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: return
+        hostWaitRegistry.record(host, waitMs)
+    }
+
+    /** Records a raw `Retry-After` header value for the row's host; unparseable → absent. */
+    private fun recordRetryAfterHeader(row: DownloadEntity, header: String?) {
+        val waitMs = ErrorClassifier.parseRetryAfter(header, nowMs()) ?: return
+        recordRetryAfterMs(row, waitMs)
+    }
+
+    /**
+     * FR-013 (T043): the host gate — suspends on the injected [delayMs]
+     * until the host's not-before passes. In-flight requests are never
+     * cancelled; a host with no recorded wait starts at once. The wait
+     * is the remaining time until not-before, so a wait already honoured
+     * by a retry backoff costs (nearly) nothing extra.
+     */
+    private suspend fun awaitHostGate(url: String) {
+        val host = HostWaitRegistry.hostOf(url) ?: return
+        val waitMs = hostWaitRegistry.waitMs(host) ?: return
+        if (waitMs > 0) delayMs(waitMs)
+    }
+
+    /** A probe failure reason that means auth/expired (403/410), never a retryable failure. */
+    private fun isAuthExpiredReason(reason: String?): Boolean =
+        reason == "FORBIDDEN" || reason == "LINK_EXPIRED"
+
+    /**
+     * T026 (contract §3): the supervisor-level `REFRESHING_LINK`
+     * transition. Persists the row with `errorReason = LINK_EXPIRED`,
+     * emits `LinkExpired` (referrer, file name, total size, ETag), ends
+     * the worker job (the caller returns right after this — the slot is
+     * released, FR-012), and either fails at once when no implementor
+     * is registered (FR-010) or launches the engine-scope refresh await.
+     * A row arriving as PROBING (probe-expired, T020) passes through
+     * RUNNING first: the table has no PROBING → REFRESHING_LINK row.
+     */
+    private suspend fun enterRefreshingLink(row: DownloadEntity) {
+        val current = repository.get(row.id) ?: return
+        if (DownloadStateMachine.isTerminal(current.status)) return
+        var parked = current
+        if (parked.status == DownloadStatus.PROBING) {
+            parked = transition(parked, DownloadStatus.RUNNING) ?: return
+        }
+        if (parked.status != DownloadStatus.RUNNING) return
+        parked = parked.copy(
+            status = DownloadStatus.REFRESHING_LINK,
+            errorReason = "LINK_EXPIRED",
+            nextRetryAt = null,
+            updatedAt = nowMs(),
+        )
+        repository.update(parked)
+        emit(row.id, DownloadEvent.StateChanged(DownloadStatus.REFRESHING_LINK, "LINK_EXPIRED"))
+        emit(
+            row.id,
+            DownloadEvent.LinkExpired(parked.referrer, parked.fileName, parked.totalBytes, parked.etag),
+        )
+        if (linkRefresher == null) {
+            // No implementor exists: fail now, never wait forever for an
+            // implementor that does not exist (FR-010).
+            failRow(parked, "LINK_EXPIRED")
+            return
+        }
+        launchRefreshAwait(parked)
+    }
+
+    /**
+     * T027 (research Decision 6): the engine-scope refresh await. Holds
+     * no queue run slot, consumes no network, polls nothing, and has no
+     * fixed timeout while the app is alive — it ends on a fresh link, a
+     * failed refresh, or a user cancel. The refresher is called at most
+     * once per expiry; a failed refresh is never retried by looping.
+     */
+    private fun launchRefreshAwait(row: DownloadEntity) {
+        val id = row.id
+        if (refreshJobs.containsKey(id)) return
+        val job = scope.launch {
+            try {
+                val refresher = linkRefresher
+                    ?: run { failRow(row, "LINK_EXPIRED"); return@launch }
+                val fresh = refresher.refresh(row)
+                val current = repository.get(id) ?: return@launch
+                // A cancelled download never resumes: a fresh link that
+                // arrives for it is discarded (FR-009 edge case).
+                if (current.status != DownloadStatus.REFRESHING_LINK) return@launch
+                if (fresh == null) {
+                    failRow(current, "LINK_EXPIRED")
+                    return@launch
+                }
+                applyRefreshedLink(current, fresh)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                val current = runCatching { repository.get(id) }.getOrNull()
+                if (current != null && current.status == DownloadStatus.REFRESHING_LINK) {
+                    failRow(current, "LINK_EXPIRED")
+                }
+            } finally {
+                refreshJobs.remove(id)
+            }
+        }
+        refreshJobs[id] = job
+    }
+
+    /**
+     * T028 (FR-009): validates a refreshed link against the stored
+     * validators. Every supplied validator must equal the stored value;
+     * a null validator is "not observed" and skipped. All supplied
+     * validators match → re-probe the fresh URL and resume from the
+     * durable offset (zero bytes re-downloaded). Any supplied validator
+     * differs → discard the `.part`, restart from zero with
+     * `REFRESHED_FILE_CHANGED`, never splice. The validator-safe resume
+     * rules (200-to-ranged discards the partial file; 416 handled, never
+     * a loop; no strong validator means resume is unsafe) apply
+     * unchanged on the refreshed link, via the normal resume re-probe.
+     */
+    private suspend fun applyRefreshedLink(current: DownloadEntity, fresh: RefreshedLink) {
+        val id = current.id
+        // Phase 5.5 (FR-534–FR-538, T133): a playlist refresh is decided
+        // at the segment level, not by the file validators — a playlist's
+        // totalBytes/etag are null ("not observed"), so the generic check
+        // below would always pass and resume with stale segment URLs.
+        if (current.transferKind == TransferKind.PLAYLIST) {
+            applyPlaylistRefresh(current, fresh)
+            return
+        }
+        val mismatch = (fresh.fileName != null && fresh.fileName != current.fileName) ||
+            (fresh.totalBytes != null && fresh.totalBytes != current.totalBytes) ||
+            (fresh.etag != null && fresh.etag != current.etag)
+        if (mismatch) {
+            val restarted = restartDownload(
+                current.copy(url = fresh.url, finalUrl = null),
+                reason = "REFRESHED_FILE_CHANGED",
+            )
+            // Adopt the fresh file's observed validators for the new
+            // download; a size change also re-plans the segment table
+            // (the old table was planned for the old file's size).
+            val adopted = restarted.copy(
+                fileName = fresh.fileName ?: restarted.fileName,
+                totalBytes = fresh.totalBytes ?: restarted.totalBytes,
+                etag = fresh.etag ?: restarted.etag,
+                updatedAt = nowMs(),
+            )
+            repository.update(adopted)
+            if (fresh.totalBytes != null && fresh.totalBytes != current.totalBytes) {
+                replanSegments(adopted)
+            }
+            emit(id, DownloadEvent.LinkRefreshed(fresh.url, 0))
+            refreshedIds.add(id)
+            resumeAfterRefresh(id)
+            return
+        }
+        val resumedFrom = trustedOffset(current)
+        repository.update(current.copy(url = fresh.url, finalUrl = null, updatedAt = nowMs()))
+        emit(id, DownloadEvent.LinkRefreshed(fresh.url, resumedFrom))
+        refreshedIds.add(id)
+        resumeAfterRefresh(id)
+    }
+
+    /**
+     * Contract §3: a refreshed link resumes as `REFRESHING_LINK →
+     * RUNNING` and only then is the worker started. Without the
+     * transition the worker's `runWorker` sees `REFRESHING_LINK`,
+     * re-enters the refresh wait and returns — the download strands
+     * in `REFRESHING_LINK` forever with no worker (the resume never
+     * completes). The row is re-read fresh: a user cancel that landed
+     * mid-refresh owns the row now, so no worker is started for it.
+     */
+    private suspend fun resumeAfterRefresh(id: Long) {
+        val latest = repository.get(id) ?: return
+        if (latest.status != DownloadStatus.REFRESHING_LINK) return
+        transition(latest, DownloadStatus.RUNNING) ?: return
+        startWorker(id)
+    }
+
+    /**
+     * Phase 5.5 (FR-534–FR-538, contracts §4.3–§4.4, T133): the playlist
+     * refresh — the segment-level match rule. The fresh segment list
+     * (from the extractor's re-parse of the manifest) is compared
+     * against the stored table, per index, by URL path: the query
+     * carries the signature, the path carries the content identity.
+     *
+     * - Same shape (same length) + same paths → the same segments with
+     *   fresh signatures: the non-DONE rows get the fresh URLs and
+     *   resume from the stopped segment (0 bytes re-downloaded —
+     *   contracts §4.4). A path mismatch on an index restarts THAT
+     *   segment (PENDING + its temp deleted) and the row carries
+     *   `REFRESHED_FILE_CHANGED`, so the user is told why.
+     * - Different shape (different length) → the manifest's
+     *   segmentation changed and the join is invalid: the whole
+     *   playlist restarts from zero (the affected segments are all of
+     *   them) with `REFRESHED_FILE_CHANGED`, and the segment table is
+     *   rewritten from the fresh list.
+     * - No fresh segments (the extractor could not re-resolve) → the
+     *   refresh failed: fail with `LINK_EXPIRED` rather than resume
+     *   with stale URLs that would 410 again. A key URI without its IV
+     *   is the same failure (the segment could not be decrypted).
+     */
+    private suspend fun applyPlaylistRefresh(current: DownloadEntity, fresh: RefreshedLink) {
+        val id = current.id
+        val dao = playlistSegmentDao ?: database?.playlistSegmentDao()
+        if (dao == null || fresh.segments == null) {
+            failRow(current, "LINK_EXPIRED")
+            return
+        }
+        val freshSegments = fresh.segments
+        if (freshSegments.any { it.keyUri != null && it.keyIvHex == null }) {
+            failRow(current, "LINK_EXPIRED")
+            return
+        }
+        val stored = dao.getSegments(id)
+        if (stored.isEmpty()) {
+            failRow(current, "LINK_EXPIRED")
+            return
+        }
+        if (freshSegments.size != stored.size) {
+            val restarted = restartDownload(
+                current.copy(url = fresh.url, finalUrl = null),
+                reason = "REFRESHED_FILE_CHANGED",
+            )
+            rewritePlaylistSegments(restarted.id, freshSegments)
+            val adopted = restarted.copy(
+                fileName = fresh.fileName ?: restarted.fileName,
+                totalBytes = fresh.totalBytes ?: restarted.totalBytes,
+                etag = fresh.etag ?: restarted.etag,
+                updatedAt = nowMs(),
+            )
+            repository.update(adopted)
+            emit(id, DownloadEvent.LinkRefreshed(fresh.url, 0))
+            refreshedIds.add(id)
+            resumeAfterRefresh(id)
+            return
+        }
+        var anyRestarted = false
+        for ((index, storedSegment) in stored.withIndex()) {
+            val freshSegment = freshSegments[index]
+            val sameContent = urlPath(storedSegment.url) == urlPath(freshSegment.url)
+            val updated = storedSegment.copy(
+                url = freshSegment.url,
+                byteRange = freshSegment.byteRange?.let {
+                    PlaylistSegmentCodec.encodeByteRange(it)
+                },
+                keyRef = freshSegment.keyUri?.let {
+                    PlaylistSegmentCodec.encodeKey(it, freshSegment.keyIvHex!!)
+                },
+                initSegmentRef = freshSegment.initSegmentRef?.let {
+                    PlaylistSegmentCodec.encodeInit(it, freshSegment.initSegmentByteRange)
+                },
+                durationMs = freshSegment.durationMs,
+            )
+            if (!sameContent) {
+                anyRestarted = true
+                runCatching { File(storedSegment.tempFile).delete() }
+                dao.update(updated.copy(state = SegmentState.PENDING))
+            } else if (storedSegment.state == SegmentState.RUNNING) {
+                runCatching { File(storedSegment.tempFile).delete() }
+                dao.update(updated.copy(state = SegmentState.PENDING))
+            } else {
+                dao.update(updated)
+            }
+        }
+        val resumedFrom = trustedOffset(current)
+        repository.update(
+            current.copy(
+                url = fresh.url,
+                finalUrl = null,
+                errorReason = if (anyRestarted) "REFRESHED_FILE_CHANGED" else current.errorReason,
+                updatedAt = nowMs(),
+            ),
+        )
+        emit(id, DownloadEvent.LinkRefreshed(fresh.url, resumedFrom))
+        refreshedIds.add(id)
+        resumeAfterRefresh(id)
+    }
+
+    /** Replaces a playlist's segment table with a fresh list (shape-change restart). */
+    private suspend fun rewritePlaylistSegments(downloadId: Long, segments: List<PlaylistSegmentInput>) {
+        val dao = playlistSegmentDao ?: database?.playlistSegmentDao() ?: return
+        dao.deleteForDownload(downloadId)
+        dao.insertAll(
+            segments.mapIndexed { index, segment ->
+                PlaylistSegmentEntity(
+                    downloadId = downloadId,
+                    segmentIndex = index,
+                    url = segment.url,
+                    byteRange = segment.byteRange?.let {
+                        PlaylistSegmentCodec.encodeByteRange(it)
+                    },
+                    keyRef = segment.keyUri?.let {
+                        PlaylistSegmentCodec.encodeKey(it, segment.keyIvHex!!)
+                    },
+                    initSegmentRef = segment.initSegmentRef?.let {
+                        PlaylistSegmentCodec.encodeInit(it, segment.initSegmentByteRange)
+                    },
+                    tempFile = File(partDir, "$downloadId.seg$index.tmp").absolutePath,
+                    state = SegmentState.PENDING,
+                    durationMs = segment.durationMs,
+                )
+            },
+        )
+    }
+
+    /**
+     * The content identity of a segment URL: scheme + host + port +
+     * path, without the query (the signature) or the fragment. Two
+     * URLs with the same path name the same segment content.
+     */
+    private fun urlPath(url: String): String = try {
+        val uri = java.net.URI(url)
+        val port = uri.port.takeIf { it != -1 }?.let { ":$it" } ?: ""
+        "${uri.scheme}://${uri.host}$port${uri.path}"
+    } catch (_: Exception) {
+        url.substringBefore('?').substringBefore('#')
+    }
+
+    /**
+     * Re-plans the segment table for a download whose total size changed
+     * (refreshed link with a different size, T028). The old table was
+     * planned for the old file's size and would download stale ranges.
+     */
+    private suspend fun replanSegments(row: DownloadEntity) {
+        val totalBytes = row.totalBytes ?: return
+        val manyConnections = try {
+            engineSettings?.manyConnections?.first() ?: false
+        } catch (_: Exception) {
+            false
+        }
+        val effectiveConnections = ConnectionPolicy.effectiveConnections(
+            null, manyConnections, deviceProfile,
+        )
+        val plan = SegmentPlanner.plan(totalBytes, effectiveConnections)
+        val segments = if (plan.isEmpty()) {
+            listOf(SegmentEntity(downloadId = row.id, segmentIndex = 0, startByte = 0, endByte = totalBytes - 1))
+        } else {
+            plan.map {
+                SegmentEntity(
+                    downloadId = row.id,
+                    segmentIndex = it.segmentIndex,
+                    startByte = it.startByte,
+                    endByte = it.endByteExclusive - 1,
+                )
+            }
+        }
+        repository.replaceSegments(row.id, segments, nowMs())
+        val kind = if (plan.isNotEmpty()) TransferKind.RANGE else TransferKind.STREAM
+        if (row.transferKind != kind) {
+            repository.update(row.copy(transferKind = kind, updatedAt = nowMs()))
+        }
+    }
+
+    /**
+     * T039 (FR-011, research Decision 7): the queue-level re-try
+     * handler. On episode exhaustion with `queueRetryCount < 3` the
+     * download is re-queued (QUEUED + `nextRetryAt = now + 30 s` +
+     * `queueRetryCount + 1` + `retryCount` reset for a fresh episode,
+     * `errorReason` kept) and a delayed restart is scheduled; on
+     * exhaustion with `queueRetryCount == 3` (the 4th episode
+     * exhaustion) it goes FAILED with the recorded reason and stops
+     * cycling. The row write bypasses the transition table — the table
+     * has no RUNNING → QUEUED row (T009 forbids table changes) and
+     * data-model §6 defines this transition directly. While it waits
+     * the download holds no run slot: the caller ends the worker right
+     * after this returns.
+     */
+    private suspend fun handleEpisodeExhausted(row: DownloadEntity, reason: String) {
+        val id = row.id
+        val current = repository.get(id) ?: return
+        if (DownloadStateMachine.isTerminal(current.status)) return
+        if (current.queueRetryCount >= MAX_QUEUE_RETRIES) {
+            emit(id, DownloadEvent.EpisodeExhausted(reason, current.queueRetryCount))
+            failRow(current, reason)
+            return
+        }
+        val nextRetryAt = nowMs() + QUEUE_RETRY_DELAY_MS
+        val requeued = current.copy(
+            status = DownloadStatus.QUEUED,
+            nextRetryAt = nextRetryAt,
+            queueRetryCount = current.queueRetryCount + 1,
+            retryCount = 0,
+            errorReason = reason,
+            updatedAt = nowMs(),
+        )
+        repository.update(requeued)
+        emit(id, DownloadEvent.EpisodeExhausted(reason, requeued.queueRetryCount))
+        emit(id, DownloadEvent.StateChanged(DownloadStatus.QUEUED, reason))
+        // Delayed restart (engine scope, injected delayMs): only if the
+        // row is still QUEUED with this same nextRetryAt — a user
+        // pause/cancel in the meantime must win. Joins the winding-down
+        // worker first so the restart is never lost to startWorker's
+        // putIfAbsent guard (the old handle is still registered while
+        // this handler runs inside the worker).
+        scope.launch {
+            try {
+                delayMs(QUEUE_RETRY_DELAY_MS)
+                runCatching { workers[id]?.job?.join() }
+                val latest = runCatching { repository.get(id) }.getOrNull() ?: return@launch
+                if (latest.status == DownloadStatus.QUEUED && latest.nextRetryAt == nextRetryAt) {
+                    startWorker(id)
+                }
+            } catch (_: CancellationException) {
+                // Engine scope cancelled: the row stays QUEUED for a later start.
+            }
+        }
+    }
+
+    /**
+     * Probe + plan, shared by [enqueue] and the refresh-resume path
+     * (T028): the effective connection count, the segment table, and the
+     * row's probe-derived fields. Returns the updated row (QUEUED).
+     */
+    private suspend fun applyProbeAndPlan(
+        row: DownloadEntity,
+        probe: ProbeResult,
+        fileNameOverride: String?,
+        requestedConnections: Int?,
+    ): DownloadEntity {
+        val manyConnections = try {
+            engineSettings?.manyConnections?.first() ?: false
+        } catch (_: Exception) {
+            false
+        }
+        val effectiveConnections = ConnectionPolicy.effectiveConnections(
+            requestedConnections,
+            manyConnections,
+            deviceProfile,
+        )
+        val probeTotalBytes = probe.totalBytes
+        val plan = if (probe.rangeSupported && probeTotalBytes != null && probeTotalBytes > 0) {
+            SegmentPlanner.plan(probeTotalBytes, effectiveConnections)
+        } else {
+            emptyList()
+        }
+        val updated = row.copy(
+            finalUrl = probe.finalUrl,
+            totalBytes = probe.totalBytes,
+            etag = probe.etag,
+            etagWeak = probe.etagWeak,
+            lastModified = probe.lastModified,
+            fileName = fileNameOverride
+                ?: FileNameSanitizer.sanitize(probe.fileName),
+            mimeType = probe.mimeType,
+            // Phase 2.9: the stored transport follows the probed URL
+            // (a redirect may change it); the transfer selects on it.
+            transport = transportForScheme(probe.finalUrl),
+            transferKind = if (plan.isNotEmpty()) TransferKind.RANGE else TransferKind.STREAM,
+            status = DownloadStatus.QUEUED,
+            updatedAt = nowMs(),
+        )
+        repository.update(updated)
+        if (plan.isEmpty()) {
+            // STREAM fallback: one segment covering the whole file (Phase 1 shape).
+            repository.insertSegment(
+                SegmentEntity(
+                    downloadId = row.id,
+                    segmentIndex = 0,
+                    startByte = 0,
+                    endByte = probe.totalBytes?.let { it - 1 },
+                ),
+            )
+        } else {
+            // RANGE: one row per planned segment. The stored endByte is
+            // INCLUSIVE (= planner endByteExclusive - 1); ranged requests
+            // use `Range: bytes=<start>-<stored endByte>` (never subtract
+            // 1 again — data-model.md §2).
+            for (planned in plan) {
+                repository.insertSegment(
+                    SegmentEntity(
+                        downloadId = row.id,
+                        segmentIndex = planned.segmentIndex,
+                        startByte = planned.startByte,
+                        endByte = planned.endByteExclusive - 1,
+                    ),
+                )
+            }
+        }
+        return updated
+    }
+
+    /**
+     * One download attempt from [offset]. Returns the outcome; the caller
+     * owns retry / restart decisions. The response body is streamed in
+     * 8 KiB chunks; checkpoints happen on tier cadence (or every 4 MiB),
+     * fsync-before-commit, never per buffer write.
+     */
+    private suspend fun downloadAttempt(
+        row: DownloadEntity,
+        offset: Long,
+        handle: WorkerHandle,
+        /**
+         * Phase 2.13 (T101, FR-1302): the read buffer, borrowed from the
+         * engine's pool by the caller and released there — the pool is
+         * the only source of read buffers, so this function never
+         * allocates one itself.
+         */
+        buffer: ByteArray,
+    ): AttemptOutcome {
+        if (faultHooks?.throwInWorker == true) {
+            throw RuntimeException("injected: worker fault")
+        }
+        val id = row.id
+        val partFile = File(row.partPath)
+        val writer = writerFactory(partFile)
+        try {
+            if (faultHooks?.failPartOpen == true) {
+                throw IOException("injected: part open failed")
+            }
+            writer.open()
+        } catch (e: IOException) {
+            reportHealth(Health.FAILED, "PART_OPEN_FAILED")
+            healLog.log("core-engine", "PART_OPEN_FAILED", "REPORTED", "APP_ALIVE")
+            return AttemptOutcome.Terminal("PART_OPEN_FAILED")
+        }
+        // Phase 8.1 (FR-804–FR-806): one checkpoint coordinator per
+        // download attempt (per `.part` file). The single-stream tick
+        // and the stop/return checkpoints go through it; the durability
+        // order (bytes → force → commit) is unchanged. The row-level
+        // commit covers the no-segment-row case (`segmentId == null`).
+        val checkpointCoordinator = CheckpointCoordinator(
+            downloadId = id,
+            intervalMs = deviceProfile.checkpointIntervalMs,
+            bytesThreshold = checkpointBytesThreshold,
+            tuning = checkpointTuning,
+            force = { writer.force() },
+            commitSegments = ::commitCheckpointSegments,
+            commitRow = { downloadedBytes, now ->
+                repository.update(row.copy(downloadedBytes = downloadedBytes, updatedAt = now))
+            },
+        )
+        // Phase 2.9 (T047): the ranged request is built by the
+        // transport. Bounded like the old buildRequest: with a known
+        // length the retry asks for [offset, totalBytes - 1], never an
+        // open-ended range. Only an unsatisfiable offset (offset >=
+        // totalBytes) keeps the open-ended form — the server answers
+        // 416 and the restart path handles it.
+        val range = if (offset > 0) {
+            val end = row.totalBytes?.minus(1)
+            if (end != null && offset <= end) TransportRange(offset, end) else TransportRange(offset, null)
+        } else {
+            null
+        }
+        handle.lastByteAtMs = nowMs()
+        // Phase 2.4 (T018/T043): the attempt's start instant (FR-004) and
+        // the host gate (FR-013).
+        handle.attemptBeganMs = nowMs()
+        awaitHostGate(row.finalUrl ?: row.url)
+        // Phase 2.9 (T047): the transport opens the connection; the
+        // watchdog cancels whatever connection is live at the time (see
+        // segmentAttempt for the during-connect bound).
+        var connection: TransportConnection? = null
+        // Phase 2.5 (T027, contracts §1.7): liveness is max(last byte,
+        // last throttle-wait slice) — a throttled worker never trips the
+        // watchdog for throttling.
+        val watchdog = StallWatchdog(stallWatchdogThresholdMs).watch(scope, lastByteAtMs = { maxOf(handle.lastByteAtMs, handle.throttleWaitAtMs) }) {
+            // Phase 2.12 (T083): the stall flag is the ladder's trigger —
+            // the retry loop reads it to run the heal ladder.
+            handle.stallDetected = true
+            connection?.cancel()
+        }
+        val segmentId = repository.getSegments(id).firstOrNull()?.id
+        var downloaded = offset
+        var lastCheckpointMs = nowMs()
+        var lastCheckpointBytes = offset
+        var progressBytes = offset
+        var progressAtMs = nowMs()
+        try {
+            val opened = try {
+                // Blocking connect, on the IO dispatcher exactly as the
+                // old `call.execute()` was (the single-stream worker
+                // does not run on the segment pool).
+                withContext(ioDispatcher) {
+                    val transport = transportFor(row, row.finalUrl ?: row.url)
+                    if (range != null) {
+                        transport.openRange(
+                            row.finalUrl ?: row.url,
+                            range,
+                            credentialFor(row),
+                            TransportValidators(row.etag, row.lastModified),
+                            headersFor(row),
+                        )
+                    } else {
+                        transport.openStream(row.finalUrl ?: row.url, credentialFor(row), headersFor(row))
+                    }
+                }
+            } catch (e: RestUnsupportedException) {
+                // Phase 2.9 (FR-903): the server does not support REST —
+                // restart from zero over a plain stream (never pretend
+                // to resume). Recorded in the HealLog.
+                healLog.log("core-engine", "REST_UNSUPPORTED", "RESTART_FROM_ZERO", "APP_ALIVE")
+                return AttemptOutcome.RestartFromZero("REST_UNSUPPORTED")
+            } catch (e: IOException) {
+                return ioFailure(e, handle)
+            }
+            connection = opened
+            handle.currentCall.set(opened)
+            opened.use { conn ->
+                val status = conn.status
+                // Phase 2.11 (T067, contracts §7.5): a 2xx answer with
+                // a text/html body where a non-HTML file was expected
+                // is a captive portal — park before the status branches
+                // (a portal answers 200, and its bytes must never reach
+                // the writer).
+                if (status in 200..299 && isPortalAnswer(conn, row)) {
+                    return AttemptOutcome.NetworkWait(NetworkWaitReason.CAPTIVE_PORTAL)
+                }
+                when {
+                    status == 416 -> {
+                        // Out-of-range offset: re-probe / restart, no retry loop (FR-027).
+                        return AttemptOutcome.RestartFromZero("OFFSET_REJECTED")
+                    }
+                    status == 429 || status == 503 || ErrorClassifier.classifyStatus(status) == FailureClass.RETRYABLE -> {
+                        // Phase 2.4 (T044/FR-013): a Retry-After on 429/503
+                        // binds the whole host, not just this worker.
+                        recordRetryAfterHeader(row, conn.header("Retry-After"))
+                        return AttemptOutcome.Retryable(
+                            ErrorClassifier.reasonForStatus(status),
+                            status,
+                            conn.header("Retry-After"),
+                        )
+                    }
+                    status == 410 -> {
+                        // Phase 2.4 (T026/T031): the inline refresh call
+                        // is deleted — the supervisor-level REFRESHING_LINK
+                        // flow owns the link now. A fresh URL dead on first
+                        // use is a failed refresh (FR-010).
+                        return if (refreshedIds.contains(id)) {
+                            AttemptOutcome.Terminal("LINK_EXPIRED")
+                        } else {
+                            AttemptOutcome.LinkExpired
+                        }
+                    }
+                    status == 403 -> {
+                        // Phase 2.4 (T020/FR-006): a single-stream worker
+                        // has no siblings, so a 403 is AUTH_EXPIRED by
+                        // definition — refresh flow, never a retry loop.
+                        return if (refreshedIds.contains(id)) {
+                            AttemptOutcome.Terminal("LINK_EXPIRED")
+                        } else {
+                            AttemptOutcome.LinkExpired
+                        }
+                    }
+                    status !in 200..299 -> {
+                        return AttemptOutcome.Terminal(ErrorClassifier.reasonForStatus(status))
+                    }
+                    status == 200 && offset > 0 -> {
+                        // 200 to a ranged resume: discard the partial file, restart from zero (FR-026).
+                        return AttemptOutcome.RestartFromZero("RANGE_IGNORED")
+                    }
+                    status == 206 && offset > 0 -> {
+                        val start = parseRangeStart(conn.header("Content-Range"))
+                        if (start != null && start != offset) {
+                            return AttemptOutcome.RestartFromZero("OFFSET_MISMATCH")
+                        }
+                    }
+                }
+                // Phase 2.5 (T018, contracts §1.2): the response source is
+                // wrapped once per attempt — the probe never reaches this
+                // function.
+                val source = throttledSource(conn.body.source(), row.id, handle, null)
+                while (true) {
+                    if (handle.cancelRequested) return AttemptOutcome.Cancelled
+                    if (handle.pauseRequested) {
+                        if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
+                            return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                        }
+                        return AttemptOutcome.Paused()
+                    }
+                    // Phase 2.11 (T063): the network asked this run to
+                    // park — checkpoint first, exactly like the loop-top
+                    // pause path (a failed checkpoint is a pause with a
+                    // reason, never a wait).
+                    if (handle.networkWaitRequested) {
+                        if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
+                            return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                        }
+                        return AttemptOutcome.NetworkWait(handle.networkWaitReason)
+                    }
+                    val read = try {
+                        // Phase 2.12 (T095): chaos fault injection — same
+                        // one-shot-per-run rules as the segment path (see
+                        // streamIntoSegment). The stall waits for the
+                        // watchdog to fire, then throws, so the stall
+                        // surfaces as a retryable failure with stall
+                        // evidence on the single-stream path too.
+                        if (faultHooks?.stallReads == true && !handle.stallInjected) {
+                            handle.stallInjected = true
+                            while (!handle.stallDetected) {
+                                delay(100)
+                            }
+                            throw IOException("injected: stalled read")
+                        }
+                        if (faultHooks?.killWorker == true && !handle.workerKilled) {
+                            handle.workerKilled = true
+                            throw IOException("injected: worker killed")
+                        }
+                        if (faultHooks?.diskFull == true && !handle.diskFullInjected) {
+                            handle.diskFullInjected = true
+                            throw IOException("injected: disk full (ENOSPC)")
+                        }
+                        withContext(ioDispatcher) { source.read(buffer) }
+                    } catch (e: CancellationException) {
+                        // Phase 2.5: the throttle wait ended on pause/cancel
+                        // (the flag predicate went false) — checkpoint
+                        // first, exactly like the loop-top pause path. A
+                        // genuine job cancellation (no flag set) rethrows
+                        // so runWorker's CancellationException catch
+                        // finalizes it.
+                        if (handle.cancelRequested) return AttemptOutcome.Cancelled
+                        if (handle.pauseRequested) {
+                            if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
+                                return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                            }
+                            return AttemptOutcome.Paused()
+                        }
+                        // Phase 2.11 (T063): the throttle wait ended on
+                        // a network park — checkpoint first, exactly
+                        // like the pause path.
+                        if (handle.networkWaitRequested) {
+                            if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
+                                return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                            }
+                            return AttemptOutcome.NetworkWait(handle.networkWaitReason)
+                        }
+                        throw e
+                    } catch (e: IOException) {
+                        if (isOutOfSpace(e)) {
+                            // FR-015/FR-010: as in the segment loop — the
+                            // failing read itself is the disk-full signal.
+                            // Checkpoint first (best effort), then stop
+                            // cleanly with OUT_OF_SPACE, never
+                            // CHECKPOINT_FAILED.
+                            checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)
+                            return AttemptOutcome.Paused("OUT_OF_SPACE")
+                        }
+                        // Commit the durable offset before retrying: the
+                        // next attempt resumes from these bytes by range
+                        // instead of re-fetching them from zero (a server
+                        // that drops every full request would otherwise
+                        // never complete). fsync-before-commit (FR-035).
+                        if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
+                            return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                        }
+                        return ioFailure(e, handle)
+                    }
+                    if (read == -1) break
+                    handle.lastByteAtMs = nowMs()
+                    try {
+                        writer.write(buffer, read, downloaded)
+                    } catch (e: IOException) {
+                        if (isOutOfSpace(e)) {
+                            // FR-015: checkpoint the bytes that landed
+                            // before the failing write first, then stop.
+                            checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)
+                            return AttemptOutcome.Paused("OUT_OF_SPACE")
+                        }
+                        return AttemptOutcome.Retryable(ErrorClassifier.reasonForException(e), null, null)
+                    }
+                    downloaded += read
+                    val now = nowMs()
+                    if (now - lastCheckpointMs >= deviceProfile.checkpointIntervalMs ||
+                        downloaded - lastCheckpointBytes >= checkpointBytesThreshold
+                    ) {
+                        // Phase 8.1: the tick goes through the download's
+                        // coordinator (see the segment path's tick).
+                        if (!checkpointCoordinator.checkpoint(segmentId, downloaded, now)) {
+                            return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                        }
+                        lastCheckpointMs = now
+                        lastCheckpointBytes = downloaded
+                    }
+                    if (now - progressAtMs >= deviceProfile.progressTickIntervalMs) {
+                        val elapsed = (now - progressAtMs).coerceAtLeast(1)
+                        val bps = (downloaded - progressBytes) * 1_000 / elapsed
+                        emit(id, DownloadEvent.Progress(downloaded, row.totalBytes, bps))
+                        progressBytes = downloaded
+                        progressAtMs = now
+                    }
+                }
+                // EOF: a short read never completes (FR-019 size check).
+                // Commit the durable offset first, so the retry resumes
+                // from the bytes already on disk by range (see above).
+                if (row.totalBytes != null && downloaded != row.totalBytes) {
+                    if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
+                        return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                    }
+                    return AttemptOutcome.Retryable("TRUNCATED_BODY", null, null)
+                }
+                // Final fsync + atomic completion before verify+publish
+                // (FR-006): the segment row, where one exists, is DONE
+                // with its final bytes in one transaction
+                // (completeSegment), never checkpoint-then-mark.
+                try {
+                    writer.force()
+                    if (segmentId != null) {
+                        repository.completeSegment(row.id, segmentId, downloaded, nowMs())
+                    } else {
+                        checkpoint(writer, row, segmentId, downloaded, nowMs())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                }
+                emit(id, DownloadEvent.Progress(downloaded, row.totalBytes, 0))
+                return AttemptOutcome.Downloaded(downloaded)
+            }
+        } finally {
+            watchdog.cancel()
+            handle.currentCall.set(null)
+            try {
+                writer.close()
+            } catch (_: Exception) {
+                // Close failures are non-fatal; bytes were fsynced at the checkpoint.
+            }
+        }
+    }
+
+    private fun ioFailure(e: IOException, handle: WorkerHandle): AttemptOutcome {
+        if (handle.cancelRequested) return AttemptOutcome.Cancelled
+        if (handle.pauseRequested) return AttemptOutcome.Paused()
+        // Phase 2.11 (T063): the network asked this run to park — cancel
+        // wins, then pause, then the network wait.
+        if (handle.networkWaitRequested) return AttemptOutcome.NetworkWait(handle.networkWaitReason)
+        if (isOutOfSpace(e)) return AttemptOutcome.Paused("OUT_OF_SPACE")
+        // Never-retry transport failures (e.g. TLS errors — FR-024) fail at
+        // once instead of burning all 5 attempts; classifyException is the
+        // contract for this (ErrorClassifierTest), it was previously unused.
+        if (ErrorClassifier.classifyException(e) == FailureClass.NEVER_RETRY) {
+            return AttemptOutcome.Terminal(ErrorClassifier.reasonForException(e))
+        }
+        return AttemptOutcome.Retryable(ErrorClassifier.reasonForException(e), null, null)
+    }
+
+    private fun isOutOfSpace(e: IOException): Boolean {
+        val message = e.message ?: ""
+        return message.contains("ENOSPC", ignoreCase = true) ||
+            message.contains("No space left on device", ignoreCase = true)
+    }
+
+    /** fsync first, then the Room checkpoint commit — never the reverse (FR-035). */
+    private suspend fun checkpoint(
+        writer: SegmentWriter,
+        row: DownloadEntity,
+        segmentId: Long?,
+        downloaded: Long,
+        now: Long,
+    ) {
+        writer.force()
+        if (segmentId != null) {
+            repository.checkpoint(row.id, segmentId, downloaded, now)
+        } else {
+            repository.update(row.copy(downloadedBytes = downloaded, updatedAt = now))
+        }
+    }
+
+    /** `Content-Range: bytes START-END/TOTAL` → START. */
+    private fun parseRangeStart(header: String?): Long? {
+        if (header == null) return null
+        return Regex("""bytes\s+(\d+)-\d+/\d+""").find(header.trim())
+            ?.groupValues?.get(1)?.toLongOrNull()
+    }
+
+    /**
+     * Deletes the `.part` and resets the record to a fresh download:
+     * every segment to zero/PENDING, the row's totals cleared. When
+     * [probe] is given (a resume re-probe or a file-change restart),
+     * the row's validators/metadata are refreshed from it. Returns the
+     * updated row (offset 0). The single-segment (Phase 1) behaviour is
+     * identical: one segment reset to zero. The segment table itself is
+     * never re-planned here — it was planned for the row's size, and a
+     * size change is a failure (FILE_CHANGED), not a restart.
+     */
+    private suspend fun restartDownload(
+        row: DownloadEntity,
+        probe: ProbeResult? = null,
+        /**
+         * Clear reason recorded on the row while it re-downloads (T042:
+         * a validator-mismatch restart carries "FILE_CHANGED"). Null
+         * keeps the previous behaviour (reason cleared).
+         */
+        reason: String? = null,
+    ): DownloadEntity {
+        try {
+            File(row.partPath).delete()
+        } catch (_: Exception) {
+        }
+        val segments = repository.getSegments(row.id)
+        if (segments.isNotEmpty()) {
+            repository.checkpointSegments(row.id, segments.associate { it.id to 0L }, nowMs())
+            for (segment in segments) {
+                if (segment.state != SegmentState.PENDING) {
+                    // The copy MUST zero the bytes too: these `segment`
+                    // objects were read before the checkpoint, so a
+                    // state-only copy writes the stale downloadedBytes
+                    // back over the checkpoint — the next run then
+                    // re-probes on phantom durable bytes (gate: a
+                    // refreshed download re-probed, mismatched, and
+                    // restarted onto the old URL).
+                    repository.updateSegment(
+                        segment.copy(state = SegmentState.PENDING, downloadedBytes = 0L),
+                    )
+                }
+            }
+        }
+        var updated = row.copy(
+            downloadedBytes = 0, errorReason = reason, retryCount = 0, updatedAt = nowMs(),
+        )
+        if (probe != null) {
+            updated = updated.copy(
+                finalUrl = probe.finalUrl,
+                totalBytes = probe.totalBytes,
+                etag = probe.etag,
+                etagWeak = probe.etagWeak,
+                lastModified = probe.lastModified,
+                mimeType = probe.mimeType,
+            )
+        }
+        repository.update(updated)
+        return updated
+    }
+
+    /** Probe failure during a resume re-probe: retryable → Retryable (carrying the parsed Retry-After wait), else Terminal. */
+    private fun handleProbeFailure(
+        row: DownloadEntity,
+        probe: ProbeResult,
+        attempt: Int,
+    ): AttemptOutcome {
+        val reason = probe.failureReason ?: "NETWORK_ERROR"
+        // Phase 2.4 (T044/FR-013): a Retry-After on the probe binds the host.
+        recordRetryAfterMs(row, probe.retryAfterMs)
+        val retryable = when (reason) {
+            "NETWORK_ERROR", "RATE_LIMITED", "SERVICE_UNAVAILABLE" -> true
+            else -> reason.startsWith("HTTP_5")
+        }
+        if (!retryable) return AttemptOutcome.Terminal(reason)
+        return AttemptOutcome.Retryable(reason, null, null, probe.retryAfterMs)
+    }
+
+    /**
+     * ERROR → RETRY_WAIT → (delay) → RUNNING. Returns false when the wait
+     * was interrupted by pause/cancel (the caller finalizes instead).
+     */
+    private suspend fun waitForRetry(
+        row: DownloadEntity,
+        outcome: AttemptOutcome.Retryable,
+        attempt: Int,
+        delay: Long? = null,
+    ): Boolean {
+        val handle = workers[row.id] ?: return false
+        // Phase 2.11 (T063): the network policy gates the wait itself —
+        // a download that may not transfer never enters RETRY_WAIT for a
+        // network it cannot use; it parks instead. The row is RUNNING
+        // here (every caller is mid-run), so the park is the legal
+        // RUNNING → WAITING_NETWORK edge.
+        val entryRow = repository.get(row.id)
+        if (entryRow != null) {
+            when (val decision = currentPolicyDecision(entryRow)) {
+                is NetworkDecision.Wait -> {
+                    parkForNetwork(entryRow, decision.reason)
+                    return false
+                }
+                NetworkDecision.Allowed -> Unit
+            }
+        }
+        val waitMs = delay ?: outcome.retryAfterMs ?: ErrorClassifier.retryDelayMs(
+            outcome.status, outcome.retryAfter, attempt - 1, nowMs(), random,
+        ) ?: return false
+        val current = repository.get(row.id) ?: return false
+        // Phase 2.4 (T047/FR-014): the persisted nextRetryAt and the
+        // emitted RetryScheduled carry the same instant — one clock
+        // read, used for both (two nowMs() calls could differ by a
+        // millisecond and the event would disagree with the row).
+        val nextRetryAt = nowMs() + waitMs
+        repository.update(
+            current.copy(
+                status = DownloadStatus.RETRY_WAIT,
+                errorReason = outcome.reason,
+                retryCount = attempt,
+                nextRetryAt = nextRetryAt,
+                updatedAt = nowMs(),
+            ),
+        )
+        emit(row.id, DownloadEvent.StateChanged(DownloadStatus.RETRY_WAIT, outcome.reason))
+        // Phase 2.4 (T047/FR-014): the scheduled retry is emitted with its
+        // reason, attempt, and next retry time.
+        emit(row.id, DownloadEvent.RetryScheduled(outcome.reason, attempt, nextRetryAt))
+        try {
+            delayMs(waitMs)
+        } catch (e: CancellationException) {
+            if (handle.pauseRequested || handle.cancelRequested) return false
+            throw e
+        }
+        if (handle.pauseRequested || handle.cancelRequested) return false
+        val resumed = repository.get(row.id) ?: return false
+        repository.update(
+            resumed.copy(
+                status = DownloadStatus.RUNNING,
+                nextRetryAt = null,
+                updatedAt = nowMs(),
+            ),
+        )
+        emit(row.id, DownloadEvent.StateChanged(DownloadStatus.RUNNING))
+        // Phase 2.11 (T063): the network changed during the wait — park
+        // instead of transferring on a disallowed network. The row was
+        // just written back to RUNNING above, so the park is the legal
+        // RUNNING → WAITING_NETWORK edge.
+        val afterWait = repository.get(row.id) ?: return false
+        when (val decision = currentPolicyDecision(afterWait)) {
+            is NetworkDecision.Wait -> {
+                parkForNetwork(afterWait, decision.reason)
+                return false
+            }
+            NetworkDecision.Allowed -> Unit
+        }
+        return true
+    }
+
+    /**
+     * Phase 2.6 (T035/FR-605): the throughput sample for a completed
+     * download — bytes/sec over this run's transfer window. Null when
+     * the run was throttled (throttled samples are skipped, never
+     * recorded), when the run never transferred (a VERIFYING-recovery
+     * row), or when the window is unmeasurable. The sample is the
+     * whole-download rate, not per-segment: the EWMA blends one sample
+     * per completed download.
+     */
+    private fun throughputSample(row: DownloadEntity, handle: WorkerHandle): Double? {
+        if (handle.wasThrottled) return null
+        val startedAt = handle.transferStartedAtMs
+        if (startedAt <= 0) return null
+        val elapsedMs = nowMs() - startedAt
+        if (elapsedMs <= 0) return null
+        val bytes = row.totalBytes ?: row.downloadedBytes
+        return bytes.toDouble() * 1000.0 / elapsedMs.toDouble()
+    }
+
+    /** Verify + publish in a single pass (Publisher owns SHA-256 + collisions). */
+    /**
+     * Phase 3.2 (T024, FR-3.2-06): the publish folder for a row. The
+     * row's explicit destination (a folder picked in the add sheet)
+     * wins; else the row's category folder via [categoryRepository]
+     * (null repository or unknown/deleted category → General's
+     * `Download/`); else the default `Download/`. Never throws — a
+     * category read failure falls back to the default, never fails
+     * the publish.
+     */
+    private suspend fun resolvePublishFolder(row: DownloadEntity): String {
+        row.destination?.takeIf { it.isNotBlank() }?.let { return it }
+        val categoryId = row.categoryId ?: return "Download/"
+        val folder = runCatching {
+            categoryRepository?.get(categoryId)?.targetFolder
+        }.getOrNull()
+        return folder?.takeIf { it.isNotBlank() } ?: "Download/"
+    }
+
+    private suspend fun publishStep(row: DownloadEntity, handle: WorkerHandle) {
+        var current = repository.get(row.id) ?: return
+        if (handle.cancelRequested) return finalizeCancel(current, handle)
+        if (current.status != DownloadStatus.VERIFYING) {
+            current = transition(current, DownloadStatus.VERIFYING) ?: return
+        }
+        val partFile = File(current.partPath)
+        // Phase 3.2 (T024, FR-3.2-06): the publish folder — the row's
+        // explicit destination wins, else the row's category folder,
+        // else `Download/`. The folder is recorded on the row
+        // (`destination`) so the list can show where the file landed.
+        val relativePath = resolvePublishFolder(current)
+        // Phase 3.14 (T095): the destination conflict is decided
+        // before anything is published. SKIP fails the row with
+        // FILE_EXISTS and leaves the existing file untouched;
+        // OVERWRITE deletes it first; RENAME (default) publishes
+        // under the resolved name. The decision uses the row's
+        // effective policy (carried from enqueue).
+        val resolvedName = publisher.resolveCollision(current.fileName, relativePath)
+        val conflictDecision =
+            ConflictResolver.decide(current.conflictPolicy, current.fileName, resolvedName)
+        if (conflictDecision is ConflictResolver.Decision.Skip) {
+            failRow(current, conflictDecision.reason)
+            return
+        }
+        if (conflictDecision is ConflictResolver.Decision.Overwrite) {
+            publisher.deleteByDisplayName(current.fileName, relativePath)
+        }
+        val publishFileName = when (conflictDecision) {
+            is ConflictResolver.Decision.PublishAs -> conflictDecision.fileName
+            is ConflictResolver.Decision.Overwrite -> conflictDecision.fileName
+            is ConflictResolver.Decision.Skip -> current.fileName // unreachable (returned above)
+        }
+        try {
+            val result = publisher.publish(
+                partFile = partFile,
+                fileName = publishFileName,
+                mimeType = current.mimeType,
+                totalBytes = current.totalBytes,
+                expectedHash = current.expectedHash,
+                relativePath = relativePath,
+                onPendingEntry = { uri ->
+                    // Record the pending entry BEFORE the copy starts, so a
+                    // crash during PUBLISHING is recoverable (FR-020).
+                    // Synchronous (no launch): the row must carry the URI
+                    // before the copy proceeds, or a crash would orphan it.
+                    val latest = repository.get(current.id)
+                    if (latest != null) {
+                        repository.update(
+                            latest.copy(
+                                publishState = PublishState.PENDING_ENTRY,
+                                publishedUri = uri,
+                                updatedAt = nowMs(),
+                            ),
+                        )
+                    }
+                },
+            )
+            if (handle.cancelRequested) {
+                publisher.deletePending(result.publishedUri)
+                return finalizeCancel(current, handle)
+            }
+            transition(current, DownloadStatus.PUBLISHING)
+            val done = (repository.get(current.id) ?: return).copy(
+                status = DownloadStatus.COMPLETED,
+                publishedUri = result.publishedUri,
+                publishState = PublishState.DONE,
+                actualHash = result.actualHash,
+                fileName = result.finalFileName,
+                destination = relativePath,
+                errorReason = null,
+                // Phase 2.4 (T040/FR-011): success resets the queue-level
+                // re-try counter. `retryCount` is NOT reset here: it is the
+                // per-episode attempt count, and the pre-existing tests
+                // (ErrorHarnessTest, EngineFaultTest) assert it survives a
+                // retried completion as the record of the episode; it is
+                // reset when a fresh episode starts (re-queue, pause,
+                // manual retry), not on success.
+                queueRetryCount = 0,
+                nextRetryAt = null,
+                updatedAt = nowMs(),
+            )
+            repository.update(done)
+            emit(current.id, DownloadEvent.Completed(result.publishedUri, result.actualHash))
+            // Phase 6.3 (T031, FR-636): the completion-time hash-index
+            // write — whole-file SHA-256 + partial hash, both computed
+            // in the publish pass (no extra read). The lookup runs
+            // first: a row owned by another download is an exact
+            // duplicate (emitted, never blocking); the newest
+            // completion owns the row either way.
+            hashIndexDao?.let { dao ->
+                val existing = runCatching { dao.getBySha(result.actualHash) }.getOrNull()
+                runCatching {
+                    dao.upsert(
+                        HashIndexEntity(
+                            sha256 = result.actualHash,
+                            downloadId = current.id,
+                            sizeBytes = current.totalBytes ?: partFile.length(),
+                            partialHash = result.partialHash,
+                        ),
+                    )
+                }
+                if (existing != null && existing.downloadId != current.id) {
+                    emit(
+                        current.id,
+                        DownloadEvent.DuplicateDetected(existing.downloadId, result.actualHash),
+                    )
+                }
+            }
+            // Phase 2.6 (T035/FR-604/FR-605): the completion consumer. A
+            // clean completion earns the host one connection back
+            // (ceiling = tier max / 128); a run that shed connections on
+            // host-limit evidence does NOT raise the limit it just
+            // lowered (SC-6.1 — the row must still read the settled
+            // limit after such a run; a later clean completion raises it
+            // again, US-6.2). Throughput is recorded whenever the run
+            // was unthrottled, evidence or not; throttled runs pass null.
+            // A failed download raises nothing — see [failRow].
+            val host = HostWaitRegistry.hostOf(done.finalUrl ?: done.url)
+            if (host != null) {
+                hostHistory?.recordCompletion(
+                    host,
+                    throughputSample(done, handle),
+                    nowMs(),
+                    raiseLimit = !handle.hostLimitEvidenceSeen,
+                )
+            }
+            try {
+                partFile.delete()
+            } catch (_: Exception) {
+            }
+            reportHealth(Health.OK, null)
+            // Phase 2.12 (T087): a completion removes the row from the
+            // snapshot — a snapshot moment.
+            noteStateChange()
+        } catch (e: PublishException) {
+            failRow(current, e.reason)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reportHealth(Health.FAILED, "PUBLISH_FAILED")
+            failRow(current, "PUBLISH_FAILED")
+        }
+    }
+
+    private suspend fun finalizePause(row: DownloadEntity, handle: WorkerHandle) {
+        // Finalization must complete even when the worker job was cancelled
+        // to wake it (pause during a retry delay): run under NonCancellable.
+        withContext(NonCancellable) {
+            val current = repository.get(row.id) ?: return@withContext
+            if (current.status == DownloadStatus.RUNNING || current.status == DownloadStatus.RETRY_WAIT) {
+                // Phase 2.4 (T013/FR-019): a pause is a user decision, not a
+                // failure — the interrupted episode's retry count is
+                // discarded, so resuming starts a fresh episode.
+                repository.update(
+                    current.copy(
+                        status = DownloadStatus.PAUSED,
+                        retryCount = 0,
+                        nextRetryAt = null,
+                        updatedAt = nowMs(),
+                    ),
+                )
+                emit(row.id, DownloadEvent.StateChanged(DownloadStatus.PAUSED))
+            }
+        }
+        // Phase 2.11 (T063): a pause ends the episode — the resume
+        // backoff resets (a later resume starts fresh).
+        resumeAttempts.remove(row.id)
+        workers.remove(row.id, handle)
+        maybeStopHost()
+    }
+
+    private suspend fun finalizeCancel(row: DownloadEntity, handle: WorkerHandle) {
+        withContext(NonCancellable) {
+            val current = repository.get(row.id) ?: return@withContext
+            deletePartAndPending(current)
+            if (current.status != DownloadStatus.CANCELLED) {
+                repository.update(
+                    // Phase 2.7 (FR-706/T040): a cancelled publish must not
+                    // leave a dangling pending-entry reference on the row —
+                    // the entry was just deleted above; the row must not
+                    // keep pointing at it.
+                    current.copy(
+                        status = DownloadStatus.CANCELLED,
+                        updatedAt = nowMs(),
+                        publishState = if (current.publishState == PublishState.PENDING_ENTRY) {
+                            PublishState.NONE
+                        } else {
+                            current.publishState
+                        },
+                        publishedUri = if (current.publishState == PublishState.PENDING_ENTRY) {
+                            null
+                        } else {
+                            current.publishedUri
+                        },
+                    ),
+                )
+                emit(row.id, DownloadEvent.StateChanged(DownloadStatus.CANCELLED))
+            }
+        }
+        // Phase 2.11 (T063): a cancel ends the episode — the resume
+        // backoff resets.
+        resumeAttempts.remove(row.id)
+        workers.remove(row.id, handle)
+        maybeStopHost()
+    }
+
+    private suspend fun deletePartAndPending(row: DownloadEntity) {
+        try {
+            File(row.partPath).delete()
+        } catch (_: Exception) {
+        }
+        row.publishedUri?.let { uri ->
+            if (row.publishState == PublishState.PENDING_ENTRY) {
+                publisher.deletePending(uri)
+            }
+        }
+    }
+
+    private fun maybeStopHost() {
+        if (workers.isEmpty()) {
+            try {
+                executionHost?.stop()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Probe with bounded retries (probe-level 429/503 honours Retry-After; other failures back off). */
+    private suspend fun probeWithRetry(
+        url: String,
+        credential: CredentialRef? = null,
+        proxyConfig: ProxyConfig? = null,
+        row: DownloadEntity? = null,
+    ): ProbeResult? {
+        var attempt = 0
+        while (true) {
+            // Phase 2.4 (T043/FR-013): the host gate, as before every new request.
+            awaitHostGate(url)
+            val result = try {
+                probeFor(url, credential, proxyConfig, row)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return null
+            }
+            val failureReason = result.failureReason ?: return result
+            val retryable = when (failureReason) {
+                "NETWORK_ERROR", "RATE_LIMITED", "SERVICE_UNAVAILABLE" -> true
+                else -> failureReason.startsWith("HTTP_5")
+            }
+            if (!retryable) return result
+            // Phase 2.4 (T044/FR-013): a Retry-After on the probe binds the host.
+            result.retryAfterMs?.let { waitMs ->
+                HostWaitRegistry.hostOf(url)?.let { host -> hostWaitRegistry.record(host, waitMs) }
+            }
+            val waitMs = result.retryAfterMs
+                ?: ErrorClassifier.backoffMs(attempt, random)
+            attempt++
+            if (attempt > ErrorClassifier.MAX_ATTEMPTS_PER_EPISODE) return result
+            delayMs(waitMs)
+        }
+    }
+
+    /**
+     * Phase 3.14 (T100): switches [row] to [mirrorUrl] and restarts
+     * it — the durable segments keep their bytes, so the new run
+     * resumes the ranges from the mirror (whose validators the
+     * provider already matched). The restart joins the winding-down
+     * worker first (the handle is still registered while failRow runs
+     * inside it), and a user pause/cancel in the meantime wins: the
+     * restart fires only if the row is still QUEUED on this mirror.
+     */
+    private suspend fun switchToMirror(row: DownloadEntity, mirrorUrl: String) {
+        runCatching {
+            repository.update(
+                row.copy(
+                    status = DownloadStatus.QUEUED,
+                    finalUrl = mirrorUrl,
+                    nextRetryAt = null,
+                    retryCount = 0,
+                    queueRetryCount = 0,
+                    errorReason = null,
+                    updatedAt = nowMs(),
+                ),
+            )
+        }
+        healLog.log("core-engine", "MIRROR", "MIRROR_TRIED", "MIRROR: switched to alternate URL")
+        emit(row.id, DownloadEvent.StateChanged(DownloadStatus.QUEUED, "MIRROR_TRIED"))
+        noteStateChange()
+        scope.launch {
+            runCatching { workers[row.id]?.job?.join() }
+            val again = runCatching { repository.get(row.id) }.getOrNull() ?: return@launch
+            if (again.status == DownloadStatus.QUEUED && again.finalUrl == mirrorUrl) {
+                startWorker(row.id)
+            }
+        }
+    }
+
+    private suspend fun failRow(row: DownloadEntity, reason: String) {
+        val current = runCatching { repository.get(row.id) }.getOrNull() ?: return
+        if (DownloadStateMachine.isTerminal(current.status)) return
+        if (!DownloadStateMachine.canTransition(current.status, DownloadStatus.FAILED)) return
+        // Phase 3.14 (T100): a 404 means the file is gone from this
+        // host, not from everywhere — try the next mirror before
+        // failing. Only while the row is still on its primary URL
+        // (finalUrl null or equal to url): one switch per download,
+        // never a mirror loop. A 410 is LINK_EXPIRED, not a mirror
+        // case — the LinkRefresher owns it.
+        if (reason == "NOT_FOUND" &&
+            (current.finalUrl == null || current.finalUrl == current.url)
+        ) {
+            val mirror = runCatching { mirrorProvider?.alternateUrl(current) }.getOrNull()
+            if (mirror != null) {
+                switchToMirror(current, mirror)
+                return
+            }
+        }
+        runCatching {
+            repository.update(
+                // Phase 2.7 (FR-706/T040): a failed publish must not leave
+                // a dangling pending-entry reference on the row — the
+                // publisher deletes the entry before this failure lands
+                // (MediaStorePublisher/FakePublisher catch paths); the row
+                // must not keep pointing at it, or the Doctor would
+                // re-delete a dead entry on the next recovery. Safe to
+                // gate on PENDING_ENTRY: no failRow path preserves a live
+                // pending entry, and non-publish failures already carry
+                // publishState NONE.
+                current.copy(
+                    status = DownloadStatus.FAILED,
+                    errorReason = reason,
+                    updatedAt = nowMs(),
+                    publishState = if (current.publishState == PublishState.PENDING_ENTRY) {
+                        PublishState.NONE
+                    } else {
+                        current.publishState
+                    },
+                    publishedUri = if (current.publishState == PublishState.PENDING_ENTRY) {
+                        null
+                    } else {
+                        current.publishedUri
+                    },
+                ),
+            )
+        }
+        // Phase 2.6 (T035/FR-604): a failed download raises nothing —
+        // the learned limit is untouched. Only `lastOutcome` becomes
+        // FAILED (and only when a row already exists — a failure never
+        // creates a host row).
+        val host = HostWaitRegistry.hostOf(current.finalUrl ?: current.url)
+        if (host != null) hostHistory?.recordFailure(host, nowMs())
+        emit(row.id, DownloadEvent.Failed(reason))
+        // Phase 2.12 (T087): a terminal state change is a snapshot moment.
+        noteStateChange()
+    }
+
+    /** Validated transition (invalid ones are logged, never silently accepted). */
+    private suspend fun transition(
+        row: DownloadEntity,
+        to: DownloadStatus,
+    ): DownloadEntity? {
+        if (!DownloadStateMachine.canTransition(row.status, to)) {
+            healLog.log(
+                "core-engine",
+                "INVALID_TRANSITION",
+                "REPORTED",
+                "APP_ALIVE",
+            )
+            return null
+        }
+        // Gate fix 2026-11-27: status-only write. A whole-row update
+        // here carried the caller's (possibly stale) row and silently
+        // reverted a concurrent targeted write — the worker-start
+        // transition restored a 4 MiB cap a test had just set to 2 MiB.
+        // No caller relies on transition() persisting non-status fields
+        // (all callers pass a DB-fresh row and use only the returned
+        // status), so the return value is unchanged.
+        val now = nowMs()
+        val updated = row.copy(status = to, updatedAt = now)
+        repository.setStatus(row.id, to, now)
+        emit(row.id, DownloadEvent.StateChanged(to))
+        return updated
+    }
+
+    private fun trustedOffset(row: DownloadEntity): Long {
+        val file = File(row.partPath)
+        if (row.partPath.isEmpty() || !file.exists()) return 0
+        return minOf(file.length(), row.downloadedBytes)
+    }
+
+    private fun reportHealth(health: Health, reason: String?) {
+        try {
+            healthBus.report(HealthReport("core-engine", health, reason, nowMs()))
+        } catch (_: Exception) {
+            // Reporting health never throws.
+        }
+    }
+
+    private suspend fun emit(id: Long, event: DownloadEvent) {
+        // Phase 3.2 (T006/Q4): the live rate rides on the worker handle
+        // so observeAll can merge it without a per-row flow. Only
+        // Progress carries a rate; any other event leaves the last rate
+        // untouched (a stall keeps showing its last measured rate until
+        // the next progress tick, never a fabricated 0 mid-transfer).
+        if (event is DownloadEvent.Progress) {
+            workers[id]?.lastBytesPerSecond = event.bytesPerSecond
+        }
+        events.emit(id to event)
+    }
+
+    companion object {
+        private const val CHECKPOINT_BYTES = 4L * 1024 * 1024
+        /** Shared-flow id for the [DownloadEvent.RecoveryReport] event (no download of its own). */
+        private const val RECOVERY_REPORT_ID = -1L
+        /** Phase 2.4 (FR-011): queue-level re-try delay, at least 30 s after the failure. */
+        const val QUEUE_RETRY_DELAY_MS = 30_000L
+        /** Phase 2.4 (FR-011): exactly 3 queue-level re-tries; FAILED on the 4th episode exhaustion. */
+        const val MAX_QUEUE_RETRIES = 3
+        /**
+         * Phase 2.12 (T091, contracts §8.7): disk-full auto-resume
+         * margin floor — free space must cover the remaining bytes +
+         * max(64 MiB, 10% of remaining). Resuming into exactly-enough
+         * space re-fills the disk mid-download and re-pauses (a flap).
+         */
+        const val DISK_FULL_RESUME_MARGIN_MIN_BYTES: Long = 64L * 1024 * 1024
+    }
+}

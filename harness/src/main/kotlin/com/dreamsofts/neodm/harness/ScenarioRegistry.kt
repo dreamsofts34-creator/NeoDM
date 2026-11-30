@@ -5,8 +5,11 @@ import com.dreamsofts.neodm.harness.scenarios.ErrorScenarios
 import com.dreamsofts.neodm.harness.scenarios.FaultScenarios
 import com.dreamsofts.neodm.harness.scenarios.RangeScenarios
 import com.dreamsofts.neodm.harness.scenarios.RedirectChain
+import com.dreamsofts.neodm.harness.scenarios.RedirectLoop
 import com.dreamsofts.neodm.harness.scenarios.Scenario
 import com.dreamsofts.neodm.harness.scenarios.SignedUrl
+import com.dreamsofts.neodm.harness.scenarios.NetworkScenarios
+import com.dreamsofts.neodm.harness.scenarios.VerifyScenarios
 
 /**
  * Scenario dispatch (research.md Decision 9, FR-007/FR-018): a
@@ -30,13 +33,13 @@ class ScenarioRegistry private constructor(
     fun knownNames(): List<String> = byName.keys.toList()
 
     companion object {
-        const val EXPECTED_COUNT = 21
+        const val EXPECTED_COUNT = 28
 
         /**
          * Builds a fresh registry: new handler instances, so per-run state
          * (429/503 counters, generation, connection counter) starts clean
          * on every harness start. [extra] scenarios are appended after the
-         * 21 first-list ones (the documented extension pattern, FR-010).
+         * 28 first-list ones (the documented extension pattern, FR-010).
          */
         fun build(extra: List<Scenario> = emptyList()): ScenarioRegistry {
             val all = FIRST_LIST + extra
@@ -52,14 +55,16 @@ class ScenarioRegistry private constructor(
             return ScenarioRegistry(all.associateBy { it.name })
         }
 
-        /** The 21 first-list scenarios (FR-004), in spec order. */
+        /** The 28 first-list scenarios (FR-004), in spec order. */
         private val FIRST_LIST: List<Scenario>
             get() = listOf(
                 RangeScenarios.rangeOk(),
                 RangeScenarios.noRange(),
                 FaultScenarios.slow(),
+                FaultScenarios.slowRange(),
                 FaultScenarios.droppedConnection(),
                 FaultScenarios.resetConnection(),
+                FaultScenarios.resetOnConnect(),
                 ChangeScenarios.midDownloadChange(),
                 RangeScenarios.weakEtag(),
                 RangeScenarios.http2Only(),
@@ -72,10 +77,15 @@ class ScenarioRegistry private constructor(
                 ErrorScenarios.rateLimited429(),
                 ErrorScenarios.unavailable503(),
                 ErrorScenarios.connectionLimit(),
+                ErrorScenarios.forbiddenFirstRequest(),
+                ErrorScenarios.forbiddenAllConnections(),
                 SignedUrl.signedUrlExpiry(),
                 RedirectChain.redirectChain(),
+                RedirectLoop.redirectLoop(),
                 ErrorScenarios.diskFull(),
                 RangeScenarios.wifiMobileSwitch(),
+                VerifyScenarios.corruptedByte(),
+                NetworkScenarios.captivePortal(),
             )
     }
 }

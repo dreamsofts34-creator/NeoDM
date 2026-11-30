@@ -1,13 +1,88 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Phase 2.8 (T072): the UIDT job (API 34+) is a normal permission, granted at install. -->
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
+    <!-- Phase 2.8 (T077): the exact-alarm rung (user-granted in system settings). -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Phase 2.8 (T079): the boot receiver re-schedules the last chunk. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Phase 2.11 (T063): the network policy registers a
+         ConnectivityManager default network callback, which requires
+         ACCESS_NETWORK_STATE. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Phase 2.4 (T034): the link-expired notification (API 33+ runtime
+         permission; denied is a silent no-op in LinkExpiredNotifier). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Gate fix 2026-11-28 (REAL product defect, not a test artifact):
+         DownloadNotifications registers its pause/cancel receiver with
+         ContextCompat.RECEIVER_NOT_EXPORTED. androidx.core's
+         obtainAndCheckReceiverPermission throws RuntimeException unless
+         the app holds <package>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+         (verified in core 1.18.0 bytecode: the check runs on every API
+         >= 29, real device included) — without this declaration the
+         notifications feature crashes the moment it is constructed.
+         The <permission> defines it (signature: only this app can hold
+         it); the <uses-permission> requests it. -->
+    <permission
+        android:name="com.dreamsofts.neodm.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.dreamsofts.neodm.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <!-- Phase 4.7 (T074, FR-456): the web platform's runtime permissions
+         (camera/file-chooser, microphone, location). Runtime-granted, never
+         install-time assumed; a denied permission degrades that one feature
+         with a clear reason (WebPlatform policy). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Lint CoarseFineLocation (gate round 13): FINE requires COARSE
+         alongside it. Lint PermissionImpliesUnsupportedChromeOsHardware:
+         the CAMERA permission implies a camera hardware requirement on
+         ChromeOS unless declared not-required. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
     <application
         android:name=".NeoDMApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:label="@string/app_name"
-        android:networkSecurityConfig="@xml/network_security_config">
+        android:localeConfig="@xml/locales_config"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:enableOnBackInvokedCallback="true">
+        <!-- T038 (Phase 8.2): predictive back — the NavHost owns the
+             back stack (Compose Navigation registers its own
+             OnBackPressedCallback), so no custom BackHandler is
+             needed; this attribute enables the system gesture. -->
+        <service
+            android:name=".service.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <!-- Phase 2.8 (T072): the one UIDT job's service (API 34+). The
+             system binds it with BIND_JOB_SERVICE; it is never exported. -->
+        <service
+            android:name=".execution.DownloadJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- Phase 2.8 (T079): boot re-schedules the last chunk + posts a
+             resume notification, never starts a download. BOOT_COMPLETED
+             is a protected broadcast only the system can send. -->
+        <receiver
+            android:name=".execution.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <!-- Phase 2.8 (T077): the exact-alarm receiver (explicit
+             PendingIntent target — never exported). -->
+        <receiver
+            android:name=".execution.ExactAlarmReceiver"
+            android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -15,7 +90,95 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Phase 3.12 (T081): the share target — "Add to NeoDM"
+                 takes shared text/plain and routes the URL into the
+                 Add sheet's probe-then-add flow. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Phase 3.1 (T018): scoped ACTION_VIEW — downloadable
+                 targets only, never text/html navigation. The MIME
+                 entries claim files by type (any scheme, including
+                 content:// from a file manager); the pathPattern
+                 entries claim them by extension on http/https links
+                 with no MIME. MainActivity still gates every VIEW
+                 through ViewTarget before opening the Add sheet, so
+                 the filter is the coarse net, not the decision. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-rar-compressed" />
+                <data android:mimeType="application/x-7z-compressed" />
+                <data android:mimeType="application/x-tar" />
+                <data android:mimeType="application/gzip" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="video/*" />
+                <data android:scheme="https" android:host="*" android:pathPattern=".*\\.zip" />
+                <data android:scheme="http" android:host="*" android:pathPattern=".*\\.zip" />
+                <data android:scheme="https" android:host="*" android:pathPattern=".*\\.rar" />
+                <data android:scheme="http" android:host="*" android:pathPattern=".*\\.rar" />
+                <data android:scheme="https" android:host="*" android:pathPattern=".*\\.7z" />
+                <data android:scheme="http" android:host="*" android:pathPattern=".*\\.7z" />
+                <data android:scheme="https" android:host="*" android:pathPattern=".*\\.pdf" />
+                <data android:scheme="http" android:host="*" android:pathPattern=".*\\.pdf" />
+                <data android:scheme="https" android:host="*" android:pathPattern=".*\\.mp4" />
+                <data android:scheme="http" android:host="*" android:pathPattern=".*\\.mp4" />
+                <data android:scheme="https" android:host="*" android:pathPattern=".*\\.mkv" />
+                <data android:scheme="http" android:host="*" android:pathPattern=".*\\.mkv" />
+                <data android:scheme="https" android:host="*" android:pathPattern=".*\\.apk" />
+                <data android:scheme="http" android:host="*" android:pathPattern=".*\\.apk" />
+                <data android:scheme="https" android:host="*" android:pathPattern=".*\\.docx" />
+                <data android:scheme="http" android:host="*" android:pathPattern=".*\\.docx" />
+            </intent-filter>
+            <!-- Phase 3.12 (T084): app shortcuts. -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+        <!-- Phase 3.12 (T083): the Quick Settings tile — pause/resume
+             all through DownloadCommands. Exported: the system binds it. -->
+        <service
+            android:name=".tile.DownloadTileService"
+            android:exported="true"
+            android:icon="@android:drawable/stat_sys_download"
+            android:label="@string/tile_label">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <!-- Phase 3.12 (T084): the Glance widget receiver. updatePeriodMillis
+             is 0 in the provider info — updates are event-driven only. -->
+        <receiver
+            android:name=".widget.DownloadsWidgetReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/downloads_widget_info" />
+        </receiver>
+        <!-- Phase 4.1 (T018/T025): the browser runs in its own process
+             (:browser), started lazily only when the user opens the
+             browser. The service is the AIDL IPC endpoint; the
+             activity is the browser UI host (placeholder content until
+             4.6). Neither is exported. -->
+        <service
+            android:name="com.dreamsofts.neodm.browser.BrowserService"
+            android:exported="false"
+            android:process=":browser" />
+        <activity
+            android:name="com.dreamsofts.neodm.browser.BrowserActivity"
+            android:exported="false"
+            android:process=":browser" />
     </application>
 
 </manifest>

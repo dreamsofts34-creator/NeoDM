@@ -1,0 +1,311 @@
+chunk3 gate attempt4 watcher start utc: 2026-11-28T23:59:22Z
+cell quiet utc: 2026-11-29T00:04:22Z; free: 4395 MB available
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): 3D:5E:4F:B1:C2:ED:EB:5C:1E:C8:24:5D:38:A7:73:32:91:49:60:2B:C3:67:18:9E:D2:1A:48:64:43:82:D3:9F
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as configuration cache cannot be reused because system property 'http.proxyPassword' has changed.
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:compileKotlin UP-TO-DATE
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:kspDebugKotlin UP-TO-DATE
+> Task :core-runtime:compileDebugKotlin UP-TO-DATE
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-runtime:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-runtime:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-data:kspDebugKotlin UP-TO-DATE
+> Task :core-data:compileDebugKotlin UP-TO-DATE
+> Task :core-data:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-runtime:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-data:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-data:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-data:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-data:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-data:kspDebugUnitTestKotlin
+> Task :core-data:compileDebugUnitTestKotlin
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/DatabaseHealthGateTest.kt:141:25 Cast is redundant.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:82:25 The corresponding parameter in the supertype 'Factory' is named 'configuration'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:267:47 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'transactionListener'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:272:59 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'transactionListener'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:323:41 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'sleepAfterYieldDelayMillis'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:372:24 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'query'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:374:24 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'query'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:384:51 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'cancellationSignal'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:453:50 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'enabled'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:753:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:754:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :core-data:bundleLibRuntimeToJarDebug
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-network:generateDebugResources UP-TO-DATE
+> Task :core-network:packageDebugResources UP-TO-DATE
+> Task :core-network:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:generateDebugRFile UP-TO-DATE
+> Task :core-network:kspDebugKotlin
+
+> Task :core-network:compileDebugKotlin
+w: file:///workspace/core-network/src/main/java/com/dreamsofts/neodm/network/OkHttpPartialHashFetcher.kt:56:42 Elvis operator (?:) always returns the left operand of non-nullable type 'ResponseBody'.
+
+> Task :core-network:javaPreCompileDebug UP-TO-DATE
+> Task :core-network:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-network:transformDebugClassesWithAsm
+> Task :core-network:bundleLibCompileToJarDebug
+> Task :core-engine:kspDebugKotlin
+> Task :core-engine:compileDebugKotlin
+> Task :core-engine:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:compileDebugJavaWithJavac
+> Task :core-network:bundleLibRuntimeToJarDebug
+> Task :core-engine:transformDebugClassesWithAsm
+> Task :core-engine:bundleLibCompileToJarDebug
+> Task :automation:preBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :automation:generateDebugResources UP-TO-DATE
+> Task :automation:packageDebugResources UP-TO-DATE
+> Task :automation:processDebugNavigationResources UP-TO-DATE
+> Task :automation:parseDebugLocalResources UP-TO-DATE
+> Task :automation:generateDebugRFile UP-TO-DATE
+> Task :core-engine:preDebugUnitTestBuild UP-TO-DATE
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :feature-extractor:generateDebugResources UP-TO-DATE
+> Task :feature-extractor:packageDebugResources UP-TO-DATE
+> Task :feature-extractor:processDebugNavigationResources UP-TO-DATE
+> Task :feature-extractor:parseDebugLocalResources UP-TO-DATE
+> Task :feature-extractor:generateDebugRFile UP-TO-DATE
+> Task :core-engine:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :automation:kspDebugKotlin
+> Task :automation:compileDebugKotlin
+> Task :automation:javaPreCompileDebug UP-TO-DATE
+> Task :automation:compileDebugJavaWithJavac
+> Task :core-engine:bundleLibRuntimeToJarDebug
+> Task :automation:transformDebugClassesWithAsm
+> Task :automation:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-extractor:compileDebugKotlin
+> Task :feature-extractor:javaPreCompileDebug UP-TO-DATE
+> Task :feature-extractor:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-extractor:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:kspDebugUnitTestKotlin
+> Task :core-engine:compileDebugUnitTestKotlin
+w: file:///workspace/core-engine/src/test/java/com/dreamsofts/neodm/engine/EngineFaultTest.kt:814:64 Unnecessary non-null assertion (!!) on a non-null receiver of type 'ResponseBody'.
+w: file:///workspace/core-engine/src/test/java/com/dreamsofts/neodm/engine/EngineFaultTest.kt:893:64 Unnecessary non-null assertion (!!) on a non-null receiver of type 'ResponseBody'.
+
+> Task :core-network:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-network:generateDebugUnitTestStubRFile
+> Task :core-network:kspDebugUnitTestKotlin
+
+> Task :core-network:compileDebugUnitTestKotlin
+w: file:///workspace/core-network/src/test/java/com/dreamsofts/neodm/network/ProbeTest.kt:146:47 The corresponding parameter in the supertype 'Call' is named 'eventListener'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:155:20 Check for instance is always 'true'.
+w: file:///workspace/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:238:20 Check for instance is always 'true'.
+w: file:///workspace/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:403:52 Unnecessary non-null assertion (!!) on a non-null receiver of type 'ByteArray'.
+w: file:///workspace/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:482:20 Check for instance is always 'true'.
+w: file:///workspace/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:483:20 Check for instance is always 'true'.
+w: file:///workspace/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:498:20 Check for instance is always 'true'.
+w: file:///workspace/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:518:20 Check for instance is always 'true'.
+
+> Task :core-runtime:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-runtime:generateDebugUnitTestStubRFile
+> Task :core-runtime:kspDebugUnitTestKotlin
+> Task :core-runtime:compileDebugUnitTestKotlin
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:generateDebugResources
+> Task :feature-downloads:packageDebugResources
+> Task :feature-downloads:processDebugNavigationResources
+> Task :feature-downloads:parseDebugLocalResources
+> Task :feature-downloads:generateDebugRFile
+> Task :automation:bundleLibRuntimeToJarDebug
+> Task :feature-downloads:kspDebugKotlin
+
+> Task :feature-downloads:compileDebugKotlin
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ArchiveExtractor.kt:186:13 'constructor(p0: File!): SevenZFile' is deprecated. Deprecated in Java.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/AddDownloadSheet.kt:84:21 'val LocalClipboardManager: ProvidableCompositionLocal<ClipboardManager>' is deprecated. Use LocalClipboard instead which supports suspend functions.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/AddDownloadSheet.kt:462:29 'typealias MenuAnchorType = ExposedDropdownMenuAnchorType' is deprecated. Renamed to ExposedDropdownMenuAnchorType.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListScreen.kt:156:13 'fun TabRow(selectedTabIndex: Int, modifier: Modifier = ..., containerColor: Color = ..., contentColor: Color = ..., indicator: ComposableFunction1<List<TabPosition>, Unit> = ..., divider: ComposableFunction0<Unit> = ..., tabs: ComposableFunction0<Unit>): Unit' is deprecated. Replaced with PrimaryTabRow and SecondaryTabRow.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListViewModel.kt:105:14 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListViewModel.kt:133:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListViewModel.kt:136:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:380:52 'val Icons.Filled.KeyboardArrowRight: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.KeyboardArrowRight.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:409:52 'val Icons.Filled.KeyboardArrowRight: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.KeyboardArrowRight.
+
+> Task :feature-downloads:javaPreCompileDebug FROM-CACHE
+> Task :feature-downloads:compileDebugJavaWithJavac
+> Task :feature-downloads:transformDebugClassesWithAsm
+> Task :feature-downloads:bundleLibCompileToJarDebug
+> Task :feature-downloads:preDebugUnitTestBuild UP-TO-DATE
+> Task :feature-downloads:generateDebugUnitTestStubRFile
+> Task :feature-downloads:kspDebugUnitTestKotlin
+
+> Task :feature-downloads:compileDebugUnitTestKotlin
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AccessibilityTest.kt:38:31 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadSuggestionTest.kt:71:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadSuggestionTest.kt:71:29 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadSuggestionTest.kt:79:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadTest.kt:68:31 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadTest.kt:82:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadTest.kt:82:29 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadTest.kt:90:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/CardSemanticsProbeTest.kt:33:31 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadDetailTest.kt:51:31 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadsListTest.kt:77:31 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadsListTest.kt:90:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadsListTest.kt:90:29 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadsListTest.kt:105:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/PreviewTest.kt:39:31 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :feature-browser:compileDebugAidl
+> Task :feature-browser:generateDebugResources FROM-CACHE
+> Task :feature-browser:packageDebugResources
+> Task :feature-browser:processDebugNavigationResources FROM-CACHE
+> Task :feature-browser:parseDebugLocalResources FROM-CACHE
+> Task :feature-browser:generateDebugRFile
+> Task :feature-browser:kspDebugKotlin
+
+> Task :feature-browser:compileDebugKotlin
+w: file:///workspace/feature-browser/src/main/java/com/dreamsofts/neodm/browser/Omnibox.kt:165:53 Elvis operator (?:) always returns the left operand of non-nullable type 'String'.
+w: file:///workspace/feature-browser/src/main/java/com/dreamsofts/neodm/browser/Omnibox.kt:165:62 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+
+> Task :feature-browser:javaPreCompileDebug
+> Task :feature-browser:compileDebugJavaWithJavac
+> Task :feature-browser:bundleLibCompileToJarDebug
+> Task :feature-browser:preDebugUnitTestBuild UP-TO-DATE
+> Task :feature-browser:generateDebugUnitTestStubRFile
+> Task :feature-browser:kspDebugUnitTestKotlin
+> Task :feature-browser:compileDebugUnitTestKotlin
+> Task :feature-extractor:preDebugUnitTestBuild UP-TO-DATE
+> Task :feature-extractor:generateDebugUnitTestStubRFile
+> Task :feature-extractor:compileDebugUnitTestKotlin
+> Task :automation:preDebugUnitTestBuild UP-TO-DATE
+> Task :automation:generateDebugUnitTestStubRFile
+> Task :automation:kspDebugUnitTestKotlin
+> Task :automation:compileDebugUnitTestKotlin
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugBuildConfig
+> Task :app:generateDebugResources
+> Task :app:packageDebugResources
+> Task :feature-torrent:preBuild UP-TO-DATE
+> Task :feature-torrent:preDebugBuild UP-TO-DATE
+> Task :feature-torrent:processDebugNavigationResources FROM-CACHE
+> Task :mcp:preBuild UP-TO-DATE
+> Task :mcp:preDebugBuild UP-TO-DATE
+> Task :mcp:processDebugNavigationResources FROM-CACHE
+> Task :app:processDebugNavigationResources
+> Task :app:parseDebugLocalResources
+> Task :app:generateDebugRFile
+> Task :feature-torrent:generateDebugResources FROM-CACHE
+> Task :feature-torrent:packageDebugResources
+> Task :feature-torrent:parseDebugLocalResources FROM-CACHE
+> Task :feature-torrent:generateDebugRFile
+> Task :feature-torrent:compileDebugKotlin NO-SOURCE
+> Task :feature-torrent:javaPreCompileDebug FROM-CACHE
+> Task :feature-torrent:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-torrent:bundleLibCompileToJarDebug
+> Task :mcp:generateDebugResources FROM-CACHE
+> Task :mcp:packageDebugResources
+> Task :mcp:parseDebugLocalResources FROM-CACHE
+> Task :mcp:generateDebugRFile
+> Task :mcp:kspDebugKotlin
+
+> Task :mcp:compileDebugKotlin
+w: file:///workspace/mcp/src/main/java/com/dreamsofts/neodm/mcp/LanTransport.kt:165:28 Java type mismatch: inferred type is 'String?', but 'String' was expected.
+w: file:///workspace/mcp/src/main/java/com/dreamsofts/neodm/mcp/LanTransport.kt:176:20 Java type mismatch: inferred type is 'String?', but 'String' was expected.
+w: file:///workspace/mcp/src/main/java/com/dreamsofts/neodm/mcp/RoomAuditLogger.kt:135:17 'when' is exhaustive so 'else' is redundant here.
+
+> Task :mcp:javaPreCompileDebug FROM-CACHE
+> Task :mcp:compileDebugJavaWithJavac
+> Task :mcp:transformDebugClassesWithAsm
+> Task :mcp:bundleLibCompileToJarDebug
+> Task :app:kspDebugKotlin
+
+> Task :app:compileDebugKotlin
+e: file:///workspace/app/src/main/java/com/dreamsofts/neodm/AppModule.kt:241:47 Cannot access 'androidx.room.RoomDatabase' which is a supertype of 'com.dreamsofts.neodm.data.NeoDMDatabase'. Check your module classpath for missing or conflicting dependencies.
+e: file:///workspace/app/src/main/java/com/dreamsofts/neodm/AppModule.kt:242:28 Cannot access 'androidx.room.RoomDatabase' which is a supertype of 'com.dreamsofts.neodm.data.NeoDMDatabase'. Check your module classpath for missing or conflicting dependencies.
+
+> Task :app:compileDebugKotlin FAILED
+
+[Incubating] Problems report is available at: file:///workspace/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileDebugKotlin' (registered by plugin 'com.android.internal.application').
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Kotlin compiler: MISSING_DEPENDENCY_SUPERCLASS
+       Kotlin compiler error
+         Cannot access 'androidx.room.RoomDatabase' which is a supertype of 'com.dreamsofts.neodm.data.NeoDMDatabase'. Check your module classpath for missing or conflicting dependencies.
+         Location: /workspace/app/src/main/java/com/dreamsofts/neodm/AppModule.kt:241
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD FAILED in 5m 58s
+149 actionable tasks: 76 executed, 12 from cache, 61 up-to-date
+Configuration cache entry stored.
+CHUNK3_GATE_ATTEMPT4_EXIT:1
+chunk3 gate attempt4 end utc: 2026-11-29T00:10:31Z

@@ -1,0 +1,219 @@
+package com.dreamsofts.neodm.engine
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Per-download checkpoint tuning (Phase 8.1, FR-804–FR-807).
+ *
+ * Each candidate is independently toggleable so the 1 GiB A/B can measure
+ * one candidate alone: the gate runs the cost suite with a single flag
+ * off and the rest on, then keeps a candidate only if the cost moves down
+ * beyond the run-to-run noise. Production always uses [DEFAULT] (all on);
+ * the flags are constructor-only, never read from Settings/DataStore,
+ * never exposed in UI, never flipped in production code.
+ *
+ * The A/B is cumulative: baseline ([ALL_OFF]) → (a) on → (a)+(b) on →
+ * (a)+(b)+(c) on. Each step adds one candidate; the keep-or-revert
+ * decision is per step.
+ */
+data class CheckpointTuning(
+    /** (a) FR-804: one Room transaction per tick per download. */
+    val batchCommits: Boolean = true,
+    /** (b) FR-805: one force() per .part file per tick. */
+    val coalesceForce: Boolean = true,
+    /** (c) FR-806: a segment that wrote zero bytes since its last checkpoint skips force + commit. */
+    val skipNoOps: Boolean = true,
+) {
+    companion object {
+        /** Production tuning: all three candidates on. */
+        val DEFAULT = CheckpointTuning()
+
+        /** Uncoordinated behaviour: every segment forces + commits on its own tick. */
+        val ALL_OFF = CheckpointTuning(
+            batchCommits = false,
+            coalesceForce = false,
+            skipNoOps = false,
+        )
+    }
+}
+
+/**
+ * Per-download checkpoint coordinator (Phase 8.1, FR-804–FR-806).
+ *
+ * One coordinator per download (per `.part` file). Segment workers report
+ * their latest durable offset at their tick; the coordinator turns the
+ * per-segment ticks into ONE force() + ONE Room transaction per download
+ * tick, carrying every active segment's offset.
+ *
+ * Durability order is never changed (contract §1.1, FR-808): bytes →
+ * force() → commit, always, for every segment, on every tick. An offset
+ * is committed only after the force covering its bytes. A failed commit
+ * is treated as not having happened (FR-010): the durable offsets stay
+ * at their previous committed values and the caller stops cleanly.
+ *
+ * Flush rule (per-download tick): a flush happens when the download's
+ * checkpoint interval has elapsed since the last flush, or the bytes
+ * written since the last flush reach the bytes threshold. Workers tick
+ * at their own interval/threshold and call [checkpoint]; the coordinator
+ * records the offset and flushes only when the download's tick is due,
+ * so near-simultaneous segment ticks collapse into one force + one
+ * transaction. The worst case is one interval of deferral, which is
+ * inside the SC-002 bound (re-requested ≤ interval × throughput +
+ * 128 KiB slack).
+ */
+class CheckpointCoordinator(
+    private val downloadId: Long,
+    private val intervalMs: Long,
+    private val bytesThreshold: Long,
+    private val tuning: CheckpointTuning = CheckpointTuning.DEFAULT,
+    /** fsync of the download's `.part` file (SegmentWriter.force()). */
+    private val force: () -> Unit,
+    /**
+     * One Room transaction carrying every pending segment offset.
+     * Passed as a method reference (`EngineImpl::commitCheckpointSegments`)
+     * so the write-audit stack frame keeps a meaningful site name.
+     */
+    private val commitSegments: suspend (downloadId: Long, checkpoints: Map<Long, Long>, now: Long) -> Unit,
+    /** Row-level commit for a download with no segment row (single-stream, segmentId null). */
+    private val commitRow: (suspend (downloadedBytes: Long, now: Long) -> Unit)? = null,
+    /** Run after a successful flush commit (queue cap parking). */
+    private val afterCommit: (suspend () -> Unit)? = null,
+) {
+    private val mutex = Mutex()
+
+    /** segmentId → latest reported offset, not yet committed. */
+    private val pendingSegments = mutableMapOf<Long, Long>()
+
+    /** segmentId → last committed offset. */
+    private val committedSegments = mutableMapOf<Long, Long>()
+
+    /** Row-level offset (segmentId null), not yet committed. */
+    private var pendingRowBytes: Long? = null
+
+    /** Row-level offset last committed. */
+    private var committedRowBytes: Long? = null
+
+    /** Instant of the last flush (force + commit). */
+    private var lastFlushMs: Long = 0L
+
+    /**
+     * Records [segmentId]'s latest [downloaded] offset and flushes when
+     * the download's tick is due. Returns true when the offset is durable
+     * (committed) after this call, or when it was recorded for the next
+     * flush; false only when the force or the commit itself failed (the
+     * caller stops cleanly — the durable offsets stay at their previous
+     * values). `CancellationException` always propagates (it is not a
+     * checkpoint failure). A segment that wrote zero bytes since its last
+     * commit is a no-op when [CheckpointTuning.skipNoOps] is on: no
+     * force, no commit contribution, no flush trigger.
+     *
+     * [flushNow] forces an immediate flush (the OUT_OF_SPACE and
+     * truncated-body paths: the bytes that landed must be durable before
+     * the worker stops — the tick's deferral does not apply there).
+     */
+    suspend fun checkpoint(segmentId: Long?, downloaded: Long, now: Long, flushNow: Boolean = false): Boolean {
+        return mutex.withLock {
+            if (isNoOp(segmentId, downloaded) && !flushNow) return@withLock true
+            // Candidate (b) off: force per segment, at record time —
+            // before the eventual commit, so bytes → force → commit
+            // still holds for this segment's bytes.
+            if (!tuning.coalesceForce) {
+                try {
+                    force()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@withLock false
+                }
+            }
+            record(segmentId, downloaded)
+            // Candidate (a) off: no batching — commit this segment now.
+            if (!tuning.batchCommits) {
+                return@withLock flushLocked(now)
+            }
+            if (!flushNow && !isFlushDue(now)) return@withLock true
+            flushLocked(now)
+        }
+    }
+
+    /** How many segment offsets are pending a flush (test seam). */
+    suspend fun pendingCount(): Int = mutex.withLock {
+        pendingSegments.size + if (pendingRowBytes != null) 1 else 0
+    }
+
+    /** Last committed offset for [segmentId], or null (test seam). */
+    suspend fun committedOffset(segmentId: Long): Long? = mutex.withLock {
+        committedSegments[segmentId]
+    }
+
+    private fun isNoOp(segmentId: Long?, downloaded: Long): Boolean {
+        if (!tuning.skipNoOps) return false
+        return if (segmentId == null) {
+            committedRowBytes != null && committedRowBytes == downloaded
+        } else {
+            committedSegments[segmentId] == downloaded
+        }
+    }
+
+    private fun record(segmentId: Long?, downloaded: Long) {
+        if (segmentId == null) {
+            pendingRowBytes = downloaded
+        } else {
+            pendingSegments[segmentId] = downloaded
+        }
+    }
+
+    private fun pendingBytesSinceFlush(): Long {
+        var total = 0L
+        for ((id, downloaded) in pendingSegments) {
+            total += downloaded - (committedSegments[id] ?: 0L)
+        }
+        val rowPending = pendingRowBytes
+        if (rowPending != null) {
+            total += rowPending - (committedRowBytes ?: 0L)
+        }
+        return total
+    }
+
+    private fun isFlushDue(now: Long): Boolean {
+        if (lastFlushMs == 0L) return true
+        if (now - lastFlushMs >= intervalMs) return true
+        return pendingBytesSinceFlush() >= bytesThreshold
+    }
+
+    /**
+     * One force() (candidate (b) on) then one commit carrying every
+     * pending offset. Caller holds [mutex]. Returns false when the commit
+     * failed (the pending offsets stay pending for the next flush; the
+     * durable offsets stay at their previous committed values).
+     */
+    private suspend fun flushLocked(now: Long): Boolean {
+        return try {
+            // Candidate (b) on: one force() per file per flush, before
+            // the commit. (When (b) is off, the force already happened
+            // per segment at record time.)
+            if (tuning.coalesceForce) force()
+            val segments = pendingSegments.toMap()
+            val rowBytes = pendingRowBytes
+            if (segments.isNotEmpty()) {
+                commitSegments(downloadId, segments, now)
+            }
+            if (rowBytes != null) {
+                commitRow?.invoke(rowBytes, now)
+            }
+            committedSegments.putAll(segments)
+            if (rowBytes != null) committedRowBytes = rowBytes
+            pendingSegments.clear()
+            pendingRowBytes = null
+            lastFlushMs = now
+            afterCommit?.invoke()
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+}

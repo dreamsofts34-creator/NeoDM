@@ -3,6 +3,7 @@ package com.dreamsofts.neodm.harness
 import io.netty.bootstrap.ServerBootstrap
 import io.netty.buffer.Unpooled
 import io.netty.channel.Channel
+import io.netty.channel.ChannelDuplexHandler
 import io.netty.channel.ChannelHandlerContext
 import io.netty.channel.ChannelInitializer
 import io.netty.channel.EventLoopGroup
@@ -13,7 +14,6 @@ import io.netty.channel.socket.nio.NioServerSocketChannel
 import io.netty.handler.codec.http2.DefaultHttp2DataFrame
 import io.netty.handler.codec.http2.DefaultHttp2Headers
 import io.netty.handler.codec.http2.DefaultHttp2HeadersFrame
-import io.netty.handler.codec.http2.Http2ChannelDuplexHandler
 import io.netty.handler.codec.http2.Http2DataFrame
 import io.netty.handler.codec.http2.Http2FrameCodecBuilder
 import io.netty.handler.codec.http2.Http2HeadersFrame
@@ -36,10 +36,20 @@ import java.util.concurrent.TimeUnit
  *
  * Ktor's `sslConnector` + engine-global `enableHttp2` cannot offer only
  * `h2` on one listener, so this server builds its own `SslContext` with
- * an ALPN config listing only `h2`
- * (`SelectorFailureBehavior.NO_ADVERTISE` +
- * `SelectedListenerFailureBehavior.FATAL_ALERT`): a client offering only
- * `http/1.1` fails at the handshake; an HTTP/2 client succeeds.
+ * an ALPN config listing only `h2`.
+ *
+ * The provider is JDK, not OpenSSL — and the selector behavior is
+ * FATAL_ALERT, not NO_ADVERTISE. Netty's OpenSSL provider rejects
+ * FATAL_ALERT (verified against netty-handler 4.2.17.Final
+ * `ReferenceCountedOpenSslContext.toNegotiator`: only
+ * ACCEPT / CHOOSE_MY_LAST_PROTOCOL selected-listener and NO_ADVERTISE /
+ * CHOOSE_MY_LAST_PROTOCOL selector behaviors are supported), and only
+ * FATAL_ALERT fails the handshake when no common protocol exists. The
+ * JDK provider (JDK 17; ALPN built in since JDK 9) maps
+ * `SelectorFailureBehavior.FATAL_ALERT` to a fatal-alert handshake
+ * failure (`JdkAlpnApplicationProtocolNegotiator(failIfNoCommonProtocols=true)`),
+ * so a client offering only `http/1.1` fails at the handshake, while an
+ * HTTP/2 client negotiates `h2` and succeeds.
  */
 class H2OnlyServer private constructor(
     private val serverChannel: Channel,
@@ -68,11 +78,14 @@ class H2OnlyServer private constructor(
         ): H2OnlyServer {
             val sslContext = SslContextBuilder
                 .forServer(Certs.keyManagerFactory(keyStore))
-                .sslProvider(SslProvider.OPENSSL)
+                // JDK, not OPENSSL: the OpenSSL provider rejects FATAL_ALERT
+                // (see the class KDoc); the JDK provider maps it to a
+                // fatal-alert handshake failure when no common protocol exists.
+                .sslProvider(SslProvider.JDK)
                 .applicationProtocolConfig(
                     ApplicationProtocolConfig(
                         ApplicationProtocolConfig.Protocol.ALPN,
-                        ApplicationProtocolConfig.SelectorFailureBehavior.NO_ADVERTISE,
+                        ApplicationProtocolConfig.SelectorFailureBehavior.FATAL_ALERT,
                         ApplicationProtocolConfig.SelectedListenerFailureBehavior.FATAL_ALERT,
                         ApplicationProtocolNames.HTTP_2,
                     ),
@@ -85,6 +98,12 @@ class H2OnlyServer private constructor(
                 .channel(NioServerSocketChannel::class.java)
                 .childHandler(object : ChannelInitializer<SocketChannel>() {
                     override fun initChannel(ch: SocketChannel) {
+                        // Record the TCP accept BEFORE ALPN: a connection
+                        // that dies in the handshake is still counted
+                        // (contract `harness-connection-log`).
+                        val remotePort =
+                            (ch.remoteAddress() as? InetSocketAddress)?.port ?: -1
+                        context.connections.add(remotePort = remotePort, listener = "h2")
                         ch.pipeline().addLast(sslContext.newHandler(ch.alloc()))
                         ch.pipeline().addLast(
                             object : ApplicationProtocolNegotiationHandler(
@@ -129,10 +148,28 @@ class H2OnlyServer private constructor(
  * One HTTP/2 stream: reads the request headers, runs the same
  * [ScenarioEngine] dispatch as the Ktor server, and streams the
  * [ServeResult] plan back as HEADERS + DATA frames.
+ *
+ * [pathRewrite] maps the request path before dispatch (identity by
+ * default): the tls-both listener reuses this handler and rewrites
+ * `/http2-only/file.bin` to `/range-ok/file.bin`, because there is no
+ * `http2-only` scenario in the registry — the route exists only so the
+ * SC-003b download has deterministic bytes + a precomputable SHA-256.
+ *
+ * Plain [ChannelDuplexHandler], NOT [io.netty.handler.codec.http2.Http2ChannelDuplexHandler]:
+ * Netty 4.2's Http2ChannelDuplexHandler.handlerAdded requires an
+ * Http2FrameCodec in the SAME pipeline, and a stream channel's pipeline
+ * only ever holds what the stream initializer adds (the frame codec
+ * lives in the CONNECTION pipeline) — so the duplex base class throws
+ * "Http2FrameCodec was not found in the channel pipeline" at stream
+ * creation and the client sees RST_STREAM CANCEL. The multiplex
+ * machinery delivers Http2StreamFrames to this pipeline either way, so
+ * a plain duplex handler is all this needs (it uses no
+ * Http2ChannelDuplexHandler API).
  */
-private class H2StreamHandler(
+internal class H2StreamHandler(
     private val context: ServeContext,
-) : Http2ChannelDuplexHandler() {
+    private val pathRewrite: (String) -> String = { it },
+) : ChannelDuplexHandler() {
 
     /** Connection-specific headers are illegal in HTTP/2 — never send them. */
     private val forbiddenHeaders = setOf(
@@ -149,12 +186,16 @@ private class H2StreamHandler(
     }
 
     override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
+        // Never swallow silently: an exception here closes the stream
+        // (the client sees RST_STREAM CANCEL), so the cause must be
+        // visible or the failure is undebuggable.
+        System.err.println("harness: h2 stream error: $cause")
         ctx.close()
     }
 
     private fun handleHeaders(ctx: ChannelHandlerContext, frame: Http2HeadersFrame) {
         val headers = frame.headers()
-        val rawPath = headers.path()?.toString() ?: "/"
+        val rawPath = pathRewrite(headers.path()?.toString() ?: "/")
         val (path, rawQuery) = rawPath.split('?', limit = 2).let {
             it[0] to it.getOrNull(1)
         }
@@ -174,6 +215,7 @@ private class H2StreamHandler(
             rawQuery = rawQuery,
             range = headers.get("range")?.toString(),
             ifRange = headers.get("if-range")?.toString(),
+            cookie = headers.get("cookie")?.toString(),
             scheme = "https",
             host = authority.substringBefore(':'),
             localPort = localPort,
@@ -191,10 +233,28 @@ private class H2StreamHandler(
         req: HarnessRequest,
         result: ServeResult,
     ) {
+        // Phase 2.4 (T023, `reset-on-connect`): RST the parent connection
+        // before any HEADERS frame.
+        if (result.resetBeforeResponse) {
+            val parent = streamCtx.channel().parent()
+            try {
+                (parent.config() as? SocketChannelConfig)?.setSoLinger(0)
+            } catch (_: Exception) {
+                // The plain close below still ends the connection.
+            }
+            parent.close()
+            log(req, result, 0)
+            result.onComplete?.invoke()
+            return
+        }
         val responseHeaders = DefaultHttp2Headers()
         responseHeaders.status(result.status.toString())
         for ((name, value) in result.headers) {
-            if (name.lowercase() !in forbiddenHeaders) responseHeaders.set(name, value)
+            // HTTP/2 requires lowercase header names (RFC 7540 §8.1.2) —
+            // the shared fileHeaders use HTTP/1.1 casing ("ETag",
+            // "Content-Type"), which the HTTP/2 encoder rejects and the
+            // client sees as RST_STREAM CANCEL before any headers arrive.
+            if (name.lowercase() !in forbiddenHeaders) responseHeaders.set(name.lowercase(), value)
         }
         result.effectiveContentLength()?.let {
             responseHeaders.set("content-length", it.toString())
@@ -217,6 +277,7 @@ private class H2StreamHandler(
 
         fun sourceChunk(offset: Long, length: Int): ByteArray = when (val body = result.body) {
             is Body.Bytes -> DeterministicBytes.chunk(offset, length, body.generation)
+            is Body.Flipped -> DeterministicBytes.flippedChunk(offset, length, body.flipAt)
             is Body.Gzip -> context.gzipBytes.copyOfRange(offset.toInt(), offset.toInt() + length)
             is Body.Raw -> body.bytes.copyOfRange(offset.toInt(), offset.toInt() + length)
             Body.Empty -> ByteArray(0)
@@ -282,6 +343,7 @@ private class H2StreamHandler(
 
     private fun bodyStart(result: ServeResult): Long = when (val body = result.body) {
         is Body.Bytes -> body.start
+        is Body.Flipped -> body.start
         is Body.Gzip -> body.start
         is Body.Raw -> 0L
         Body.Empty -> 0L
@@ -295,6 +357,7 @@ private class H2StreamHandler(
             status = result.status,
             bytesServed = bytesWritten,
             scenario = result.scenario,
+            ifRange = req.ifRange,
         )
     }
 }

@@ -1,0 +1,339 @@
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): 35:21:4C:D6:9A:86:C1:3A:A3:07:85:FD:53:1C:36:06:DD:42:46:E4:D3:98:38:E0:F8:8E:99:BD:ED:89:55:F6
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as configuration cache cannot be reused because file 'gradle/libs.versions.toml' has changed.
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:compileKotlin
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-runtime:generateDebugResources
+> Task :core-data:processDebugNavigationResources
+> Task :core-engine:generateDebugResources
+> Task :core-data:generateDebugResources
+> Task :core-runtime:processDebugNavigationResources FROM-CACHE
+> Task :core-data:packageDebugResources
+> Task :core-runtime:packageDebugResources
+> Task :core-runtime:javaPreCompileDebug
+> Task :core-data:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-data:javaPreCompileDebug
+> Task :core-engine:processDebugNavigationResources FROM-CACHE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-network:generateDebugResources FROM-CACHE
+> Task :core-engine:packageDebugResources
+> Task :core-network:packageDebugResources
+> Task :core-network:processDebugNavigationResources FROM-CACHE
+> Task :core-engine:parseDebugLocalResources
+> Task :core-network:parseDebugLocalResources
+> Task :core-runtime:parseDebugLocalResources
+> Task :core-data:parseDebugLocalResources
+> Task :core-runtime:generateDebugRFile
+> Task :core-data:generateDebugRFile
+> Task :core-network:generateDebugRFile
+> Task :core-engine:generateDebugRFile
+> Task :core-network:javaPreCompileDebug FROM-CACHE
+> Task :core-engine:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-engine:javaPreCompileDebug FROM-CACHE
+> Task :automation:preBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :automation:generateDebugResources FROM-CACHE
+> Task :automation:packageDebugResources
+> Task :automation:processDebugNavigationResources FROM-CACHE
+> Task :automation:parseDebugLocalResources FROM-CACHE
+> Task :automation:generateDebugRFile
+> Task :automation:javaPreCompileDebug FROM-CACHE
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:generateDebugResources
+> Task :feature-downloads:packageDebugResources
+> Task :feature-downloads:processDebugNavigationResources
+> Task :feature-downloads:parseDebugLocalResources
+> Task :core-data:generateDebugUnitTestStubRFile
+> Task :feature-downloads:javaPreCompileDebug FROM-CACHE
+> Task :feature-downloads:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :core-engine:generateDebugUnitTestStubRFile
+> Task :app:generateDebugResources
+> Task :app:generateDebugBuildConfig
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :feature-browser:processDebugNavigationResources FROM-CACHE
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :feature-extractor:processDebugNavigationResources FROM-CACHE
+> Task :feature-torrent:preBuild UP-TO-DATE
+> Task :feature-torrent:preDebugBuild UP-TO-DATE
+> Task :feature-torrent:processDebugNavigationResources FROM-CACHE
+> Task :app:packageDebugResources
+> Task :feature-downloads:generateDebugRFile
+> Task :feature-browser:compileDebugAidl
+> Task :feature-browser:generateDebugResources FROM-CACHE
+> Task :feature-browser:packageDebugResources
+> Task :feature-browser:parseDebugLocalResources FROM-CACHE
+> Task :feature-browser:generateDebugRFile
+> Task :feature-downloads:generateDebugUnitTestStubRFile
+> Task :feature-extractor:generateDebugResources FROM-CACHE
+> Task :feature-extractor:packageDebugResources
+> Task :feature-browser:javaPreCompileDebug
+> Task :feature-extractor:parseDebugLocalResources FROM-CACHE
+> Task :feature-extractor:javaPreCompileDebug
+> Task :feature-torrent:generateDebugResources FROM-CACHE
+> Task :feature-extractor:generateDebugRFile
+> Task :feature-torrent:javaPreCompileDebug FROM-CACHE
+> Task :app:javaPreCompileDebug FROM-CACHE
+> Task :feature-torrent:packageDebugResources
+> Task :feature-torrent:parseDebugLocalResources FROM-CACHE
+> Task :automation:writeDebugAarMetadata
+> Task :core-data:writeDebugAarMetadata
+> Task :feature-torrent:generateDebugRFile
+> Task :core-engine:writeDebugAarMetadata
+> Task :feature-torrent:compileDebugKotlin NO-SOURCE
+> Task :core-network:writeDebugAarMetadata
+> Task :feature-torrent:compileDebugJavaWithJavac NO-SOURCE
+> Task :core-runtime:writeDebugAarMetadata
+> Task :feature-torrent:bundleLibRuntimeToJarDebug
+> Task :feature-torrent:bundleLibCompileToJarDebug
+> Task :feature-browser:writeDebugAarMetadata
+> Task :feature-downloads:writeDebugAarMetadata
+> Task :feature-extractor:writeDebugAarMetadata
+> Task :feature-torrent:writeDebugAarMetadata
+> Task :app:mapDebugSourceSetPaths
+> Task :app:processDebugNavigationResources
+> Task :app:parseDebugLocalResources
+> Task :core-runtime:kspDebugKotlin
+> Task :app:generateDebugRFile
+> Task :app:compileDebugNavigationResources
+> Task :app:createDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksDebug
+> Task :automation:extractDeepLinksDebug
+> Task :automation:processDebugManifest
+> Task :core-data:extractDeepLinksDebug FROM-CACHE
+> Task :core-data:processDebugManifest
+> Task :core-engine:extractDeepLinksDebug FROM-CACHE
+> Task :app:checkDebugAarMetadata
+> Task :core-network:extractDeepLinksDebug FROM-CACHE
+> Task :core-engine:processDebugManifest
+> Task :core-network:processDebugManifest
+> Task :core-runtime:extractDeepLinksDebug FROM-CACHE
+> Task :feature-browser:extractDeepLinksDebug FROM-CACHE
+> Task :feature-browser:processDebugManifest
+> Task :core-runtime:processDebugManifest
+> Task :feature-downloads:extractDeepLinksDebug FROM-CACHE
+> Task :feature-extractor:extractDeepLinksDebug FROM-CACHE
+> Task :feature-downloads:processDebugManifest
+> Task :feature-extractor:processDebugManifest
+> Task :feature-torrent:extractDeepLinksDebug FROM-CACHE
+> Task :automation:mapDebugSourceSetPaths
+> Task :feature-torrent:processDebugManifest
+> Task :automation:compileDebugLibraryResources
+> Task :core-data:mapDebugSourceSetPaths
+> Task :core-data:compileDebugLibraryResources FROM-CACHE
+> Task :core-engine:mapDebugSourceSetPaths
+> Task :core-engine:compileDebugLibraryResources FROM-CACHE
+> Task :core-network:mapDebugSourceSetPaths
+> Task :core-network:compileDebugLibraryResources FROM-CACHE
+> Task :core-runtime:mapDebugSourceSetPaths
+> Task :core-runtime:compileDebugLibraryResources FROM-CACHE
+> Task :feature-browser:mapDebugSourceSetPaths
+> Task :feature-browser:compileDebugLibraryResources FROM-CACHE
+> Task :feature-downloads:mapDebugSourceSetPaths
+> Task :feature-downloads:compileDebugLibraryResources
+> Task :feature-extractor:mapDebugSourceSetPaths
+> Task :feature-extractor:compileDebugLibraryResources FROM-CACHE
+> Task :feature-torrent:mapDebugSourceSetPaths
+> Task :feature-torrent:compileDebugLibraryResources FROM-CACHE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
+> Task :app:processDebugManifestForPackage
+> Task :app:mergeDebugResources
+> Task :app:processDebugResources
+> Task :core-runtime:compileDebugKotlin
+w: file:///workspace/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:176:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///workspace/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:177:57 'static field TRIM_MEMORY_COMPLETE: Int' is deprecated. Deprecated in Java.
+
+> Task :core-runtime:compileDebugJavaWithJavac
+> Task :core-runtime:transformDebugClassesWithAsm
+> Task :core-runtime:bundleLibRuntimeToJarDebug
+> Task :core-runtime:bundleLibCompileToJarDebug
+> Task :core-network:kspDebugKotlin
+> Task :core-data:kspDebugKotlin
+
+> Task :core-network:compileDebugKotlin
+w: file:///workspace/core-network/src/main/java/com/dreamsofts/neodm/network/DohResolver.kt:92:26 Unnecessary safe call on a non-null receiver of type 'ResponseBody'.
+w: file:///workspace/core-network/src/main/java/com/dreamsofts/neodm/network/FtpTransport.kt:162:20 'fun setDataTimeout(p0: Int): Unit' is deprecated. Deprecated in Java.
+w: file:///workspace/core-network/src/main/java/com/dreamsofts/neodm/network/TokenBucket.kt:51:34 This class is not recommended for use in Kotlin. Use 'kotlin.Any' instead.
+
+> Task :core-network:compileDebugJavaWithJavac
+> Task :core-network:transformDebugClassesWithAsm
+> Task :core-network:bundleLibRuntimeToJarDebug
+> Task :core-network:bundleLibCompileToJarDebug
+> Task :core-data:compileDebugKotlin
+w: file:///workspace/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:94:31 'fun <P : Any!> getPrimitive(targetClassObject: Class<P!>!): P!' is deprecated. Deprecated in Java.
+w: file:///workspace/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:116:65 'static fun withBytes(bytes: ByteArray!): JsonKeysetReader!' is deprecated. Deprecated in Java.
+w: file:///workspace/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:122:34 'static fun generateNew(keyTemplate: KeyTemplate!): KeysetHandle!' is deprecated. Deprecated in Java.
+w: file:///workspace/core-data/src/main/java/com/dreamsofts/neodm/data/KeystoreTinkCredentialStore.kt:126:36 'class JsonKeysetWriter : Any, KeysetWriter' is deprecated. Deprecated in Java.
+
+> Task :core-data:compileDebugJavaWithJavac
+> Task :core-data:transformDebugClassesWithAsm
+> Task :core-data:bundleLibRuntimeToJarDebug
+> Task :core-data:bundleLibCompileToJarDebug
+> Task :core-data:kspDebugUnitTestKotlin
+> Task :core-engine:kspDebugKotlin
+
+> Task :core-data:compileDebugUnitTestKotlin
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/DatabaseHealthGateTest.kt:141:25 Cast is redundant.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:82:25 The corresponding parameter in the supertype 'Factory' is named 'configuration'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:267:47 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'transactionListener'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:272:59 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'transactionListener'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:323:41 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'sleepAfterYieldDelayMillis'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:372:24 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'query'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:374:24 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'query'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:384:51 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'cancellationSignal'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:453:50 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'enabled'. This may cause problems when calling this function with named arguments.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:753:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///workspace/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:754:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+
+> Task :core-engine:compileDebugKotlin
+> Task :core-engine:compileDebugJavaWithJavac
+> Task :core-engine:transformDebugClassesWithAsm
+> Task :core-engine:bundleLibRuntimeToJarDebug
+> Task :core-engine:bundleLibCompileToJarDebug
+> Task :core-engine:kspDebugUnitTestKotlin
+> Task :feature-extractor:compileDebugKotlin
+> Task :feature-extractor:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-extractor:bundleLibCompileToJarDebug
+> Task :feature-extractor:bundleLibRuntimeToJarDebug
+> Task :automation:kspDebugKotlin
+> Task :automation:compileDebugKotlin
+> Task :automation:compileDebugJavaWithJavac
+> Task :automation:transformDebugClassesWithAsm
+> Task :automation:bundleLibRuntimeToJarDebug
+> Task :automation:bundleLibCompileToJarDebug
+> Task :feature-browser:kspDebugKotlin
+> Task :core-engine:compileDebugUnitTestKotlin
+> Task :feature-downloads:kspDebugKotlin
+> Task :feature-downloads:compileDebugKotlin
+> Task :feature-browser:compileDebugKotlin
+w: file:///workspace/feature-browser/src/main/java/com/dreamsofts/neodm/browser/Omnibox.kt:156:53 Elvis operator (?:) always returns the left operand of non-nullable type 'String'.
+w: file:///workspace/feature-browser/src/main/java/com/dreamsofts/neodm/browser/Omnibox.kt:156:62 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+
+> Task :feature-browser:compileDebugJavaWithJavac
+> Task :feature-browser:bundleLibRuntimeToJarDebug
+> Task :feature-browser:bundleLibCompileToJarDebug
+
+> Task :core-engine:compileDebugUnitTestKotlin
+w: file:///workspace/core-engine/src/test/java/com/dreamsofts/neodm/engine/EngineFaultTest.kt:814:64 Unnecessary non-null assertion (!!) on a non-null receiver of type 'ResponseBody'.
+w: file:///workspace/core-engine/src/test/java/com/dreamsofts/neodm/engine/EngineFaultTest.kt:893:64 Unnecessary non-null assertion (!!) on a non-null receiver of type 'ResponseBody'.
+
+> Task :feature-downloads:compileDebugKotlin
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ArchiveExtractor.kt:177:13 'constructor(p0: File!): SevenZFile' is deprecated. Deprecated in Java.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/AddDownloadSheet.kt:81:21 'val LocalClipboardManager: ProvidableCompositionLocal<ClipboardManager>' is deprecated. Use LocalClipboard instead which supports suspend functions.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/AddDownloadSheet.kt:379:29 'typealias MenuAnchorType = ExposedDropdownMenuAnchorType' is deprecated. Renamed to ExposedDropdownMenuAnchorType.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListScreen.kt:86:13 'fun TabRow(selectedTabIndex: Int, modifier: Modifier = ..., containerColor: Color = ..., contentColor: Color = ..., indicator: ComposableFunction1<List<TabPosition>, Unit> = ..., divider: ComposableFunction0<Unit> = ..., tabs: ComposableFunction0<Unit>): Unit' is deprecated. Replaced with PrimaryTabRow and SecondaryTabRow.
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListViewModel.kt:94:14 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListViewModel.kt:122:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListViewModel.kt:125:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+
+> Task :feature-downloads:compileDebugJavaWithJavac
+> Task :feature-downloads:transformDebugClassesWithAsm
+> Task :feature-downloads:bundleLibRuntimeToJarDebug
+> Task :feature-downloads:bundleLibCompileToJarDebug
+> Task :feature-downloads:kspDebugUnitTestKotlin
+
+> Task :feature-downloads:compileDebugUnitTestKotlin
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AccessibilityTest.kt:38:23 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadTest.kt:64:23 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadTest.kt:72:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadTest.kt:72:29 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/AddDownloadTest.kt:80:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadDetailTest.kt:46:23 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadsListTest.kt:69:23 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadsListTest.kt:76:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadsListTest.kt:76:29 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/DownloadsListTest.kt:91:21 This declaration needs opt-in. Its usage should be marked with '@kotlinx.coroutines.ExperimentalCoroutinesApi' or '@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)'
+w: file:///workspace/feature-downloads/src/test/java/com/dreamsofts/neodm/downloads/PreviewTest.kt:39:23 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+
+> Task :app:kspDebugKotlin
+
+> Task :app:compileDebugKotlin
+e: file:///workspace/app/src/main/java/com/dreamsofts/neodm/privacy/AppLock.kt:107:35 Unresolved reference 'R'.
+e: file:///workspace/app/src/main/java/com/dreamsofts/neodm/privacy/AppLock.kt:111:35 Unresolved reference 'R'.
+e: file:///workspace/app/src/main/java/com/dreamsofts/neodm/privacy/AppLock.kt:115:65 Unresolved reference 'R'.
+e: file:///workspace/app/src/main/java/com/dreamsofts/neodm/quickaccess/ClipboardPrompt.kt:129:64 Unresolved reference 'R'.
+e: file:///workspace/app/src/main/java/com/dreamsofts/neodm/quickaccess/ClipboardPrompt.kt:130:72 Unresolved reference 'R'.
+e: file:///workspace/app/src/main/java/com/dreamsofts/neodm/widget/DownloadsWidget.kt:8:44 Unresolved reference 'toMutablePreferences'.
+
+> Task :app:compileDebugKotlin FAILED
+
+[Incubating] Problems report is available at: file:///workspace/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileDebugKotlin' (registered by plugin 'com.android.internal.application').
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Kotlin compiler: UNRESOLVED_REFERENCE
+       Kotlin compiler error
+         Unresolved reference 'R'.
+         Location: /workspace/app/src/main/java/com/dreamsofts/neodm/privacy/AppLock.kt:107
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD FAILED in 15m 28s
+184 actionable tasks: 140 executed, 37 from cache, 7 up-to-date
+Configuration cache entry stored.

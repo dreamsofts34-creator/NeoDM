@@ -1,0 +1,403 @@
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): B1:4A:16:19:10:FD:62:79:6C:CD:37:CA:8A:DC:AA:5A:70:6A:77:4A:D4:45:42:0B:E3:4E:67:BA:3D:3F:52:C2
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+[0.007s][warning][perf,memops] Cannot use file /tmp/hsperfdata_root/1 because it is locked by another process (errno = 11)
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as configuration cache cannot be reused because file 'automation/build.gradle.kts' has changed.
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:compileKotlin UP-TO-DATE
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :core-network:generateDebugResources UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:packageDebugResources UP-TO-DATE
+> Task :core-network:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :core-engine:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-data:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-network:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:javaPreCompileDebug UP-TO-DATE
+> Task :automation:preBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :automation:generateDebugResources UP-TO-DATE
+> Task :core-network:generateDebugRFile UP-TO-DATE
+> Task :automation:packageDebugResources UP-TO-DATE
+> Task :automation:processDebugNavigationResources UP-TO-DATE
+> Task :automation:parseDebugLocalResources UP-TO-DATE
+> Task :automation:generateDebugRFile UP-TO-DATE
+> Task :automation:javaPreCompileDebug UP-TO-DATE
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:generateDebugResources UP-TO-DATE
+> Task :feature-downloads:packageDebugResources UP-TO-DATE
+> Task :feature-downloads:processDebugNavigationResources UP-TO-DATE
+> Task :feature-downloads:parseDebugLocalResources UP-TO-DATE
+> Task :feature-downloads:generateDebugRFile UP-TO-DATE
+> Task :feature-downloads:javaPreCompileDebug UP-TO-DATE
+> Task :feature-downloads:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-engine:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-data:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-runtime:kspDebugKotlin UP-TO-DATE
+> Task :feature-downloads:generateDebugUnitTestStubRFile UP-TO-DATE
+> Task :core-runtime:compileDebugKotlin UP-TO-DATE
+> Task :core-runtime:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-runtime:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-runtime:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-runtime:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-network:kspDebugKotlin UP-TO-DATE
+> Task :core-data:kspDebugKotlin UP-TO-DATE
+> Task :core-network:compileDebugKotlin UP-TO-DATE
+> Task :core-network:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-network:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-network:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-network:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-data:compileDebugKotlin UP-TO-DATE
+> Task :core-data:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-data:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-data:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-data:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:kspDebugKotlin UP-TO-DATE
+> Task :core-data:kspDebugUnitTestKotlin UP-TO-DATE
+> Task :core-engine:compileDebugKotlin UP-TO-DATE
+> Task :core-engine:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-data:compileDebugUnitTestKotlin UP-TO-DATE
+> Task :core-engine:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-engine:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-engine:kspDebugUnitTestKotlin
+> Task :automation:kspDebugKotlin
+> Task :core-engine:compileDebugUnitTestKotlin
+> Task :automation:compileDebugKotlin
+w: file:///workspace/automation/src/main/java/com/dreamsofts/neodm/automation/DownloadCommandsModule.kt:42:17 Expression is unused.
+
+> Task :automation:compileDebugJavaWithJavac
+> Task :automation:transformDebugClassesWithAsm
+> Task :automation:bundleLibRuntimeToJarDebug
+> Task :automation:bundleLibCompileToJarDebug
+> Task :feature-downloads:kspDebugKotlin
+
+> Task :core-engine:compileDebugUnitTestKotlin
+e: file:///workspace/core-engine/src/test/java/com/dreamsofts/neodm/engine/QueueHarnessTest.kt:541:40 An overriding function is not allowed to specify default values for its parameters.
+e: file:///workspace/core-engine/src/test/java/com/dreamsofts/neodm/engine/RetryHarnessTest.kt:1429:48 An overriding function is not allowed to specify default values for its parameters.
+
+> Task :core-engine:compileDebugUnitTestKotlin FAILED
+> Task :feature-downloads:compileDebugKotlin
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/BackupRestore.kt:138:21 No value passed for parameter 'createdAt'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/BackupRestore.kt:138:21 No value passed for parameter 'updatedAt'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ViewTarget.kt:57:1 Syntax error: Unclosed comment.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:4:17 Unresolved reference 'navigation'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:5:17 Unresolved reference 'navigation'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:6:17 Unresolved reference 'navigation'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:7:17 Unresolved reference 'navigation'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:8:17 Unresolved reference 'navigation'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:84:5 Unresolved reference 'NavController'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:85:5 Unresolved reference 'navigate'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:86:9 Unresolved reference 'launchSingleTop'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:87:9 Unresolved reference 'popUpTo'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:87:53 Unresolved reference 'saveState'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:88:9 Unresolved reference 'restoreState'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:97:5 Unresolved reference 'NavGraphBuilder'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:100:5 Unresolved reference 'composable'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:102:21 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:103:13 Unresolved reference 'navArgument'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:103:59 Unresolved reference 'type'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:103:66 Unresolved reference 'NavType'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:105:9 Cannot infer type for value parameter 'backStackEntry'. Specify it explicitly.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:106:33 Unresolved reference 'arguments'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/navigation/DownloadsNav.kt:108:9 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/AdaptiveLayout.kt:43:43 Unresolved reference 'WIDTH_SIZE_EXPANDED'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/AddDownloadViewModel.kt:188:50 Smart cast to 'String' is impossible, because 'failureReason' is a public API property declared in different module.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BatchAddScreen.kt:66:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BatchAddScreen.kt:67:81 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BatchAddScreen.kt:67:96 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BatchAddScreen.kt:74:37 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BatchAddScreen.kt:78:37 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BatchAddScreen.kt:79:65 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BatchAddScreen.kt:83:39 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BatchAddScreen.kt:105:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:62:39 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:66:72 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:67:72 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:70:70 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:70:85 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:71:37 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:72:74 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:78:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:81:41 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:87:45 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:95:42 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/BulkActionsBar.kt:98:91 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/CategoriesScreen.kt:11:34 Unresolved reference 'icons'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/CategoriesScreen.kt:12:34 Unresolved reference 'icons'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/CategoriesScreen.kt:13:34 Unresolved reference 'icons'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/CategoriesScreen.kt:156:36 Unresolved reference 'Icons'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/CategoriesScreen.kt:159:36 Unresolved reference 'Icons'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DiagnosticsScreen.kt:50:35 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DiagnosticsScreen.kt:56:36 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DiagnosticsScreen.kt:58:36 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DiagnosticsScreen.kt:65:38 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DiagnosticsScreen.kt:65:53 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DiagnosticsScreen.kt:67:33 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadDetailScreen.kt:232:14 Unresolved reference 'clip'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListScreen.kt:17:34 Unresolved reference 'icons'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListScreen.kt:18:34 Unresolved reference 'icons'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListScreen.kt:161:31 Unresolved reference 'Icons'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/DownloadsListScreen.kt:306:18 Unresolved reference 'testTag' on receiver of type 'Modifier'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HelpScreen.kt:39:35 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HelpScreen.kt:43:35 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HelpScreen.kt:49:39 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HelpScreen.kt:56:38 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HelpScreen.kt:56:53 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HelpScreen.kt:58:33 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HistoryScreen.kt:58:38 Cannot access class 'androidx.sqlite.db.SupportSQLiteQuery'. Check your module classpath for missing or conflicting dependencies.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HistoryScreen.kt:58:80 Cannot access class 'androidx.sqlite.db.SupportSQLiteQuery'. Check your module classpath for missing or conflicting dependencies.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HistoryScreen.kt:77:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HistoryScreen.kt:78:81 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HistoryScreen.kt:78:96 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/HistoryScreen.kt:102:45 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:76:37 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:78:36 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:88:37 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:90:36 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:95:74 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:95:89 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:96:41 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:99:37 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:100:77 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:106:41 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:110:78 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:110:93 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:124:41 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:128:78 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:128:93 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:139:37 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/OnboardingScreen.kt:150:64 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:122:36 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:126:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:127:81 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:127:96 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:133:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:134:81 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:134:96 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:140:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:143:81 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:143:96 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:149:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:150:81 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:150:96 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:156:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:157:81 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:157:96 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:163:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:164:81 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:164:96 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:172:33 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:176:70 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:176:85 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:181:35 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:189:28 Unresolved reference 'conflictPolicy'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:191:47 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PerDownloadOptions.kt:195:32 Unresolved reference 'conflictPolicy'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:83:41 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:85:78 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:89:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:102:46 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:102:61 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:108:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:114:51 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:116:89 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:116:104 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:123:41 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:127:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:142:103 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:146:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:151:89 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:151:104 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PostProcessScreen.kt:152:41 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:42:12 Redeclaration:
+object PreviewMediaType : Any
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:50:8 Redeclaration:
+enum class PreviewMediaType : Enum<PreviewMediaType>
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:53:52 Unresolved reference 'IMAGE'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:54:58 Unresolved reference 'AUDIO'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:55:44 Unresolved reference 'VIDEO'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:56:22 Unresolved reference 'ZIP'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:57:21 Unresolved reference 'OTHER'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:91:69 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:98:33 Unresolved reference 'of'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:117:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:131:41 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:150:65 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:150:117 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:161:39 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:182:49 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:185:30 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:218:81 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:218:96 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/PreviewScreen.kt:221:35 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:56:39 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:119:46 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:119:61 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:132:51 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:135:46 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:135:61 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:147:51 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:150:46 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:150:61 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:169:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:192:74 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:192:89 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:205:55 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:217:55 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:243:62 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SchedulerScreen.kt:243:77 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:100:50 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:119:50 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:131:51 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:133:46 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:133:61 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:144:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:153:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:160:50 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:165:55 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:170:55 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:179:51 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:189:51 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:201:51 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:210:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:215:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:220:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:225:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:235:50 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:237:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:250:51 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:252:46 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:252:61 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:264:55 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:277:55 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:289:50 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:291:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:303:51 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:305:46 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:305:61 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:314:50 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:316:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/SettingsScreen.kt:321:44 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:59:36 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:61:35 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:64:36 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:71:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:78:47 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:89:38 @Composable invocations can only happen from the context of a @Composable function
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:89:53 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:91:33 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:96:43 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:99:41 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:106:49 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:115:49 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:124:42 Unresolved reference 'R'.
+e: file:///workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/ui/StorageScreen.kt:127:88 Unresolved reference 'R'.
+
+> Task :feature-downloads:compileDebugKotlin FAILED
+
+[Incubating] Problems report is available at: file:///workspace/build/reports/problems/problems-report.html
+
+FAILURE: Build completed with 2 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':core-engine:compileDebugUnitTestKotlin' (registered by plugin 'com.android.internal.library').
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Kotlin compiler: DEFAULT_VALUE_NOT_ALLOWED_IN_OVERRIDE
+       Kotlin compiler error
+         An overriding function is not allowed to specify default values for its parameters.
+         Location: /workspace/core-engine/src/test/java/com/dreamsofts/neodm/engine/QueueHarnessTest.kt:541
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':feature-downloads:compileDebugKotlin' (registered by plugin 'com.android.internal.library').
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Kotlin compiler: NO_VALUE_FOR_PARAMETER
+       Kotlin compiler error
+         No value passed for parameter 'createdAt'.
+         Location: /workspace/feature-downloads/src/main/java/com/dreamsofts/neodm/downloads/BackupRestore.kt:138
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD FAILED in 11m 3s
+85 actionable tasks: 11 executed, 74 up-to-date
+Configuration cache entry stored.

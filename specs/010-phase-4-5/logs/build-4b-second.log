@@ -1,0 +1,249 @@
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): 21:A2:84:A0:30:EB:D2:D2:92:8D:71:F0:12:76:E0:08:26:F8:44:A5:03:3A:FE:B6:E4:CB:E2:E9:13:4D:5B:7B
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as no cached configuration is available for tasks: :feature-browser:compileDebugKotlin :feature-browser:compileDebugUnitTestKotlin :app:compileDebugKotlin :app:compileDebugUnitTestKotlin :harness:compileKotlin
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:compileKotlin
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources
+> Task :core-engine:generateDebugResources
+> Task :core-data:generateDebugResources
+> Task :core-runtime:generateDebugResources
+> Task :core-data:processDebugNavigationResources FROM-CACHE
+> Task :core-runtime:processDebugNavigationResources FROM-CACHE
+> Task :core-data:packageDebugResources
+> Task :core-engine:packageDebugResources
+> Task :core-runtime:packageDebugResources
+> Task :core-runtime:javaPreCompileDebug
+> Task :core-data:javaPreCompileDebug
+> Task :core-network:generateDebugResources FROM-CACHE
+> Task :core-network:packageDebugResources
+> Task :core-network:processDebugNavigationResources FROM-CACHE
+> Task :core-runtime:parseDebugLocalResources
+> Task :core-network:parseDebugLocalResources
+> Task :core-data:parseDebugLocalResources
+> Task :core-engine:parseDebugLocalResources
+> Task :core-runtime:generateDebugRFile
+> Task :core-network:generateDebugRFile
+> Task :core-data:generateDebugRFile
+> Task :core-engine:generateDebugRFile
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :core-engine:javaPreCompileDebug FROM-CACHE
+> Task :core-network:javaPreCompileDebug FROM-CACHE
+> Task :feature-browser:generateDebugResources FROM-CACHE
+> Task :feature-browser:processDebugNavigationResources FROM-CACHE
+> Task :feature-browser:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :feature-browser:packageDebugResources
+> Task :feature-browser:parseDebugLocalResources FROM-CACHE
+> Task :feature-browser:javaPreCompileDebug
+> Task :app:generateDebugBuildConfig
+> Task :automation:preBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :automation:processDebugNavigationResources FROM-CACHE
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugResources
+> Task :feature-downloads:processDebugNavigationResources
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :feature-extractor:processDebugNavigationResources FROM-CACHE
+> Task :feature-torrent:preBuild UP-TO-DATE
+> Task :feature-torrent:preDebugBuild UP-TO-DATE
+> Task :feature-torrent:processDebugNavigationResources FROM-CACHE
+> Task :app:packageDebugResources
+> Task :automation:generateDebugResources FROM-CACHE
+> Task :automation:packageDebugResources
+> Task :automation:parseDebugLocalResources FROM-CACHE
+> Task :feature-browser:generateDebugRFile
+> Task :automation:generateDebugRFile
+> Task :app:processDebugNavigationResources
+> Task :automation:javaPreCompileDebug FROM-CACHE
+> Task :feature-downloads:generateDebugResources
+> Task :feature-downloads:packageDebugResources
+> Task :app:parseDebugLocalResources
+> Task :feature-downloads:parseDebugLocalResources
+> Task :app:generateDebugRFile
+> Task :feature-downloads:generateDebugRFile
+> Task :feature-downloads:javaPreCompileDebug FROM-CACHE
+> Task :feature-extractor:generateDebugResources FROM-CACHE
+> Task :feature-extractor:javaPreCompileDebug
+> Task :feature-torrent:generateDebugResources FROM-CACHE
+> Task :feature-browser:generateDebugUnitTestStubRFile
+> Task :feature-torrent:javaPreCompileDebug FROM-CACHE
+> Task :app:javaPreCompileDebug FROM-CACHE
+> Task :feature-extractor:packageDebugResources
+> Task :feature-extractor:parseDebugLocalResources FROM-CACHE
+> Task :feature-torrent:packageDebugResources
+> Task :automation:writeDebugAarMetadata
+> Task :feature-torrent:parseDebugLocalResources FROM-CACHE
+> Task :core-data:writeDebugAarMetadata
+> Task :feature-extractor:generateDebugRFile
+> Task :core-network:writeDebugAarMetadata
+> Task :core-engine:writeDebugAarMetadata
+> Task :core-runtime:writeDebugAarMetadata
+> Task :feature-torrent:generateDebugRFile
+> Task :feature-torrent:compileDebugKotlin NO-SOURCE
+> Task :feature-downloads:writeDebugAarMetadata
+> Task :feature-browser:writeDebugAarMetadata
+> Task :feature-torrent:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-torrent:writeDebugAarMetadata
+> Task :feature-extractor:writeDebugAarMetadata
+> Task :feature-torrent:bundleLibRuntimeToJarDebug
+> Task :app:mapDebugSourceSetPaths
+> Task :feature-torrent:bundleLibCompileToJarDebug
+> Task :app:checkDebugAarMetadata
+> Task :app:compileDebugNavigationResources
+> Task :app:createDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksDebug
+> Task :automation:extractDeepLinksDebug
+> Task :core-data:extractDeepLinksDebug FROM-CACHE
+> Task :automation:processDebugManifest
+> Task :core-data:processDebugManifest
+> Task :core-engine:extractDeepLinksDebug FROM-CACHE
+> Task :core-network:extractDeepLinksDebug FROM-CACHE
+> Task :core-engine:processDebugManifest
+> Task :core-network:processDebugManifest
+> Task :core-runtime:extractDeepLinksDebug FROM-CACHE
+> Task :feature-browser:extractDeepLinksDebug FROM-CACHE
+> Task :core-runtime:processDebugManifest
+> Task :feature-downloads:extractDeepLinksDebug FROM-CACHE
+> Task :feature-browser:processDebugManifest
+> Task :feature-extractor:extractDeepLinksDebug FROM-CACHE
+> Task :feature-downloads:processDebugManifest
+> Task :feature-torrent:extractDeepLinksDebug FROM-CACHE
+> Task :feature-extractor:processDebugManifest
+> Task :automation:mapDebugSourceSetPaths
+> Task :feature-torrent:processDebugManifest
+> Task :automation:compileDebugLibraryResources
+> Task :core-data:mapDebugSourceSetPaths
+> Task :core-data:compileDebugLibraryResources FROM-CACHE
+> Task :core-engine:mapDebugSourceSetPaths
+> Task :core-engine:compileDebugLibraryResources FROM-CACHE
+> Task :core-network:mapDebugSourceSetPaths
+> Task :core-network:compileDebugLibraryResources FROM-CACHE
+> Task :core-runtime:mapDebugSourceSetPaths
+> Task :core-runtime:compileDebugLibraryResources FROM-CACHE
+> Task :feature-browser:mapDebugSourceSetPaths
+> Task :feature-browser:compileDebugLibraryResources FROM-CACHE
+> Task :feature-downloads:mapDebugSourceSetPaths
+> Task :feature-downloads:compileDebugLibraryResources
+> Task :feature-extractor:mapDebugSourceSetPaths
+> Task :feature-extractor:compileDebugLibraryResources FROM-CACHE
+> Task :feature-torrent:mapDebugSourceSetPaths
+> Task :feature-torrent:compileDebugLibraryResources FROM-CACHE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :harness:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
+> Task :core-runtime:kspDebugKotlin
+> Task :app:processDebugManifestForPackage
+> Task :app:mergeDebugResources
+> Task :harness:compileKotlin
+> Task :app:processDebugResources
+
+> Task :harness:compileKotlin
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/H2OnlyServer.kt:94:29 'constructor(p0: Int): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/H2OnlyServer.kt:95:31 'constructor(): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/H2OnlyServer.kt:105:49 Cast is redundant.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/TlsBothServer.kt:101:29 'constructor(p0: Int): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/TlsBothServer.kt:102:31 'constructor(): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/TlsBothServer.kt:112:49 Cast is redundant.
+
+> Task :core-runtime:compileDebugKotlin
+w: file:///workspace/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:159:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///workspace/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:160:57 'static field TRIM_MEMORY_COMPLETE: Int' is deprecated. Deprecated in Java.
+
+> Task :core-runtime:compileDebugJavaWithJavac
+> Task :core-runtime:transformDebugClassesWithAsm
+> Task :core-runtime:bundleLibRuntimeToJarDebug
+> Task :core-runtime:bundleLibCompileToJarDebug
+> Task :core-data:kspDebugKotlin
+> Task :core-network:kspDebugKotlin
+The message received from the daemon indicates that the daemon has disappeared.
+Build request sent: Build{id=52c03266-ae58-4db4-95f4-12070b26bc00, currentDir=/workspace}
+Attempting to read last messages from the daemon log...
+Daemon pid: 66
+  log file: /home/hatch/toolchain-scratch/sandbox/gradle-home-4b/daemon/9.9.2/daemon-66.out.log
+----- Last 20 lines from daemon log file - daemon-66.out.log -----
+2026-11-27T19:47:44.168+0000 [LIFECYCLE] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] Daemon will be stopped at the end of the build 
+2026-11-27T19:47:44.169+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] Stop as soon as idle requested. The daemon is busy
+2026-11-27T19:47:44.174+0000 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] The daemon has started executing the build.
+2026-11-27T19:47:44.174+0000 [DEBUG] [org.gradle.launcher.daemon.server.exec.ExecuteBuild] Executing build with daemon context: DefaultDaemonContext[uid=fab76304-86a7-4039-a321-113b0f82d290,javaHome=/opt/jdk17,javaVersion=17,javaVendor=Eclipse Adoptium,daemonRegistryDir=/home/hatch/toolchain-scratch/sandbox/gradle-home-4b/daemon,pid=66,idleTimeout=120000,priority=NORMAL,applyInstrumentationAgent=true,nativeServicesMode=ENABLED,daemonOpts=-XX:+UseParallelGC,-Xmx4g,-Dfile.encoding=UTF-8,-Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts,-Duser.country=US,-Duser.language=en,-Duser.variant]
+2026-11-27T19:47:44.174+0000 [DEBUG] [org.gradle.launcher.daemon.server.DaemonStateCoordinator] daemon stop has been requested. Sleeping until state changes.
+Calculating task graph as no cached configuration is available for tasks: :feature-browser:compileDebugKotlin :feature-browser:compileDebugUnitTestKotlin :app:compileDebugKotlin :app:compileDebugUnitTestKotlin :harness:compileKotlin
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/H2OnlyServer.kt:94:29 'constructor(p0: Int): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/H2OnlyServer.kt:95:31 'constructor(): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/H2OnlyServer.kt:105:49 Cast is redundant.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/TlsBothServer.kt:101:29 'constructor(p0: Int): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/TlsBothServer.kt:102:31 'constructor(): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///workspace/harness/src/main/kotlin/com/dreamsofts/neodm/harness/TlsBothServer.kt:112:49 Cast is redundant.
+w: file:///workspace/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:159:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///workspace/core-runtime/src/main/java/com/dreamsofts/neodm/runtime/DeviceSignals.kt:160:57 'static field TRIM_MEMORY_COMPLETE: Int' is deprecated. Deprecated in Java.----- End of the daemon log -----
+
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Gradle build daemon disappeared unexpectedly (it may have been killed or may have crashed)
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+> Task :core-network:compileDebugKotlin

@@ -1,0 +1,20 @@
+# Build System API properties for Robolectric 4.18 (gate fix 2026-11-28,
+# round 2). Resource APK built from the library's own table + --stable-ids:
+#   aapt2 compile --dir feature-downloads/src/main/res -o fd-compiled.zip
+#   aapt2 compile --dir <extra-res with compose_ui_strings.xml> -o extra-compiled.zip
+#   javap -constants -classpath <fd debugUnitTest stub R.jar> \
+#     'com.dreamsofts.neodm.downloads.R$string' (+ 'androidx.compose.ui.R$string')
+#     -> stable-ids.txt (201 entries: 181 library + 20 androidx.compose.ui)
+#   aapt2 link -o fd-test-res.ap_ --manifest <fd merged_manifest> \
+#     -I <android-36/android.jar> --stable-ids stable-ids.txt \
+#     fd-compiled.zip extra-compiled.zip
+# Full recipe + owner proof (0x7f140033 = ui close_sheet, 0x7f14003a = ui
+# default_error_message, loaded by Material3 ModalBottomSheet/OutlinedTextField):
+#   specs/009-phase-3-ui/logs/gate-fd-round2-report.md
+# The 20 ui strings come verbatim from the compose-ui 1.11.0 AAR
+# (res/values/values.xml); only their IDs matter to Robolectric.
+# The round-5 claim "the library's R IDs are the final IDs" is FALSE:
+# the app .ap_ reassigns them (0x7f14 -> 0x7f0f), which is why the app
+# .ap_ cannot be used here.
+android_merged_manifest=build/intermediates/merged_manifest/debug/processDebugManifest/AndroidManifest.xml
+android_resource_apk=/workspace/feature-downloads/src/test/resources/com/android/tools/fd-test-res.ap_

@@ -1,0 +1,8 @@
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:6
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://fairplay.example.com/key",KEYFORMAT="com.apple.streamingkeydelivery"
+#EXTINF:6.0,
+drm0.ts
+#EXT-X-ENDLIST

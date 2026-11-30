@@ -67,13 +67,15 @@ class ResumabilityTest : HarnessTestBase() {
         assertEquals(expectedHash(), sha256Hex(firstPart + resumed))
 
         // The request log proves no byte range was fetched twice: the
-        // logged ranges tile [0, size) with no overlap.
+        // logged ranges tile [0, size) with no overlap. Intervals, not
+        // individual bytes — tracking every byte offset of a 10 MiB file
+        // in a HashSet costs ~500 MB of boxed Longs and OOMs the
+        // default 512 MB test heap.
         val entries = awaitLogEntries(2)
             .filter { it.scenario == "dropped-connection" }
         assertEquals(2, entries.size)
-        val covered = mutableSetOf<Long>()
-        for (entry in entries) {
-            val (start, end) = when {
+        val intervals = entries.map { entry ->
+            when {
                 entry.range == null -> 0L to entry.bytesServed - 1
                 else -> {
                     val spec = entry.range.removePrefix("bytes=")
@@ -84,10 +86,13 @@ class ResumabilityTest : HarnessTestBase() {
                     start to end
                 }
             }
-            for (offset in start..end) {
-                assertTrue("byte $offset fetched twice", covered.add(offset))
-            }
+        }.sortedBy { it.first }
+        var cursor = 0L
+        for ((start, end) in intervals) {
+            assertEquals("gap or overlap before byte $start", cursor, start)
+            assertTrue("range ends before it starts: $start..$end", end >= start)
+            cursor = end + 1
         }
-        assertEquals(size, covered.size.toLong())
+        assertEquals(size, cursor)
     }
 }

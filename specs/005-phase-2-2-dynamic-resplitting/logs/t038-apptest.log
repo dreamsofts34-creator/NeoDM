@@ -1,0 +1,266 @@
+hatch CA extracted from live bundle: subject=CN = Hatch Sandbox Egress CA, O = Hatch
+Certificate was added to keystore
+truststore rebuilt: Certificate fingerprint (SHA-256): 78:59:A4:22:A5:22:11:97:8D:FA:97:CB:AC:F1:46:44:EB:AF:AC:F3:27:34:68:13:51:6C:81:99:E6:C2:F0:82
+proxy props refreshed from live env
+host Gradle daemon stopped (if any was running)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+W: chown to _apt:root of directory /var/lib/apt/lists/partial failed - SetupAPTPartialDirectory (22: Invalid argument)
+W: chown to _apt:root of directory /var/lib/apt/lists/auxfiles failed - SetupAPTPartialDirectory (22: Invalid argument)
+E: setgroups 65534 failed - setgroups (1: Operation not permitted)
+E: setegid 65534 failed - setegid (22: Invalid argument)
+E: seteuid 42 failed - seteuid (22: Invalid argument)
+E: setgroups 0 failed - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method gave invalid 400 URI Failure message: Failed to setgroups - setgroups (1: Operation not permitted)
+E: Method http has died unexpectedly!
+E: Sub-process http returned an error code (112)
+apt install skipped/failed (see /tmp/apt.log inside container) — continuing with Java downloader
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Calculating task graph as configuration cache cannot be reused because file 'gradle/libs.versions.toml' has changed.
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:compileKotlin UP-TO-DATE
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :automation:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-network:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :feature-browser:processDebugNavigationResources FROM-CACHE
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :automation:processDebugNavigationResources FROM-CACHE
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:processDebugNavigationResources FROM-CACHE
+> Task :feature-extractor:processDebugNavigationResources FROM-CACHE
+> Task :feature-torrent:preBuild UP-TO-DATE
+> Task :feature-torrent:preDebugBuild UP-TO-DATE
+> Task :feature-torrent:processDebugNavigationResources FROM-CACHE
+> Task :automation:generateDebugResources FROM-CACHE
+> Task :app:generateDebugResources
+> Task :app:generateDebugBuildConfig
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :automation:packageDebugResources
+> Task :automation:parseDebugLocalResources FROM-CACHE
+> Task :core-runtime:kspDebugKotlin UP-TO-DATE
+> Task :app:packageDebugResources
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :core-network:generateDebugResources UP-TO-DATE
+> Task :core-runtime:compileDebugKotlin UP-TO-DATE
+> Task :core-network:packageDebugResources UP-TO-DATE
+> Task :core-network:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:generateDebugRFile UP-TO-DATE
+> Task :core-network:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:javaPreCompileDebug UP-TO-DATE
+> Task :automation:javaPreCompileDebug FROM-CACHE
+> Task :feature-browser:generateDebugResources FROM-CACHE
+> Task :core-runtime:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-browser:packageDebugResources
+> Task :feature-browser:parseDebugLocalResources FROM-CACHE
+> Task :core-runtime:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-runtime:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-data:kspDebugKotlin UP-TO-DATE
+> Task :automation:generateDebugRFile
+> Task :feature-browser:generateDebugRFile
+> Task :core-runtime:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-browser:javaPreCompileDebug FROM-CACHE
+> Task :feature-downloads:generateDebugResources FROM-CACHE
+> Task :core-network:kspDebugKotlin UP-TO-DATE
+> Task :core-data:compileDebugKotlin UP-TO-DATE
+> Task :core-data:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-downloads:packageDebugResources
+> Task :feature-downloads:parseDebugLocalResources FROM-CACHE
+> Task :core-network:compileDebugKotlin UP-TO-DATE
+> Task :core-network:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-data:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-data:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-data:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-downloads:javaPreCompileDebug FROM-CACHE
+> Task :core-network:transformDebugClassesWithAsm UP-TO-DATE
+> Task :feature-extractor:generateDebugResources FROM-CACHE
+> Task :core-network:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-network:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-extractor:packageDebugResources
+> Task :feature-extractor:parseDebugLocalResources FROM-CACHE
+> Task :core-engine:kspDebugKotlin UP-TO-DATE
+> Task :feature-extractor:generateDebugRFile
+> Task :feature-extractor:javaPreCompileDebug FROM-CACHE
+> Task :feature-torrent:generateDebugResources FROM-CACHE
+> Task :feature-torrent:packageDebugResources
+> Task :feature-torrent:parseDebugLocalResources FROM-CACHE
+> Task :core-engine:compileDebugKotlin UP-TO-DATE
+> Task :core-engine:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-engine:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-engine:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-downloads:generateDebugRFile
+> Task :app:processDebugNavigationResources
+> Task :feature-torrent:generateDebugRFile
+> Task :app:parseDebugLocalResources
+> Task :app:generateDebugRFile
+> Task :feature-downloads:compileDebugKotlin
+> Task :feature-browser:compileDebugKotlin
+> Task :feature-extractor:compileDebugKotlin
+> Task :automation:compileDebugKotlin
+> Task :feature-downloads:compileDebugJavaWithJavac NO-SOURCE
+> Task :automation:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-browser:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-extractor:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-extractor:bundleLibCompileToJarDebug
+> Task :automation:bundleLibCompileToJarDebug
+> Task :feature-browser:bundleLibCompileToJarDebug
+> Task :feature-downloads:bundleLibCompileToJarDebug
+> Task :feature-torrent:compileDebugKotlin NO-SOURCE
+> Task :app:javaPreCompileDebug FROM-CACHE
+> Task :feature-torrent:javaPreCompileDebug FROM-CACHE
+> Task :feature-torrent:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-torrent:bundleLibCompileToJarDebug
+> Task :feature-downloads:bundleLibRuntimeToJarDebug
+> Task :feature-extractor:bundleLibRuntimeToJarDebug
+> Task :automation:bundleLibRuntimeToJarDebug
+> Task :feature-browser:bundleLibRuntimeToJarDebug
+> Task :core-engine:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-data:writeDebugAarMetadata UP-TO-DATE
+> Task :core-engine:writeDebugAarMetadata UP-TO-DATE
+> Task :core-network:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-torrent:bundleLibRuntimeToJarDebug
+> Task :automation:writeDebugAarMetadata
+> Task :feature-browser:writeDebugAarMetadata
+> Task :core-runtime:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-downloads:writeDebugAarMetadata
+> Task :feature-extractor:writeDebugAarMetadata
+> Task :feature-torrent:writeDebugAarMetadata
+> Task :app:mapDebugSourceSetPaths
+> Task :app:compileDebugNavigationResources
+> Task :app:createDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksDebug
+> Task :automation:extractDeepLinksDebug
+> Task :automation:processDebugManifest
+> Task :core-data:extractDeepLinksDebug FROM-CACHE
+> Task :core-data:processDebugManifest UP-TO-DATE
+> Task :core-engine:extractDeepLinksDebug FROM-CACHE
+> Task :core-engine:processDebugManifest UP-TO-DATE
+> Task :core-network:extractDeepLinksDebug FROM-CACHE
+> Task :core-network:processDebugManifest
+> Task :core-runtime:extractDeepLinksDebug FROM-CACHE
+> Task :app:checkDebugAarMetadata
+> Task :feature-browser:extractDeepLinksDebug FROM-CACHE
+> Task :feature-browser:processDebugManifest
+> Task :core-runtime:processDebugManifest
+> Task :feature-downloads:extractDeepLinksDebug FROM-CACHE
+> Task :feature-extractor:extractDeepLinksDebug FROM-CACHE
+> Task :feature-downloads:processDebugManifest
+> Task :feature-extractor:processDebugManifest
+> Task :feature-torrent:extractDeepLinksDebug FROM-CACHE
+> Task :automation:mapDebugSourceSetPaths
+> Task :feature-torrent:processDebugManifest
+> Task :automation:compileDebugLibraryResources
+> Task :core-data:mapDebugSourceSetPaths
+> Task :core-data:compileDebugLibraryResources FROM-CACHE
+> Task :core-engine:mapDebugSourceSetPaths
+> Task :core-engine:compileDebugLibraryResources FROM-CACHE
+> Task :core-network:mapDebugSourceSetPaths
+> Task :core-network:compileDebugLibraryResources FROM-CACHE
+> Task :core-runtime:mapDebugSourceSetPaths
+> Task :core-runtime:compileDebugLibraryResources FROM-CACHE
+> Task :feature-browser:mapDebugSourceSetPaths
+> Task :feature-browser:compileDebugLibraryResources FROM-CACHE
+> Task :feature-downloads:mapDebugSourceSetPaths
+> Task :feature-downloads:compileDebugLibraryResources FROM-CACHE
+> Task :feature-extractor:mapDebugSourceSetPaths
+> Task :feature-extractor:compileDebugLibraryResources FROM-CACHE
+> Task :feature-torrent:mapDebugSourceSetPaths
+> Task :feature-torrent:compileDebugLibraryResources FROM-CACHE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest FROM-CACHE
+> Task :automation:compressDebugJavaRes
+> Task :core-data:compressDebugJavaRes UP-TO-DATE
+> Task :core-engine:compressDebugJavaRes UP-TO-DATE
+> Task :core-network:compressDebugJavaRes UP-TO-DATE
+> Task :core-runtime:compressDebugJavaRes UP-TO-DATE
+> Task :feature-browser:compressDebugJavaRes
+> Task :feature-downloads:compressDebugJavaRes
+> Task :feature-extractor:compressDebugJavaRes
+> Task :feature-torrent:compressDebugJavaRes NO-SOURCE
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
+> Task :app:processDebugManifestForPackage
+> Task :app:mergeDebugResources
+> Task :app:processDebugResources
+> Task :app:kspDebugKotlin
+> Task :app:compileDebugKotlin
+> Task :app:compressDebugJavaRes
+> Task :app:compileDebugJavaWithJavac
+> Task :app:hiltCollectClassesDebug
+> Task :app:hiltAggregateDepsDebug
+> Task :app:hiltJavaCompileDebug
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:transformDebugClassesWithAsm
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:kspDebugUnitTestKotlin
+
+> Task :app:compileDebugUnitTestKotlin
+w: file:///workspace/app/src/test/java/com/dreamsofts/neodm/ModuleSetTest.kt:80:23 Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.
+
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:hiltCollectClassesDebugUnitTest
+> Task :app:compressDebugUnitTestJavaRes
+> Task :app:extractDebugUnitTestJavaRes
+> Task :app:hiltAggregateDepsDebugUnitTest
+> Task :app:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :app:transformDebugUnitTestClassesWithAsm
+
+> Task :app:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true -Djavax.net.ssl.trustStore=/home/hatch/toolchain-scratch/sandbox/truststore/cacerts
+
+[Incubating] Problems report is available at: file:///workspace/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.2/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 2m 58s
+189 actionable tasks: 84 executed, 38 from cache, 67 up-to-date
+Configuration cache entry stored.
+sandbox build exit: 0

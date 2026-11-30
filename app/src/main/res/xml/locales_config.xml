@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 3.13 (T087, FR-3.13-02): per-app language config. Shipped
+     copy is professional English only — no Urdu/Arabic translations
+     in this spec; the config exists so a locale can be added later
+     without a manifest change. -->
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="en" />
+</locale-config>

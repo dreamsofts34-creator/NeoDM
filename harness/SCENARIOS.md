@@ -1,6 +1,6 @@
 # NeoDM Fault-Injection Harness — Scenario List
 
-The harness is a local JVM (Ktor + Netty) server that serves **21
+The harness is a local JVM (Ktor + Netty) server that serves **22
 deterministic download-fault scenarios** for desktop unit tests and phones
 on the LAN. One run serves all scenarios concurrently; a scenario is
 selected by URL path:
@@ -11,10 +11,10 @@ http://<host>:<port>/<scenario-name>/file.bin
 
 The clean baseline download uses `range-ok`. Only `file.bin` is served —
 any other filename answers `404 {"error":"file_not_found"}` — except
-`GET /redirect-chain/step2`, which the redirect-chain handler serves
-(exempt from the `file.bin`-only rule). An unknown scenario answers
-`404 {"error":"unknown_scenario","known":[...]}` and never silently falls
-back to clean behavior.
+`GET /redirect-chain/step2` and `GET /redirect-loop/loop`, which their
+scenario handlers serve (exempt from the `file.bin`-only rule). An unknown
+scenario answers `404 {"error":"unknown_scenario","known":[...]}` and never
+silently falls back to clean behavior.
 
 The served file is 10 MiB of deterministic repeating bytes (byte at offset
 `i` is `i mod 256`), generated on the fly — no file on disk. Its expected
@@ -25,8 +25,8 @@ Every entry below states what the server does, what correct engine
 behavior looks like, and which later phase uses it. The per-scenario
 `serverBehavior` / `expectedEngineBehavior` / `usedByPhase` metadata in
 `Scenario.kt` is the source for these entries, so code and docs cannot
-drift silently (enforced by `ScenariosDocTest`: exactly 21 registered,
-exactly 21 documented, both ways).
+drift silently (enforced by `ScenariosDocTest`: exactly 22 registered,
+exactly 22 documented, both ways).
 
 ## Defaults
 
@@ -74,6 +74,18 @@ exactly 21 documented, both ways).
   not time out a merely slow server.
 - **Used by phase:** Phase 1.4 speed reporting; Phase 2.x speed limiter
 
+## slow-range
+
+- **What the server does:** Behaves as range-ok, but only the request whose
+  Range start equals the slowStart query parameter (default
+  fileSize - fileSize / 4) is throttled to slowRate (default 4 MiB/s);
+  every other request runs full speed. Non-numeric or negative query
+  values fall back to the defaults.
+- **What correct engine behavior looks like:** The slow segment is stolen by
+  freed workers; the download finishes clearly faster than the single-split
+  baseline with a matching hash (SC-001/SC-002).
+- **Used by phase:** Phase 2.2 dynamic re-splitting (SC-001)
+
 ## dropped-connection
 
 - **What the server does:** Streams to --fault-offset (default 50% of the
@@ -93,6 +105,19 @@ exactly 21 documented, both ways).
   reset (it does not report a failure for a reset mid-body) and resumes
   from the paused offset.
 - **Used by phase:** Phase 1.4 pause/resume (reset handling)
+
+## reset-on-connect
+
+- **What the server does:** A ranged request whose Range start is at or
+  after --fault-offset (default 50% of the file) gets a TCP RST (SO_LINGER
+  0) before any response byte — no status line, no headers. Requests
+  before the offset (the 1-byte probe, the early segments, un-ranged
+  requests) serve normally.
+- **What correct engine behavior looks like:** The engine classifies the
+  connect-time reset as host-limit evidence while a sibling transfers
+  (FR-004), returns the segment to the planner at its durable offset, and
+  consumes no retry attempt for it.
+- **Used by phase:** Phase 2.4 retry policy (FR-004 evidence rule)
 
 ## mid-download-change
 
@@ -210,6 +235,25 @@ exactly 21 documented, both ways).
   or retries the rest instead of failing.
 - **Used by phase:** Phase 2.6 host connection limits
 
+## forbidden-first-request
+
+- **What the server does:** Every request answers 403
+  {"error":"forbidden"}, including the probe.
+- **What correct engine behavior looks like:** The engine treats the
+  first-request 403 as AUTH_EXPIRED and enters REFRESHING_LINK; it never
+  retries a 403 and never emits host-limit evidence.
+- **Used by phase:** Phase 2.4 retry policy (FR-004/FR-006 evidence rule)
+
+## forbidden-all-connections
+
+- **What the server does:** The first request serves normally (the probe
+  succeeds); every subsequent connection answers 403
+  {"error":"forbidden"}.
+- **What correct engine behavior looks like:** The engine treats the
+  all-connections 403 as AUTH_EXPIRED and enters REFRESHING_LINK with no
+  host-limit event; it never retries a 403.
+- **Used by phase:** Phase 2.4 retry policy (FR-004/FR-006 evidence rule)
+
 ## signed-url-expiry
 
 - **What the server does:** Requests without a valid signature answer 403
@@ -240,6 +284,17 @@ curl "http://localhost:18080/__harness/sign?scenario=signed-url-expiry&file=file
   chain (including the cross-origin hop), keeps the download's identity
   across redirects, and verifies the final hash.
 - **Used by phase:** Phase 1.4 redirects (cross-origin chains)
+
+## redirect-loop
+
+- **What the server does:** GET /redirect-loop/file.bin → 302 to the
+  absolute URL of /redirect-loop/loop (same listener) → 302 back to
+  /redirect-loop/file.bin, forever. Location headers are absolute URLs;
+  the loop never terminates on the server side.
+- **What correct engine behavior looks like:** The engine stops after at
+  most 20 hops (or on the repeated URL) and fails with a clear
+  too-many-redirects reason; it never follows the loop forever.
+- **Used by phase:** Phase 1.1 probe (redirect limit)
 
 ## disk-full
 
@@ -274,6 +329,43 @@ curl "http://localhost:18080/__harness/sign?scenario=signed-url-expiry&file=file
    completes; the final hash matches the generator value.
 4. Confirm in `GET http://<lan-ip>:18080/__harness/log` that no byte
    range was fetched twice.
+
+---
+
+## corrupted-byte
+
+- **What the server does:** Serves the deterministic file with the byte
+  at `size / 2` incremented by 1 (mod 256) on every request, with the
+  true generation-1 `Content-Length` and strong ETag. A re-fetch sees
+  the same flipped byte — the corruption is in the file, not the
+  connection.
+- **What correct engine behavior looks like:** The download enters
+  `VERIFYING` and fails with `HASH_MISMATCH` against the true expected
+  hash; the pending MediaStore entry is deleted, nothing is published,
+  and the `FAILED` row is terminal (no auto-retry of the same bytes).
+- **Used by phase:** Phase 2.7 checksum verification (T039)
+
+---
+
+## captive-portal
+
+- **What the server does:** Answers the captive-portal sign-in page
+  (200, `text/html`, no ETag / Last-Modified) where the file was
+  expected. Modes via `?mode=`: `always` (default) serves the portal
+  page on the first request — probe included — then the real file;
+  `transfer` serves real file headers for the probe (`Range:
+  bytes=0-0`) and the portal page on the first transfer request, then
+  the real file; `genuine-html` serves the HTML document as the file
+  itself, `Content-Type: text/html` with `Content-Disposition:
+  attachment; filename="page.html"`. The portal "clears" by count —
+  no control endpoint is needed.
+- **What correct engine behavior looks like:** The HTML answer parks
+  the download in `WAITING_NETWORK` with reason `CAPTIVE_PORTAL`,
+  notifies the user, and never writes portal bytes to the `.part` file;
+  once the portal clears the download resumes from its offset and the
+  hash matches. A genuine `.html` download completes normally and is
+  never misread as a portal.
+- **Used by phase:** Phase 2.11 captive-portal detection (T066)
 
 ---
 
@@ -316,3 +408,119 @@ Do not change `HarnessServer`, `RequestLog`, `DeterministicBytes`, or
 streaming primitive (a new `Body` kind or close mode), that is a core
 change — say so in the change description instead of quietly widening the
 core.
+
+## FTP server modes (Phase 2.9)
+
+FTP is **not** an HTTP scenario and is not counted in the 27 above: the
+FTP server is a separate TCP listener on the FTP control port
+(`--ftp-port`, default `18021`), started by `HarnessServer` alongside
+the HTTP listeners, serving the same deterministic file (`SIZE` = the
+configured file size). FTPS upgrades on the same port via explicit
+`AUTH TLS`, using the run's keystore (the same certificate as the HTTPS
+listeners). The command log is `GET /__harness/ftp-log` (one entry per
+control command; the `PASS` argument is always `<redacted>`).
+
+Modes, selected by the requested path:
+
+| Path | Mode | Server behaviour |
+|---|---|---|
+| `/file.bin` | normal | `REST` supported; full serve. |
+| `/no-rest/file.bin` | REST unsupported | `REST` is answered `502`; the engine must fall back to single-stream with a recorded reason, never pretend to resume. |
+| `/drop/file.bin` | drop | The FIRST `RETR` of the run serves 50% of the requested range, then closes the data connection without the 226 reply; later `RETR`s serve fully. The engine must resume from its durable offset. |
+
+The session mode is latched from the most recent `SIZE` path (both the
+probe and the transfer sequences always issue `SIZE` before `REST`, so
+the mode is known by the time `REST` arrives). `FEAT` always lists
+`REST STREAM` — the probe tests the capability directly and never trusts
+the advertisement. Passive mode only: `PORT` is answered `502`.
+
+Credentials: anonymous login always succeeds. Any other user must be
+`neodm` with password `neodm-ftp-test` (anything else → `530`); the
+engine tests hardcode the same pair.
+
+## Proxy servers (Phase 2.10)
+
+The proxy front is **not** an HTTP scenario and is not counted in the
+27 above: four small TCP listeners, started by `HarnessServer`
+alongside the HTTP/FTP listeners, fronting the file server. Own
+test-only code (raw sockets, no shipped dependency). The proxy log is
+`GET /__harness/proxy-log` (one entry per proxied request / SOCKS
+CONNECT: `sequence`, `listenerPort`, `kind` (`"http"` / `"socks"`),
+`target`, `method`, `status`, `bytesRelayed`; a credential value is
+never recorded).
+
+| Listener | Port flag (default) | Mode |
+|---|---|---|
+| HTTP proxy | `--http-proxy-port` (18031) | Forwards absolute-form requests, no auth. |
+| HTTP proxy 2 | `--http-proxy-port2` (18032) | A second, independent plain listener — the per-download-override leg (global on one port, override on the other; `listenerPort` tells them apart). |
+| HTTP proxy auth | `--http-proxy-auth-port` (18033) | Requires `Proxy-Authorization: Basic` with user `neodm`, password `neodm-proxy-test` (anything else → `407` with `Proxy-Authenticate: Basic`); the engine tests hardcode the same pair. |
+| SOCKS5 proxy | `--socks-proxy-port` (18034) | No-auth `CONNECT` relay. |
+
+The HTTP proxy always answers `Connection: close` (no keep-alive),
+so the log is 1:1 with requests. `CONNECT` tunnelling (https) is NOT
+implemented — the harness proof uses cleartext `http://` URLs; a
+`CONNECT` answers `501`. A target that cannot be reached answers
+`502`. SOCKS entries are logged when the `CONNECT` succeeds, with
+`bytesRelayed` updated live as the relay pumps (a SOCKS connection
+stays open in the client's pool after the download completes, so
+waiting for close would delay the entry past the test's assertion).
+
+## Extension scenarios (registered via extraScenarios — NOT counted in the 28)
+
+These scenarios are registered by `Main.kt` through `extraScenarios`,
+never in `ScenarioRegistry.FIRST_LIST`, so `EXPECTED_COUNT` stays 28
+and `ScenariosDocTest` still passes. Document them here under `###`
+headings only: a `## <name>` heading matching `[a-z0-9-]+` would be
+counted as a 29th documented scenario and break the test.
+
+### cookie-gated-page
+
+Phase 4.2 (T035), for SC-4.3. The page is the login step: `GET
+/cookie-gated-page/page` answers 200 HTML with `Set-Cookie:
+neodm-session=gate-ok; Path=/cookie-gated-page` and a link to the
+file. `GET /cookie-gated-page/file.bin` answers 200/206 deterministic
+bytes (strong ETag, `Accept-Ranges: bytes`) only when the request
+carries that session cookie; without it, 403 `{"error":"forbidden",
+"reason":"missing session cookie"}`. The page path is a dispatch
+exemption in `ScenarioEngine` (like `/redirect-chain/step2`); the
+file is served by the normal `/{scenario}/{file}` route. The session
+token is a fixed harness test token, never a real credential, and the
+cookie value is never written to the request log. Lane 4B appends
+its media scenarios (SC-4.5, 500-image gallery) to `MediaScenarios.kt`.
+
+### hls-manifests
+
+Phase 5.2 (T110), for SC-5.2/SC-5.3. `GET /manifests/master.m3u8`
+answers a multi-variant master (1080p/720p/480p + audio rendition).
+`GET /manifests/720p.m3u8` answers a media playlist with `EXT-X-MAP`
+and `EXT-X-BYTERANGE`. `GET /manifests/live.m3u8` answers a
+live-style playlist (no `ENDLIST`). `GET /manifests/aes128.m3u8`
+answers an AES-128 playlist with key rotation (`key1.bin` /
+`key2.bin` — fixed 16-byte test constants, never secrets). `GET
+/manifests/byterange.m3u8` answers a byterange playlist. Segments
+(`.ts`) and `init.mp4` serve small range-aware placeholder bodies
+(188-byte TS with the sync byte) — the gate checks parsing,
+download, and segment accounting, not segment decoding.
+
+### dash-manifests
+
+Phase 5.2 (T110), for SC-5.2/SC-5.3. `GET /manifests/manifest.mpd`
+answers a SegmentTemplate MPD (video v720/v480 + audio a128).
+`GET /manifests/timeline.mpd` answers a SegmentTimeline/CMAF MPD.
+Init (`.m4v`/`.m4a`) and media segments serve small range-aware
+placeholder bodies — the gate checks parsing, download, and segment
+accounting, not segment decoding.
+
+### signed-playlist
+
+Phase 5.5 (T131), for SC-5.5. `GET /signed-playlist/playlist.m3u8`
+answers a 4-segment media playlist whose segment URLs are signed
+with a short expiry (`?gen=<n>&exp=<epoch-ms>`). The first fetch
+staggers the expiries (seg0/seg1 +1500 ms, seg2/seg3 +500 ms); a
+re-fetch issues a 60 s expiry for every segment. Each segment request
+sleeps 1000 ms, then answers 410 past its expiry or the 188-byte TS
+placeholder inside it — so segments 0–1 complete and segments 2–3
+expire mid-download, the extractor re-resolves the manifest, and the
+engine resumes from the stopped segment. Single-use per harness
+process (the generation counter is process-global); the gate restarts
+the harness fresh per run.
