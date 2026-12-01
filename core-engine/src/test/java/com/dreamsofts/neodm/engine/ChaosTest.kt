@@ -631,6 +631,15 @@ class ChaosTest {
 
     @Test
     fun `truncated part - reconcile clamps and resume re-downloads only the missing tail`() = runBlocking {
+        // CI-54: same awaitReady as the deleted-part test above. The
+        // engine's `ready` async runs the startup reconcile in the
+        // background; if it lands after the seed but before the
+        // explicit reconcile below, it clamps the row to the actual
+        // part size first and the explicit reconcile sees a row whose
+        // claims no longer match the seeded state and returns
+        // VALIDATOR_MISMATCH_PENDING instead of PART_TRUNCATED
+        // (a race that failed this test on CI run 46738095825).
+        k().engine.awaitReady()
         val total = srv().fileSize()
         // The segments claim 6 MiB but the .part holds only 4 MiB:
         // the tail (2 MiB of claims) is discarded, the intact 4 MiB

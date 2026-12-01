@@ -654,6 +654,18 @@ class ResumeHarnessTest {
 
     @Test
     fun `out-of-range offset is handled with a clean restart, no retry loop`() = runBlocking {
+        // CI-54: await startup first. The engine's `ready` async runs
+        // the startup reconcile in the background; if it lands after
+        // the insert below but before the part file is written, it sees
+        // partPath="" and no .part on disk, so clampSegments trusts 0
+        // bytes and clamps the row's downloadedBytes to 0. The resume
+        // then starts at offset 0 with a plain 200 GET instead of the
+        // ranged bytes=size- request, so no 416 is ever observed (the
+        // download still completes with the right hash — only the 416
+        // assertion fails, exactly the CI run 46738095825 signature).
+        // Awaiting ready here makes the reconcile finish on the empty
+        // database before the row exists.
+        kit.engine.awaitReady()
         // Craft a PAUSED row whose durable offset is exactly the file size,
         // so the resume asks for bytes=size- and the server answers 416.
         val url = server.url("out-of-range-416")

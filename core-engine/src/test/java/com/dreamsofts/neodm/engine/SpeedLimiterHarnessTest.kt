@@ -5,6 +5,7 @@ import com.dreamsofts.neodm.data.HostHistoryDao
 import com.dreamsofts.neodm.data.HostHistoryEntity
 import com.dreamsofts.neodm.runtime.DeviceTier
 import com.dreamsofts.neodm.runtime.PresenceProvider
+import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Job
@@ -726,7 +727,7 @@ class SpeedLimiterHarnessTest {
             EnqueueRequest(srv().url("range-ok"), expectedHash = srv().expectedHash(1)),
         )
         k().engine.setDownloadSpeedLimit(id, 1024)
-        // CI-13: do NOT await the row OR the live samples reaching
+        // CI-54: do NOT await the row OR the live samples reaching
         // 32 KiB — neither can show the burst while the worker is
         // parked in the throttle wait. The checkpoint flush is
         // interval-gated (2 s) and fires only on a read-loop
@@ -738,17 +739,24 @@ class SpeedLimiterHarnessTest {
         // one 250 ms tier tick (no emission — the interval has not
         // elapsed), then the worker parks and maybeEmit is never
         // called again until the wait ends, so the first sample
-        // ≥ 32 KiB is the 40 KiB COMPLETION sample. Instead, await
-        // RUNNING and wait 4 s: the 32 KiB burst lands in ms on a
-        // fast VM and in ≤ ~3 s on a loaded one (a 2 s delay failed
-        // once in a full-class run — the burst had not landed), the
-        // wait for the final 8 KiB chunk is ~8 s at 1 KiB/s, so 4 s
-        // lands squarely inside the wait on a fast VM and on a slow
-        // CI runner alike (the wait ends at burst + 8 s ≥ 8 s). The
-        // pause's own force checkpoint then writes the burst offset,
-        // which the assertion below reads.
+        // ≥ 32 KiB is the 40 KiB COMPLETION sample.
+        //
+        // CI-54: and do NOT wait a fixed delay for the burst either.
+        // The 4 s delay the CI-13 lane chose still failed on CI run
+        // 46738095825 ("durable offset must hold at least the burst"):
+        // the burst landing time is unbounded on a loaded runner, so
+        // any fixed delay is a guess that can lose. Instead, poll the
+        // .part file length on disk: the SegmentWriter is a
+        // FileChannel, so bytes are visible on disk the moment the
+        // read loop writes them, and the 32 KiB burst is fully on
+        // disk before the worker parks in the ~8 s throttle wait for
+        // the final chunk. This waits for the actual burst, not a
+        // guessed duration — deterministic on any runner speed.
         awaitStatus(id, DownloadStatus.RUNNING)
-        delay(4_000)
+        val partFile = File(k().partDir, "$id.part")
+        withTimeout(120_000) {
+            while (partFile.length() < 32 * KiB) delay(50)
+        }
         val pauseStart = System.nanoTime()
         k().engine.pause(id)
         val pauseMs = (System.nanoTime() - pauseStart) / 1_000_000
