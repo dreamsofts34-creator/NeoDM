@@ -321,6 +321,39 @@ class FakeEngineSettings(
         dataSaverEnabledState.value = enabled
     }
 
+    // Spec 021 B-06 keys: same defaults and clamp rules as
+    // DataStoreEngineSettings (dnt/gpc false, safe browsing true,
+    // text size 50 clamped 0–150, homepage null when blank).
+    private val dntEnabledState = MutableStateFlow(false)
+    override val dntEnabled: Flow<Boolean> = dntEnabledState
+    override suspend fun setDntEnabled(enabled: Boolean) {
+        dntEnabledState.value = enabled
+    }
+
+    private val gpcEnabledState = MutableStateFlow(false)
+    override val gpcEnabled: Flow<Boolean> = gpcEnabledState
+    override suspend fun setGpcEnabled(enabled: Boolean) {
+        gpcEnabledState.value = enabled
+    }
+
+    private val safeBrowsingEnabledState = MutableStateFlow(true)
+    override val safeBrowsingEnabled: Flow<Boolean> = safeBrowsingEnabledState
+    override suspend fun setSafeBrowsingEnabled(enabled: Boolean) {
+        safeBrowsingEnabledState.value = enabled
+    }
+
+    private val browserTextSizeState = MutableStateFlow(50)
+    override val browserTextSize: Flow<Int> = browserTextSizeState
+    override suspend fun setBrowserTextSize(offset: Int) {
+        browserTextSizeState.value = offset.coerceIn(0, 150)
+    }
+
+    private val homepageUrlState = MutableStateFlow<String?>(null)
+    override val homepageUrl: Flow<String?> = homepageUrlState
+    override suspend fun setHomepageUrl(url: String?) {
+        homepageUrlState.value = url?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     private val defaultUaProfileState = MutableStateFlow<String?>(null)
     override val defaultUaProfile: Flow<String?> = defaultUaProfileState
     override suspend fun setDefaultUaProfile(profile: String?) {

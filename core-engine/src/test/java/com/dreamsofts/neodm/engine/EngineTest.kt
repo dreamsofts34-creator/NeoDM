@@ -13,6 +13,7 @@ import com.dreamsofts.neodm.runtime.DeviceTier
 import com.dreamsofts.neodm.runtime.Health
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -88,7 +89,12 @@ class EngineTest {
             val id = kit.engine.enqueue(
                 EnqueueRequest(server.url("range-ok"), requestedConnections = 128),
             )
-            withTimeout(120_000) {
+            // 300 s, not 120 s: on a loaded CI runner the 128-worker
+            // ramp + 128 MiB deterministic build + hash can exceed 120 s
+            // (locally ~5 s; CI timed out at 120 s). The bound only
+            // guards against a genuine stall; the 128-overlap assertion
+            // below is unchanged.
+            withTimeout(300_000) {
                 while (kit.repository.get(id)?.status != DownloadStatus.COMPLETED) delay(50)
             }
             val row = kit.repository.get(id)!!
@@ -118,7 +124,7 @@ class EngineTest {
         try {
             val seenProgress = mutableListOf<DownloadEvent.Progress>()
             val id = kit.engine.enqueue(EnqueueRequest(server.url("range-ok")))
-            val collectJob = kit.scope.launch {
+            val collectJob = kit.scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 kit.engine.observe(id).collect { event ->
                     if (event is DownloadEvent.Progress) seenProgress.add(event)
                 }
@@ -150,7 +156,18 @@ class EngineTest {
         // spacing: no two non-final events closer than one tick, bytes
         // strictly increasing, and the final event carrying totalBytes.
         val totalBytes = 4L * 1024 * 1024
-        val factory = DeterministicCallFactory(totalBytes, holdMs = 50)
+        // holdMs 500, not 50: the transfer must span several HIGH ticks
+        // (250 ms) for the throttling assertions to have anything to
+        // check, and the collector must be subscribed before the first
+        // emit. On a warm/fast JVM the 50 ms hold finished the whole
+        // transfer in ~170 ms — under one tick, so no periodic emit
+        // ever fired and the final emit raced the collector's subscribe
+        // (observe() reads the row before subscribing to the
+        // non-replaying event flow). A 500 ms hold makes the transfer
+        // ~600 ms on any machine: the collector (UNDISPATCHED) is
+        // subscribed in ~ms, periodic emits fire at the tick, and the
+        // final emit is observed. Assertions unchanged.
+        val factory = DeterministicCallFactory(totalBytes, holdMs = 500)
         val server = FakeHarness()
         val kit = EngineTestKit(
             server,
@@ -164,7 +181,7 @@ class EngineTest {
             val id = kit.engine.enqueue(
                 EnqueueRequest(server.url("range-ok"), requestedConnections = 2),
             )
-            val collectJob = kit.scope.launch {
+            val collectJob = kit.scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 kit.engine.observe(id).collect { event ->
                     if (event is DownloadEvent.Progress) {
                         seenProgress.add(System.currentTimeMillis() to event)
