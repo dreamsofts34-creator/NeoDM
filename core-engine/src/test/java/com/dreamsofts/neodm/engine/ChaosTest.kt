@@ -784,6 +784,19 @@ class ChaosTest {
         claimedBytes: Long,
         status: DownloadStatus,
     ): Long {
+        // CI-2: await the kit engine's startup reconcile before seeding
+        // — the same race the CI-36/CI-54 lanes fixed at two call sites.
+        // The reconcile runs in the background from setUp; if it lands
+        // between the insert below and the .part write at the end, it
+        // sees partPath set but no .part on disk, so clampSegments
+        // trusts 0 bytes and the row loses its durable offset (a RUNNING
+        // row also flips to PAUSED). That is exactly how the
+        // "running row with no worker" test failed locally with
+        // expected 4 MiB but was 0. Awaiting ready here makes the
+        // reconcile finish on the empty database before the row exists,
+        // which hardens all five callers at once; the two call-site
+        // awaits below stay as harmless no-ops.
+        k().engine.awaitReady()
         val id = k().repository.insert(
             DownloadEntity(
                 url = url,

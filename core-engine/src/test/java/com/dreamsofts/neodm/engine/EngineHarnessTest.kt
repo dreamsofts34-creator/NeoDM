@@ -1446,6 +1446,17 @@ class EngineHarnessTest {
         publishedUri: String? = null,
         publishState: PublishState = PublishState.NONE,
     ): Long {
+        // CI-2: await the kit engine's startup reconcile before seeding.
+        // The reconcile runs in the background from setUp; if it lands
+        // between the insert below and the .part write, it sees
+        // partPath="" and no .part on disk, so clampSegments trusts 0
+        // bytes: a VERIFYING row is flipped to PAUSED with 0 bytes (the
+        // startup-republish test then times out — the row is never
+        // republished, exactly the CI run 46753634396 signature) and a
+        // PAUSED row loses its durable offset. Awaiting ready makes the
+        // reconcile finish on the empty database before the row exists.
+        // This hardens every caller of this helper, not just one test.
+        kit.engine.awaitReady()
         val total = server.fileSize()
         val now = System.currentTimeMillis()
         val url = server.url(scenario) + (tag?.let { "?t=$it" } ?: "")
@@ -1504,6 +1515,11 @@ class EngineHarnessTest {
         tag: String? = null,
         generation: Int = 1,
     ): Long {
+        // CI-2: same seeding-race guard as insertCraftedRow — await the
+        // kit engine's startup reconcile before the insert, or it can
+        // land between the insert and the .part write and clamp the row
+        // to 0 trusted bytes (see the CI-2 comment in insertCraftedRow).
+        kit.engine.awaitReady()
         val total = server.fileSize()
         val now = System.currentTimeMillis()
         val url = server.url(scenario) + (tag?.let { "?t=$it" } ?: "")
@@ -1872,6 +1888,18 @@ class EngineHarnessTest {
 
     @Test
     fun `416 on resume restarts cleanly with no retry loop`() = runBlocking {
+        // CI-2: await startup first — same race the CI-54 lane fixed in
+        // ResumeHarnessTest. The kit engine's startup reconcile runs in
+        // the background; if it lands after the insert below but before
+        // the part file is written, it sees partPath="" and no .part on
+        // disk, so clampSegments trusts 0 bytes and clamps the row's
+        // downloadedBytes to 0. The resume then starts at offset 0 with
+        // a plain 200 GET instead of the ranged bytes=size- request, so
+        // no 416 is ever observed (the download still completes with the
+        // right hash — only the 416 assertion fails, exactly the CI run
+        // 46753634396 signature). Awaiting ready here makes the
+        // reconcile finish on the empty database before the row exists.
+        kit.engine.awaitReady()
         // Craft a PAUSED row whose durable offset is exactly the file
         // size, so the resume asks for bytes=size- and the server
         // answers 416 (same craft as ResumeHarnessTest).
