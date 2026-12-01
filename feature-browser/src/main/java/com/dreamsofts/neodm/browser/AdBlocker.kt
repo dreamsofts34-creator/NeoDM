@@ -7,13 +7,13 @@ import java.io.File
  * Ad/tracker blocker (Phase 4.5, T045–T046; FR-430–FR-434, contracts §5).
  *
  * Pure Kotlin (no `android.webkit.*`) apart from the asset loader, which
- * only needs a [Context] to read the shipped list file. The engine
- * (`SystemWebViewEngine`, lane 4A) calls [shouldBlock] from
- * `WebViewClient.shouldInterceptRequest`; the blocker decides, the
- * engine renders the empty response. Order is blocker FIRST, then the
- * sniffer (D-4B-10): a blocked request is never observed by the sniffer,
- * and a `DownloadListener` capture never consults the blocker at all
- * (FR-431 regression test in [AdBlockerTest]).
+ * only needs a [Context] to read the shipped list file. The extension
+ * (`neodm-bridge`, spec 013) enforces this list — the engine sends the
+ * host set to it once at startup; this class is the source of truth
+ * for the set and for the per-site exemption logic. Order is blocker
+ * FIRST, then the sniffer (D-4B-10): a blocked request is never
+ * observed by the sniffer, and a download capture never consults the
+ * blocker at all (FR-431 regression test in [AdBlockerTest]).
  *
  * Matching is a compiled matcher (FR-434): the shipped list is parsed
  * once into a hash set; each request costs one host extraction plus a

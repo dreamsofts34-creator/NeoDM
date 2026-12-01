@@ -35,6 +35,7 @@ class McpPermissionsTest {
         downloads: Boolean = false,
         queue: Boolean = false,
         browser: Boolean = false,
+        askBeforeRemove: Boolean = false,
     ) {
         val downloadsFlow = MutableStateFlow(downloads)
         val queueFlow = MutableStateFlow(queue)
@@ -48,6 +49,7 @@ class McpPermissionsTest {
             audit = audit,
             freeDiskBytes = { 12345L },
             clockMs = { 1_000_000L },
+            askBeforeRemove = { askBeforeRemove },
         )
     }
 
@@ -214,5 +216,48 @@ class McpPermissionsTest {
         h.downloadsFlow.value = true
         h.registry.call(McpTool.LIST_DOWNLOADS, listArgs(), "c")
         assertEquals(3, h.audit.entries.size)
+    }
+
+    @Test
+    fun `ask-before-remove ON refuses remove_downloads, other download tools still allowed`() = runTest {
+        val h = Harness(downloads = true, askBeforeRemove = true)
+
+        val removed = runCatching {
+            h.registry.call(McpTool.REMOVE_DOWNLOADS, idsArgs(), "c")
+        }
+        assertTrue(removed.isFailure)
+        assertTrue(
+            removed.exceptionOrNull()?.message?.contains("confirmation in the app") == true,
+        )
+        // Nothing was removed.
+        assertTrue(h.commands.removed.isEmpty())
+        // The other download tools are unaffected.
+        for (tool in listOf(
+            McpTool.LIST_DOWNLOADS,
+            McpTool.ADD_DOWNLOAD,
+            McpTool.PAUSE_DOWNLOADS,
+            McpTool.RESUME_DOWNLOADS,
+        )) {
+            assertTrue("$tool must still be allowed", runCatching {
+                h.registry.call(
+                    tool,
+                    when (tool) {
+                        McpTool.LIST_DOWNLOADS -> listArgs()
+                        McpTool.ADD_DOWNLOAD -> addArgs()
+                        else -> idsArgs()
+                    },
+                    "c",
+                )
+            }.isSuccess)
+        }
+    }
+
+    @Test
+    fun `ask-before-remove OFF lets remove_downloads through`() = runTest {
+        val h = Harness(downloads = true, askBeforeRemove = false)
+
+        h.registry.call(McpTool.REMOVE_DOWNLOADS, idsArgs(), "c")
+        // FakeMcpCommands records (id, deleteFiles) pairs.
+        assertEquals(listOf(1L to false), h.commands.removed)
     }
 }

@@ -1,0 +1,218 @@
+package com.neodm.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.dreamsofts.neodm.browser.PermissionGrant
+import com.dreamsofts.neodm.browser.SitePermission
+import com.neodm.ui.components.Ico
+import com.neodm.ui.components.NeoIcon
+import com.neodm.ui.components.NeoSwitch
+import com.neodm.ui.model.NeoState
+import com.neodm.ui.theme.Neo
+
+/**
+ * The site-info sheet (spec 015, §4 — Chrome's lock-icon sheet):
+ * the connection (secure / not secure), the site's settings
+ * (JavaScript, images, desktop site, ad block, text size), and the
+ * site's permission grants (camera, microphone, location,
+ * notifications — each cycles Ask → Allow → Block).
+ *
+ * The settings + grants are the site's own (per-host, from
+ * [com.dreamsofts.neodm.neo.BrowserPrefsStore]); changing one
+ * persists it and applies it to the live tab (the host's
+ * `onSiteSettingsChanged` / `onSitePermissionChanged`).
+ */
+@Composable
+fun SiteInfoSheet(state: NeoState) {
+    val c = Neo.colors
+    val host = state.siteInfoHost ?: return
+    val settings = state.siteInfoSettings
+    val permissions = state.siteInfoPermissions
+    Column(
+        Modifier.fillMaxWidth().background(c.card, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+            .navigationBarsPadding().imePadding()
+            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 18.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Ico(
+                if (state.siteInfoIsSecure) NeoIcon.Lock else NeoIcon.Shield,
+                size = 22.dp,
+                tint = if (state.siteInfoIsSecure) c.ok else c.pri,
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(host, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (state.siteInfoIsSecure) "Connection is secure" else "Connection is not secure",
+                    color = c.mute, fontSize = 13.sp,
+                )
+            }
+            Text(
+                "Close",
+                color = c.pri, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable { state.siteInfoOpen = false }.padding(8.dp),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("Site settings", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.mute)
+        Spacer(Modifier.height(6.dp))
+        if (settings == null) {
+            Text("Loading site settings…", color = c.mute, fontSize = 13.5.sp)
+        } else {
+            // The six real SiteSettings fields (BrowserChrome.kt):
+            // JavaScript, third-party cookies, desktop mode, text
+            // zoom, the ad-blocker exemption, and the pop-up
+            // exception. "Block ads" is the inverse of adBlockerOff
+            // (off = ads are blocked).
+            SiteSettingRow(
+                label = "JavaScript",
+                enabled = settings.javaScriptEnabled,
+                onToggle = {
+                    state.onSiteSettingsChanged?.invoke(host, settings.copy(javaScriptEnabled = !settings.javaScriptEnabled))
+                },
+            )
+            SiteSettingRow(
+                label = "Third-party cookies",
+                enabled = settings.thirdPartyCookies,
+                onToggle = {
+                    state.onSiteSettingsChanged?.invoke(host, settings.copy(thirdPartyCookies = !settings.thirdPartyCookies))
+                },
+            )
+            SiteSettingRow(
+                label = "Desktop site",
+                enabled = settings.desktopMode,
+                onToggle = {
+                    state.onSiteSettingsChanged?.invoke(host, settings.copy(desktopMode = !settings.desktopMode))
+                },
+            )
+            SiteSettingRow(
+                label = "Block ads",
+                enabled = !settings.adBlockerOff,
+                onToggle = {
+                    state.onSiteSettingsChanged?.invoke(host, settings.copy(adBlockerOff = !settings.adBlockerOff))
+                },
+            )
+            SiteSettingRow(
+                label = "Pop-ups",
+                enabled = settings.popupsAllowed,
+                onToggle = {
+                    state.onSiteSettingsChanged?.invoke(host, settings.copy(popupsAllowed = !settings.popupsAllowed))
+                },
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Text size", fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text("${settings.textZoom}%", fontWeight = FontWeight.SemiBold, color = c.pri)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "−", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = c.pri,
+                    modifier = Modifier.clickable {
+                        val next = (settings.textZoom - 10).coerceAtLeast(50)
+                        state.onSiteSettingsChanged?.invoke(host, settings.copy(textZoom = next))
+                    }.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+                Text(
+                    "+", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = c.pri,
+                    modifier = Modifier.clickable {
+                        val next = (settings.textZoom + 10).coerceAtMost(200)
+                        state.onSiteSettingsChanged?.invoke(host, settings.copy(textZoom = next))
+                    }.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("Permissions", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.mute)
+        Spacer(Modifier.height(6.dp))
+        for (permission in listOf(
+            SitePermission.CAMERA to "Camera",
+            SitePermission.MICROPHONE to "Microphone",
+            SitePermission.LOCATION to "Location",
+            SitePermission.NOTIFICATIONS to "Notifications",
+        )) {
+            val grant = permissions[permission.first] ?: PermissionGrant.ASK
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        val next = when (grant) {
+                            PermissionGrant.ASK -> PermissionGrant.ALLOW
+                            PermissionGrant.ALLOW -> PermissionGrant.DENY
+                            PermissionGrant.DENY -> PermissionGrant.ASK
+                        }
+                        state.onSitePermissionChanged?.invoke(host, permission.first, next)
+                    }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Ico(
+                    when (permission.first) {
+                        SitePermission.CAMERA -> NeoIcon.Camera
+                        SitePermission.MICROPHONE -> NeoIcon.Mic
+                        SitePermission.LOCATION -> NeoIcon.Location
+                        SitePermission.NOTIFICATIONS -> NeoIcon.Bell
+                    },
+                    size = 20.dp,
+                    tint = c.mute,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(permission.second, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text(
+                    when (grant) {
+                        PermissionGrant.ASK -> "Ask"
+                        PermissionGrant.ALLOW -> "Allow"
+                        PermissionGrant.DENY -> "Block"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    color = when (grant) {
+                        PermissionGrant.ASK -> c.mute
+                        PermissionGrant.ALLOW -> c.ok
+                        PermissionGrant.DENY -> c.pri
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Tap a permission to change it: Ask → Allow → Block.",
+            color = c.mute, fontSize = 12.5.sp, lineHeight = 18.sp,
+        )
+    }
+}
+
+@Composable
+private fun SiteSettingRow(label: String, enabled: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onToggle).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        NeoSwitch(enabled)
+    }
+}

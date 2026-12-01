@@ -1,0 +1,205 @@
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true
+> Task :build-logic:checkKotlinCompilerVersion
+> Task :build-logic:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:compileKotlin UP-TO-DATE
+> Task :build-logic:compileJava NO-SOURCE
+> Task :build-logic:pluginDescriptors UP-TO-DATE
+> Task :build-logic:processResources UP-TO-DATE
+> Task :build-logic:classes UP-TO-DATE
+> Task :build-logic:jar UP-TO-DATE
+[=========                              ] 25%                                   > Task :core-engine:preBuild UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :automation:preBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :automation:generateDebugResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :automation:packageDebugResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :automation:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :automation:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:generateDebugResources UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :automation:generateDebugRFile UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :core-network:packageDebugResources UP-TO-DATE
+> Task :core-network:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:generateDebugRFile UP-TO-DATE
+> Task :core-network:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:javaPreCompileDebug UP-TO-DATE
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :core-engine:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:preDebugUnitTestBuild UP-TO-DATE
+> Task :automation:javaPreCompileDebug UP-TO-DATE
+> Task :core-network:preDebugUnitTestBuild UP-TO-DATE
+> Task :feature-extractor:generateDebugResources UP-TO-DATE
+> Task :feature-extractor:packageDebugResources UP-TO-DATE
+> Task :feature-extractor:processDebugNavigationResources UP-TO-DATE
+> Task :feature-extractor:parseDebugLocalResources UP-TO-DATE
+> Task :feature-extractor:generateDebugRFile UP-TO-DATE
+> Task :feature-extractor:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:preDebugUnitTestBuild UP-TO-DATE
+> Task :core-engine:javaPreCompileDebugUnitTest FROM-CACHE
+> Task :core-runtime:kspDebugKotlin UP-TO-DATE
+> Task :core-runtime:compileDebugKotlin UP-TO-DATE
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-runtime:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-runtime:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-runtime:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-network:kspDebugKotlin UP-TO-DATE
+> Task :core-network:generateDebugUnitTestStubRFile
+> Task :core-data:kspDebugKotlin UP-TO-DATE
+> Task :core-network:compileDebugKotlin UP-TO-DATE
+> Task :core-network:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-data:generateDebugUnitTestStubRFile
+> Task :core-runtime:compressDebugJavaRes UP-TO-DATE
+> Task :core-data:compileDebugKotlin UP-TO-DATE
+> Task :harness:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :core-network:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-network:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-network:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-data:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-network:compressDebugJavaRes UP-TO-DATE
+> Task :core-engine:generateDebugUnitTestStubRFile
+> Task :core-data:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-data:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-data:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-network:kspDebugUnitTestKotlin
+> Task :core-data:compressDebugJavaRes UP-TO-DATE
+> Task :core-engine:kspDebugKotlin UP-TO-DATE
+> Task :core-engine:compileDebugKotlin UP-TO-DATE
+> Task :core-engine:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-engine:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-engine:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :automation:kspDebugKotlin UP-TO-DATE
+> Task :automation:compileDebugKotlin UP-TO-DATE
+> Task :automation:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-engine:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :automation:transformDebugClassesWithAsm UP-TO-DATE
+> Task :automation:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :automation:compressDebugJavaRes UP-TO-DATE
+> Task :core-engine:compressDebugJavaRes UP-TO-DATE
+> Task :automation:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-network:javaPreCompileDebugUnitTest FROM-CACHE
+> Task :feature-extractor:compileDebugKotlin UP-TO-DATE
+> Task :feature-extractor:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-extractor:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-engine:kspDebugUnitTestKotlin
+> Task :core-data:kspDebugUnitTestKotlin
+> Task :feature-extractor:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-extractor:compressDebugJavaRes UP-TO-DATE
+
+> Task :core-network:compileDebugUnitTestKotlin
+w: file:///home/hatch/workspace/project-neo/core-network/src/test/java/com/dreamsofts/neodm/network/ProbeTest.kt:146:47 The corresponding parameter in the supertype 'Call' is named 'eventListener'. This may cause problems when calling this function with named arguments.
+w: file:///home/hatch/workspace/project-neo/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:155:20 Check for instance is always 'true'.
+w: file:///home/hatch/workspace/project-neo/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:238:20 Check for instance is always 'true'.
+w: file:///home/hatch/workspace/project-neo/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:403:52 Unnecessary non-null assertion (!!) on a non-null receiver of type 'ByteArray'.
+w: file:///home/hatch/workspace/project-neo/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:482:20 Check for instance is always 'true'.
+w: file:///home/hatch/workspace/project-neo/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:483:20 Check for instance is always 'true'.
+w: file:///home/hatch/workspace/project-neo/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:498:20 Check for instance is always 'true'.
+w: file:///home/hatch/workspace/project-neo/core-network/src/test/java/com/dreamsofts/neodm/network/ProxySupportTest.kt:518:20 Check for instance is always 'true'.
+
+> Task :core-network:compressDebugUnitTestJavaRes
+> Task :core-network:extractDebugUnitTestJavaRes
+> Task :core-network:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :core-network:hiltCollectClassesDebugUnitTest
+> Task :core-network:hiltAggregateDepsDebugUnitTest
+> Task :core-network:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :core-network:transformDebugUnitTestClassesWithAsm
+
+> Task :core-network:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true
+
+> Task :core-data:compileDebugUnitTestKotlin
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/DatabaseHealthGateTest.kt:141:25 Cast is redundant.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:82:25 The corresponding parameter in the supertype 'Factory' is named 'configuration'. This may cause problems when calling this function with named arguments.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:267:47 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'transactionListener'. This may cause problems when calling this function with named arguments.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:272:59 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'transactionListener'. This may cause problems when calling this function with named arguments.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:323:41 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'sleepAfterYieldDelayMillis'. This may cause problems when calling this function with named arguments.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:372:24 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'query'. This may cause problems when calling this function with named arguments.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:374:24 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'query'. This may cause problems when calling this function with named arguments.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:384:51 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'cancellationSignal'. This may cause problems when calling this function with named arguments.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:453:50 The corresponding parameter in the supertype 'SupportSQLiteDatabase' is named 'enabled'. This may cause problems when calling this function with named arguments.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:753:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///home/hatch/workspace/project-neo/core-data/src/test/java/com/dreamsofts/neodm/data/JvmRoomBridge.kt:754:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+
+> Task :core-data:compressDebugUnitTestJavaRes
+> Task :core-data:extractDebugUnitTestJavaRes
+> Task :core-data:javaPreCompileDebugUnitTest FROM-CACHE
+> Task :core-data:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :core-data:hiltCollectClassesDebugUnitTest
+> Task :core-data:hiltAggregateDepsDebugUnitTest
+> Task :core-data:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :core-data:transformDebugUnitTestClassesWithAsm
+
+> Task :harness:compileKotlin
+w: file:///home/hatch/workspace/project-neo/harness/src/main/kotlin/com/dreamsofts/neodm/harness/H2OnlyServer.kt:94:29 'constructor(p0: Int): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///home/hatch/workspace/project-neo/harness/src/main/kotlin/com/dreamsofts/neodm/harness/H2OnlyServer.kt:95:31 'constructor(): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///home/hatch/workspace/project-neo/harness/src/main/kotlin/com/dreamsofts/neodm/harness/H2OnlyServer.kt:105:49 Cast is redundant.
+w: file:///home/hatch/workspace/project-neo/harness/src/main/kotlin/com/dreamsofts/neodm/harness/TlsBothServer.kt:101:29 'constructor(p0: Int): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///home/hatch/workspace/project-neo/harness/src/main/kotlin/com/dreamsofts/neodm/harness/TlsBothServer.kt:102:31 'constructor(): NioEventLoopGroup' is deprecated. Deprecated in Java.
+w: file:///home/hatch/workspace/project-neo/harness/src/main/kotlin/com/dreamsofts/neodm/harness/TlsBothServer.kt:112:49 Cast is redundant.
+
+> Task :harness:compileJava NO-SOURCE
+
+> Task :core-data:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true
+
+> Task :harness:processResources NO-SOURCE
+> Task :harness:classes UP-TO-DATE
+> Task :harness:jar
+> Task :core-engine:compileDebugUnitTestKotlin
+> Task :harness:processTestResources NO-SOURCE
+> Task :harness:compileTestKotlin
+> Task :harness:compileTestJava NO-SOURCE
+> Task :harness:testClasses UP-TO-DATE
+
+> Task :harness:test
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true
+
+> Task :core-engine:compileDebugUnitTestKotlin
+w: file:///home/hatch/workspace/project-neo/core-engine/src/test/java/com/dreamsofts/neodm/engine/EngineFaultTest.kt:814:64 Unnecessary non-null assertion (!!) on a non-null receiver of type 'ResponseBody'.
+w: file:///home/hatch/workspace/project-neo/core-engine/src/test/java/com/dreamsofts/neodm/engine/EngineFaultTest.kt:893:64 Unnecessary non-null assertion (!!) on a non-null receiver of type 'ResponseBody'.
+
+> Task :core-engine:compressDebugUnitTestJavaRes
+> Task :core-engine:extractDebugUnitTestJavaRes
+> Task :core-engine:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :core-engine:hiltCollectClassesDebugUnitTest
+> Task :core-engine:hiltAggregateDepsDebugUnitTest
+> Task :core-engine:hiltJavaCompileDebugUnitTest NO-SOURCE
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Gradle build daemon has been stopped: stop command received
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+> Task :core-engine:transformDebugUnitTestClassesWithAsm

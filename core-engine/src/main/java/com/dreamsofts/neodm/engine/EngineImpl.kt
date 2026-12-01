@@ -1031,7 +1031,23 @@ class EngineImpl(
             val bps = (totalDownloaded - lastBytes) * 1_000 / elapsed
             lastEmitMs = now
             lastBytes = totalDownloaded
-            controller?.observeThroughput(bps.toDouble())
+            // Beta fix (NIA-2): the throughput feed is an adaptive
+            // decision — it only runs while NIA is live. Once a run's
+            // controller exists (NIA was ON at start), an OFF flip
+            // mid-download must stop the feed, so the controller stops
+            // adding and the run falls back to fixed defaults (the
+            // caps below read the same live gate). The doc comment on
+            // [niaEnabled] promised this live re-read; the feed is
+            // where it was missing.
+            if (niaEnabled) {
+                controller?.observeThroughput(bps.toDouble())
+                // Beta (NIA-4): the controller's one-line decision
+                // reason is recorded per download so the UI can show
+                // it (the design promises no black box). Only while
+                // NIA is live — after an OFF flip the feed stops and
+                // the last reason stands.
+                controller?.let { lastNiaDecisionReason[id] = it.lastDecisionReason }
+            }
             emit(id, DownloadEvent.Progress(totalDownloaded, totalBytes, bps, segmentCount, segmentRanges))
         } finally {
             mutex.unlock()
@@ -1076,6 +1092,15 @@ class EngineImpl(
      * lifetime rather than reaped at fan-out end.
      */
     private val peakLiveWorkers = ConcurrentHashMap<Long, Int>()
+    /**
+     * Beta (NIA-4): the NIA controller's last one-line decision reason
+     * per download, recorded on every adaptive evaluation (see
+     * [DownloadProgress.maybeEmit] and the 429 path). Read by
+     * [niaDecisionReason]; entries are tiny (one String per download
+     * id) and are kept for the engine's lifetime, like
+     * [peakLiveWorkers].
+     */
+    private val lastNiaDecisionReason = ConcurrentHashMap<Long, String>()
     private val events = MutableSharedFlow<Pair<Long, DownloadEvent>>(extraBufferCapacity = 256)
 
     /**
@@ -1193,6 +1218,17 @@ class EngineImpl(
     /** Test-visible peak live-worker count for one download (0 when never run). */
     internal fun peakLiveWorkers(downloadId: Long): Int = peakLiveWorkers[downloadId] ?: 0
 
+    /**
+     * Beta (NIA-4): the NIA controller's one-line decision reason for
+     * one download (null when no adaptive decision was ever recorded —
+     * NIA OFF from the start, or the run has not ticked yet). The
+     * reason is the last decision the controller made while NIA was
+     * live; after an OFF flip it stands (it is the last adaptive
+     * decision, not a live one). Engine-side exposure only — the UI
+     * display (download detail screen) is a follow-up.
+     */
+    internal fun niaDecisionReason(downloadId: Long): String? = lastNiaDecisionReason[downloadId]
+
     /** Records a register: peak = max(peak, live handle count for this download). */
     private fun noteWorkerRegistered(downloadId: Long) {
         val live = segmentHandles.keys.count { it.downloadId == downloadId }
@@ -1220,6 +1256,15 @@ class EngineImpl(
         // after reconcile finishes; the next acquire uses the new rate
         // (existing tokens kept, capacity recomputed by the bucket).
         if (engineSettings != null) {
+            // Beta fix (NIA race): synchronously seed the NIA gate from
+            // the settings' current value BEFORE any download can start.
+            // The collector below is async — a download starting before
+            // it runs would see the false default and create no adaptive
+            // controller (no growth), even though NIA is ON. .first()
+            // returns immediately for a StateFlow and reads the current
+            // value once for a DataStore Flow; ready() is awaited by
+            // every public call, so the seed always lands first.
+            niaEnabled = engineSettings.niaEnabled.first()
             scope.launch {
                 engineSettings.globalSpeedLimitBps.collect { limiter.setGlobalRate(it) }
             }
@@ -1362,6 +1407,12 @@ class EngineImpl(
                             reevaluateNetworkPolicy(mergedSnapshot())
                         }
                     }
+                    scope.launch {
+                        engineSettings.stopOnRoaming.collect {
+                            stopOnRoaming = it
+                            reevaluateNetworkPolicy(mergedSnapshot())
+                        }
+                    }
                 }
             }
             // Phase 2.13 (T104): wire the pressure reactions. The
@@ -1428,6 +1479,21 @@ class EngineImpl(
     private var allowMeteredGlobal: Boolean = true
 
     /**
+     * Beta (roaming policy, Settings-lane follow-up): live read of the
+     * stop-on-roaming rule, kept in step with
+     * `EngineSettings.stopOnRoaming` by the observer in `ready`. Read
+     * by [currentPolicyDecision]. Default true (the setting default) —
+     * a missing `stop_on_roaming` key reads as ON. This is the
+     * engine-level enforcement the app-layer start gate + watcher
+     * (NeoState / NeoViewModel) cannot give: the policy parks a
+     * RUNNING download the instant the network turns roaming and
+     * resumes it when roaming clears, race-free, through the same
+     * re-evaluation loop as every other network rule.
+     */
+    @Volatile
+    private var stopOnRoaming: Boolean = true
+
+    /**
      * Phase 2.11 (T063, FR-1101): engine-scope resume jobs, one per
      * download parked in `WAITING_NETWORK`. Gives [pause]/[cancel] and
      * [parkForNetwork] a handle on a wait that has no worker; a
@@ -1449,6 +1515,8 @@ class EngineImpl(
     /** The wait reasons the policy stores (a stale `errorReason` is cleared from this set on a gate-pass). */
     private val networkWaitReasons = setOf(
         "WIFI_ONLY", "METERED_NOT_ALLOWED", "CAPTIVE_PORTAL",
+        // Beta (roaming policy).
+        "ROAMING",
         // Phase 3.14 (T103): the power + VPN wait reasons.
         "CHARGING_REQUIRED", "BATTERY_LOW", "THERMAL_LIMIT", "VPN_REQUIRED",
     )
@@ -1478,7 +1546,7 @@ class EngineImpl(
 
     private fun currentPolicyDecision(row: DownloadEntity): NetworkDecision {
         val policy = networkPolicy ?: return NetworkDecision.Allowed
-        return evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, mergedSnapshot())
+        return evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, mergedSnapshot(), stopOnRoaming)
     }
 
     /**
@@ -1501,13 +1569,13 @@ class EngineImpl(
      */
     private suspend fun reevaluateNetworkPolicy(snapshot: ConnectivitySnapshot) {
         for (row in repository.getByStatus(DownloadStatus.RUNNING)) {
-            when (val decision = evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot)) {
+            when (val decision = evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot, stopOnRoaming)) {
                 is NetworkDecision.Wait -> requestNetworkPark(row.id, decision.reason)
                 NetworkDecision.Allowed -> Unit
             }
         }
         for (row in repository.getByStatus(DownloadStatus.WAITING_NETWORK)) {
-            when (val decision = evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot)) {
+            when (val decision = evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot, stopOnRoaming)) {
                 NetworkDecision.Allowed -> scheduleResume(row.id)
                 is NetworkDecision.Wait -> {
                     val reasonName = decision.reason?.name
@@ -1615,16 +1683,29 @@ class EngineImpl(
      * cancelled to wake it ([requestNetworkPark]), so the write must
      * complete anyway — exactly like the pause path. [reason] defaults
      * to the handle's requested reason; outcome paths pass their own.
+     *
+     * The handle is released BEFORE the park, not after: parkForNetwork
+     * can schedule a resume (the gate-fix self-resume when the snapshot
+     * already allows), and that resume must be able to start a new
+     * worker. The old order (park, then remove) let the resume fire
+     * while the stale handle was still registered, so startWorker's
+     * putIfAbsent silently dropped it and the row stranded in
+     * WAITING_NETWORK with no worker and no further trigger — the
+     * portal-transfer resume stall, reproduced by PortalResumeProbeTest
+     * (worker starts, one portal request, vanishes, no retry for 120 s).
+     * The withContext(NonCancellable) around the park suspends this
+     * worker, giving the dispatched resume job a window to run first;
+     * releasing the handle first closes that window.
      */
     private suspend fun finalizeNetworkWait(
         row: DownloadEntity,
         handle: WorkerHandle,
         reason: NetworkWaitReason? = handle.networkWaitReason,
     ) {
+        workers.remove(row.id, handle)
         withContext(NonCancellable) {
             parkForNetwork(row, reason)
         }
-        workers.remove(row.id, handle)
         maybeStopHost()
     }
 
@@ -2312,6 +2393,10 @@ class EngineImpl(
                     bytesPerSecond = workers[it.id]?.lastBytesPerSecond ?: 0,
                     categoryId = it.categoryId,
                     queueId = it.queueId,
+                    // Beta Bug 3: the row's failure / wait reason rides
+                    // to the UI so a stuck row can say why (never a
+                    // guessed stage).
+                    errorReason = it.errorReason,
                 )
             }
         }
@@ -3395,7 +3480,10 @@ class EngineImpl(
                         // Phase 6.1 (T037): the controller's live count
                         // bounds steals — a steal never opens a worker
                         // past the count the controller currently allows.
-                        adaptiveController?.currentConnections ?: cap,
+                        // Beta (NIA-2): only while NIA is live — after
+                        // an OFF flip the controller's count is stale
+                        // and the steal falls back to the fixed cap.
+                        (if (niaEnabled) adaptiveController?.currentConnections else null) ?: cap,
                     )
                     if (liveWorkers >= effectiveCap) return
                     // Phase 2.11 (T063): a run parking for the network
@@ -3540,11 +3628,14 @@ class EngineImpl(
                         // host-limit cap — a host-limited segment is never
                         // relaunched past the observed limit.
                         // Phase 6.1 (T037): the controller's live count
-                        // joins the same bound.
+                        // joins the same bound. Beta (NIA-2): only
+                        // while NIA is live — after an OFF flip the
+                        // controller's count is stale and the relaunch
+                        // falls back to the fixed cap.
                         val effectiveCap = minOf(
                             cap,
                             observedHostLimits[id] ?: cap,
-                            adaptiveController?.currentConnections ?: cap,
+                            (if (niaEnabled) adaptiveController?.currentConnections else null) ?: cap,
                         )
                         for (segment in stranded) {
                             if (liveWorkers >= effectiveCap) break
@@ -3641,9 +3732,24 @@ class EngineImpl(
                                         AdaptiveController.DEFAULT_RATE_LIMIT_BACKOFF_MS,
                                     )
                                 }
-                                controller.onRateLimited(
-                                    waitMs ?: AdaptiveController.DEFAULT_RATE_LIMIT_BACKOFF_MS,
-                                )
+                                // Beta (NIA-2): the controller's back-off
+                                // is an adaptive decision — it only
+                                // applies while NIA is live. The
+                                // hostWaitRegistry.record above stays
+                                // unconditional (the 2.4 evidence rule;
+                                // the same record fires from the
+                                // fetch/retry paths, so NIA-OFF runs
+                                // still get their host back-off).
+                                if (niaEnabled) {
+                                    controller.onRateLimited(
+                                        waitMs ?: AdaptiveController.DEFAULT_RATE_LIMIT_BACKOFF_MS,
+                                    )
+                                    // Beta (NIA-4): the 429 decision's
+                                    // reason is recorded too (the
+                                    // progress feed is not the only
+                                    // evaluation point).
+                                    lastNiaDecisionReason[id] = controller.lastDecisionReason
+                                }
                             }
                         }
                         is SegmentOutcome.Paused ->

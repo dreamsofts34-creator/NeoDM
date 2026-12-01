@@ -3,6 +3,7 @@ package com.dreamsofts.neodm
 import android.app.Application
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.HealthCheckWorker
+import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.onboarding.OnboardingStore
 import com.dreamsofts.neodm.runtime.ModuleDescriptor
 import com.dreamsofts.neodm.runtime.ModuleRegistry
@@ -63,6 +64,10 @@ class NeoDMApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Spec 017 (§2): the debug-log file sink starts at cold start,
+        // so a download failure is in the rotating log file even if the
+        // Debug logs screen was never opened. The memory buffer is always on.
+        NeoLog.init(this)
         // Phase 2.12 (T089): the crash-loop guard runs first, so a
         // marker surviving from the previous process is recorded as a
         // crash and Safe Mode is entered before the engine's startup

@@ -18,6 +18,9 @@ plugins {
 }
 
 extensions.configure<LibraryExtension> {
+    // Spec 015 (native WebView engine): compileSdk back to 36 — see
+    // neodm.android.application for why (GeckoView 161 was the only
+    // reason for 37.2).
     compileSdk = 36
 
     defaultConfig {

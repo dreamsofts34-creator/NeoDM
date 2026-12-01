@@ -33,8 +33,8 @@ plugins {
 val releaseMajor = 1
 val releaseMinor = 0
 val releasePatch = 0
-val releaseBuild = 1
-val releaseVersionName = "1.0.0-alpha.$releaseBuild"
+val releaseBuild = 5
+val releaseVersionName = "1.0.0-beta.3"
 val releaseVersionCode = releaseMajor * 1_000_000 + releaseMinor * 10_000 + releasePatch * 100 + releaseBuild
 
 // Release signing (T022): the owner-held release key comes from the
@@ -114,6 +114,14 @@ tasks.matching { it.name == "validateSigningRelease" || it.name == "packageRelea
 }
 
 extensions.configure<ApplicationExtension> {
+    // Spec 015 (native WebView engine): compileSdk back to 36 — GeckoView
+    // 161 (the only reason for 37.2) is gone. androidx.core:core-ktx is
+    // pinned to 1.16.0 (the highest version that compiles against 36);
+    // 1.19.1 needs compileSdk 37+ (`:app:checkDebugAarMetadata` fails on
+    // it — verified 2026-11-30). ShortcutManagerCompat (the only
+    // core-ktx API used — "Add to Home screen") exists since 1.0, so
+    // 1.16.0 loses nothing. targetSdk stays 36 — compileSdk (what we
+    // compile against) and targetSdk (runtime behaviour) are independent.
     compileSdk = 36
 
     defaultConfig {

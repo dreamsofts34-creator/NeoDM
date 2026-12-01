@@ -4,6 +4,13 @@ kotlin = "2.4.21"
 ksp = "2.3.12"
 composeBom = "2026.04.01"
 hilt = "2.60.1"
+# javax.inject 1 (spec 019, Fulguris fork): :fulguris-core needs only
+# the @Inject/@Singleton annotations, not the whole Hilt runtime —
+# hilt-android's transitive androidx.core:core:1.16.0 is NOT in the
+# local cache and the sandbox proxy cannot fetch it (TLS MITM cert
+# failure), so the fork depends on the two small cached artifacts
+# directly (javax.inject:1 + dagger:2.60.1 for @Reusable).
+javax-inject = "1"
 room = "2.8.5"
 # androidx.sqlite line Room 2.8.5 bundles (sqlite-bundled is test-only:
 # it lets T006a run a real in-memory Room database on the JVM).
@@ -97,8 +104,29 @@ biometric = "1.1.0"
 # androidx.webkit 1.18.0 (stable, 2026-10-21 — developer.android.com
 # Jetpack Webkit release notes, verified 2026-11-27; Apache-2.0).
 # Needed by Phase 4.1 (T017/T021: WebViewFeature / multi-profile
-# Profile). minSdk 21 — satisfied by the project's minSdk 29.
+# Profile) and by spec 015 (the native WebView engine: ProfileStore
+# for incognito, WebSettingsCompat for page darkening). minSdk 21 —
+# satisfied by the project's minSdk 29.
 webkit = "1.18.0"
+# Android 12 SplashScreen API (spec 013, Bug 4, splash screen):
+# androidx.core:core-splashscreen 1.2.0 (verified against Google Maven
+# metadata 2026-11-30 — latest and release both 1.2.0). Apache-2.0.
+core-splashscreen = "1.2.0"
+# androidx.core:core-ktx 1.16.0 (spec 015): ShortcutManagerCompat for
+# "Add to Home screen" (pinned shortcuts). 1.16.0 is the highest
+# version that compiles against compileSdk 36; 1.19.1 needs compileSdk
+# 37+ (`:app:checkDebugAarMetadata` fails on it — verified 2026-11-30).
+# ShortcutManagerCompat exists since 1.0, so 1.16.0 loses nothing.
+core-ktx = "1.16.0"
+# CameraX 1.7.0 (spec 013, QR scanner): camera-camera2 / lifecycle /
+# view. Verified against Google Maven metadata 2026-11-30 (latest and
+# release both 1.7.0). Apache-2.0.
+camerax = "1.7.0"
+# ML Kit Barcode Scanning 17.3.0 (spec 013, QR scanner): on-device
+# barcode/QR detection, no network. Verified against Google Maven
+# metadata 2026-11-30 (latest and release both 17.3.0). Apache-2.0
+# (Google ML Kit terms).
+mlkit-barcode = "17.3.0"
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
@@ -141,6 +169,10 @@ compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-mani
 hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
 hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }
 hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "hilt-navigation-compose" }
+# Spec 019 (Fulguris fork): the fork's annotation-only deps (see the
+# javax-inject version note above). dagger shares Hilt's version.
+javax-inject = { group = "javax.inject", name = "javax.inject", version.ref = "javax-inject" }
+dagger = { group = "com.google.dagger", name = "dagger", version.ref = "hilt" }
 # Room + DataStore
 room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
@@ -156,7 +188,21 @@ biometric = { group = "androidx.biometric", name = "biometric", version.ref = "b
 # Gradle 9.9.2 accessor generation (lane 4B fix 2026-11-28).
 material3-window-size = { group = "androidx.compose.material3", name = "material3-window-size-class" }
 # WebKit (Phase 4.1, T017): WebViewFeature / multi-profile Profile.
+# Spec 015 (native WebView engine): ProfileStore for incognito,
+# WebSettingsCompat for page darkening.
 webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
+# Android 12 SplashScreen API (spec 013, Bug 4): the splash screen.
+core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "core-splashscreen" }
+# androidx.core:core-ktx (spec 015): ShortcutManagerCompat for "Add to
+# Home screen" (pinned shortcuts).
+core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "core-ktx" }
+# CameraX (spec 013, QR scanner): preview + lifecycle binding.
+camerax-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+camerax-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+camerax-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
+# ML Kit Barcode Scanning (spec 013, QR scanner): on-device QR/barcode
+# detection (bundled model, no network call).
+mlkit-barcode-scanning = { group = "com.google.mlkit", name = "barcode-scanning", version.ref = "mlkit-barcode" }
 # Test-only: bundled SQLite driver so a real in-memory Room database runs
 # on the plain JVM (T006a, SC-005a). Never a production dependency.
 # MUST be the `-jvm` artifact, not `sqlite-bundled`: the Android AAR's

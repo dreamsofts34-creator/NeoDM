@@ -80,6 +80,14 @@ class ModuleSetTest {
         // Phase 1 debug screens + foreground service (T035/T036/T054).
         "com.dreamsofts.neodm.debug",
         "com.dreamsofts.neodm.service",
+        // UI v2 (2026-11-30): the NeoDM shell's host layer
+        // (NeoBrowserHost, BrowserPrefsStore, AiSync, the stores) —
+        // a real package, not a stray; the set is bumped with it.
+        "com.dreamsofts.neodm.neo",
+        // Spec 017 (§2): the debug-log infrastructure (NeoLog ring
+        // buffer + rotating file + export) — a real package, not a
+        // stray; the set is bumped with it.
+        "com.dreamsofts.neodm.logging",
     )
 
     @Test

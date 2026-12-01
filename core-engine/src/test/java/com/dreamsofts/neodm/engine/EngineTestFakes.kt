@@ -326,6 +326,51 @@ class FakeEngineSettings(
     override suspend fun setDefaultUaProfile(profile: String?) {
         defaultUaProfileState.value = profile
     }
+
+    // Beta keys (spec 014, Settings lane): same defaults and clamp
+    // rules as DataStoreEngineSettings.
+    private val dualEnabledState = MutableStateFlow(true)
+    override val dualEnabled: Flow<Boolean> = dualEnabledState
+    override suspend fun setDualEnabled(enabled: Boolean) {
+        dualEnabledState.value = enabled
+    }
+
+    private val warnBeforeDataState = MutableStateFlow(true)
+    override val warnBeforeData: Flow<Boolean> = warnBeforeDataState
+    override suspend fun setWarnBeforeData(enabled: Boolean) {
+        warnBeforeDataState.value = enabled
+    }
+
+    private val stopOnRoamingState = MutableStateFlow(true)
+    override val stopOnRoaming: Flow<Boolean> = stopOnRoamingState
+    override suspend fun setStopOnRoaming(enabled: Boolean) {
+        stopOnRoamingState.value = enabled
+    }
+
+    private val askBeforeRemoveState = MutableStateFlow(true)
+    override val askBeforeRemove: Flow<Boolean> = askBeforeRemoveState
+    override suspend fun setAskBeforeRemove(enabled: Boolean) {
+        askBeforeRemoveState.value = enabled
+    }
+
+    private val dailyMobileDataCapBytesState = MutableStateFlow<Long?>(null)
+    override val dailyMobileDataCapBytes: Flow<Long?> = dailyMobileDataCapBytesState
+    override suspend fun setDailyMobileDataCapBytes(bytes: Long?) {
+        dailyMobileDataCapBytesState.value = if (bytes == null || bytes <= 0L) null else bytes
+    }
+
+    private val dailyMobileBytesUsedState = MutableStateFlow(0L)
+    override val dailyMobileBytesUsed: Flow<Long> = dailyMobileBytesUsedState
+    override suspend fun setDailyMobileBytesUsed(bytes: Long) {
+        require(bytes >= 0L) { "dailyMobileBytesUsed must be >= 0, got $bytes" }
+        dailyMobileBytesUsedState.value = bytes
+    }
+
+    private val dailyMobileBytesDateState = MutableStateFlow<String?>(null)
+    override val dailyMobileBytesDate: Flow<String?> = dailyMobileBytesDateState
+    override suspend fun setDailyMobileBytesDate(date: String?) {
+        dailyMobileBytesDateState.value = date
+    }
 }
 
 /** Probe that always returns [result] (T027 fakes). */
@@ -381,6 +426,11 @@ class FakeNetworkPolicy(
 
     fun setCaptivePortal(portal: Boolean) {
         state.value = state.value.copy(isCaptivePortal = portal)
+    }
+
+    /** Beta (roaming policy): drives the roaming signal (the active network is roaming). */
+    fun setRoaming(roaming: Boolean) {
+        state.value = state.value.copy(isRoaming = roaming)
     }
 }
 

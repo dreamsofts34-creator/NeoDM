@@ -56,6 +56,9 @@ sealed class NeoDMDestination(val route: String) {
     /** The audit log (Phase 7.8, T074) — every AI action, newest first. */
     data object AuditLog : NeoDMDestination("settings/audit-log")
 
+    /** Self-heal diagnostics (UI v2, 2026-11-30) — heal-log + module health. */
+    data object Diagnostics : NeoDMDestination("settings/diagnostics")
+
     /** Finished-download history (3.10). */
     data object History : NeoDMDestination("downloads/history")
 

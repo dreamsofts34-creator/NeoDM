@@ -36,6 +36,12 @@
          install-time assumed; a denied permission degrades that one feature
          with a clear reason (WebPlatform policy). -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Beta Bug 3 (spec 017): storage at download time, Fulguris shape.
+         API 29–32 request WRITE_EXTERNAL_STORAGE before starting a
+         download; API 33+ (Tiramisu+) needs none — the MediaStore path
+         — so both declarations stop at 32. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- Lint CoarseFineLocation (gate round 13): FINE requires COARSE
@@ -45,14 +51,21 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <!-- Spec 013 (Bug 4): the launcher icon — before this there was no
+         android:icon at all, so the launcher showed Android's default
+         robot. Adaptive icon (mipmap-anydpi-v26) + legacy PNGs in the
+         mipmap-* folders; the mark is the NeoDM "N" (vector). -->
     <application
         android:name=".NeoDMApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
         android:networkSecurityConfig="@xml/network_security_config"
+        android:theme="@style/Theme.NeoDM"
         android:enableOnBackInvokedCallback="true">
         <!-- T038 (Phase 8.2): predictive back — the NavHost owns the
              back stack (Compose Navigation registers its own
@@ -83,9 +96,14 @@
         <receiver
             android:name=".execution.ExactAlarmReceiver"
             android:exported="false" />
+        <!-- Spec 013 (Bug 4): the splash theme (Theme.NeoDM.Splash) is
+             set on this activity so the Android 12 splash shows the
+             NeoDM mark on cream before the UI loads; installSplashScreen()
+             in onCreate swaps it to Theme.NeoDM afterwards. -->
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:theme="@style/Theme.NeoDM.Splash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -137,6 +155,19 @@
                 <data android:scheme="http" android:host="*" android:pathPattern=".*\\.apk" />
                 <data android:scheme="https" android:host="*" android:pathPattern=".*\\.docx" />
                 <data android:scheme="http" android:host="*" android:pathPattern=".*\\.docx" />
+            </intent-filter>
+            <!-- Spec 021 (B-04): the general web filter — NeoDM is a
+                 browser, so it must claim plain http/https VIEW
+                 intents (the BROWSER role requires it). MainActivity
+                 routes a non-downloadable web URL to the browser tab
+                 (pendingBrowserUrl); downloadable targets still go
+                 through the ViewTarget gate to the Add sheet. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
             </intent-filter>
             <!-- Phase 3.12 (T084): app shortcuts. -->
             <meta-data

@@ -4,9 +4,9 @@ package com.dreamsofts.neodm.browser
  * Media sniffer (Phase 4.3, T039; FR-416–FR-421, contracts §3.1–§3.2).
  *
  * Pure Kotlin — no `android.webkit.*`, no WebView, no network, no body
- * reads. The engine (`SystemWebViewEngine`, lane 4A) calls [observe] from
- * `WebViewClient.shouldInterceptRequest` with the request URL + method;
- * this class only classifies and records.
+ * reads. The Fulguris core (`:fulguris-core`, spec 019) feeds it from
+ * `shouldInterceptRequest`, which reports candidate media URLs; this
+ * class only classifies and records.
  *
  * Classification is a suffix → type/MIME table at intercept time
  * (D-4B-2): `shouldInterceptRequest` exposes the URL, method and request

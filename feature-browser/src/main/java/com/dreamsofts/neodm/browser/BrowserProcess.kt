@@ -4,29 +4,25 @@ import android.app.Application
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
-import android.webkit.WebView
 
 /**
  * The `:browser` process (Phase 4.1, FR-402, contracts §1.2): the
  * browser runs in its own process, started lazily only when the user
  * opens the browser. Browser-process death never kills a download
  * (the engine lives in the main process).
+ *
+ * Spec 015 decision: the browser itself runs in the MAIN process
+ * (the WebView lives there, as the GeckoView host did). This process
+ * hosts only the `BrowserService` (AIDL) and the placeholder
+ * `BrowserActivity` (the expired-link tap target). NO WebView is
+ * created here, so no `WebView.setDataDirectorySuffix` is needed —
+ * if a WebView is ever created in `:browser`, the suffix MUST be set
+ * first (a second process using WebView without one corrupts the
+ * profile data).
  */
 object BrowserProcess {
     /** The process suffix (manifest `android:process=":browser"`). */
     const val PROCESS_SUFFIX: String = ":browser"
-
-    /**
-     * Registers the WebView data-directory suffix for this process.
-     * Must run before any WebView is created in the `:browser`
-     * process; guarded so a call from the main process is a no-op
-     * (it must never move the main process's WebView storage).
-     */
-    fun ensureDataDirectorySuffix() {
-        if (isBrowserProcess()) {
-            WebView.setDataDirectorySuffix(PROCESS_SUFFIX)
-        }
-    }
 
     fun isBrowserProcess(): Boolean =
         Application.getProcessName().endsWith(PROCESS_SUFFIX)
@@ -62,7 +58,6 @@ class BrowserService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        BrowserProcess.ensureDataDirectorySuffix()
     }
 
     override fun onBind(intent: Intent): IBinder = binder

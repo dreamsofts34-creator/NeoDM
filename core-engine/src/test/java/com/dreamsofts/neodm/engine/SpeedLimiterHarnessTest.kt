@@ -522,26 +522,66 @@ class SpeedLimiterHarnessTest {
             // 2 MiB/s — see the collectProgress doc.)
             assertRateWithin(cap, progressRate(samples, 8 * MiB, 16 * MiB), "present window 1")
             // Window 2 (away): milestone rate >> cap. Row milestones
-            // stay here on purpose: at full speed the download covers
-            // ~50 MiB between 500 ms Progress ticks, so a Progress
-            // window cannot bracket 24→40 MiB; the row is coarse but
-            // this is only a loose lower bound (> 10 MiB/s).
-            provider.setPresent(false)
-            val (row3, t3) = awaitRowAtLeast(id, 24 * MiB)
-            val (row4, t4) = awaitRowAtLeast(id, 40 * MiB)
-            val awayRate = (row4 - row3).toDouble() / ((t4 - t3) / 1e9)
+            // Window 2 (away): flip-to-target elapsed, not a Progress
+            // rate — at full speed the download covers ~50 MiB between
+            // 500 ms Progress ticks, so a Progress window cannot bracket
+            // a small span. (The row-milestone rate version failed at
+            // 0.0 MiB/s: the durable offset jumps only at checkpoints,
+            // so two polls can return the same stale value.)
+            // The flip position is read BEFORE flipping: once present
+            // is false the bypass engages and the download races ahead
+            // at full speed, so a post-flip read is already stale (the
+            // previous failure read 54 MiB — a whole checkpoint quantum
+            // past the flip).
+            val atFlipAway = k().repository.get(id)!!.downloadedBytes
             assertTrue(
-                "away window must run at full speed, measured ${"%.1f".format(awayRate / MiB)} MiB/s",
-                awayRate > 10 * MiB,
+                "away window overshot: download at ${atFlipAway / MiB} MiB at the flip, " +
+                    "away target needs room below 48 MiB",
+                atFlipAway <= 32 * MiB,
+            )
+            val flipAt = System.nanoTime()
+            provider.setPresent(false)
+            // Beta fix (SC-5.4, round 2): the away span is measured as
+            // flip-to-target ELAPSED, not as a rate between two row
+            // milestones. The row's downloadedBytes is the durable
+            // offset — it jumps only at checkpoints (up to a 4 MiB
+            // quantum) — so two awaitRowAtLeast calls can return the
+            // same stale value and give 0.0 MiB/s (the first failure).
+            // 16 MiB past the flip position: at full speed (>10 MiB/s)
+            // that is <2 s plus at most one checkpoint interval; capped
+            // at 2 MiB/s it needs 8 s. A 4 s bound cleanly separates
+            // them, even under contention.
+            awaitRowAtLeast(id, atFlipAway + 16 * MiB)
+            val awayElapsedSec = (System.nanoTime() - flipAt) / 1e9
+            assertTrue(
+                "away window must run at full speed, 16 MiB past the flip took ${"%.1f".format(awayElapsedSec)} s (full speed < 4 s, capped ≈ 9 s)",
+                awayElapsedSec < 4.0,
             )
             // Window 3 (present again): back to the cap. The from-index
             // is the flip instant: without it, a sample taken while
             // away could serve as this window's start, and the
             // row-milestone version of this window failed at 121 MiB/s
             // because both milestones were already passed when polled.
+            // Beta fix (SC-5.4): the bounds are computed from the
+            // download's position AT the flip, not fixed at 48→56 MiB.
+            // A 4 MiB window starting 2 MiB past the flip position is
+            // always ahead of the download (both endpoints reachable)
+            // and fits the 64 MiB file; if the away window still
+            // overshot past 52 MiB, the test fails plainly with the
+            // position instead of hanging in progressRate — an
+            // overshoot is a test-harness timing fact, not an engine
+            // cap bug, and must not masquerade as one.
             provider.setPresent(true)
             val mark3 = samples.size
-            assertRateWithin(cap, progressRate(samples, 48 * MiB, 56 * MiB, afterIndex = mark3), "present window 2")
+            val atFlip = k().repository.get(id)!!.downloadedBytes
+            assertTrue(
+                "away window overshot: download at ${atFlip / MiB} MiB before the flip, " +
+                    "window 3 needs room below 56 MiB",
+                atFlip <= 52 * MiB,
+            )
+            val from3 = atFlip + 2 * MiB
+            val to3 = from3 + 4 * MiB
+            assertRateWithin(cap, progressRate(samples, from3, to3, afterIndex = mark3), "present window 2")
             awaitStatus(id, DownloadStatus.COMPLETED)
             assertEquals(srv().expectedHash(1), k().repository.get(id)!!.actualHash)
         } finally {

@@ -23,6 +23,7 @@
     <string name="queue_start">Start</string>
     <string name="queue_stop">Stop</string>
     <string name="queue_create">New queue</string>
+    <string name="queue_scheduler">Scheduler</string>
     <string name="queue_rename">Rename</string>
     <string name="queue_delete">Delete</string>
     <string name="queue_create_title">New queue</string>

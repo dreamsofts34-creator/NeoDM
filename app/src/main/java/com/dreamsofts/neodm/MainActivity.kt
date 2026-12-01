@@ -1,9 +1,17 @@
 package com.dreamsofts.neodm
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
+import android.os.Environment
+import android.speech.RecognizerIntent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.launch
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -13,22 +21,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,19 +38,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.dreamsofts.neodm.automation.DownloadCommands
 import com.dreamsofts.neodm.browser.BrowserActivity
@@ -77,16 +77,39 @@ import com.dreamsofts.neodm.downloads.ui.CategoriesScreen
 import com.dreamsofts.neodm.downloads.ui.CategoriesViewModel
 import com.dreamsofts.neodm.downloads.ui.CategoriesViewModelFactory
 import com.dreamsofts.neodm.downloads.ui.DownloadDetailScreen
-import com.dreamsofts.neodm.downloads.ui.DownloadsListScreen
-import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModel
-import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModelFactory
-import com.dreamsofts.neodm.downloads.ui.SettingsScreen
+import com.dreamsofts.neodm.downloads.AutoDeleteChoice
+import com.dreamsofts.neodm.downloads.Diagnostics
+import com.dreamsofts.neodm.downloads.SchedulerEngine
+import com.dreamsofts.neodm.downloads.StorageAnalyzer
+import com.dreamsofts.neodm.downloads.StorageItem
+import com.dreamsofts.neodm.downloads.ui.DiagnosticsScreen
+import com.dreamsofts.neodm.downloads.ui.HelpScreen
+import com.dreamsofts.neodm.downloads.ui.QueueScreen
+import com.dreamsofts.neodm.downloads.ui.QueueViewModel
+import com.dreamsofts.neodm.downloads.ui.SchedulerScreen
+import com.dreamsofts.neodm.downloads.ui.StorageScreen
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DuplicateCheck
+import com.dreamsofts.neodm.execution.ExactAlarmGuide
 import com.dreamsofts.neodm.data.AuditLogDao
 import com.dreamsofts.neodm.mcp.McpServer
 import com.dreamsofts.neodm.mcp.PairingManager
 import com.dreamsofts.neodm.mcp.RoomAuditLogger
+import com.dreamsofts.neodm.neo.AiSync
+import com.dreamsofts.neodm.neo.BookmarkStore
+import com.dreamsofts.neodm.neo.HistoryStore
+import com.dreamsofts.neodm.neo.FulgurisBrowserHost
+import com.dreamsofts.neodm.neo.FulgurisBrowserPage
+import com.dreamsofts.neodm.neo.NeoMediaSheet
+import com.dreamsofts.neodm.neo.NeoSettingsSyncState
+import com.dreamsofts.neodm.neo.NetworkAvailabilitySource
+import com.dreamsofts.neodm.neo.NeoViewModel
+import com.dreamsofts.neodm.neo.NeoViewModelFactory
+import com.dreamsofts.neodm.neo.ShortcutStore
+import com.dreamsofts.neodm.neo.collectNeoSettingsSync
+import com.neodm.ui.NeoDmApp
+import com.neodm.ui.model.FeedMedia
+import com.neodm.ui.model.NeoState
 import com.dreamsofts.neodm.onboarding.OnboardingHost
 import com.dreamsofts.neodm.privacy.AppLock
 import com.dreamsofts.neodm.privacy.AppLockScreen
@@ -115,27 +138,37 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * Single activity (T054, FR-042/FR-043).
  *
- * Phase 3 (T005): the token bottom nav — Browser / Downloads /
- * Settings (design-tokens.md) — over a NavHost whose routes come
- * from [NeoDMDestination]. The middle item (Downloads) is a raised
- * 52dp ink button, orange when active; side items carry a `pri`
- * underline when active. The Downloads tab opens on the Downloads
- * list (3.2, Chunk 3); until then it shows a placeholder, never the
- * debug screen. The Settings tab hosts the real Settings screen
- * (3.6). The Browser tab opens the browser process host when the
- * `browser_enabled` flag is on (Phase 4.11); while it is off the tab
- * states plainly that the browser arrives in Phase 4 — the tab
- * itself never disappears, so the 3-item nav stays stable.
+ * UI v2 (2026-11-30): [NeoDmApp] is the shell — its own 3-item
+ * bottom nav (Browser / Downloads / Settings, preview design) over a
+ * NavHost whose routes come from [NeoDMDestination]. NeoDmApp is the
+ * NavHost start destination; the feature routes (Detail, Add,
+ * Categories, Extractor, AuditLog, MuseConnect, Queues, Scheduler,
+ * Storage, Help, Diagnostics) push on top of it. The old
+ * TokenBottomNav and the old Downloads/Settings screens are
+ * superseded — they are no longer hosted (kept in the tree for their
+ * logic/tests, not deleted yet). The Downloads tab opens on the real
+ * download list (NeoViewModel over DownloadCommands); the Browser tab
+ * hosts the real in-process Fulguris-core browser (FulgurisBrowserHost);
+ * the Settings tab hosts the real settings (NeoSettingsSync over
+ * EngineSettings).
  *
  * Debug routes (`download` / `health` / `selfheal`) leave the release
  * nav: they exist only in debug builds ([BuildConfig.DEBUG]), as a
- * small debug row above the bottom bar and as NavHost entries. A
+ * small debug row above the shell and as NavHost entries. A
  * release build has no path to them.
+ *
+ * Spec 019 (Fulguris-core browser): the Browser tab hosts the real
+ * in-process Fulguris-core browser (FulgurisBrowserHost); the launchers
+ * below are the Activity-owned pieces the browser needs — the voice
+ * recognizer, the file picker, and the Android runtime permissions
+ * the site-permission flow requests (see FulgurisBrowserHost).
  */
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
@@ -235,6 +268,94 @@ class MainActivity : FragmentActivity() {
     private val clipboardDismissStore by lazy { ClipboardDismissStore(this) }
 
     /**
+     * Spec 015 (§4): the URL a home-screen shortcut (Add to Home
+     * screen) handed in — the browser opens at it (the same pattern
+     * as `pendingShareUrl`, consumed in setContent).
+     */
+    private var pendingBrowserUrl by mutableStateOf<String?>(null)
+
+    /**
+     * Spec 015 (§4): the voice search recognizer (the omnibox mic).
+     * The result is the first recognised phrase, submitted as a
+     * search / URL by NeoState. A missing recognizer (no Google app)
+     * is a toast, never a crash.
+     */
+    private val voiceSearchLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+        val text = matches?.firstOrNull()?.trim().orEmpty()
+        if (text.isNotBlank()) voiceSearchResult?.invoke(text)
+    }
+
+    /** The voice-search result consumer (set in setContent — the NeoState hook). */
+    private var voiceSearchResult: ((String) -> Unit)? = null
+
+    /**
+     * Spec 015 (§4): the file picker for a page's `<input type=file>`
+     * (the WebView file chooser). Single-file by default; multiple
+     * when the page asked for it. The URIs go back through the host
+     * (`answerFileChooser`) — a cancel is an empty list.
+     */
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        fileChooserResult?.invoke(if (uri == null) emptyList() else listOf(uri.toString()))
+    }
+
+    private val fileChooserMultipleLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        fileChooserResult?.invoke(uris.map { it.toString() })
+    }
+
+    /** The file-chooser result consumer (set in setContent — the NeoState hook). */
+    private var fileChooserResult: ((List<String>) -> Unit)? = null
+
+    /**
+     * Spec 021 (B-04): the system default-browser request. The result
+     * re-checks the role — the user may have accepted, declined, or
+     * picked another browser in the dialog.
+     */
+    private val defaultBrowserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { refreshDefaultBrowser() }
+
+    /** Re-reads the BROWSER role holder into the state (spec 021 B-04). */
+    private fun refreshDefaultBrowser() {
+        val roleManager = getSystemService(android.app.role.RoleManager::class.java)
+        val isDefault = roleManager
+            ?.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER) == true
+        neoStateRef?.setDefaultBrowser(isDefault)
+    }
+
+    /** The UI state, set in setContent (spec 021 B-04 — onResume refreshes the default-browser role). */
+    private var neoStateRef: NeoState? = null
+
+    /**
+     * Spec 015 (§4): the Android runtime permissions the
+     * site-permission flow requests (CAMERA / RECORD_AUDIO /
+     * location). The callback receives true only when EVERY requested
+     * permission was granted.
+     */
+    private var androidPermissionResult: ((Boolean) -> Unit)? = null
+
+    private val androidPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        androidPermissionResult?.invoke(grants.values.all { it })
+        androidPermissionResult = null
+    }
+
+    /**
+     * UI v2 (2026-11-30): the screen-off receiver for the MCP
+     * auto-off ("Screen off") — registered once in onCreate via
+     * [AiSync.registerScreenOffReceiver], unregistered in onDestroy.
+     */
+    private var screenOffReceiver: BroadcastReceiver? = null
+
+    /**
      * Phase 3.13 (T092): the app-lock state — set when the app goes
      * to the background with the lock on, cleared only by a
      * successful biometric / device-credential unlock.
@@ -257,8 +378,19 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        // UI v2 (2026-11-30): the MCP screen-off receiver registered
+        // in onCreate — unregister it here so it never outlives us.
+        screenOffReceiver?.let { unregisterReceiver(it) }
+        screenOffReceiver = null
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
+        // Spec 021 (B-04): the default browser can change in system
+        // settings while NeoDM is backgrounded — re-read on return.
+        refreshDefaultBrowser()
         // Phase 3.12 (T081): the foreground-only clipboard read —
         // onResume IS foreground, so this is the one place the
         // clipboard is ever read (ClipboardReader.readForeground).
@@ -276,21 +408,21 @@ class MainActivity : FragmentActivity() {
     /**
      * Phase 3.12 (T081/T084): share target + app shortcuts.
      *
-     * - ACTION_SEND text/plain → the URL is stashed; the Add route
-     *   opens with it (the Add sheet reads
-     *   `savedStateHandle["shared_url"]` and runs the same
-     *   probe-then-add flow as 3.1.1 — never a silent add).
+     * - ACTION_SEND text/plain → the URL is stashed; the new Add
+     *   sheet opens with it (`NeoState.openAddSheet`) and runs the
+     *   same probe-then-add flow as 3.1.1 — never a silent add.
      * - ACTION_VIEW → the URL is stashed ONLY when
      *   `ViewTarget.isDownloadableViewTarget` says it is a download
      *   (FR-3.1-07/08); ordinary `https://` navigation never opens
      *   the Add sheet.
-     * - ACTION_ADD_DOWNLOAD (Add shortcut) opens the Add route empty.
+     * - ACTION_ADD_DOWNLOAD (Add shortcut) opens the Add sheet empty.
      * - ACTION_PAUSE_ALL (Pause all shortcut) pauses every RUNNING
      *   download through DownloadCommands; it never resumes anything.
      *
-     * The Add route is registered by lane A's 3.1 — until then the
-     * request stays pending and is retried on the next composition
-     * (the setContent effect guards with `findNode`, never a crash).
+     * The share/shortcut request opens the Downloads tab first (the
+     * sheet lives in NeoDmApp there) and then the sheet — see the
+     * setContent effect. The old Add route stays registered but
+     * nothing navigates to it any more.
      */
     private fun handleQuickAccessIntent(intent: Intent?) {
         if (intent == null) return
@@ -304,12 +436,25 @@ class MainActivity : FragmentActivity() {
                     ViewTarget.isDownloadableViewTarget(uri.toString(), intent.type)
                 ) {
                     pendingShareUrl = uri.toString()
+                } else if (uri != null && (uri.scheme == "http" || uri.scheme == "https")) {
+                    // Spec 021 (B-04): a plain web link (NeoDM is the
+                    // default browser, or the user picked it from the
+                    // chooser) opens in a browser tab — the Add sheet
+                    // is only for downloads.
+                    pendingBrowserUrl = uri.toString()
                 }
             }
             ACTION_ADD_DOWNLOAD -> openAddRequested = true
             ACTION_PAUSE_ALL -> lifecycleScope.launch {
                 val summaries = downloadCommands.list().first()
                 QuickAccessActions.pauseAll(downloadCommands, summaries)
+            }
+            // Spec 015 (§4): a home-screen shortcut (Add to Home
+            // screen) — the browser opens at its URL (consumed in
+            // setContent, the same pattern as pendingShareUrl).
+            FulgurisBrowserHost.ACTION_OPEN_BROWSER_URL -> {
+                intent.getStringExtra(FulgurisBrowserHost.EXTRA_BROWSER_URL)
+                    ?.takeIf { it.isNotBlank() }?.let { pendingBrowserUrl = it }
             }
         }
     }
@@ -345,6 +490,12 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Spec 013 (Bug 4): Android 12 splash screen — installed before
+        // super.onCreate() (the library's documented order) so the
+        // splash shows the NeoDM mark on cream from the first frame.
+        // No keep-on-screen condition and no delay: it shows only for
+        // the natural cold-start time, then Theme.NeoDM takes over.
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         // T038 (Phase 8.2): edge-to-edge — target SDK 36 enforces it,
         // so the app draws behind the system bars and the Scaffold's
@@ -355,6 +506,9 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         handleExpiredLinkIntent(intent)
         handleQuickAccessIntent(intent)
+        // UI v2 (2026-11-30): the MCP screen-off auto-off receiver
+        // (FR-724) — registered once, unregistered in onDestroy.
+        screenOffReceiver = AiSync.registerScreenOffReceiver(this, mcpServer)
         setContent {
             // Phase 3.13 (T086): the Settings theme choice applies
             // without a restart — NeoDMTheme recomposes on the setting.
@@ -377,8 +531,231 @@ class MainActivity : FragmentActivity() {
             }
             NeoDMTheme(themeMode = themeMode) {
                 val navController = rememberNavController()
-                val backStackEntry by navController.currentBackStackEntryAsState()
-                val currentRoute = backStackEntry?.destination?.route
+                // UI v2 (2026-11-30): the new shell's view model —
+                // the real engine, never demo mode (NeoState is built
+                // with the engine, so no sample downloads ever appear).
+                val neoViewModel: NeoViewModel = viewModel(
+                    factory = NeoViewModelFactory(downloadCommands),
+                )
+                val neoState = neoViewModel.ui
+                neoStateRef = neoState
+                val uiScope = rememberCoroutineScope()
+                // UI v2: the settings sync — loads the real
+                // EngineSettings into NeoState and writes back on
+                // change (echo-guarded, never clobbers stored data).
+                val settingsSyncState = remember { NeoSettingsSyncState() }
+                LaunchedEffect(Unit) {
+                    collectNeoSettingsSync(
+                        state = neoState,
+                        settings = engineSettings,
+                        syncState = settingsSyncState,
+                        deviceProfileProvider = deviceProfileProvider,
+                        healthBus = healthBus,
+                        moduleRegistry = moduleRegistry,
+                    )
+                }
+                // Beta: the real network — Wi-Fi / cellular availability,
+                // the active transport and roaming — into NeoState, so the
+                // Dual rule and the warn / roaming / cap gates read the
+                // real network (see NetworkAvailabilitySource). The Dual
+                // effective state is re-derived on every change.
+                val networkAvailability = remember { NetworkAvailabilitySource(this@MainActivity) }
+                DisposableEffect(networkAvailability) {
+                    onDispose { networkAvailability.close() }
+                }
+                LaunchedEffect(networkAvailability) {
+                    networkAvailability.availability.collect { availability ->
+                        neoState.wifiAvailable = availability.wifiAvailable
+                        neoState.cellularAvailable = availability.cellularAvailable
+                        neoState.activeIsWifi = availability.activeIsWifi
+                        neoState.isRoaming = availability.isRoaming
+                        neoState.updateDualEffective()
+                    }
+                }
+                // UI v2: the AI sync — real pairing / server status /
+                // audit activity into NeoState.
+                LaunchedEffect(Unit) {
+                    AiSync.collectAiState(
+                        scope = lifecycleScope,
+                        settings = engineSettings,
+                        server = mcpServer,
+                        pairingManager = pairingManager,
+                        auditLogDao = auditLogDao,
+                        state = neoState,
+                    )
+                }
+                // UI v2: the NeoState hooks — every AI action goes to
+                // the real backend (suspend calls launched in uiScope).
+                LaunchedEffect(Unit) {
+                    neoState.onAiToggle = { enabled ->
+                        uiScope.launch {
+                            AiSync.setAiEnabled(engineSettings, mcpServer, enabled, neoState)
+                        }
+                    }
+                    neoState.onAiAutoOffChange = { label ->
+                        uiScope.launch {
+                            AiSync.setAutoOff(engineSettings, label, neoState)
+                        }
+                    }
+                    neoState.onAiPermChange = { category, enabled ->
+                        uiScope.launch {
+                            AiSync.setAiPerm(engineSettings, category, enabled)
+                        }
+                    }
+                    neoState.onGeneratePairing = {
+                        uiScope.launch {
+                            AiSync.generatePairing(pairingManager, neoState)
+                        }
+                    }
+                    neoState.onDisconnectDevice = { id ->
+                        uiScope.launch { pairingManager.disconnect(id) }
+                    }
+                    neoState.onOpenMuseConnect = {
+                        navController.navigate(NeoDMDestination.MuseConnect.route)
+                    }
+                    neoState.onOpenExtractor = { url ->
+                        navController.navigate(NeoDMDestination.Extractor.createRoute(url))
+                    }
+                    neoState.onShareFeedMedia = { media ->
+                        shareFeedMedia(this@MainActivity, media)
+                    }
+                    // Beta: the remove confirmation — the UI asks first
+                    // (askBeforeRemove); this hook does the actual removal
+                    // once the user confirms. Assumes the Detail context
+                    // (navigateUp after removing); a list remove would
+                    // need its own hook.
+                    neoState.onRemoveConfirmed = { id ->
+                        uiScope.launch {
+                            downloadCommands.remove(id)
+                            navController.navigateUp()
+                        }
+                    }
+                }
+                // UI v2: the real browser host — the forked Fulguris
+                // core (TabsManager + WebPageTab + WebViewEx) with the
+                // app's ad blocker and media sniffer (see
+                // FulgurisBrowserHost). Spec 019: the old System
+                // WebView engine is gone.
+                val browserHost = remember { FulgurisBrowserHost(this@MainActivity, neoState) }
+                LaunchedEffect(browserHost) {
+                    neoState.browserBridge = browserHost
+                }
+                // Spec 015 (§4): the browser's Activity-owned pieces —
+                // the voice recognizer (omnibox mic), the file picker
+                // (a page's `<input type=file>`), and the Android
+                // runtime permissions the site-permission flow requests.
+                // The search engine loads once at startup and is saved
+                // on every change (the same hook pattern as the stores
+                // below); page darkening follows the resolved theme.
+                LaunchedEffect(browserHost) {
+                    neoState.searchEngineId = browserHost.prefsStore.loadSearchEngine()
+                    neoState.onSearchEngineChange = { id ->
+                        uiScope.launch { browserHost.prefsStore.saveSearchEngine(id) }
+                    }
+                    neoState.onVoiceSearchRequest = {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(
+                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                            )
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Search or type a URL")
+                        }
+                        runCatching { voiceSearchLauncher.launch(intent) }
+                            .onFailure { neoState.toast("Voice search is not available") }
+                    }
+                    voiceSearchResult = { text -> neoState.onVoiceSearchResult(text) }
+                    // Spec 021 (B-04): the default-browser request — the
+                    // system role dialog when the role is available,
+                    // else the default-apps settings page. The result
+                    // re-checks the role (see defaultBrowserLauncher).
+                    neoState.onRequestDefaultBrowser = {
+                        val roleManager = getSystemService(android.app.role.RoleManager::class.java)
+                        val requestIntent = roleManager
+                            ?.createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER)
+                        if (requestIntent != null) {
+                            runCatching { defaultBrowserLauncher.launch(requestIntent) }
+                                .onFailure {
+                                    startActivity(
+                                        Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+                                    )
+                                }
+                        } else {
+                            startActivity(
+                                Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+                            )
+                        }
+                    }
+                    refreshDefaultBrowser()
+                    neoState.onFileChooserRequest = { multiple, acceptTypes ->
+                        fileChooserResult = { uris ->
+                            (neoState.browserBridge as? FulgurisBrowserHost)?.answerFileChooser(uris)
+                        }
+                        // Spec 021 A-10: the page's accept types travel
+                        // with the request — an image/* input gets an
+                        // image picker, not a generic one.
+                        val types = acceptTypes.ifEmpty { arrayOf("*/*") }
+                        if (multiple) {
+                            fileChooserMultipleLauncher.launch(types)
+                        } else {
+                            fileChooserLauncher.launch(types.first())
+                        }
+                    }
+                    neoState.onAndroidPermissionRequest = { permissions, onResult ->
+                        androidPermissionResult = onResult
+                        androidPermissionLauncher.launch(permissions)
+                    }
+                }
+                LaunchedEffect(resolvedDark) {
+                    browserHost.setPageDarkMode(resolvedDark)
+                }
+                // Spec 013 (Phase A): custom browser shortcuts — loaded
+                // once at startup from the DataStore, saved on every
+                // change (the same hook pattern as the AiSync hooks
+                // above). A corrupt stored value loads as an empty list.
+                val shortcutStore = remember { ShortcutStore(this@MainActivity) }
+                LaunchedEffect(shortcutStore) {
+                    neoState.setCustomShortcuts(shortcutStore.load())
+                    neoState.onCustomShortcutsChange = { list ->
+                        uiScope.launch { shortcutStore.save(list) }
+                    }
+                }
+                // Spec 013 (A5): bookmarks + history — the same pattern.
+                // Both are the app's own persistent stores (the
+                // browser.db DAOs are :browser-process-only and never
+                // written by production code — see BookmarkStore /
+                // HistoryStore).
+                val bookmarkStore = remember { BookmarkStore(this@MainActivity) }
+                LaunchedEffect(bookmarkStore) {
+                    neoState.setBookmarks(bookmarkStore.load())
+                    neoState.setBookmarkFolders(bookmarkStore.loadFolders())
+                    neoState.onBookmarksChange = { list ->
+                        uiScope.launch { bookmarkStore.save(list) }
+                    }
+                    neoState.onBookmarkFoldersChange = { list ->
+                        uiScope.launch { bookmarkStore.saveFolders(list) }
+                    }
+                }
+                val historyStore = remember { HistoryStore(this@MainActivity) }
+                LaunchedEffect(historyStore) {
+                    neoState.setHistory(historyStore.load())
+                    neoState.onHistoryChange = { list ->
+                        uiScope.launch { historyStore.save(list) }
+                    }
+                }
+                // Spec 019 (§4): the NTP shortcuts + Discover feed
+                // resolve a page's favicon through the host's
+                // FaviconModel (the UI must never read the core
+                // directly). Resolved once per URL into
+                // `urlFavicons`; a failed lookup leaves the
+                // first-letter tile in place.
+                LaunchedEffect(browserHost) {
+                    neoState.onRequestUrlFavicon = { url, title ->
+                        uiScope.launch {
+                            runCatching { browserHost.faviconForUrl(url, title) }
+                                .onSuccess { neoState.urlFavicons[url] = it.asImageBitmap() }
+                        }
+                    }
+                }
                 // Phase 2.12 (T088/T091): Safe Mode state, refreshed by
                 // the 60-second ticker below; disk-full auto-resume is
                 // attempted once when the activity first appears.
@@ -401,20 +778,30 @@ class MainActivity : FragmentActivity() {
                     .onboardingStore.onboardingCompleted.collectAsState(initial = null)
                 // Phase 3.13 (T092): the app-lock toggle.
                 val appLockEnabled by engineSettings.appLockEnabled.collectAsState(initial = false)
-                // Phase 3.12 (T081/T084): a pending share/shortcut
-                // opens the Add route once lane A's 3.1 registers it
-                // (findNode guard — never a crash before then).
+                // UI v2 (2026-11-30): a pending share/shortcut opens
+                // the NEW Add sheet — first go to the Downloads tab
+                // (the sheet lives in NeoDmApp there), then open the
+                // sheet with the shared URL (empty for the shortcut).
                 LaunchedEffect(pendingShareUrl, openAddRequested) {
                     val open = openAddRequested || pendingShareUrl != null
                     if (!open) return@LaunchedEffect
-                    if (navController.graph.findNode(NeoDMDestination.Add.route) == null) {
-                        return@LaunchedEffect
+                    if (navController.currentDestination?.route != NeoDMDestination.Downloads.route) {
+                        navController.navigateToBottomTab(NeoDMDestination.Downloads)
                     }
-                    navController.navigate(NeoDMDestination.Add.route)
-                    navController.getBackStackEntry(NeoDMDestination.Add.route)
-                        .savedStateHandle["shared_url"] = pendingShareUrl
+                    neoState.openAddSheet(pendingShareUrl ?: "")
                     pendingShareUrl = null
                     openAddRequested = false
+                }
+                // Spec 015 (§4): a home-screen shortcut — go to the
+                // Browser tab and open its URL (a new tab when the URL
+                // is not already open).
+                LaunchedEffect(pendingBrowserUrl) {
+                    val url = pendingBrowserUrl ?: return@LaunchedEffect
+                    if (navController.currentDestination?.route != NeoDMDestination.Browser.route) {
+                        navController.navigateToBottomTab(NeoDMDestination.Browser)
+                    }
+                    neoState.openUrl(url)
+                    pendingBrowserUrl = null
                 }
                 // Phase 3.12 (T084): the widget trigger — the engine's
                 // own list flow drives it (event-driven); the updater
@@ -444,22 +831,15 @@ class MainActivity : FragmentActivity() {
                         widgetUpdater.onStateChanged(System.currentTimeMillis(), state)
                     }
                 }
-                val browserEnabled by engineSettings.browserEnabled.collectAsState(initial = false)
                 Box(modifier = Modifier.fillMaxSize()) {
-                Scaffold(
-                    bottomBar = {
-                        Column {
-                            if (BuildConfig.DEBUG) {
-                                DebugNavRow(navController = navController)
-                            }
-                            TokenBottomNav(
-                                currentRoute = currentRoute,
-                                onTab = { navController.navigateToBottomTab(it) },
-                            )
-                        }
-                    },
-                ) { padding ->
-                    Column(modifier = Modifier.padding(padding)) {
+                    // UI v2 (2026-11-30): NeoDmApp is the shell and
+                    // owns the 3-item bottom nav — no Scaffold bottom
+                    // bar any more. The Safe Mode banner and the
+                    // clipboard prompt sit above the NavHost in-flow;
+                    // the NavHost fills the rest.
+                    Column(
+                        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+                    ) {
                         // Phase 2.12 (T088): the Safe Mode banner — the
                         // app crashed repeatedly, so only safe modules
                         // are running. The user can exit it here, or it
@@ -516,37 +896,62 @@ class MainActivity : FragmentActivity() {
                             startDestination = NeoDMDestination.Downloads.route,
                             modifier = Modifier.weight(1f),
                         ) {
-                            // Phase 3.2 (T020): the real Downloads
-                            // list — the placeholder and its
-                            // MainActivity FAB are gone; the screen
-                            // owns its own "Add download" FAB.
+                            // UI v2 (2026-11-30): the new shell is the
+                            // NavHost start destination — Downloads /
+                            // Browser / Settings with the preview
+                            // design, real data via NeoViewModel. A row
+                            // tap opens the download's Detail route;
+                            // the media sheet overlays when open. The
+                            // debug row sits above the shell in debug
+                            // builds only. The old DownloadsListScreen
+                            // is superseded (kept in the tree, no
+                            // longer hosted).
                             composable(NeoDMDestination.Downloads.route) {
-                                val listViewModel: DownloadsListViewModel = viewModel(
-                                    factory = DownloadsListViewModelFactory(
-                                        downloadCommands,
-                                        listPreferences,
-                                        queueRepository,
-                                        linkHealthStore,
-                                    ),
-                                )
-                                DownloadsListScreen(
-                                    viewModel = listViewModel,
-                                    onAddClick = {
-                                        navController.navigate(
-                                            NeoDMDestination.Add.route,
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    if (BuildConfig.DEBUG) {
+                                        DebugNavRow(navController = navController)
+                                    }
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        NeoDmApp(
+                                            state = neoState,
+                                            onItemClick = { name ->
+                                                handleNeoItemClick(name, navController, neoState)
+                                            },
+                                            pageContent = { url ->
+                                                FulgurisBrowserPage(
+                                                    state = neoState,
+                                                    host = browserHost,
+                                                    url = url,
+                                                )
+                                            },
+                                            onDownloadClick = { id ->
+                                                navController.navigate(
+                                                    NeoDMDestination.Detail.createRoute(id),
+                                                )
+                                            },
+                                            connectionsPerFile = settingsSyncState.connectionsPerFile,
+                                            connectionsCeiling = settingsSyncState.connectionsCeiling,
+                                            deviceTierName = settingsSyncState.deviceTierName,
+                                            manyConnections = settingsSyncState.manyConnections,
+                                            onManyConnectionsChange = { many ->
+                                                uiScope.launch {
+                                                    engineSettings.setManyConnections(many)
+                                                }
+                                            },
+                                            speedLimitBps = settingsSyncState.speedLimitBps,
+                                            speedLimitKnown = settingsSyncState.speedLimitKnown,
+                                            onSpeedLimitChange = { bps ->
+                                                uiScope.launch {
+                                                    engineSettings.setGlobalSpeedLimitBps(bps)
+                                                }
+                                            },
+                                            healthSummary = settingsSyncState.healthSummary,
                                         )
-                                    },
-                                    onDownloadClick = { id ->
-                                        navController.navigate(
-                                            NeoDMDestination.Detail.createRoute(id),
-                                        )
-                                    },
-                                    onCategoriesClick = {
-                                        navController.navigate(
-                                            NeoDMDestination.Categories.route,
-                                        )
-                                    },
-                                )
+                                        if (neoState.mediaPanelOpen) {
+                                            NeoMediaSheet(neoState)
+                                        }
+                                    }
+                                }
                             }
                             // Phase 3.2 (T023): the categories screen.
                             composable(NeoDMDestination.Categories.route) {
@@ -594,10 +999,10 @@ class MainActivity : FragmentActivity() {
                                         }
                                     },
                                     onRemove = {
-                                        detailScope.launch {
-                                            downloadCommands.remove(detailId)
-                                            navController.navigateUp()
-                                        }
+                                        // Beta: ask-before-remove — the UI
+                                        // asks first; the actual removal runs
+                                        // through neoState.onRemoveConfirmed.
+                                        neoState.requestRemove(detailId)
                                     },
                                     onBack = { navController.navigateUp() },
                                 )
@@ -630,22 +1035,11 @@ class MainActivity : FragmentActivity() {
                                     onAdded = { navController.navigateUp() },
                                 )
                             }
-                            composable(NeoDMDestination.Browser.route) {
-                                if (browserEnabled) {
-                                    BrowserPlaceholder(
-                                        onOpenBrowser = {
-                                            startActivity(
-                                                Intent(
-                                                    this@MainActivity,
-                                                    BrowserActivity::class.java,
-                                                ),
-                                            )
-                                        },
-                                    )
-                                } else {
-                                    BrowserNotReadyPlaceholder()
-                                }
-                            }
+                            // UI v2 (2026-11-30): the Browser tab lives
+                            // inside NeoDmApp now (real WebView via
+                            // FulgurisBrowserHost) — no NavHost entry any
+                            // more. The :browser-process BrowserActivity
+                            // is still used for expired-link taps.
                             // Phase 5.3 (T117, G-3): the extractor media
                             // flow — the quality picker for a page /
                             // manifest URL. Reached from the media panel
@@ -683,25 +1077,167 @@ class MainActivity : FragmentActivity() {
                                     onBack = { navController.navigateUp() },
                                 )
                             }
-                            composable(NeoDMDestination.Settings.route) {
-                                // Phase 7.5 (T065): the "Connect to
-                                // Muse" row shows the connected
-                                // client, if any, and navigates to
-                                // the pairing screen.
-                                val devices by pairingManager.observeDevices()
-                                    .collectAsState(initial = emptyList())
-                                SettingsScreen(
-                                    settings = engineSettings,
-                                    museConnected = devices.isNotEmpty(),
-                                    museClientName = devices.firstOrNull()?.displayName,
-                                    onMuseConnectClick = {
+                            // UI v2 (2026-11-30): the Settings tab lives
+                            // inside NeoDmApp now (real settings via
+                            // NeoSettingsSync) — no NavHost entry any
+                            // more. Its rows land on the routes below.
+                            // Queues & schedule — the "Queues & schedule"
+                            // Settings row lands here; the Scheduler
+                            // button on the screen reaches the scheduler.
+                            composable(NeoDMDestination.Queues.route) {
+                                val queueViewModel: QueueViewModel = viewModel(
+                                    factory = QueueViewModelFactory(
+                                        downloadCommands,
+                                        queueRepository,
+                                        deviceProfileProvider,
+                                    ),
+                                )
+                                QueueScreen(
+                                    viewModel = queueViewModel,
+                                    onSchedulerClick = {
                                         navController.navigate(
-                                            NeoDMDestination.MuseConnect.route,
+                                            NeoDMDestination.Scheduler.route,
                                         )
                                     },
-                                    onAuditLogClick = {
-                                        navController.navigate(
-                                            NeoDMDestination.AuditLog.route,
+                                )
+                            }
+                            composable(NeoDMDestination.Scheduler.route) {
+                                val queues by queueRepository.observeAll()
+                                    .collectAsState(initial = emptyList())
+                                val schedules = queues.map { entity ->
+                                    SchedulerEngine.QueueSchedule(
+                                        queueId = entity.id,
+                                        queueName = entity.name,
+                                        scheduleEnabled = entity.scheduleEnabled,
+                                        scheduleStartMinutes = entity.scheduleStartMinutes,
+                                        scheduleStopMinutes = entity.scheduleStopMinutes,
+                                        scheduleDays = entity.scheduleDays,
+                                        scheduleOnceDate = entity.scheduleOnceDate,
+                                        capEnabled = entity.capEnabled,
+                                        capBytes = entity.capBytes,
+                                        capHours = entity.capHours,
+                                        // No period accounting is kept
+                                        // per queue — null means the
+                                        // period has not started.
+                                        capPeriodStartMs = null,
+                                        capBytesUsed = 0,
+                                    )
+                                }
+                                val schedulerScope = rememberCoroutineScope()
+                                SchedulerScreen(
+                                    schedules = schedules,
+                                    onSave = { schedule ->
+                                        schedulerScope.launch {
+                                            val entity = queueRepository.get(schedule.queueId)
+                                                ?: return@launch
+                                            queueRepository.update(
+                                                entity.copy(
+                                                    scheduleEnabled = schedule.scheduleEnabled,
+                                                    scheduleStartMinutes = schedule.scheduleStartMinutes,
+                                                    scheduleStopMinutes = schedule.scheduleStopMinutes,
+                                                    scheduleDays = schedule.scheduleDays,
+                                                    scheduleOnceDate = schedule.scheduleOnceDate,
+                                                    capEnabled = schedule.capEnabled,
+                                                    capBytes = schedule.capBytes,
+                                                    capHours = schedule.capHours,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    onExactAlarmGuide = {
+                                        startActivity(
+                                            ExactAlarmGuide.exactAlarmSettingsIntent(packageName),
+                                        )
+                                    },
+                                )
+                            }
+                            // Storage — the "Download folder" Settings
+                            // row lands here. Items are the COMPLETED
+                            // downloads, read from Room; the path is
+                            // the real public Downloads file, the size
+                            // is the file on disk when it exists.
+                            composable(NeoDMDestination.Storage.route) {
+                                val downloadsDir = Environment.getExternalStoragePublicDirectory(
+                                    Environment.DIRECTORY_DOWNLOADS,
+                                )
+                                val storageItems by downloadRepository.observeAll()
+                                    .map { entities ->
+                                        entities.filter {
+                                            it.status == DownloadStatus.COMPLETED
+                                        }.map { entity ->
+                                            val file = File(downloadsDir, entity.fileName)
+                                            StorageItem(
+                                                downloadId = entity.id,
+                                                fileName = entity.fileName,
+                                                path = file.absolutePath,
+                                                sizeBytes = if (file.exists()) {
+                                                    file.length()
+                                                } else {
+                                                    entity.totalBytes ?: entity.downloadedBytes
+                                                },
+                                                status = entity.status,
+                                                // updatedAt moves on every
+                                                // status change — for a
+                                                // COMPLETED row that is
+                                                // the completion time.
+                                                completedAtMs = entity.updatedAt,
+                                            )
+                                        }
+                                    }
+                                    .collectAsState(initial = emptyList())
+                                val totalBytes = storageItems.sumOf { it.sizeBytes }
+                                val storageScope = rememberCoroutineScope()
+                                StorageScreen(
+                                    items = storageItems,
+                                    totalBytes = totalBytes,
+                                    onAutoDelete = { candidates, choice ->
+                                        storageScope.launch {
+                                            for (item in candidates) {
+                                                when (choice) {
+                                                    AutoDeleteChoice.FILES_ONLY ->
+                                                        File(item.path).delete()
+                                                    AutoDeleteChoice.FILES_AND_RECORDS ->
+                                                        downloadCommands.remove(
+                                                            item.downloadId,
+                                                            deleteFiles = true,
+                                                        )
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            // Help — the "Keep downloads running"
+                            // Settings row lands here: the real
+                            // battery-optimization guidance.
+                            composable(NeoDMDestination.Help.route) {
+                                HelpScreen(
+                                    onOpenBatterySettings = {
+                                        startActivity(ExactAlarmGuide.batterySettingsIntent())
+                                    },
+                                )
+                            }
+                            // Diagnostics — the "Self-heal activity"
+                            // Settings row lands here: the heal log +
+                            // module health, with a shareable export.
+                            composable(NeoDMDestination.Diagnostics.route) {
+                                DiagnosticsScreen(
+                                    healEntries = healLogDao.observeRecent(100),
+                                    appVersion = BuildConfig.VERSION_NAME,
+                                    onExport = { text ->
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, text)
+                                        }
+                                        startActivity(
+                                            Intent.createChooser(intent, "Share diagnostics"),
+                                        )
+                                    },
+                                    body = {
+                                        SelfHealActivityScreen(
+                                            healLogDao = healLogDao,
+                                            safeMode = safeMode,
+                                            healthBus = healthBus,
                                         )
                                     },
                                 )
@@ -761,7 +1297,6 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
-                }
                 // Phase 3.9 (T066): first-run onboarding overlay — a
                 // full-screen cover (background = theme background) so
                 // the list and bottom bar never show through it. While
@@ -805,88 +1340,61 @@ class MainActivity : FragmentActivity() {
 }
 
 /**
- * The token bottom nav (T005, design-tokens.md): 3 items (Browser /
- * Downloads / Settings). The middle item is a raised 52dp ink button
- * (orange when active); side items are icon + label with a `pri`
- * underline when active. No NavigationBar — Material's item cannot
- * express the raised middle button.
+ * UI v2 (2026-11-30): the named rows / menu items from NeoDmApp,
+ * routed to real destinations. Rows with no real destination never
+ * reach this handler — the dead menu rows (Bookmark / History /
+ * Bookmarks) are hidden in the UI, and the Dual cap rows are
+ * display-only — so every name that arrives here has a real action.
+ * Anything unknown is a no-op: it must never toast as a placeholder
+ * for a real action.
  */
-@Composable
-private fun TokenBottomNav(
-    currentRoute: String?,
-    onTab: (NeoDMDestination) -> Unit,
+private fun handleNeoItemClick(
+    name: String,
+    navController: NavController,
+    state: NeoState,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TokenNavItem(
-            label = "Browser",
-            icon = Icons.Filled.Language,
-            selected = currentRoute == NeoDMDestination.Browser.route,
-            onClick = { onTab(NeoDMDestination.Browser) },
-        )
-        // Raised middle button (52dp, ink; orange when active).
-        val downloadsSelected = currentRoute == NeoDMDestination.Downloads.route ||
-            currentRoute?.startsWith("downloads/") == true
-        Box(
-            modifier = Modifier
-                .size(52.dp)
-                .clip(CircleShape)
-                .background(if (downloadsSelected) Pri else MaterialTheme.colorScheme.inverseSurface)
-                .clickable { onTab(NeoDMDestination.Downloads) },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Download,
-                contentDescription = "Downloads",
-                tint = MaterialTheme.colorScheme.onPrimary,
-            )
-        }
-        TokenNavItem(
-            label = "Settings",
-            icon = Icons.Filled.Settings,
-            selected = currentRoute == NeoDMDestination.Settings.route,
-            onClick = { onTab(NeoDMDestination.Settings) },
-        )
+    when (name) {
+        "Queues & schedule" -> navController.navigate(NeoDMDestination.Queues.route)
+        "Download folder" -> navController.navigate(NeoDMDestination.Storage.route)
+        "Keep downloads running" -> navController.navigate(NeoDMDestination.Help.route)
+        "Self-heal activity" -> navController.navigate(NeoDMDestination.Diagnostics.route)
+        "Reload" -> state.reloadPage()
+        "Add tab to new group" -> state.groupCurrentTab()
+        "Clear browsing data" -> state.requestClearBrowsingData()
+        "Page grabber" -> state.openMediaPanel()
+        "Desktop site" -> state.toggleDesktopSite()
     }
 }
 
-@Composable
-private fun TokenNavItem(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (selected) Pri else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) Pri else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        // `pri` underline on active (the filter-tab pattern).
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(if (selected) Pri else Color.Transparent),
-        )
+/**
+ * UI v2 (2026-11-30): the manual factory for QueueViewModel (the
+ * plain-ViewModel pattern used across this activity — no Hilt
+ * ViewModel injection for these screens).
+ */
+private class QueueViewModelFactory(
+    private val commands: DownloadCommands,
+    private val queueRepository: QueueRepository,
+    private val deviceProfileProvider: DeviceProfileProvider,
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        require(modelClass == QueueViewModel::class.java) {
+            "QueueViewModelFactory only creates QueueViewModel"
+        }
+        return QueueViewModel(commands, queueRepository, deviceProfileProvider) as T
     }
+}
+
+/**
+ * UI v2 (2026-11-30): shares the feed card's real media link — the
+ * system share sheet for the URL the sniffer actually observed.
+ */
+private fun shareFeedMedia(context: Context, media: FeedMedia) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, media.url)
+    }
+    context.startActivity(Intent.createChooser(intent, "Share link"))
 }
 
 /**
@@ -923,36 +1431,7 @@ private fun DebugNavRow(
     }
 }
 
-/** The browser tab while the flag is on (Phase 4.6 lands the real UI). */
-@Composable
-private fun BrowserPlaceholder(onOpenBrowser: () -> Unit) {
-    Column(modifier = Modifier.padding(16.dp)) {
-        Text(
-            text = "Browser",
-            style = MaterialTheme.typography.titleLarge,
-        )
-        Text(
-            text = "The full browser UI lands in Phase 4.6. " +
-                "This opens the browser process host.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Button(onClick = onOpenBrowser) {
-            Text(text = "Open browser")
-        }
-    }
-}
-
-/** The browser tab while the `browser_enabled` flag is off. */
-@Composable
-private fun BrowserNotReadyPlaceholder() {
-    Column(modifier = Modifier.padding(16.dp)) {
-        Text(
-            text = "Browser",
-            style = MaterialTheme.typography.titleLarge,
-        )
-        Text(
-            text = "The browser arrives in Phase 4.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-    }
-}
+// UI v2 (2026-11-30): the old BrowserPlaceholder /
+// BrowserNotReadyPlaceholder are gone — the Browser tab is the real
+// WebView inside NeoDmApp now, and the :browser-process
+// BrowserActivity is only opened for expired-link taps.

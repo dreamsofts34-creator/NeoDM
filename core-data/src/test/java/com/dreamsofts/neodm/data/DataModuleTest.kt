@@ -138,29 +138,47 @@ class DataModuleTest {
         }
 
     /**
-     * Phase 6-7 (spec 011 T015/T017, SC-6.0): the 6 new keys + the
-     * NIA toggle read their defaults from a fresh empty DataStore —
-     * a missing `nia_enabled` key reads as OFF, `mcp_enabled` OFF,
-     * `mcp_auto_off_minutes` 30, all three AI-permission toggles OFF,
-     * `mcp_last_pairing_at` null. Same real-DataStore pattern as the
-     * T004 test above (no fake).
+     * Beta (spec 014, Settings lane): the 7 new keys read their
+     * defaults from a fresh empty DataStore — dual ON, warn ON,
+     * stop-on-roaming ON, ask-before-remove ON, no daily cap (null),
+     * 0 bytes used today, no date — and a set value round-trips.
+     * Same real-DataStore pattern as the tests above (no fake).
      */
     @Test
-    fun `phase 6-7 keys read their defaults from an empty DataStore`() = runBlocking {
-        val dir = Files.createTempDirectory("neodm-settings-67-test").toFile()
+    fun `beta settings keys read their defaults and round-trip`() = runBlocking {
+        val dir = Files.createTempDirectory("neodm-settings-beta-test").toFile()
         try {
             val file = File(dir, "neodm_settings.preferences_pb")
             val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
             val settings = DataStoreEngineSettings(
                 PreferenceDataStoreFactory.create(scope = scope, produceFile = { file }),
             )
-            assertFalse(settings.niaEnabled.first())
-            assertFalse(settings.mcpEnabled.first())
-            assertEquals(30, settings.mcpAutoOffMinutes.first())
-            assertFalse(settings.aiPermDownloads.first())
-            assertFalse(settings.aiPermQueue.first())
-            assertFalse(settings.aiPermBrowser.first())
-            assertNull(settings.mcpLastPairingAt.first())
+            // Defaults.
+            assertTrue(settings.dualEnabled.first())
+            assertTrue(settings.warnBeforeData.first())
+            assertTrue(settings.stopOnRoaming.first())
+            assertTrue(settings.askBeforeRemove.first())
+            assertNull(settings.dailyMobileDataCapBytes.first())
+            assertEquals(0L, settings.dailyMobileBytesUsed.first())
+            assertNull(settings.dailyMobileBytesDate.first())
+            // Round-trip.
+            settings.setDualEnabled(false)
+            assertFalse(settings.dualEnabled.first())
+            settings.setWarnBeforeData(false)
+            assertFalse(settings.warnBeforeData.first())
+            settings.setStopOnRoaming(false)
+            assertFalse(settings.stopOnRoaming.first())
+            settings.setAskBeforeRemove(false)
+            assertFalse(settings.askBeforeRemove.first())
+            settings.setDailyMobileDataCapBytes(2L * 1024L * 1024L * 1024L)
+            assertEquals(2L * 1024L * 1024L * 1024L, settings.dailyMobileDataCapBytes.first())
+            // A zero cap clears it (null = no cap).
+            settings.setDailyMobileDataCapBytes(0L)
+            assertNull(settings.dailyMobileDataCapBytes.first())
+            settings.setDailyMobileBytesUsed(123_456L)
+            assertEquals(123_456L, settings.dailyMobileBytesUsed.first())
+            settings.setDailyMobileBytesDate("2026-11-30")
+            assertEquals("2026-11-30", settings.dailyMobileBytesDate.first())
             scope.cancel()
         } finally {
             dir.deleteRecursively()

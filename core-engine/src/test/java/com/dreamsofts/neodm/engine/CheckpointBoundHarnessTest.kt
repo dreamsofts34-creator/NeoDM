@@ -58,9 +58,26 @@ class CheckpointBoundHarnessTest {
 
     private suspend fun awaitStatus(id: Long, timeoutMs: Long = 180_000) {
         withTimeout(timeoutMs) {
+            // Progress logging (1 GiB diagnosis 2026-11-30): the previous run
+            // burned its full timeout with zero output, so a stall was
+            // indistinguishable from slow progress. Log status + bytes
+            // every 10 s so the next run shows whether bytes flow, at
+            // what speed, and in which phase it stalls.
+            val startMs = System.currentTimeMillis()
+            var lastLogMs = startMs
+            var lastBytes = 0L
             while (true) {
                 val row = kit.repository.get(id)
                 if (row != null && row.status == DownloadStatus.COMPLETED) return@withTimeout
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastLogMs >= 10_000) {
+                    val bytes = row?.downloadedBytes ?: 0L
+                    val elapsedS = (nowMs - startMs) / 1000.0
+                    val rateMiBs = (bytes - lastBytes).toDouble() / (nowMs - lastLogMs) * 1000.0 / (1024.0 * 1024.0)
+                    println("[awaitStatus] id=$id elapsed=${"%.1f".format(elapsedS)}s status=${row?.status} downloaded=${"%.1f".format(bytes / (1024.0 * 1024.0))} MiB rate=${"%.2f".format(rateMiBs)} MiB/s")
+                    lastLogMs = nowMs
+                    lastBytes = bytes
+                }
                 delay(50)
             }
         }

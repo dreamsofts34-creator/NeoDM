@@ -106,6 +106,7 @@ dependencies {
     implementation(project(":core-engine"))
     implementation(project(":feature-downloads"))
     implementation(project(":feature-browser"))
+    implementation(project(":fulguris-core"))
     implementation(project(":feature-extractor"))
     implementation(project(":feature-torrent"))
     implementation(project(":automation"))
@@ -118,4 +119,31 @@ dependencies {
     implementation(libs.room.runtime)
     // Phase 7.5 (T065): ZXing core for the pairing QR code.
     implementation(libs.zxing.core)
+    // Spec 013 (proper browser): CameraX + ML Kit Barcode Scanning for
+    // the real in-app QR scanner (omnibox scan button). On-device only,
+    // no network. CameraX 1.7.0, ML Kit 17.3.0 (both verified 2026-11-30).
+    implementation(libs.camerax.camera2)
+    implementation(libs.camerax.lifecycle)
+    implementation(libs.camerax.view)
+    implementation(libs.mlkit.barcode.scanning)
+    // Spec 013 (proper browser): DataStore Preferences for the shortcut
+    // store (custom browser shortcuts, persisted). Same artifact
+    // core-data uses; declared here so :app compiles against it
+    // directly (implementation deps are not transitive).
+    implementation(libs.datastore.preferences)
+    // Spec 013 (Bug 4): Android 12 SplashScreen API for the splash
+    // screen (installed in MainActivity before setContent).
+    implementation(libs.core.splashscreen)
+    // Spec 015 (native WebView engine): androidx.webkit for the
+    // multi-profile incognito (ProfileStore) and page darkening
+    // (WebSettingsCompat) — the host (NeoBrowserHost / NeoBrowserPage)
+    // creates and binds the WebView directly, so :app needs the dep on
+    // its own classpath. GeckoView is gone.
+    implementation(libs.webkit)
+    // Spec 015: androidx.core:core-ktx for ShortcutManagerCompat
+    // ("Add to Home screen" — pinned shortcuts).
+    implementation(libs.core.ktx)
+    // Spec 015: kotlinx-coroutines-android — the host (NeoBrowserHost)
+    // launches the BrowserPrefsStore reads/writes on its own scope.
+    implementation(libs.coroutines.android)
 }

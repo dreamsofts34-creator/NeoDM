@@ -279,12 +279,122 @@ interface EngineSettings {
 
     suspend fun setDataSaverEnabled(enabled: Boolean)
 
+    /** Do-Not-Track header (spec 021 B-06). Default false. */
+    val dntEnabled: Flow<Boolean>
+
+    suspend fun setDntEnabled(enabled: Boolean)
+
+    /** Global Privacy Control header (spec 021 B-06). Default false. */
+    val gpcEnabled: Flow<Boolean>
+
+    suspend fun setGpcEnabled(enabled: Boolean)
+
+    /** Safe Browsing (spec 021 B-06). Default true. */
+    val safeBrowsingEnabled: Flow<Boolean>
+
+    suspend fun setSafeBrowsingEnabled(enabled: Boolean)
+
+    /**
+     * Global text-size offset (spec 021 B-06): textZoom =
+     * browserTextSize + 50. Default 50 (100%). Range 0–150
+     * (50%–200%). Per-site textZoom (spec 021 A-16) overrides it.
+     */
+    val browserTextSize: Flow<Int>
+
+    suspend fun setBrowserTextSize(offset: Int)
+
+    /** Homepage URL (spec 021 B-06). Null = the New Tab page. */
+    val homepageUrl: Flow<String?>
+
+    suspend fun setHomepageUrl(url: String?)
+
     /**
      * Default UA profile (Phase 4.7/4.9). Null = system default.
      */
     val defaultUaProfile: Flow<String?>
 
     suspend fun setDefaultUaProfile(profile: String?)
+
+    // ---- Beta keys (spec 014, Settings lane) ----
+    //
+    // These were local-only UI state in the v2 UI (NeoState) with no
+    // backend; each now has a real DataStore key, a real UI sync
+    // (NeoSettingsSync) and a real enforcement point. Defaults match
+    // the v2 UI defaults so existing installs keep their behaviour.
+
+    /**
+     * Dual-connection preference (Beta, Bug 2 Phase A). Default true:
+     * the user wants dual. The EFFECTIVE dual state is preference
+     * AND Wi-Fi available AND cellular available — the UI shows the
+     * effective state, never the raw preference. The engine effect:
+     * dual ON permits mobile data for downloads (wifiOnlyGlobal is
+     * cleared); dual OFF restricts downloads to Wi-Fi only. There is
+     * no per-transport dual engine yet; this is the preference + the
+     * mobile-data permission, not a multipath switch.
+     */
+    val dualEnabled: Flow<Boolean>
+
+    suspend fun setDualEnabled(enabled: Boolean)
+
+    /**
+     * Warn before using mobile data (Beta). Default true: starting a
+     * download while the active transport is cellular shows a
+     * confirmation first. Enforced in NeoState.startDownload.
+     */
+    val warnBeforeData: Flow<Boolean>
+
+    suspend fun setWarnBeforeData(enabled: Boolean)
+
+    /**
+     * Stop downloads on roaming (Beta). Default true: a download
+     * must not start while the active network is roaming, and running
+     * downloads are paused when roaming starts. The roaming signal
+     * comes from the network (NET_CAPABILITY_NOT_ROAMING absent =
+     * roaming); enforced by the app (start gate + roaming watcher).
+     */
+    val stopOnRoaming: Flow<Boolean>
+
+    suspend fun setStopOnRoaming(enabled: Boolean)
+
+    /**
+     * Ask before removing a download (Beta). Default true: removing
+     * a download from the UI asks first. Enforced in the UI remove
+     * flow (NeoState.requestRemove + confirmation dialog). The MCP
+     * remove_downloads tool does not yet read this key (follow-up).
+     */
+    val askBeforeRemove: Flow<Boolean>
+
+    suspend fun setAskBeforeRemove(enabled: Boolean)
+
+    /**
+     * Daily mobile-data cap, bytes (Beta). Null = no cap. Enforced
+     * by the app: new mobile-data starts are refused and running
+     * mobile downloads are paused once today's mobile usage reaches
+     * the cap. The usage is sampled from download progress while the
+     * UI is alive (see dailyMobileBytesUsed); an engine-side byte
+     * counter is the accurate follow-up.
+     */
+    val dailyMobileDataCapBytes: Flow<Long?>
+
+    suspend fun setDailyMobileDataCapBytes(bytes: Long?)
+
+    /**
+     * Mobile-data bytes used today (Beta). Reset to 0 when
+     * [dailyMobileBytesDate] changes. Written by the app's usage
+     * tracker (NeoSettingsSync), never by the UI directly.
+     */
+    val dailyMobileBytesUsed: Flow<Long>
+
+    suspend fun setDailyMobileBytesUsed(bytes: Long)
+
+    /**
+     * The date [dailyMobileBytesUsed] belongs to, "yyyy-MM-dd" in
+     * the device timezone. Null = never tracked. Written by the
+     * app's usage tracker alongside the usage.
+     */
+    val dailyMobileBytesDate: Flow<String?>
+
+    suspend fun setDailyMobileBytesDate(date: String?)
 }
 
 /** [EngineSettings] backed by a Preferences DataStore (T005). */
@@ -636,6 +746,47 @@ class DataStoreEngineSettings(
         dataStore.edit { preferences -> preferences[DATA_SAVER_ENABLED_KEY] = enabled }
     }
 
+    override val dntEnabled: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[DNT_ENABLED_KEY] ?: false }
+
+    override suspend fun setDntEnabled(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[DNT_ENABLED_KEY] = enabled }
+    }
+
+    override val gpcEnabled: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[GPC_ENABLED_KEY] ?: false }
+
+    override suspend fun setGpcEnabled(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[GPC_ENABLED_KEY] = enabled }
+    }
+
+    override val safeBrowsingEnabled: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[SAFE_BROWSING_ENABLED_KEY] ?: true }
+
+    override suspend fun setSafeBrowsingEnabled(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[SAFE_BROWSING_ENABLED_KEY] = enabled }
+    }
+
+    override val browserTextSize: Flow<Int> =
+        dataStore.data.map { preferences ->
+            (preferences[BROWSER_TEXT_SIZE_KEY] ?: 50).coerceIn(0, 150)
+        }
+
+    override suspend fun setBrowserTextSize(offset: Int) {
+        dataStore.edit { preferences -> preferences[BROWSER_TEXT_SIZE_KEY] = offset.coerceIn(0, 150) }
+    }
+
+    override val homepageUrl: Flow<String?> =
+        dataStore.data.map { preferences -> preferences[HOMEPAGE_URL_KEY]?.takeIf { it.isNotBlank() } }
+
+    override suspend fun setHomepageUrl(url: String?) {
+        dataStore.edit { preferences ->
+            val clean = url?.trim().orEmpty()
+            if (clean.isBlank()) preferences.remove(HOMEPAGE_URL_KEY)
+            else preferences[HOMEPAGE_URL_KEY] = clean
+        }
+    }
+
     override val defaultUaProfile: Flow<String?> =
         dataStore.data.map { preferences -> preferences[DEFAULT_UA_PROFILE_KEY] }
 
@@ -643,6 +794,64 @@ class DataStoreEngineSettings(
         dataStore.edit { preferences ->
             if (profile == null) preferences.remove(DEFAULT_UA_PROFILE_KEY)
             else preferences[DEFAULT_UA_PROFILE_KEY] = profile
+        }
+    }
+
+    // ---- Beta keys (spec 014, Settings lane) ----
+
+    override val dualEnabled: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[DUAL_ENABLED_KEY] ?: true }
+
+    override suspend fun setDualEnabled(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[DUAL_ENABLED_KEY] = enabled }
+    }
+
+    override val warnBeforeData: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[WARN_BEFORE_DATA_KEY] ?: true }
+
+    override suspend fun setWarnBeforeData(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[WARN_BEFORE_DATA_KEY] = enabled }
+    }
+
+    override val stopOnRoaming: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[STOP_ON_ROAMING_KEY] ?: true }
+
+    override suspend fun setStopOnRoaming(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[STOP_ON_ROAMING_KEY] = enabled }
+    }
+
+    override val askBeforeRemove: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[ASK_BEFORE_REMOVE_KEY] ?: true }
+
+    override suspend fun setAskBeforeRemove(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[ASK_BEFORE_REMOVE_KEY] = enabled }
+    }
+
+    override val dailyMobileDataCapBytes: Flow<Long?> =
+        dataStore.data.map { preferences -> preferences[DAILY_MOBILE_DATA_CAP_BYTES_KEY] }
+
+    override suspend fun setDailyMobileDataCapBytes(bytes: Long?) {
+        dataStore.edit { preferences ->
+            if (bytes == null || bytes <= 0L) preferences.remove(DAILY_MOBILE_DATA_CAP_BYTES_KEY)
+            else preferences[DAILY_MOBILE_DATA_CAP_BYTES_KEY] = bytes
+        }
+    }
+
+    override val dailyMobileBytesUsed: Flow<Long> =
+        dataStore.data.map { preferences -> preferences[DAILY_MOBILE_BYTES_USED_KEY] ?: 0L }
+
+    override suspend fun setDailyMobileBytesUsed(bytes: Long) {
+        require(bytes >= 0L) { "dailyMobileBytesUsed must be >= 0, got $bytes" }
+        dataStore.edit { preferences -> preferences[DAILY_MOBILE_BYTES_USED_KEY] = bytes }
+    }
+
+    override val dailyMobileBytesDate: Flow<String?> =
+        dataStore.data.map { preferences -> preferences[DAILY_MOBILE_BYTES_DATE_KEY] }
+
+    override suspend fun setDailyMobileBytesDate(date: String?) {
+        dataStore.edit { preferences ->
+            if (date == null) preferences.remove(DAILY_MOBILE_BYTES_DATE_KEY)
+            else preferences[DAILY_MOBILE_BYTES_DATE_KEY] = date
         }
     }
 
@@ -692,6 +901,19 @@ class DataStoreEngineSettings(
         val SEARCH_SUGGEST_ENABLED_KEY = booleanPreferencesKey("search_suggest_enabled")
         val HTTPS_ONLY_MODE_KEY = booleanPreferencesKey("https_only_mode")
         val DATA_SAVER_ENABLED_KEY = booleanPreferencesKey("data_saver_enabled")
+        val DNT_ENABLED_KEY = booleanPreferencesKey("dnt_enabled")
+        val GPC_ENABLED_KEY = booleanPreferencesKey("gpc_enabled")
+        val SAFE_BROWSING_ENABLED_KEY = booleanPreferencesKey("safe_browsing_enabled")
+        val BROWSER_TEXT_SIZE_KEY = intPreferencesKey("browser_text_size")
+        val HOMEPAGE_URL_KEY = stringPreferencesKey("homepage_url")
         val DEFAULT_UA_PROFILE_KEY = stringPreferencesKey("default_ua_profile")
+        // Beta keys (spec 014, Settings lane).
+        val DUAL_ENABLED_KEY = booleanPreferencesKey("dual_enabled")
+        val WARN_BEFORE_DATA_KEY = booleanPreferencesKey("warn_before_data")
+        val STOP_ON_ROAMING_KEY = booleanPreferencesKey("stop_on_roaming")
+        val ASK_BEFORE_REMOVE_KEY = booleanPreferencesKey("ask_before_remove")
+        val DAILY_MOBILE_DATA_CAP_BYTES_KEY = longPreferencesKey("daily_mobile_data_cap_bytes")
+        val DAILY_MOBILE_BYTES_USED_KEY = longPreferencesKey("daily_mobile_bytes_used")
+        val DAILY_MOBILE_BYTES_DATE_KEY = stringPreferencesKey("daily_mobile_bytes_date")
     }
 }

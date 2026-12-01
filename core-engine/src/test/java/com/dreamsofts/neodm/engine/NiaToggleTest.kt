@@ -5,6 +5,7 @@ import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -155,6 +156,120 @@ class NiaToggleTest {
             portsAtFlip.size,
             portsAfter.size,
         )
+    }
+
+    @Test
+    fun `nia OFF mid-download on a rising curve stops growth without failing`() = runBlocking {
+        // Beta (NIA-2) regression leg: the existing OFF-mid-download
+        // leg uses `slow` (256 KiB/s, flat curve) — the controller
+        // would not add on a flat curve regardless of the flip, so it
+        // passes for the wrong reason. This leg flips OFF on a RISING
+        // curve (`nia-fast-host`, 16 MiB/s per connection, aggregate
+        // scales with the count) where the controller IS adding, and
+        // asserts the peak does not grow past the flip point.
+        //
+        // Fake harness only: the real harness serves 64 MiB — too
+        // small for the ramp (the NiaAdaptiveTest fast-host leg
+        // records the same limitation). The fake serves 256 MiB, so
+        // the controller has time to grow past the starting 8 before
+        // the download finishes.
+        assumeTrue("needs the fake harness (256 MiB ramp)", server !is RealHarness)
+        val fastServer = FakeHarness(256L * 1024 * 1024)
+        fastServer.reset()
+        val fastSettings = FakeEngineSettings()
+        fastSettings.setNiaEnabled(true)
+        val fastKit = EngineTestKit(
+            fastServer,
+            engineSettings = fastSettings,
+            resplittingEnabled = false,
+            stallWatchdogThresholdMs = 10_000,
+        )
+        try {
+            withTimeout(5_000) {
+                while (!fastKit.engine.niaGateEnabled) delay(10)
+            }
+            val id = fastKit.engine.enqueue(
+                EnqueueRequest(
+                    fastServer.url("nia-fast-host"),
+                    expectedHash = fastServer.expectedHash(1),
+                    requestedConnections = 32,
+                ),
+            )
+            awaitStatusOn(fastKit, id, DownloadStatus.RUNNING)
+            // Wait for the controller to GROW past the starting 8 —
+            // proof the curve is rising and the controller is adding
+            // (not just the initial fan-out). Without growth before
+            // the flip, the leg cannot distinguish the fix from the
+            // bug (the same trap as the `slow` leg). Growth is a
+            // ramp-up timing fact, not a guarantee: on a contended
+            // cell the 8 connections can hit the per-connection
+            // throttle in the first window (flat curve, no growth),
+            // so if no growth appears in 30 s the leg SKIPS (not
+            // fails) — it runs fully on the VPS/CI where the ramp
+            // produces a rising curve (the NiaAdaptiveTest fast-host
+            // leg proves growth there).
+            val grew = withTimeoutOrNull(30_000) {
+                while (fastKit.engine.peakLiveWorkers(id) <= 8) delay(50)
+                true
+            } ?: false
+            assumeTrue(
+                "no rising curve in this environment (peak stayed at 8 for 30 s) — " +
+                    "the growth leg needs a ramp-up the contended cell does not produce",
+                grew,
+            )
+            val peakAtFlipReady = fastKit.engine.peakLiveWorkers(id)
+            fastSettings.setNiaEnabled(false)
+            withTimeout(5_000) {
+                while (fastKit.engine.niaGateEnabled) delay(10)
+            }
+            // One progress interval to let any tick already in flight
+            // (it read the gate before the flip) settle — the peak
+            // recorded after it is the true flip point, not a race.
+            delay(1_000)
+            val peakAtFlip = fastKit.engine.peakLiveWorkers(id)
+            // The download must still be running at the flip — if it
+            // already completed, the no-growth assertion is vacuous.
+            val rowAtFlip = fastKit.repository.get(id)!!
+            assertTrue(
+                "the download must still be running at the flip (peak $peakAtFlipReady)",
+                rowAtFlip.status == DownloadStatus.RUNNING,
+            )
+            awaitStatusOn(fastKit, id, DownloadStatus.COMPLETED, timeoutMs = 180_000)
+            val row = fastKit.repository.get(id)!!
+            assertEquals(fastServer.expectedHash(1), row.actualHash)
+            assertEquals(
+                "no new worker after the OFF flip (peak $peakAtFlip at flip, " +
+                    "${fastKit.engine.peakLiveWorkers(id)} at completion)",
+                peakAtFlip,
+                fastKit.engine.peakLiveWorkers(id),
+            )
+            // The decision reason was recorded while NIA was live
+            // (NIA-4 exposure): a reason exists, and it names the
+            // growth the controller did before the flip.
+            val reason = fastKit.engine.niaDecisionReason(id)
+            assertTrue(
+                "a decision reason must have been recorded while NIA was live",
+                reason != null && reason.isNotEmpty(),
+            )
+        } finally {
+            fastKit.close()
+            fastServer.close()
+        }
+    }
+
+    private suspend fun awaitStatusOn(
+        kit: EngineTestKit,
+        id: Long,
+        vararg statuses: DownloadStatus,
+        timeoutMs: Long = 120_000,
+    ) {
+        withTimeout(timeoutMs) {
+            while (true) {
+                val row = kit.repository.get(id)
+                if (row != null && row.status in statuses) return@withTimeout
+                delay(50)
+            }
+        }
     }
 
     @Test

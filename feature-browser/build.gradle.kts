@@ -29,6 +29,9 @@ dependencies {
     implementation(project(":core-network"))
     implementation(project(":core-runtime"))
     implementation(libs.room.runtime)
+    // Spec 015 (native WebView engine): androidx.webkit for the
+    // multi-profile incognito (ProfileStore) and page darkening
+    // (WebSettingsCompat). GeckoView is gone.
     implementation(libs.webkit)
 
     ksp(libs.room.compiler)

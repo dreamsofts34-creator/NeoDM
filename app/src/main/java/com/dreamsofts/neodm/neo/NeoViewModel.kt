@@ -1,0 +1,280 @@
+package com.dreamsofts.neodm.neo
+
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.dreamsofts.neodm.automation.DownloadCommands
+import com.dreamsofts.neodm.data.DownloadSort
+import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.SourceType
+import com.dreamsofts.neodm.engine.DownloadSummary
+import com.dreamsofts.neodm.engine.EnqueueRequest
+import com.dreamsofts.neodm.logging.LogTags
+import com.dreamsofts.neodm.logging.NeoLog
+import com.neodm.ui.model.DlStatus
+import com.neodm.ui.model.Download
+import com.neodm.ui.model.NeoEngine
+import com.neodm.ui.model.NeoState
+import com.neodm.ui.model.extensionOf
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+/**
+ * Decimal megabytes, matching the UI's `formatSize`
+ * (1000 MB = 1 GB) and the speed formula in the mapping below.
+ */
+private const val BYTES_PER_MB = 1_000_000f
+
+/**
+ * Wires the Compose UI v2 ([NeoState]) to the real download engine.
+ *
+ * The ViewModel IS the [NeoEngine] the UI talks to, and it owns the
+ * [NeoState] — [ui] is constructed with this ViewModel as its engine,
+ * so the UI never runs in demo mode (no sample downloads, no fake
+ * progress). All writes go through [DownloadCommands], the single
+ * write path (no UI file imports the engine or Room write paths
+ * directly); all reads come from [DownloadCommands.list] (the
+ * engine's live summaries) plus [DownloadCommands.observeBranch]
+ * (stored rows, read here only for the per-row AI-origin flag —
+ * see [DownloadSummary.toUiDownload]).
+ *
+ * The list subscription runs in [viewModelScope], which is
+ * [kotlinx.coroutines.Dispatchers.Main], so [NeoState.updateDownloads]
+ * is always called on the main thread, as it requires.
+ */
+class NeoViewModel(
+    private val downloadCommands: DownloadCommands,
+) : ViewModel(), NeoEngine {
+
+    /** The UI state, built on this real engine — never demo mode. */
+    val ui: NeoState = NeoState(engine = this)
+
+    init {
+        // Spec 017 (§2): the session marker in the debug log — the
+        // buffer's first line after a cold start.
+        NeoLog.i(LogTags.UI, "NeoDM session started")
+        viewModelScope.launch {
+            combine(
+                downloadCommands.list(),
+                downloadCommands.observeBranch(
+                    statuses = null, // All rows: only sourceType is read from them.
+                    sort = DownloadSort.DATE,
+                    groupByQueue = false,
+                ),
+            ) { summaries, entities ->
+                val aiIds = entities
+                    .filter { it.sourceType == SourceType.MCP }
+                    .map { it.id }
+                    .toSet()
+                summaries.map { it.toUiDownload(byAi = it.id in aiIds) }
+            }.collect { ui.updateDownloads(it) }
+        }
+
+        // Beta: the roaming / daily-cap watchers — pause every running
+        // download when roaming starts (stop-on-roaming ON) or when
+        // today's mobile usage reaches the cap. Both flags live in
+        // NeoState (set by the network source and the cap tracker);
+        // the pause goes through the real DownloadCommands. Each
+        // watcher only fires while the active transport is cellular
+        // (a mobile-data cap must never pause a Wi-Fi download).
+        viewModelScope.launch {
+            snapshotFlow { ui.isRoaming && ui.stopOnRoaming && !ui.activeIsWifi }
+                .collect { shouldPause -> if (shouldPause) pauseAllRunning("roaming") }
+        }
+        viewModelScope.launch {
+            snapshotFlow { ui.dailyCapReached && !ui.activeIsWifi }
+                .collect { shouldPause -> if (shouldPause) pauseAllRunning("daily mobile-data cap reached") }
+        }
+    }
+
+    /** Pause every RUNNING row (best effort; a stale id is a no-op). */
+    private fun pauseAllRunning(reason: String) {
+        val running = ui.downloads.filter { it.status == DlStatus.Running }.map { it.id }
+        if (running.isNotEmpty()) {
+            // Spec 017 (§2): the pause reason belongs in the debug log.
+            NeoLog.i(LogTags.DOWNLOAD, "Paused ${running.size} download(s) — $reason")
+        }
+        for (id in running) {
+            viewModelScope.launch { runCatching { downloadCommands.pause(id) } }
+        }
+    }
+
+    /**
+     * Enqueues a URL from the Add sheet.
+     *
+     * No separate probe first: the v2 sheet has no probe card and no
+     * commit step — Start IS the commit — and [DownloadCommands.add]
+     * (engine `enqueue`) probes internally (QUEUED → PROBING →
+     * QUEUED-with-probe, or FAILED). The old Add sheet's probe-then-add
+     * exists to show name/size/resumable before the user commits;
+     * probing here first would be a second network round-trip with
+     * nowhere to show the result. The URL arrives already trimmed and
+     * validated by [NeoState.startDownload] (`isWebLink`).
+     * `fileNameOverride` stays null so the engine names the file from
+     * the probe; `sourceType` stays DIRECT — a sheet add is a direct
+     * user add, never an AI add.
+     */
+    override fun start(url: String) {
+        viewModelScope.launch {
+            runCatching {
+                downloadCommands.add(EnqueueRequest(url = url))
+            }.onFailure {
+                // No row will appear, so the failure needs a message;
+                // the list itself is the feedback for every other path.
+                // Spec 017 (§2): the failure goes in the debug log too
+                // (URL sanitized — query/fragment may carry tokens).
+                NeoLog.e(LogTags.DOWNLOAD, "Could not start download: ${NeoLog.sanitizeUrl(url)} — ${it.message}")
+                ui.toast("Could not start download")
+            }
+        }
+    }
+
+    /**
+     * Starts a download with full session context (spec 016, §6 —
+     * the download editor's Start): the request already carries the
+     * name / folder / parts the user picked plus the browser session
+     * (referrer, user-agent, source BROWSER). The gates ran in the
+     * state before this call; the engine enqueue is the same one
+     * [start] uses.
+     */
+    override fun startCapture(request: EnqueueRequest) {
+        viewModelScope.launch {
+            runCatching {
+                downloadCommands.add(request)
+            }.onFailure {
+                // Spec 017 (§2): same as start() — no row appears, so
+                // the failure is toasted and logged (URL sanitized).
+                NeoLog.e(LogTags.DOWNLOAD, "Could not start download: ${NeoLog.sanitizeUrl(request.url)} — ${it.message}")
+                ui.toast("Could not start download")
+            }
+        }
+    }
+
+    override fun pause(id: Long) {
+        viewModelScope.launch {
+            // A stale id is a no-op in the engine; the list re-emits
+            // the real state either way, so no toast is needed.
+            runCatching { downloadCommands.pause(id) }
+        }
+    }
+
+    override fun resume(id: Long) {
+        viewModelScope.launch {
+            runCatching { downloadCommands.resume(id) }
+        }
+    }
+}
+
+/**
+ * Maps one live engine summary to one UI row. Real data only:
+ *
+ * - `sizeMb`: the known total in MB. A null total is honest
+ *   unknown-total handling (matching the old list screen): the size
+ *   shown is the bytes downloaded so far and progress is 0, so the
+ *   segments stay unfilled — never a fabricated percentage or total.
+ * - `speed`: the engine's single live rate (`bytesPerSecond`, the
+ *   last emitted progress rate for a RUNNING row, 0 otherwise) in
+ *   MB/s. There is no per-transport split to report (see
+ *   `mobileSpeed` below).
+ * - `mobileSpeed`: always 0. Searched core-engine, core-data and
+ *   core-network for dual/NeoNet per-transport reporting
+ *   ("dual", "NeoNet", "mobileSpeed", per-transport byte rates):
+ *   none exists. The engine reports exactly one live rate per row
+ *   (the worker handle's `lastBytesPerSecond`, merged in
+ *   `EngineImpl.observeAll`); it never splits Wi-Fi vs mobile bytes,
+ *   and no dual-connection stats flow exists anywhere. So the
+ *   per-row value stays 0 and the PANEL attributes the single live
+ *   aggregate to the active transport instead (Bug 2 Phase A, spec
+ *   016 §7: [NeoState.wifiSpeed] / [NeoState.mobileSpeed] read the
+ *   real network state, never a guessed split).
+ * - `byAi`: true only when the stored row's `sourceType` is MCP.
+ *   Every MCP `add_download` tags `SourceType.MCP` (automation
+ *   `CommandSchema`), i.e. the download was added by the connected
+ *   AI client (Muse / ChatGPT) through the MCP tools. The audit log
+ *   is a record of actions, not a per-row flag, and
+ *   [DownloadSummary] carries no origin — so the row flag, read
+ *   through [DownloadCommands.observeBranch], is the reliable
+ *   marker. Nothing is ever guessed from the file name.
+ */
+private fun DownloadSummary.toUiDownload(byAi: Boolean): Download {
+    // Local copy: totalBytes is a public property from another module,
+    // so it cannot be smart-cast — read it once into a local val.
+    val total = totalBytes
+    val totalMb = total?.let { it / BYTES_PER_MB }
+    return Download(
+        id = id,
+        name = fileName,
+        ext = extensionOf(fileName),
+        sizeMb = totalMb ?: (downloadedBytes / BYTES_PER_MB),
+        progress = if (total != null && total > 0) {
+            (downloadedBytes.toFloat() / total.toFloat() * 100f).coerceIn(0f, 100f)
+        } else {
+            0f
+        },
+        status = status.toDlStatus(),
+        speed = bytesPerSecond / BYTES_PER_MB,
+        byAi = byAi,
+        mobileSpeed = 0f,
+        // Beta: the real bytes downloaded so far — the daily mobile-
+        // data cap usage tracker samples this (see NeoSettingsSync).
+        downloadedBytes = downloadedBytes,
+        // Beta Bug 3: the engine's failure / wait reason rides to the
+        // row so a stuck download says why instead of guessing.
+        errorReason = errorReason,
+        isFailed = status == DownloadStatus.ERROR || status == DownloadStatus.FAILED,
+    )
+}
+
+/**
+ * The UI has four statuses; the engine has fourteen. The mapping
+ * never invents a stage:
+ *
+ * - RUNNING → Running, PAUSED → Paused, COMPLETED → Done.
+ * - QUEUED / PROBING / WAITING_NETWORK / WAITING_LIMIT /
+ *   REFRESHING_LINK / RETRY_WAIT / VERIFYING / PUBLISHING → Waiting:
+ *   the download exists but is not transferring right now.
+ * - ERROR / FAILED → Paused: the UI has no error status, so the row
+ *   rests paused instead of disappearing or faking a state. The
+ *   error itself is surfaced on the existing detail screen (the
+ *   row's error reason rides on `engine.observe(id)`), never by an
+ *   invented status.
+ * - CANCELLED → Paused: cancelled rows DO appear in `list()` —
+ *   `EngineImpl.observeAll` maps every stored row with no status
+ *   filter, and `engine.cancel` sets status CANCELLED while the row
+ *   stays until `remove` deletes it. A cancelled row is finished
+ *   and not transferring, so it rests paused (and vanishes from the
+ *   list once removed); it is never shown as running or done.
+ */
+private fun DownloadStatus.toDlStatus(): DlStatus = when (this) {
+    DownloadStatus.RUNNING -> DlStatus.Running
+    DownloadStatus.PAUSED -> DlStatus.Paused
+    DownloadStatus.COMPLETED -> DlStatus.Done
+    DownloadStatus.ERROR, DownloadStatus.FAILED, DownloadStatus.CANCELLED -> DlStatus.Paused
+    DownloadStatus.QUEUED,
+    DownloadStatus.PROBING,
+    DownloadStatus.WAITING_NETWORK,
+    DownloadStatus.WAITING_LIMIT,
+    DownloadStatus.REFRESHING_LINK,
+    DownloadStatus.RETRY_WAIT,
+    DownloadStatus.VERIFYING,
+    DownloadStatus.PUBLISHING -> DlStatus.Waiting
+}
+
+/**
+ * MainActivity builds the ViewModel through this factory (the
+ * [DownloadsListViewModelFactory] pattern — a manual factory, not
+ * Hilt ViewModel injection). MainActivity already has the
+ * [DownloadCommands] instance as an injected field.
+ */
+class NeoViewModelFactory(
+    private val commands: DownloadCommands,
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        require(modelClass == NeoViewModel::class.java) {
+            "NeoViewModelFactory only creates NeoViewModel"
+        }
+        return NeoViewModel(commands) as T
+    }
+}

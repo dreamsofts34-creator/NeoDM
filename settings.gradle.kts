@@ -26,6 +26,10 @@ include(":feature-torrent")
 include(":automation")
 include(":harness")
 include(":mcp")
+// Spec 019 (Fulguris fork): the forked browser core lives in its own
+// module so the fork boundary stays visible and the license headers
+// travel with the code.
+include(":fulguris-core")
 // Phase 2.13 (T106): the Macrobenchmark harness — a `com.android.test`
 // module, not a shipped module: it is the test APK that measures :app
 // on the reference device. It does not change the FR-002 shipped

@@ -10,7 +10,7 @@ import org.junit.Test
  * Tab state-machine unit tests (Phase 4.1, FR-403/FR-404, spec US-4.1).
  * Pure JVM tests against [TabManager] — no WebView. The live WebViews
  * live in `SystemWebViewEngine` and consult the machine; this test
- * proves the machine, never the WebView.
+ * proves the machine, never the engine.
  */
 class TabStateTest {
 
@@ -47,6 +47,32 @@ class TabStateTest {
         val tabs = manager()
         assertNull(tabs.closeTab("nope"))
         assertNull(tabs.restoreClosed(nowMs = 1))
+    }
+
+    @Test
+    fun `restoreClosed by id restores that tab and leaves the others closed`() {
+        val tabs = manager(cap = 8)
+        val a = tabs.openTab("https://a.example", nowMs = 100)
+        val b = tabs.openTab("https://b.example", nowMs = 200)
+        val c = tabs.openTab("https://c.example", nowMs = 300)
+        tabs.closeTab(a.id)
+        tabs.closeTab(b.id)
+        tabs.closeTab(c.id)
+        // Most recent first: c, b, a. Restore b (not the most recent).
+        val restored = tabs.restoreClosed(b.id, nowMs = 400)
+        assertEquals(b.id, restored?.id)
+        assertEquals("https://b.example", restored?.url)
+        assertEquals(listOf(c.id, a.id), tabs.recentlyClosed().map { it.id })
+        assertEquals(listOf(b.id), tabs.tabs.map { it.id })
+    }
+
+    @Test
+    fun `restoreClosed by unknown id returns null and closes nothing`() {
+        val tabs = manager(cap = 8)
+        val a = tabs.openTab("https://a.example", nowMs = 100)
+        tabs.closeTab(a.id)
+        assertNull(tabs.restoreClosed("nope", nowMs = 200))
+        assertEquals(listOf(a.id), tabs.recentlyClosed().map { it.id })
     }
 
     @Test
@@ -179,5 +205,62 @@ class TabStateTest {
         // a was touched most recently, so b (now LRU) suspends.
         assertFalse(tabs.getTab(a.id)!!.suspended)
         assertTrue(tabs.getTab(b.id)!!.suspended)
+    }
+
+    // Spec 016 (§4/§5): the new-tab handoff opens next to the parent,
+    // and the drawer's drag-reorder moves tabs in the list.
+
+    @Test
+    fun `openTabAfter inserts directly after the parent`() {
+        val tabs = manager(cap = 8)
+        val a = tabs.openTab("https://a.example", nowMs = 100)
+        val b = tabs.openTab("https://b.example", nowMs = 200)
+        val child = tabs.openTabAfter(a.id, "https://child.example", nowMs = 300)
+        assertEquals(listOf(a.id, child.id, b.id), tabs.tabs.map { it.id })
+        assertEquals("https://child.example", tabs.getTab(child.id)?.url)
+    }
+
+    @Test
+    fun `openTabAfter with an unknown parent appends at the end`() {
+        val tabs = manager(cap = 8)
+        val a = tabs.openTab("https://a.example", nowMs = 100)
+        val child = tabs.openTabAfter("nope", "https://child.example", nowMs = 200)
+        assertEquals(listOf(a.id, child.id), tabs.tabs.map { it.id })
+    }
+
+    @Test
+    fun `openTabAfter never suspends the new tab under the live cap`() {
+        val tabs = manager(cap = 2)
+        val a = tabs.openTab("https://a.example", nowMs = 100)
+        tabs.openTab("https://b.example", nowMs = 200)
+        // Both live slots are taken; the new tab still loads.
+        val child = tabs.openTabAfter(a.id, "https://child.example", nowMs = 300)
+        assertFalse(tabs.getTab(child.id)!!.suspended)
+        assertEquals(
+            listOf("https://a.example", "https://child.example", "https://b.example"),
+            tabs.tabs.map { it.url },
+        )
+    }
+
+    @Test
+    fun `reorder moves a tab to the target index`() {
+        val tabs = manager(cap = 8)
+        val a = tabs.openTab("https://a.example", nowMs = 100)
+        val b = tabs.openTab("https://b.example", nowMs = 200)
+        val c = tabs.openTab("https://c.example", nowMs = 300)
+        tabs.reorder(0, 2)
+        assertEquals(listOf(b.id, c.id, a.id), tabs.tabs.map { it.id })
+        tabs.reorder(2, 0)
+        assertEquals(listOf(a.id, b.id, c.id), tabs.tabs.map { it.id })
+    }
+
+    @Test
+    fun `reorder ignores out-of-range indices`() {
+        val tabs = manager(cap = 8)
+        val a = tabs.openTab("https://a.example", nowMs = 100)
+        val b = tabs.openTab("https://b.example", nowMs = 200)
+        tabs.reorder(-1, 1)
+        tabs.reorder(0, 5)
+        assertEquals(listOf(a.id, b.id), tabs.tabs.map { it.id })
     }
 }

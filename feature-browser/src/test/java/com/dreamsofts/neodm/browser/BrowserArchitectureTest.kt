@@ -9,18 +9,20 @@ import org.junit.Test
 
 /**
  * Architecture test for the browser engine seam (Phase 4.1, FR-401,
- * contracts §1.1): all browser behaviour goes through [BrowserEngine];
- * no file outside the engine implementation references a `WebView` class.
- *
- * The engine implementation is exactly two files: `SystemWebViewEngine`
- * (the [BrowserEngine] implementation — all WebView access lives there)
- * and `BrowserProcess` (the `:browser` process setup, whose one WebView
- * touch is the `WebView.setDataDirectorySuffix(":browser")` call that
- * must run before any WebView is created). Every other class in
- * `com.dreamsofts.neodm.browser` must not depend on any class in
- * `android.webkit`. `androidx.webkit` (`WebViewFeature`, `Profile`) is
- * deliberately NOT covered by this rule — `Incognito.kt` uses it by
- * design (contracts §1.6); it contains no `WebView` class.
+ * contracts §1.1) — Fulguris-core edition (spec 019). All browser
+ * behaviour goes through the forked Fulguris core (`:fulguris-core` —
+ * `TabsManager` + `WebPageTab` + `WebViewEx`), which owns every
+ * `android.webkit` / `androidx.webkit` touch in the browser; the old
+ * `SystemWebViewEngine` is deleted (spec 019, T07). Inside
+ * `com.dreamsofts.neodm.browser` the only file that may still touch
+ * webkit is `IncognitoManager` (the profile machinery — `ProfileStore`
+ * / `WebViewCompat.setProfile` — which is engine-layer work, not UI).
+ * Every other class in `com.dreamsofts.neodm.browser` must depend on
+ * neither `android.webkit` nor `androidx.webkit` nor
+ * `org.mozilla.geckoview`.
+ * (`android.webkit.MimeTypeMap` in `:app`'s DownloadNotifications is
+ * a MIME utility, not a browser engine, and lives outside this
+ * package — it is out of this rule's scope.)
  */
 class BrowserArchitectureTest {
 
@@ -29,25 +31,19 @@ class BrowserArchitectureTest {
         .importPackages("com.dreamsofts.neodm.browser")
 
     /**
-     * True for every browser class except the two engine-implementation
-     * files — including their anonymous/lambda classes (`...$1`,
-     * `$createWebView$1`, ...), which ArchUnit reports as separate
-     * classes with their own dependencies (gate fix 2026-11-28: the
-     * old exact-name match flagged the engine's own WebViewClient /
-     * WebChromeClient anonymous classes — 22 false violations — while
-     * the real rule (no OTHER file touches android.webkit) was never
-     * violated).
+     * True for every browser class except the engine-implementation
+     * file — including its anonymous/lambda classes (`...$1`, ...),
+     * which ArchUnit reports as separate classes with their own
+     * dependencies.
      */
     private val notEngineImplementation = object : DescribedPredicate<JavaClass>(
-        "not the engine implementation (SystemWebViewEngine / BrowserProcess, incl. inner classes)",
+        "not the engine implementation (IncognitoManager, incl. inner classes)",
     ) {
         override fun test(input: JavaClass): Boolean {
             val name = input.name
-            val engine = name == "com.dreamsofts.neodm.browser.SystemWebViewEngine" ||
-                name.startsWith("com.dreamsofts.neodm.browser.SystemWebViewEngine\$")
-            val process = name == "com.dreamsofts.neodm.browser.BrowserProcess" ||
-                name.startsWith("com.dreamsofts.neodm.browser.BrowserProcess\$")
-            return !engine && !process
+            val incognito = name == "com.dreamsofts.neodm.browser.IncognitoManager" ||
+                name.startsWith("com.dreamsofts.neodm.browser.IncognitoManager\$")
+            return !incognito
         }
     }
 
@@ -57,7 +53,26 @@ class BrowserArchitectureTest {
             .that(notEngineImplementation)
             .and().resideInAPackage("..browser..")
             .should().dependOnClassesThat().resideInAPackage("android.webkit")
-            .because("only SystemWebViewEngine / BrowserProcess may touch android.webkit (contracts §1.1, FR-401)")
+            .because("only IncognitoManager may touch android.webkit in :feature-browser (the engine is :fulguris-core now, spec 019)")
+            .check(classes)
+    }
+
+    @Test
+    fun noFileOutsideTheEngineImplementationReferencesAndroidxWebkit() {
+        noClasses()
+            .that(notEngineImplementation)
+            .and().resideInAPackage("..browser..")
+            .should().dependOnClassesThat().resideInAPackage("androidx.webkit")
+            .because("only IncognitoManager may touch androidx.webkit in :feature-browser (the engine is :fulguris-core now, spec 019)")
+            .check(classes)
+    }
+
+    @Test
+    fun noFileReferencesGeckoView() {
+        noClasses()
+            .that().resideInAPackage("..browser..")
+            .should().dependOnClassesThat().resideInAPackage("org.mozilla.geckoview")
+            .because("GeckoView is gone — the owner chose the native System WebView (spec 015)")
             .check(classes)
     }
 }

@@ -50,6 +50,9 @@ import com.dreamsofts.neodm.downloads.R
 fun QueueScreen(
     viewModel: QueueViewModel,
     modifier: Modifier = Modifier,
+    // UI v2 (2026-11-30): the Settings "Queues & schedule" row lands
+    // here, so the scheduler must be reachable from this screen.
+    onSchedulerClick: () -> Unit = {},
 ) {
     val rows by viewModel.queues.collectAsState()
     // T037: queue management dialogs. `dialog` is null (no dialog),
@@ -60,11 +63,22 @@ fun QueueScreen(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        OutlinedButton(
-            onClick = { dialogText = ""; dialog = "create" },
-            shape = RoundedCornerShape(16.dp),
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(text = stringResource(R.string.queue_create))
+            OutlinedButton(
+                onClick = { dialogText = ""; dialog = "create" },
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text(text = stringResource(R.string.queue_create))
+            }
+            OutlinedButton(
+                onClick = onSchedulerClick,
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text(text = stringResource(R.string.queue_scheduler))
+            }
         }
         LazyColumn(
             modifier = Modifier.fillMaxWidth(),

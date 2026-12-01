@@ -1,0 +1,936 @@
+/*
+ * The contents of this file are subject to the Common Public Attribution License Version 1.0.
+ * (the "License"); you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at:
+ * https://github.com/Slion/Fulguris/blob/main/LICENSE.CPAL-1.0.
+ * The License is based on the Mozilla Public License Version 1.1, but Sections 14 and 15 have been
+ * added to cover use of software over a computer network and provide for limited attribution for
+ * the Original Developer. In addition, Exhibit A has been modified to be consistent with Exhibit B.
+ *
+ * Software distributed under the License is distributed on an "AS IS" basis, WITHOUT WARRANTY OF
+ * ANY KIND, either express or implied. See the License for the specific language governing rights
+ * and limitations under the License.
+ *
+ * The Original Code is Fulguris.
+ *
+ * The Original Developer is the Initial Developer.
+ * The Initial Developer of the Original Code is Stéphane Lenclud.
+ *
+ * All portions of the code written by Stéphane Lenclud are Copyright © 2020 Stéphane Lenclud.
+ * All Rights Reserved.
+ *
+ * Forked from Fulguris into NeoDM (spec 019): re-packaged to
+ * com.dreamsofts.neodm.fulguris.view. Adaptations:
+ * - No Activity, no Hilt entry point: the constructor takes the tab,
+ *   the host, the core prefs, the per-domain settings and the
+ *   ad-blocker directly. Everything Activity-shaped (dialogs,
+ *   snackbars, permission requests, app launching) goes through the
+ *   host; the core never shows UI itself.
+ * - `AbpBlockerManager` (the vendored Yuzu engine) is NOT forked:
+ *   the injected [AdBlocker] is NeoDM's own ListAdBlocker, chosen
+ *   when `prefs.adBlockEnabled`, else NoOpAdBlocker.
+ * - The network engine (`NetworkEngineManager`) is dropped: requests
+ *   the ad-blocker does not answer fall through to the WebView.
+ * - Userscript installation / injection is dropped (not a NeoDM
+ *   feature; extensions are out of scope for the fork).
+ * - The HTML home/bookmark/history/download page factories are gone:
+ *   special URLs are answered by the host (`onSpecialUrl`), and the
+ *   home tab stays blank for the host's Compose NTP.
+ * - Per-domain settings come from [DomainSettings] for the navigated
+ *   host (`currentDomain`), not from a `DomainPreferences` object.
+ *   "Don't ask again" choices are recorded with `setDomainOverride`.
+ * - `pageRequests` tracking and console-message collection are
+ *   dropped (Fulguris dev-console UI; NeoDM has none). The media
+ *   sniffer is the host's `onPageResource` hook, called AFTER the
+ *   ad-blocker so blocked requests never reach it.
+ * - The SSL / HTTP-auth / form-resubmission / app-launch dialogs are
+ *   host calls with the same semantics (including the "don't ask
+ *   again" persistence for SSL and app-launch).
+ * - The error-page theming is kept, with NeoDM's fixed theme colours
+ *   (cream surface, ink text) and the core's `ic_web` drawable.
+ * - The geolocation-permission reset (`resetLocationPermissionIfNeeded`)
+ *   is a host responsibility: the host clears the stored WebView grant
+ *   for the origin when the Android permission is missing, inside its
+ *   `showGeolocationDialog` implementation.
+ * - The `BuildConfig.DEBUG` extra SSL line is dropped (the core has no
+ *   BuildConfig).
+ */
+
+package com.dreamsofts.neodm.fulguris.view
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Message
+import android.util.Base64
+import android.view.KeyEvent
+import android.webkit.ClientCertRequest
+import android.webkit.HttpAuthHandler
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SafeBrowsingResponse
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.core.graphics.drawable.toBitmap
+import androidx.core.net.toUri
+import com.dreamsofts.neodm.fulguris.AppLaunchOption
+import com.dreamsofts.neodm.fulguris.DomainSettings
+import com.dreamsofts.neodm.fulguris.FulgurisCorePreferences
+import com.dreamsofts.neodm.fulguris.FulgurisHost
+import com.dreamsofts.neodm.fulguris.NoYesAsk
+import com.dreamsofts.neodm.fulguris.R
+import com.dreamsofts.neodm.fulguris.adblock.AdBlocker
+import com.dreamsofts.neodm.fulguris.adblock.NoOpAdBlocker
+import com.dreamsofts.neodm.fulguris.extensions.ihs
+import com.dreamsofts.neodm.fulguris.js.JsScripts
+import com.dreamsofts.neodm.fulguris.ssl.SslState
+import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
+import com.dreamsofts.neodm.fulguris.utils.htmlColor
+import com.dreamsofts.neodm.fulguris.utils.intentForUrl
+import com.dreamsofts.neodm.fulguris.utils.isScheme
+import com.dreamsofts.neodm.fulguris.utils.isSpecialUrl
+import com.dreamsofts.neodm.fulguris.utils.isSpecializedFor
+import com.dreamsofts.neodm.fulguris.utils.startActivityWithFallback
+import java.io.ByteArrayOutputStream
+import kotlin.math.abs
+
+/**
+ * We have one instance of this per [WebView] and our [WebPageTab] also as a reference to it.
+ *
+ * Page load events sequence tested against slions.net:
+ * - [shouldOverrideUrlLoading] when applicable
+ * - [shouldInterceptRequest]
+ * - [onLoadResource] - For the page URL is called first
+ * - [onPageStarted]  - Not called if interrupted before the first main frame resource completed
+ * - [shouldInterceptRequest] For each resources
+ * - [onLoadResource] - For each resources
+ * - [onPageFinished] - Also called when cancelled - can be called even though onPageStarted was not called - YouTube can call it multiple times
+ * - [shouldInterceptRequest] - Can still occur after onPageFinished even if load was cancelled
+ * - [onLoadResource] - Can still occur after onPageFinished even if load was cancelled
+ *
+ */
+class WebPageClient(
+    private val webPageTab: WebPageTab,
+    private val host: FulgurisHost,
+    private val prefs: FulgurisCorePreferences,
+    private val domainSettings: DomainSettings,
+    private val configuredAdBlocker: AdBlocker
+) : WebViewClient() {
+
+    private var adBlock: AdBlocker
+
+    // Needed this to keep track of all SSL error since it seems onReceivedSslError is not called again after you proceed
+    // We use this list to make sure our SSL state is maintained correctly after navigating away and back between various SSL error pages
+    private var sslErrorUrls = arrayListOf<String>()
+
+    @Volatile private var isRunning = false
+    private var zoomScale = 0.0f
+
+    private var currentUrl: String = ""
+
+    /** The domain whose per-domain settings are in force for the current page. */
+    private var currentDomain: String = ""
+
+    // Count the number of resources loaded since the page was last started
+    private var iResourceCount: Int = 0
+
+    // Track page load timing for profiling
+    private var pageLoadStartTime: Long = 0
+
+    // Used to skip operations when onPageFinished is called multiple times, YouTube.com does that for instance
+    private var onPageFinishedDone = false
+
+    // Used to debounce app launch
+    private var debounceLaunch: Runnable? = null
+
+    // Guards the async app-launch dialog so it is never stacked twice
+    private var appLaunchDialogShown = false
+
+    var sslState: SslState = SslState.None
+        private set(value) {
+            field = value
+            host.updateSslState(field)
+        }
+
+
+    init {
+        adBlock = chooseAdBlocker()
+    }
+
+
+    fun updatePreferences() {
+        adBlock = chooseAdBlocker()
+    }
+
+    private fun chooseAdBlocker(): AdBlocker = if (prefs.adBlockEnabled) {
+        configuredAdBlocker
+    } else {
+        NoOpAdBlocker()
+    }
+
+    /**
+     * Should be called once when the root HTML page had been loaded.
+     *
+     * If user requested a viewport different than 100% then we enable wide viewport mode and inject some JavaScript to manipulate meta viewport HTML element.
+     * This enables a zoomed out desktop mode on smartphones.
+     */
+    private fun applyDesktopModeIfNeeded(aView: WebView) {
+
+        // Just use normal viewport unless we decide otherwise later
+        aView.settings.useWideViewPort = false
+
+        if (webPageTab.desktopMode) {
+            // Do not hack anything when desktop width is set to 100%
+            // In this case desktop mode then only overrides the user agent which is all you should need in most cases really
+            if (prefs.desktopWidth != 100) {
+                // That's needed for custom desktop mode support
+                // See: https://stackoverflow.com/a/60621350/3969362
+                // See: https://stackoverflow.com/a/39642318/3969362
+                // Just pass on user defined viewport width in percentage of the actual viewport to the JavaScript
+                aView.settings.useWideViewPort = true
+                FulgurisLog.w("evaluateJavascript: desktop mode")
+                aView.evaluateJavascript(JsScripts.setMetaViewport.replaceFirst("\$width\$", "${prefs.desktopWidth}"), null)
+            }
+        }
+    }
+
+    /**
+     * Overrides [WebViewClient.shouldInterceptRequest].
+     * Looks like we need to intercept our custom URLs here to implement support for fulguris and about scheme.
+     *   comment Helium314: adBLock.shouldBock always never blocks if url.isSpecialUrl() or url.isAppScheme(), could be moved here
+     */
+    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+        FulgurisLog.v("$ihs : shouldInterceptRequest - ${if (request.isForMainFrame) "Main frame" else "Resource"} - ${request.url}")
+
+        // First, check if ad blocker blocks this request (returns dummy response if blocked, null if not)
+        val response = adBlock.shouldBlock(request, currentUrl)
+
+        val url = request.url.toString()
+
+        // Detect if this is a main document request (page navigation) vs subresource
+        // Main document requests have isForMainFrame == true
+        if (request.isForMainFrame) {
+            // Update targetUrl if this is a new navigation (including JavaScript history navigation)
+            // This ensures targetUrl is always accurate for domain preferences and other logic
+            if (webPageTab.targetUrl != request.url) {
+                FulgurisLog.i("$ihs : Main frame navigation detected, updating targetUrl: $url")
+                webPageTab.targetUrl = request.url
+            }
+
+            // This resource request is the main frame
+            // Record page load start time for profiling
+            pageLoadStartTime = System.currentTimeMillis()
+            // Rearm
+            onPageFinishedDone = false
+        }
+
+        // If ad blocker blocked this request, return the block response immediately
+        // Don't waste bandwidth downloading blocked content, and never let a
+        // blocked request reach the media sniffer.
+        if (response != null) {
+            return response
+        }
+
+        // Ad blocker did not block this request: give the host's media
+        // sniffer a look (it may answer the request itself; usually null).
+        host.onPageResource(request, currentUrl)?.let { return it }
+
+        // Let WebView handle the request normally
+        return null
+    }
+
+    /**
+     * Overrides [WebViewClient.onLoadResource]
+     * Called multiple times during page load, once for every resource we load.
+     * I reckon this happens after the resource has been downloaded but possibly before it's loaded in the page.
+     * For each one of those there was a matching [shouldInterceptRequest]
+     */
+    override fun onLoadResource(view: WebView, url: String?) {
+        super.onLoadResource(view, url)
+
+        // Check if this resource if our main frame
+        val isForMainFrame = webPageTab.targetUrl.toString() == url
+        if (isForMainFrame) {
+            // Only now reset our counters to minimize cross-fire
+            // Reset our resource count
+            iResourceCount = 0
+        }
+
+        // Count our resources
+        iResourceCount++
+        FulgurisLog.d("$ihs : onLoadResource - ${if (isForMainFrame) "Main frame" else "Resource"} - $iResourceCount - $url")
+    }
+
+    /**
+     *
+     */
+    fun updateUrlIfNeeded(url: String) {
+        if (webPageTab.lastUrl != url) {
+            webPageTab.lastUrl = url
+            host.onTabChangedUrl(webPageTab)
+        }
+    }
+
+
+    /**
+     * Overrides [WebViewClient.onPageFinished].
+     * Also called when loading is interrupted using [WebView.stopLoading].
+     * That means this can be called even as onPageStarted was not yet called.
+     * Can be called multiple times for the same page notably on YouTube.com and bbc.com.
+     * On YouTube.com [WebView.getProgress] is always 100% when onPageFinished is called even when aborted with stopLoading.
+     * However on bbc.com first call progress was below 100% and then 100% on the second call.
+     */
+    override fun onPageFinished(view: WebView, url: String) {
+        // Calculate page load duration
+        val pageLoadDuration = System.currentTimeMillis() - pageLoadStartTime
+        // Only perform actions when fully loaded
+        // Though arguably we could perform them on the first call and not wait for 100% progress
+        // We are assuming progress is 100% in at least one of the onPageFinished calls even as a result of stopLoading
+        // Otherwise onLoadCompleteCallback would not be called which could cause issues
+        val skip = onPageFinishedDone || view.progress != 100
+        FulgurisLog.i("$ihs : onPageFinished ${if (skip) "- skipping -" else "-"} Shown: ${view.isShown} - Progress: ${view.progress} - $url - Load time: ${pageLoadDuration}ms - Resources: $iResourceCount")
+
+        updateUrlIfNeeded(url)
+
+        if (skip) {
+            // onPageFinished was already called for this page load.
+            // It sometimes called multiple times, notably from YouTube.com and bbc.com
+            // No need to perform those actions again then
+            return
+        }
+
+        // Flag that we have called onPageFinished
+        onPageFinishedDone = true
+        // The page is done loading: hide the stop button / progress bar
+        webPageTab.isLoading = false
+
+        // Inject nested scroll detection so that pull-to-refresh is suppressed when
+        // the user scrolls inside a CSS overflow:auto/scroll element (e.g. a sidebar).
+        // Only inject if pull-to-refresh is enabled and JavaScript is enabled.
+        // Though if the config changes we could be missing it...
+        if (prefs.pullToRefresh && view.settings.javaScriptEnabled) {
+            view.evaluateJavascript(JsScripts.nestedScrollDetect, null)
+        }
+
+        // Hook URL.createObjectURL so we can download blob: URLs even after the
+        // page revokes them (e.g. GitHub file downloads).
+        if (view.settings.javaScriptEnabled) {
+            view.evaluateJavascript(JsScripts.blobHook, null)
+        }
+
+        // Execute and clear callback registered with loadUrl
+        webPageTab.onLoadCompleteCallback?.invoke()
+        webPageTab.onLoadCompleteCallback = null
+
+        // Make sure we apply desktop mode now as it may fail when done from onLoadResource
+        // In fact the HTML page may not be loaded yet when we hit our condition in onLoadResource
+        applyDesktopModeIfNeeded(view)
+
+        if (view.title == null || (view.title as String).isEmpty()) {
+            webPageTab.titleInfo.setTitle(webPageTab.context.getString(R.string.untitled))
+        } else {
+            view.title?.let { webPageTab.titleInfo.setTitle(it) }
+        }
+        if (webPageTab.invertPage) {
+            FulgurisLog.w("evaluateJavascript: invert page colors")
+            view.evaluateJavascript(JsScripts.invertPage, null)
+        }
+
+        if (prefs.forceZoom) {
+            view.loadUrl(
+                "javascript:(function() { document.querySelector('meta[name=\"viewport\"]').setAttribute(\"content\",\"width=device-width\"); })();"
+            )
+        }
+
+        host.onTabChanged(webPageTab)
+        // The page really finished: the host hides progress and captures
+        // the live tab preview (used by the grid tab switcher).
+        host.onPageFinished(webPageTab)
+    }
+
+    /**
+     * Overrides [WebViewClient.onPageStarted]
+     * You have no guarantee that the root HTML document has been loaded when this is called.
+     * However I believe it means the first and main resource of the page has been downloaded.
+     * Or it least it has started downloading as this is called after the first [onLoadResource].
+     * Notably not called on YouTube.com when navigating page history.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+        FulgurisLog.i("$ihs : onPageStarted - $url")
+
+        // Reset the flag to allow onPageFinished to execute for this new page
+        // This is critical for history navigation (back/forward) which may load from cache
+        // and not trigger shouldInterceptRequest for the main frame
+        // See: https://github.com/Slion/Fulguris/issues/772
+        onPageFinishedDone = false
+        webPageTab.isLoading = true
+
+        //TODO: Could update targetUrl?
+        // When opening bbc.com in a new tab resolved as http://bbc.com - onLoadResource for main frame was still the targetUrl http://bbc.com
+        // But onPageStarted is actually https://www.bbc.com so in this case we have like a discreet redirect
+        // However when opening bbc.co.uk we get an actual redirect to bbc.com somehow
+
+        currentUrl = url
+
+        updateUrlIfNeeded(url)
+
+        val uri = url.toUri()
+        currentDomain = uri.host ?: ""
+        // Now assuming our root HTML document has been loaded
+        applyDesktopModeIfNeeded(view)
+
+        webPageTab.apply {
+            // Only apply domain settings dark mode if no bypass
+            if (!darkModeBypassDomainSettings) {
+                darkMode = domainSettings.darkMode(currentDomain)
+            }
+
+            // Only apply domain settings desktop mode if no bypass
+            if (!desktopModeBypassDomainSettings) {
+                desktopMode = domainSettings.desktopMode(currentDomain)
+            }
+
+            // Spec 021 A-16: per-site text size applies on every
+            // navigation (like desktop mode) — WebView re-lays out,
+            // no reload needed. The default is the global size, so
+            // a domain without an override is unaffected.
+            view.settings.textZoom = domainSettings.textZoom(currentDomain)
+
+            // JavaScript
+            if (domainSettings.javaScriptEnabled(currentDomain)) {
+                webView?.settings?.javaScriptEnabled = true
+                webView?.settings?.javaScriptCanOpenWindowsAutomatically = true
+            } else {
+                webView?.settings?.javaScriptEnabled = false
+                webView?.settings?.javaScriptCanOpenWindowsAutomatically = false
+            }
+        }
+
+        // Third-party cookies
+        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(view, domainSettings.thirdPartyCookiesEnabled(currentDomain))
+
+        // Only set the SSL state if there isn't an error for the current URL.
+        sslState = if (sslErrorUrls.contains(url)) {
+            // We know this URL has an invalid certificate
+            SslState.Invalid
+        } else {
+            // This URL has either a valid certificate, no encryption, or is a special internal page
+            if (android.webkit.URLUtil.isHttpsUrl(url)) {
+                SslState.Valid
+            } else if (url.isSpecialUrl() || !url.isScheme("http") && !url.isScheme("https")) {
+                // Internal pages and non-http(s) schemes (file://, fulguris://, about:…) get no icon
+                SslState.None
+            } else {
+                // Plain HTTP: show the "encryption off" icon
+                SslState.Insecure
+            }
+        }
+        webPageTab.titleInfo.resetFavicon()
+
+        //uiController.onTabChanged(webPageTab)
+        host.onPageStarted(webPageTab)
+    }
+
+    /**
+     *
+     */
+    override fun onReceivedClientCertRequest(view: WebView?, request: ClientCertRequest?) {
+        FulgurisLog.d("$ihs : onReceivedClientCertRequest")
+        super.onReceivedClientCertRequest(view, request)
+    }
+
+    /**
+     *
+     */
+    override fun onReceivedHttpAuthRequest(
+        view: WebView,
+        handler: HttpAuthHandler,
+        host: String,
+        realm: String
+    ) {
+        FulgurisLog.d("$ihs : onReceivedHttpAuthRequest")
+        this.host.showHttpAuthDialog(host, realm) { user, pass ->
+            if (user == null || pass == null) {
+                handler.cancel()
+            } else {
+                handler.proceed(user.trim(), pass.trim())
+                FulgurisLog.i("Attempting HTTP Authentication")
+            }
+        }
+    }
+
+    /**
+     * Modern version of onReceivedError for API 23+
+     * Called for any resource error (main frame, subframes, images, etc.)
+     */
+    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            FulgurisLog.w("$ihs : onReceivedError (modern): ${request?.url} - Code: ${error?.errorCode} - ${error?.description}")
+        } else {
+            FulgurisLog.w("$ihs : onReceivedError (modern): ${request?.url}")
+        }
+        // Main-frame failures only: a broken image must never raise
+        // the failed-load state. The host shows the URL + reason +
+        // retry instead of a blank page.
+        if (request?.isForMainFrame == true) {
+            host.onPageError(
+                webPageTab,
+                request.url.toString(),
+                error?.errorCode ?: WebViewClient.ERROR_UNKNOWN,
+                error?.description?.toString()?.takeIf { it.isNotBlank() }
+            )
+        }
+        super.onReceivedError(view, request, error)
+    }
+
+    /**
+     * Deprecated but still called for main frame errors on older APIs
+     * This deprecated callback is still in use and conveniently called only when the error affect the page main frame.
+     */
+    @Deprecated("Deprecated in Java")
+    override fun onReceivedError(webview: WebView, errorCode: Int, error: String, failingUrl: String) {
+
+        // None of those were working so we did Base64 encoding instead
+        //"file:///android_asset/ask.png"
+        //"android.resource://${BuildConfig.APPLICATION_ID}/${R.drawable.ic_about}"
+        //"file:///android_res/drawable/ic_about"
+
+        FulgurisLog.e("onReceivedError: $currentDomain")
+
+        val context = webPageTab.context
+        //Encode image to base64 string
+        val output = ByteArrayOutputStream()
+        val bitmap = context.getDrawable(R.drawable.ic_web)?.toBitmap() ?: return
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        val imageBytes: ByteArray = output.toByteArray()
+        val imageString = "data:image/png;base64," + Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+
+        // Generate a JavaScript that's going to modify the standard WebView error page for us.
+        // It saves us from making up our own error texts and having to manage the translations ourselves.
+        // Thus we simply use the standard and localized error messages from WebView.
+        // The down side is that it makes a bunch of assumptions about WebView's error page that could fail us on some device or in case it gets changed at some point.
+        val script = """(function() {
+        document.getElementsByTagName('style')[0].innerHTML += "body { margin: 10px; background-color: ${htmlColor(context.getColor(R.color.neodm_surface))}; color: ${htmlColor(context.getColor(R.color.neodm_on_surface))};}"
+        var img = document.getElementsByTagName('img')[0]
+        img.src = "$imageString"
+        img.width = ${bitmap.width}
+        img.height = ${bitmap.height}
+        })()"""
+
+        // Run our script once, did not help anything apparently
+        //webview.evaluateJavascript(script) {}
+        // Stall our thread to workaround issues were our JavaScript would not apply to our error page for some reason
+        // That works better than post or post delayed
+        Thread.sleep(100)
+        // Just run that script now
+        FulgurisLog.w("evaluateJavascript: error page theming")
+        webview.evaluateJavascript(script) {}
+    }
+
+
+    /**
+     *
+     */
+    override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
+        FulgurisLog.d("$ihs : onScaleChanged")
+        if (view.isShown && prefs.textReflowEnabled) {
+            if (isRunning)
+                return
+            val changeInPercent = abs(100 - 100 / zoomScale * newScale)
+            if (changeInPercent > 2.5f && !isRunning) {
+                isRunning = view.postDelayed({
+                    zoomScale = newScale
+                    FulgurisLog.w("evaluateJavascript: text reflow")
+                    view.evaluateJavascript(JsScripts.textReflow) { isRunning = false }
+                }, 100)
+            }
+
+        }
+    }
+
+    /**
+     * Looks like this comes after our domain preferences have been loaded.
+     * It seems if we proceed once for one issue that callback won't be called again, unless you restart the app.
+     * NOTE: Test that stuff from https://badssl.com
+     *
+     * [webView] Points to the URL we are coming from
+     * [error] Points to the URL we are going to
+     */
+    @SuppressLint("WebViewClientOnReceivedSslError")
+    override fun onReceivedSslError(webView: WebView, handler: SslErrorHandler, error: SslError) {
+        FulgurisLog.d("$ihs : onReceivedSslError")
+        FulgurisLog.e("WebView URL: ${webView.url}")
+        FulgurisLog.e("SSL error URL: ${error.url}")
+
+        if (!sslErrorUrls.contains(error.url)) {
+            sslErrorUrls.add(error.url)
+        }
+        // Reflect the error right away: show the "encryption off" icon in the address bar
+        // even before the interstitial is answered.
+        if (sslState != SslState.Invalid) {
+            sslState = SslState.Invalid
+        }
+
+        // Spec 021 A-07: Chrome's full-page interstitial, not a
+        // dialog. A bypass applies to this one load only and is NEVER
+        // persisted (Chrome refuses to remember an SSL bypass) — the
+        // old per-domain sslError override is no longer consulted
+        // or saved.
+        val errorCodeMessageCodes = getAllSslErrorMessageCodes(error)
+
+        val stringBuilder = StringBuilder()
+        for (messageCode in errorCodeMessageCodes) {
+            stringBuilder.append("❌ ").append(webPageTab.context.getString(messageCode)).append("\n\n")
+        }
+
+        // Our HTML conversion is a mess when it comes to new lines handling thus that trim and \n
+        // TODO: sort it out at some point
+        val alertMessage = webPageTab.context.getString(R.string.message_ssl_error, currentDomain, stringBuilder.toString().trim() + "\n").trim()
+
+        val domain = runCatching { android.net.Uri.parse(error.url).host }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: currentDomain
+        host.showSslErrorDialog(domain, sslErrorCode(error.primaryError), alertMessage) { proceed ->
+            if (proceed) handler.proceed() else handler.cancel()
+        }
+    }
+
+    override fun onFormResubmission(view: WebView, dontResend: Message, resend: Message) {
+        FulgurisLog.d("$ihs : onFormResubmission")
+        host.showFormResubmissionDialog(
+            onResend = { resend.sendToTarget() },
+            onCancel = { dontResend.sendToTarget() }
+        )
+    }
+
+    /**
+     * Overrides [WebViewClient.shouldOverrideUrlLoading].
+     * It looks like this is only called when user navigates by following a link.
+     * The following actions notably do not typically call this method:
+     * - Opening a new tab if no redirect
+     * - Loading a new URL without redirect
+     * - Page reload or force reload
+     * - Back and forward in tab history
+     *
+     * The following actions should call this method:
+     * - Redirect, like when opening http://slions.net will redirect to https://slions.net
+     * - When user clicks on a link
+     * - Basically whenever the URL of the tab should change except when going back and forward weirdly
+     *
+     * It's notably called before the first [WebViewClient.onLoadResource] for the main page.
+     * I reckon returning true should cancel that main page [WebViewClient.onLoadResource] callback.
+     *
+     * We are using it to trigger app launch according to user preferences.
+     */
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+
+        FulgurisLog.i("$ihs : shouldOverrideUrlLoading - ${request.url}")
+
+        val url = request.url.toString()
+        val uri = Uri.parse(url)
+        val headers = webPageTab.requestHeaders
+
+        // If this is an about page, immediately load, we don't need to leave the app
+        // If we are in incognito, immediately load, we don't want the url to leave the app
+        if (webPageTab.isIncognito || url.isSpecialUrl() || android.webkit.URLUtil.isAboutUrl(url)) {
+            return shouldStopUrlLoading(view, url, headers)
+        }
+
+        // Regardless of app launch we do not cancel URL loading
+        // Doing so would require we deal with empty pages in new tab and such issues
+        val intent = intentForUrl(webPageTab.context, view, uri)
+        if (intent != null) {
+            // Don't launch apps from background tab
+            if (webPageTab.isForeground) {
+                var appLaunched = false
+
+                // That debounce logic allows us launch our app ASAP while cancelling repeat launch
+                if (debounceLaunch == null) {
+                    // No pending debounce, just launch our app then
+                    appLaunched = launchAppIfNeeded(view, intent)
+                }
+                // Cancel debounce if any
+                view.removeCallbacks(debounceLaunch)
+                // Create a new one
+                debounceLaunch = Runnable {
+                    debounceLaunch = null
+                }
+                // Schedule our debounce
+                view.postDelayed(debounceLaunch, 1000)
+
+                // Not sure how to test that now
+                if (appLaunched) {
+                    FulgurisLog.d("$ihs : Override loading after app launch")
+                    view.stopLoading()
+                    host.closeCurrentTabIfEmpty()
+                    return true
+                }
+            }
+        }
+
+        // Continue with loading the url
+        // Don't show error page if we have an intent to launch an app
+        // Still show error page if no intent to signal unsupported scheme
+        return shouldStopUrlLoading(view, url, headers, intent != null)
+    }
+
+    /**
+     * Check domain settings to decide whether to launch an app
+     * The [view] this request is coming from
+     * The [intent] defining the application we should launch
+     * @return True if an app was launched on the spot, false otherwise.
+     */
+    private fun launchAppIfNeeded(view: WebView, intent: Intent): Boolean {
+
+        FulgurisLog.d("$ihs : launchAppIfNeeded: $intent")
+
+        when (domainSettings.launchApp(currentDomain)) {
+            NoYesAsk.YES -> {
+                FulgurisLog.d("$ihs : Launch app - YES")
+                return startActivityWithFallback(webPageTab.context, view, intent, false)
+            }
+
+            NoYesAsk.NO -> {
+                FulgurisLog.d("$ihs : Launch app - NO")
+                // Still load the page when not launching
+                return false
+            }
+
+            NoYesAsk.ASK -> {
+                FulgurisLog.d("$ihs : Launch app - ASK")
+
+                if (appLaunchDialogShown) {
+                    // Already asking — do not stack dialogs
+                    return false
+                }
+
+                // Get app info from the intent
+                val packageManager = webPageTab.context.packageManager
+                // Query for all apps that can handle this intent
+                val allResolveInfos = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+
+                // Filter to get specialized apps (non-browser apps), using the same
+                // criteria as IntentUtils.isSpecializedHandlerAvailable
+                val specializedApps = allResolveInfos.filter { info ->
+                    info.filter?.isSpecializedFor(intent.data) == true
+                }
+
+                // Use specialized apps if available, otherwise use all
+                val resolveInfos = if (specializedApps.isNotEmpty()) specializedApps else allResolveInfos
+
+                if (resolveInfos.isEmpty()) {
+                    FulgurisLog.w("No apps found to handle intent")
+                    // No app installed: still honour browser_fallback_url if any.
+                    // See https://github.com/Slion/Fulguris/issues/799
+                    return startActivityWithFallback(webPageTab.context, view, intent, true)
+                }
+
+                // One option per app: the host shows the choice and the core
+                // launches the chosen app's intent.
+                val options = resolveInfos.map { info ->
+                    val appIntent = Intent(intent).apply {
+                        setPackage(info.activityInfo.packageName)
+                    }
+                    AppLaunchOption(
+                        label = info.loadLabel(packageManager).toString(),
+                        icon = info.loadIcon(packageManager),
+                        intent = appIntent
+                    )
+                }
+
+                appLaunchDialogShown = true
+                host.showAppLaunchDialog(options) { chosen, remember ->
+                    appLaunchDialogShown = false
+                    // If checkbox is checked, save the choice for this domain
+                    if (remember) {
+                        domainSettings.setDomainOverride(
+                            currentDomain,
+                            launchApp = if (chosen != null) NoYesAsk.YES else NoYesAsk.NO
+                        )
+                        FulgurisLog.d("$ihs : Saved preference: Launch app = ${if (chosen != null) "YES" else "NO"} for domain $currentDomain")
+                    }
+                    if (chosen != null) {
+                        startActivityWithFallback(webPageTab.context, view, chosen.intent, false)
+                    } else {
+                        startActivityWithFallback(webPageTab.context, view, intent, true)
+                    }
+                }
+
+                // Still load the page when asking
+                return false
+            }
+        }
+    }
+
+    /**
+     * Called as last step from [shouldOverrideUrlLoading] to decide whether to stop loading the URL
+     * [aSkipErrorPage] True if you don't want to show ERR_UNKNOWN_URL_SCHEME error page after app launch for instance.
+     */
+    private fun shouldStopUrlLoading(webView: WebView, url: String, headers: Map<String, String>, aSkipErrorPage: Boolean = true): Boolean {
+        FulgurisLog.d("$ihs : shouldStopUrlLoading")
+
+        // Looks like it's intended to block everything that's not one of those
+        // Will stop loading custom app schemes like: spotify:// or whatsapp://
+        // That basically prevents showing the error page saying ERR_UNKNOWN_URL_SCHEME
+        // We always stop loading for unsupported schemes so that pages redirecting to a
+        // custom scheme whose app is not installed (e.g. enalibaba:// on alibaba.com)
+        // do not land on an ugly ERR_UNKNOWN_URL_SCHEME page. The user stays on the
+        // current page instead. See https://github.com/Slion/Fulguris/issues/799
+        if (!android.webkit.URLUtil.isNetworkUrl(url)
+            && !android.webkit.URLUtil.isFileUrl(url)
+            && !android.webkit.URLUtil.isAboutUrl(url)
+            && !android.webkit.URLUtil.isDataUrl(url)
+            && !android.webkit.URLUtil.isJavaScriptUrl(url)
+        ) {
+            webView.stopLoading()
+            FulgurisLog.w("$ihs : Stop loading unsupported scheme: $url")
+            return true
+        }
+        return when {
+            headers.isEmpty() -> false
+            else -> {
+                // Re-issuing loadUrl for a navigation in flight is what breaks the
+                // page history (#414 / #743). On WebViews with the profile
+                // custom-header feature the requestHeaders map is always empty, so
+                // this branch is only reached on older WebViews (DNT/Save-Data
+                // fallback).
+                webView.loadUrl(url, headers)
+                FulgurisLog.w("$ihs : Load URL with headers")
+                true
+            }
+        }
+    }
+
+    /**
+     *
+     */
+    private fun getAllSslErrorMessageCodes(error: SslError): List<Int> {
+        val errorCodeMessageCodes = ArrayList<Int>(1)
+
+        if (error.hasError(SslError.SSL_DATE_INVALID)) {
+            errorCodeMessageCodes.add(R.string.message_certificate_date_invalid)
+        }
+        if (error.hasError(SslError.SSL_EXPIRED)) {
+            errorCodeMessageCodes.add(R.string.message_certificate_expired)
+        }
+        if (error.hasError(SslError.SSL_IDMISMATCH)) {
+            errorCodeMessageCodes.add(R.string.message_certificate_domain_mismatch)
+        }
+        if (error.hasError(SslError.SSL_NOTYETVALID)) {
+            errorCodeMessageCodes.add(R.string.message_certificate_not_yet_valid)
+        }
+        if (error.hasError(SslError.SSL_UNTRUSTED)) {
+            errorCodeMessageCodes.add(R.string.message_certificate_untrusted)
+        }
+        if (error.hasError(SslError.SSL_INVALID)) {
+            errorCodeMessageCodes.add(R.string.message_certificate_invalid)
+        }
+
+        return errorCodeMessageCodes
+    }
+
+    /**
+     *
+     *
+     * See: https://developer.android.com/develop/ui/views/layout/webapps/managing-webview#termination-handle
+     */
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        FulgurisLog.e("onRenderProcessGone")
+        return webPageTab.onRenderProcessGone(view, detail)
+    }
+
+    /**
+     * From [WebViewClient.doUpdateVisitedHistory]
+     * Should we use this to build our history?
+     * Though to be fair the system we had thus far seems to be working fine too.
+     *
+     * See: https://stackoverflow.com/a/56395424/3969362
+     */
+    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+        FulgurisLog.d("$ihs : doUpdateVisitedHistory: $isReload - $url - ${view.url}")
+        super.doUpdateVisitedHistory(view, url, isReload)
+
+        // We used that
+        //onPageFinishedDone = false
+
+        updateUrlIfNeeded(url)
+    }
+
+    /**
+     * Called when an HTTP error is received from the server.
+     * HTTP errors have status codes >= 400.
+     * This callback will be called for any resource (main page, image, subframe, etc.)
+     */
+    override fun onReceivedHttpError(
+        view: WebView?,
+        request: WebResourceRequest?,
+        errorResponse: WebResourceResponse?
+    ) {
+        FulgurisLog.w("$ihs : onReceivedHttpError: ${request?.url} - Status: ${errorResponse?.statusCode}")
+        // Spec 021 A-05: an HTTP status is NOT a failed load — the
+        // WebView renders the server's own response body (its custom
+        // 404 / 500 page) by itself. Calling onPageError here covered
+        // that body with our error card. Only transport/DNS failures
+        // (onReceivedError) raise the card.
+        super.onReceivedHttpError(view, request, errorResponse)
+    }
+
+    /**
+     *
+     */
+    override fun onPageCommitVisible(view: WebView?, url: String?) {
+        FulgurisLog.d("$ihs : onPageCommitVisible: $url")
+        super.onPageCommitVisible(view, url)
+    }
+
+    /**
+     *
+     */
+    override fun shouldOverrideKeyEvent(view: WebView?, event: KeyEvent?): Boolean {
+        FulgurisLog.d("$ihs : shouldOverrideKeyEvent: $event")
+        return super.shouldOverrideKeyEvent(view, event)
+    }
+
+    /**
+     *
+     */
+    override fun onUnhandledKeyEvent(view: WebView?, event: KeyEvent?) {
+        FulgurisLog.d("$ihs : onUnhandledKeyEvent: $event")
+        super.onUnhandledKeyEvent(view, event)
+    }
+
+    /**
+     *
+     */
+    override fun onReceivedLoginRequest(view: WebView?, realm: String?, account: String?, args: String?) {
+        FulgurisLog.d("$ihs : onReceivedLoginRequest: $realm")
+        super.onReceivedLoginRequest(view, realm, account, args)
+    }
+
+    /**
+     *
+     */
+    override fun onSafeBrowsingHit(view: WebView?, request: WebResourceRequest?, threatType: Int, callback: SafeBrowsingResponse?) {
+        FulgurisLog.d("$ihs : onSafeBrowsingHit: $threatType")
+        super.onSafeBrowsingHit(view, request, threatType, callback)
+    }
+}
+
+/**
+ * Maps an [SslError.primaryError] to Chrome's interstitial code
+ * (spec 021 A-07). Pure — unit-tested.
+ */
+fun sslErrorCode(primaryError: Int): String = when (primaryError) {
+    SslError.SSL_NOTYETVALID, SslError.SSL_EXPIRED, SslError.SSL_DATE_INVALID ->
+        "NET::ERR_CERT_DATE_INVALID"
+    SslError.SSL_IDMISMATCH -> "NET::ERR_CERT_COMMON_NAME_INVALID"
+    SslError.SSL_UNTRUSTED -> "NET::ERR_CERT_AUTHORITY_INVALID"
+    SslError.SSL_INVALID -> "NET::ERR_CERT_INVALID"
+    else -> "NET::ERR_CERT_INVALID"
+}

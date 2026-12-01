@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NeoDM app theme (2026-11-30): the app had NO theme at all, so the
+  platform default showed a dark ActionBar ("NeoDM") above every
+  Compose screen — it covered the onboarding headline and clipped the
+  first body line. A Compose app must use a NoActionBar theme; this
+  one also keeps the window light so the launch background matches
+  the light theme. The Compose theme (NeoDMTheme) owns all colours
+  from here on; this theme only removes the ActionBar.
+-->
+<resources>
+    <style name="Theme.NeoDM" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+
+    <!--
+      Splash screen (spec 013, Bug 4): Android 12 SplashScreen API.
+      The splash theme is set on MainActivity in the manifest;
+      MainActivity calls installSplashScreen() before setContent and
+      the splash swaps to Theme.NeoDM afterwards. Brand background
+      (cream) with the NeoDM "N" mark centred. No loading bar, no
+      extra text, no branding image — the icon is the whole splash.
+      No artificial keep-on-screen delay: it shows only for the
+      natural cold-start time, so it assembles in well under 1.5 s.
+    -->
+    <style name="Theme.NeoDM.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/neodm_cream</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/neodm_cream</item>
+        <item name="windowSplashScreenAnimationDuration">1000</item>
+        <item name="postSplashScreenTheme">@style/Theme.NeoDM</item>
+    </style>
+</resources>

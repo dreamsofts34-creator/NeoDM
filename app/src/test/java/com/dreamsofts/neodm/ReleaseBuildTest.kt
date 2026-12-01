@@ -28,11 +28,12 @@ class ReleaseBuildTest {
     // The release train (spec 012, Decision 8.4-1). The first real
     // version is assigned at the Alpha gate — if the gate bumps these
     // numbers, this test is bumped with them (the scheme, not the
-    // numbers, is the contract).
+    // numbers, is the contract). Beta: build 3, "1.0.0-beta.1"
+    // (the Beta plan bumped the train from alpha.1).
     private val major = 1
     private val minor = 0
     private val patch = 0
-    private val build = 1
+    private val build = 3
 
     @Test
     fun versionCodeMatchesScheme() {
@@ -50,7 +51,7 @@ class ReleaseBuildTest {
 
     @Test
     fun versionNameMatchesTrainName() {
-        assertEquals("1.0.0-alpha.$build", BuildConfig.VERSION_NAME)
+        assertEquals("1.0.0-beta.1", BuildConfig.VERSION_NAME)
     }
 
     @Test

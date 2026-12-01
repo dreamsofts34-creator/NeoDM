@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Strings for the forked Fulguris core. Forked strings keep Fulguris's
+     wording (they describe Fulguris behaviour); new strings are NeoDM's. -->
+<resources>
+    <!-- Forked from Fulguris: the default title of a fresh tab. -->
+    <string name="action_new_tab">New tab</string>
+    <!-- Forked from Fulguris: download dialog / blob-download strings. -->
+    <string name="dialog_download_title">Download file?</string>
+    <string name="dialog_download_message">Download &lt;b&gt;%1$s&lt;/b&gt;?&lt;br/&gt;Type: %2$s&lt;br/&gt;Size: %3$s</string>
+    <string name="action_download">Download</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="download_pending">Download pending:</string>
+    <string name="unknown_file_size">Unknown size</string>
+    <string name="unknown_file_type">Unknown type</string>
+    <!-- Forked from Fulguris: session / tab messages. -->
+    <string name="session_default">Default</string>
+    <string name="session_recovery">Recovery</string>
+    <string name="error_session_file_corrupted">Error: corrupted session file!</string>
+    <string name="error_recovery_session">Error: a recovery session was created!</string>
+    <string name="reopening_recent_tab">Tab recovered</string>
+    <!-- Forked from Fulguris: untitled tab / page title. -->
+    <string name="untitled">Untitled</string>
+    <string name="action_yes">Yes</string>
+    <string name="action_no">No</string>
+    <!-- Forked from Fulguris: SSL error dialog. -->
+    <string name="title_warning">Warning</string>
+    <string name="message_ssl_error">SSL error on %1$s:\n%2$s</string>
+    <string name="message_ssl_error_aborted">SSL error: connection aborted</string>
+    <string name="message_certificate_date_invalid">The certificate date is invalid.</string>
+    <string name="message_certificate_expired">The certificate has expired.</string>
+    <string name="message_certificate_domain_mismatch">The certificate does not match the domain.</string>
+    <string name="message_certificate_not_yet_valid">The certificate is not yet valid.</string>
+    <string name="message_certificate_untrusted">The certificate authority is not trusted.</string>
+    <string name="message_certificate_invalid">The certificate is invalid.</string>
+    <!-- Forked from Fulguris: form resubmission dialog. -->
+    <string name="title_form_resubmission">Confirm form resubmission</string>
+    <string name="message_form_resubmission">This page needs to resend the form data. Do you want to resend it?</string>
+    <!-- Forked from Fulguris: third-party app launch dialog. -->
+    <string name="dialog_title_third_party_app">Open in another app?</string>
+    <string name="dialog_message_third_party_app">This link wants to open another app. Do you want to allow it?</string>
+    <string name="action_launch">Launch</string>
+    <!-- Forked from Fulguris: download listener. -->
+    <string name="download_as_format">Download as .%1$s</string>
+    <string name="cannot_download">Cannot download this file</string>
+    <string name="problem_download">Problem downloading the file</string>
+    <string name="blob_too_large">This file is too large to save from the browser (over 100 MB)</string>
+    <string name="download_permission_denied">Storage permission is needed to download files</string>
+</resources>

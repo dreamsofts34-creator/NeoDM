@@ -3,14 +3,16 @@ package com.dreamsofts.neodm.browser
 /**
  * Browser engine seam (Phase 4.1, FR-401, contracts §1.1): every browser
  * behaviour goes through this interface. The implementation behind it is
- * [SystemWebViewEngine]; no other file references a `WebView` class
- * (enforced by `BrowserArchitectureTest`).
+ * the forked Fulguris core (`:fulguris-core` — spec 019; the old
+ * `SystemWebViewEngine` is deleted); no other file creates a WebView
+ * (enforced by `BrowserArchitectureTest`, which also allows
+ * [IncognitoManager] the profile machinery).
  *
- * DESIGN PIN: the interface references no `android.webkit.*` type — tabs
+ * DESIGN PIN: the interface references no `android.webkit` type — tabs
  * are ids ([String]), profiles are [BrowserProfile], media entries are
- * plain data classes. The androidx.webkit `Profile` lives only inside
- * [SystemWebViewEngine] / `Incognito.kt`. Phase 7's MCP browser tools
- * drive this interface (handoff H-1).
+ * plain data classes. The WebView engine lives only inside the
+ * Fulguris core. Phase 7's MCP browser tools drive this interface
+ * (handoff H-1).
  */
 interface BrowserEngine {
     /** Opens a tab (optionally at [url]) and returns its id. */
@@ -26,7 +28,8 @@ interface BrowserEngine {
      * The cookie header for [url] from the correct profile's
      * `CookieManager`, or null when there is none. In-memory only —
      * the handoff converts it to an opaque [com.dreamsofts.neodm.runtime.CredentialRef];
-     * the value is never persisted or logged.
+     * the value is never persisted or logged. (Spec 015: this is now
+     * the REAL cookie — the old GeckoView engine returned null here.)
      */
     fun cookiesFor(url: String): String?
 
@@ -64,6 +67,15 @@ interface BrowserEngine {
 
     /** Finds [query] in the tab's page. */
     fun findInPage(tabId: String, query: String)
+
+    /** Moves to the next match of the tab's last find query (spec 013, A5). */
+    fun findNext(tabId: String)
+
+    /** Moves to the previous match of the tab's last find query (spec 013, A5). */
+    fun findPrevious(tabId: String)
+
+    /** Clears the find highlight and forgets the tab's last query (spec 013, A5). */
+    fun clearFind(tabId: String)
 
     /** Toggles desktop mode for the tab (remembered per site). */
     fun setDesktopMode(tabId: String, enabled: Boolean)

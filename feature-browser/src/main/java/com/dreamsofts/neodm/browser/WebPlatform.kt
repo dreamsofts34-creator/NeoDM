@@ -7,9 +7,8 @@ package com.dreamsofts.neodm.browser
  * Pure Kotlin — NO `android.webkit.*` here (D-4B-9, contracts §1.1).
  * The policy (what to allow / ask / remember, per site) lives in this
  * object as pure functions over plain data types; `SystemWebViewEngine`
- * (lane 4A) owns ALL `WebViewClient`/`WebChromeClient` overrides and
- * translates framework params (`FileChooserParams`, `PermissionRequest`,
- * `SslErrorHandler`, …) to these plain types and back.
+ * (spec 015) owns ALL WebView delegate overrides and translates the
+ * WebView params to these plain types and back.
  *
  * Per-site memory lives in `browser.db` (`permissions_per_site`,
  * `site_settings` — lane 4A, T012); this object only decides, given the

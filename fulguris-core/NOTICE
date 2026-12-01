@@ -1,0 +1,34 @@
+NeoDM — :fulguris-core module
+================================
+
+This module contains a fork of the browser core of Fulguris
+(https://github.com/Slion/Fulguris), a fork of Lightning Browser
+(https://github.com/anthonycr/Lightning-Browser).
+
+Fulguris is licensed under the Common Public Attribution License
+Version 1.0 (CPAL-1.0) — see LICENSE-CPAL-1.0 in this module — with
+portions under the Mozilla Public License Version 2.0 (MPL-2.0) —
+see LICENSE-MPL-2.0. Every forked source file keeps its original
+license header; files adapted for NeoDM are marked "Forked from
+Fulguris" with a note of what changed.
+
+Original developers:
+- Fulguris: Stéphane Lenclud and contributors (CPAL-1.0).
+- Lightning Browser: Anthony C. R. (MPL-2.0) and contributors.
+
+NeoDM adaptations (see specs/019-fulguris-fork/spec.md §3):
+- Re-packaged to com.dreamsofts.neodm.fulguris.
+- RxJava replaced by Kotlin coroutines / Flow (no RxJava dependency).
+- DataBinding and Mezzanine removed; the JavaScript snippets the core
+  injects into pages are embedded as Kotlin string constants.
+- The Activity-shaped host interface (WebBrowser) is replaced by the
+  smaller Compose-shaped FulgurisHost interface.
+- Download hand-off goes to NeoDM's own download engine, not Android
+  DownloadManager.
+- The vendored Yuzu ad-block engine (jp/hazuki/) was NOT copied; the
+  fork ships a list-based blocker behind the same AdBlocker interface.
+- Userscripts, the proxy/network engine and the Android TV cursor
+  were not forked.
+
+The Fulguris name and logo are trademarks of their respective owners
+and are not used by NeoDM.

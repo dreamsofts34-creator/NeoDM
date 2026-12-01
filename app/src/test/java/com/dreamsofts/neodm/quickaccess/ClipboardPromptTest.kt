@@ -92,9 +92,18 @@ class ClipboardPromptTest {
     fun `no clipboard read while backgrounded - grep`() {
         val moduleDir = File(System.getProperty("user.dir"))
         val mainTree = File(moduleDir, "src/main/java")
+        // The Android system clipboard (the import, the service lookup,
+        // or the read). Compose's LocalClipboardManager is a different
+        // API (the UI's copy/paste in NeoDmApp / SubScreens) — it does
+        // not contain these strings, so it is not a false positive.
         val clipboardFiles = mainTree.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
-            .filter { it.readText().contains("ClipboardManager") || it.readText().contains("getPrimaryClip") }
+            .filter {
+                val text = it.readText()
+                text.contains("android.content.ClipboardManager") ||
+                    text.contains("CLIPBOARD_SERVICE") ||
+                    text.contains("getPrimaryClip")
+            }
             .toList()
         // The clipboard is touched in exactly one file.
         assertEquals(

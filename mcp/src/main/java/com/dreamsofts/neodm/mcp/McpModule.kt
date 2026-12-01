@@ -25,6 +25,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 
 /** Qualifier for the server's own scope (supervisor + Default dispatcher). */
@@ -120,24 +121,28 @@ object McpModule {
         permissionGate: PermissionGate,
         audit: AuditLogger,
         browserTools: BrowserTools,
+        settings: EngineSettings,
     ): McpToolRegistry = McpToolRegistry(
         commands = gatedCommands,
         permissionGate = permissionGate,
         audit = audit,
         freeDiskBytes = ::freeDiskBytes,
+        // Beta (Settings lane): ask-before-remove ON refuses MCP
+        // removals — the user must confirm in the app.
+        askBeforeRemove = { settings.askBeforeRemove.first() },
         extraTools = browserTools,
     )
 
     /**
      * Phase 7.6 (T084/T085): the browser tools. The engine is null
      * in this graph — no app-process `BrowserEngine` instance exists
-     * to inject (`SystemWebViewEngine` lives in the browser process;
-     * `BrowserBridge` is only a `CaptureSink`, not an engine
-     * provider; nothing constructs the engine for the app process).
-     * So the tools refuse with "browser not ready" at runtime until
-     * a remote-engine proxy lands (named follow-up, `compile-7-6.md`
-     * + T100 handoffs). The tool logic itself is proven by
-     * `McpBrowserTest` against a fake engine.
+     * to inject (the `SystemWebViewEngine` lives in the NeoBrowserHost,
+     * which the MCP graph does not reach; `BrowserBridge` is only a
+     * `CaptureSink`, not an engine provider). So the tools refuse
+     * with "browser not ready" at runtime until a remote-engine
+     * proxy lands (named follow-up, `compile-7-6.md` + T100
+     * handoffs). The tool logic itself is proven by `McpBrowserTest`
+     * against a fake engine.
      */
     @Provides
     @Singleton

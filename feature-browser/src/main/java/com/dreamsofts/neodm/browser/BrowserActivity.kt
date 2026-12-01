@@ -33,7 +33,6 @@ class BrowserActivity : ComponentActivity() {
         // bars insets itself (windowInsetsPadding) instead of drawing
         // under the status bar.
         enableEdgeToEdge()
-        BrowserProcess.ensureDataDirectorySuffix()
         val url = intent.getStringExtra(EXTRA_URL)
         setContent {
             Column(

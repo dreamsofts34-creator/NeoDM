@@ -340,4 +340,11 @@ data class DownloadSummary(
     val categoryId: Long? = null,
     /** Phase 3.2: the row's queue (null = Main). */
     val queueId: Long? = null,
+    /**
+     * Beta Bug 3: the row's failure / wait reason, verbatim from the
+     * engine (`errorReason`: ROAMING, WIFI_ONLY, NETWORK_ERROR, ...).
+     * Null = no failure and not waiting on a rule. The list shows it
+     * instead of guessing a stage — a stuck download must say why.
+     */
+    val errorReason: String? = null,
 )

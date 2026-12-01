@@ -88,6 +88,15 @@ class McpToolRegistry(
     private val audit: AuditLogger,
     private val freeDiskBytes: () -> Long,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    /**
+     * Beta (Settings lane): when the user's "Ask before remove"
+     * setting is ON, a remove tool call must refuse — removal needs
+     * confirmation in the app, which an MCP caller cannot give.
+     * Read live per call (the setting can change between calls).
+     * Defaults to false so callers without a settings source
+     * (tests) keep the old behaviour.
+     */
+    private val askBeforeRemove: suspend () -> Boolean = { false },
     /** Extra tools (7.6 browser tools); null until they land. */
     private val extraTools: ExtraToolSet? = null,
 ) {
@@ -210,6 +219,11 @@ class McpToolRegistry(
                 Json.decodeFromJsonElement(ResumeDownloadsArgs.serializer(), args).ids,
             ) { commands.resume(it) }
             McpTool.REMOVE_DOWNLOADS -> {
+                // Beta (Settings lane): ask-before-remove ON means the
+                // user must confirm in the app — an MCP caller cannot.
+                if (askBeforeRemove()) {
+                    throw ToolCallException("Removal needs confirmation in the app")
+                }
                 val remove = Json.decodeFromJsonElement(RemoveDownloadsArgs.serializer(), args)
                 idsResult("removed", remove.ids) { commands.remove(it, remove.deleteFiles) }
             }

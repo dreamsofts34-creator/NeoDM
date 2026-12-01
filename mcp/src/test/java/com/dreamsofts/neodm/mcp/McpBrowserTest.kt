@@ -73,6 +73,9 @@ class McpBrowserTest {
         override fun goForward(tabId: String): Boolean = false
         override fun reload(tabId: String) = Unit
         override fun findInPage(tabId: String, query: String) = Unit
+        override fun findNext(tabId: String) = Unit
+        override fun findPrevious(tabId: String) = Unit
+        override fun clearFind(tabId: String) = Unit
         override fun setDesktopMode(tabId: String, enabled: Boolean) = Unit
     }
 

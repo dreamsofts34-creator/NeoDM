@@ -138,7 +138,7 @@ class AdBlockerTest {
      * Test-only mirror of the engine's routing contract: intercepts go
      * through the blocker, captures go straight through. This class
      * exists only to pin the order (D-4B-10); the production routing
-     * lives in `SystemWebViewEngine` (lane 4A).
+     * lives in the `neodm-bridge` extension (spec 013).
      */
     private class TestInterceptRouter(private val blocker: AdBlocker) {
         enum class InterceptDecision { BLOCKED, ALLOWED }

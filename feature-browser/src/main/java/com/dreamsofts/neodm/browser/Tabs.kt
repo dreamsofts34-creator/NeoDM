@@ -7,9 +7,9 @@ import java.util.UUID
  * Tab model + state machine (Phase 4.1, FR-403/FR-404, contracts §1.4–§1.5).
  *
  * Pure Kotlin — no WebView, no Android imports — so the state machine is
- * JVM unit-testable (`TabStateTest`). Live WebViews live in
- * [SystemWebViewEngine] and consult this machine; persistence lives in
- * [TabRepository] (Room, `browser.db`).
+ * JVM unit-testable (`TabStateTest`). Live WebViews live in the
+ * Fulguris core (`:fulguris-core`, spec 019) and consult this machine;
+ * persistence lives in [TabRepository] (Room, `browser.db`).
  *
  * A tab is `{id, url, title, scroll/form state, profile, group, pinned}`
  * (contracts §1.5; favicon/snapshot bytes live in the Room entity, not
@@ -67,6 +67,22 @@ class TabManager(
         // (it is unpinned and the only unpinned candidate when every
         // other live tab is pinned), leaving the user staring at a
         // suspended tab they just opened.
+        enforceCap(exceptId = tab.id)
+        return tab
+    }
+
+    /**
+     * Opens a tab right AFTER [afterId] and returns it (spec 016, §4:
+     * a `target=_blank` / `window.open` tab opens NEXT TO its parent —
+     * the 1DM/Chrome placement — instead of at the end of the list).
+     * Appends at the end when the parent is unknown. Enforces the
+     * live cap, never suspending the new tab (same exceptId rule as
+     * [openTab]).
+     */
+    fun openTabAfter(afterId: String?, url: String, profile: BrowserProfile = BrowserProfile.NORMAL, nowMs: Long): TabState {
+        val tab = TabState(id = newId(), url = url, profile = profile, lastActiveAt = nowMs)
+        val index = afterId?.let { tabsInternal.indexOfFirst { it.id == afterId } } ?: -1
+        if (index >= 0) tabsInternal.add(index + 1, tab) else tabsInternal.add(tab)
         enforceCap(exceptId = tab.id)
         return tab
     }
@@ -154,6 +170,16 @@ class TabManager(
     /** Restores the most recently closed tab (URL + scroll + form state intact). Null when none. */
     fun restoreClosed(nowMs: Long): TabState? {
         val tab = closedStack.pollFirst() ?: return null
+        val restored = tab.copy(suspended = false, lastActiveAt = nowMs)
+        tabsInternal.add(restored)
+        enforceCap()
+        return restored
+    }
+
+    /** Restores one closed tab by id (the Recently closed list). Null when that tab is not in the closed stack. */
+    fun restoreClosed(id: String, nowMs: Long): TabState? {
+        val tab = closedStack.firstOrNull { it.id == id } ?: return null
+        closedStack.remove(tab)
         val restored = tab.copy(suspended = false, lastActiveAt = nowMs)
         tabsInternal.add(restored)
         enforceCap()

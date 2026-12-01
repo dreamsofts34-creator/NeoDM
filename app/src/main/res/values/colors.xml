@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NeoDM brand colours (spec 013, Bug 4): the launcher icon and the
+  splash screen. These mirror the Compose design tokens
+  (docs/UI-DESIGN.md) so the icon and splash match the in-app theme.
+  No logo image was supplied for NeoDM — the mark is the wordmark
+  (vector); if the owner sends a logo image, swap it in here.
+-->
+<resources>
+    <color name="neodm_cream">#F5F1EA</color>
+    <color name="neodm_card">#FFFDF8</color>
+    <color name="neodm_ink">#15110F</color>
+    <color name="neodm_orange">#F2501B</color>
+    <color name="neodm_ok">#1E8E5A</color>
+</resources>

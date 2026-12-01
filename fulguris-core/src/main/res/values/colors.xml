@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Forked from Fulguris (app/src/main/res/values/colors.xml): the four
+     default bookmark/favicon colours characterToColorHash cycles through.
+     Values are Fulguris's own. -->
+<resources>
+    <color name="bookmark_default_blue">#2196F3</color>
+    <color name="bookmark_default_green">#4CAF50</color>
+    <color name="bookmark_default_red">#EF5350</color>
+    <color name="bookmark_default_orange">#FF9800</color>
+    <!-- NeoDM theme (docs/UI-DESIGN.md): the WebView error page is themed
+         with these so a failed load still looks like NeoDM, not stock
+         WebView white. -->
+    <color name="neodm_surface">#F5F1EA</color>
+    <color name="neodm_on_surface">#15110F</color>
+</resources>

@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!--
+      NeoDM launcher foreground (spec 013, Bug 4): the "N" mark.
+      Ink rounded tile (the dark NeoNet panel colour) with a bold
+      geometric orange "N" — the same mark as the browser top bar's
+      orange "N" circle. Built from the wordmark (vector); no logo
+      image was supplied. The tile is 72x72 centred (18..90) so it
+      stays inside the adaptive-icon safe zone (66dp); the "N" is a
+      single stroked path (two verticals + diagonal), 40x40 centred.
+    -->
+    <path
+        android:fillColor="@color/neodm_ink"
+        android:pathData="M38,18 h32 a20,20 0 0 1 20,20 v32 a20,20 0 0 1 -20,20 H38 a20,20 0 0 1 -20,-20 V38 a20,20 0 0 1 20,-20 Z" />
+    <path
+        android:strokeColor="@color/neodm_orange"
+        android:strokeWidth="11"
+        android:strokeLineCap="square"
+        android:pathData="M34,74 V34 L74,74 V34" />
+</vector>

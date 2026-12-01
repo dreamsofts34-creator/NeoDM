@@ -1,0 +1,690 @@
+package com.dreamsofts.neodm.neo
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.test.core.app.ApplicationProvider
+import com.neodm.ui.model.NeoState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.TimeUnit
+
+/**
+ * New-tab handoff reproduction (spec 019 — the Fulguris-core host).
+ *
+ * The same legs as the old `NeoBrowserHandoffTest` (spec 016, §4 —
+ * Beta Bug 1b), driven through the REAL core path under Robolectric
+ * (a real [FulgurisBrowserHost] + its real [TabsManager]; the WebView
+ * is Robolectric's shadow — no device, no network): the parent tab's
+ * `WebChromeClient.onCreateWindow` is called exactly as the system
+ * calls it for a `target=_blank` tap, and the target load is committed
+ * by driving the new tab's `WebViewClient` through a real load
+ * (`shouldInterceptRequest` for the main frame, then `onPageFinished`
+ * — the shadow never navigates, so the client calls stand in for it).
+ *
+ * The host restores the core's session asynchronously (`setupTabs`
+ * runs on the Main scope with a 1 ms delay, after a DataStore read),
+ * so every test idles the main looper first — opening a tab before
+ * the restore completes would see it destroyed by the restore's
+ * `shutdown()`.
+ */
+@RunWith(RobolectricTestRunner::class)
+class FulgurisBrowserHandoffTest {
+
+    private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+    /**
+     * Waits (real time) until the host's async init + restore finish.
+     * `idleFor` alone is not enough: it fast-forwards the looper's
+     * virtual clock, but the host's init reads DataStores on a real
+     * background thread, which needs real milliseconds to answer.
+     * Pumps the looper between sleeps so the Main-posted resumes run.
+     */
+    private fun awaitReady(host: FulgurisBrowserHost, timeoutMs: Long = 10_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!host.tabsReady && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            Thread.sleep(50)
+        }
+    }
+
+    private fun hostWithParentTab(parentUrl: String = "https://example.com"): Triple<NeoState, FulgurisBrowserHost, Int> {
+        val state = NeoState()
+        val host = FulgurisBrowserHost(context, state)
+        // MainActivity wires this in production; the tests need the
+        // same wiring for state -> bridge answers (SSL, JS, …).
+        state.browserBridge = host
+        awaitReady(host)
+        assertTrue("the core must finish restoring before tabs open", host.tabsReady)
+        val parent = host.openTab(parentUrl, incognito = false)
+        val parentId = parent.engineTabId!!.toInt()
+        return Triple(state, host, parentId)
+    }
+
+    /** Calls the parent tab's WebChromeClient.onCreateWindow as the system would for a link tap. */
+    private fun createWindow(host: FulgurisBrowserHost, parentId: Int, isUserGesture: Boolean): Boolean {
+        val parentView = host.engineWebView(parentId)!!
+        val chromeClient = parentView.webChromeClient as WebChromeClient
+        val msg = Message.obtain()
+        msg.target = Handler(Looper.getMainLooper())
+        // WebViewTransport is an inner class — it is built on the
+        // parent view, exactly as the system builds it for a real tap.
+        msg.obj = parentView.WebViewTransport()
+        // Positional args: the android.jar stub names the Message
+        // parameter differently than the source, so named args fail.
+        return chromeClient.onCreateWindow(parentView, false, isUserGesture, msg)
+    }
+
+    /** A Handler that records every Message it receives. */
+    private class RecordingHandler(looper: Looper) : Handler(looper) {
+        var received = 0
+        override fun handleMessage(msg: Message) {
+            received++
+        }
+    }
+
+    /**
+     * Like [createWindow], but the transport Message is targeted at a
+     * [RecordingHandler] so the test can observe exactly when the
+     * transport is sent.
+     */
+    private fun createWindowRecorded(
+        host: FulgurisBrowserHost,
+        parentId: Int,
+        isUserGesture: Boolean,
+        handler: RecordingHandler,
+    ): Boolean {
+        val parentView = host.engineWebView(parentId)!!
+        val chromeClient = parentView.webChromeClient as WebChromeClient
+        val msg = Message.obtain()
+        msg.target = handler
+        msg.obj = parentView.WebViewTransport()
+        return chromeClient.onCreateWindow(parentView, false, isUserGesture, msg)
+    }
+
+    /** A main-frame request, as the system builds it for a navigation. */
+    private fun mainFrameRequest(url: String): WebResourceRequest = object : WebResourceRequest {
+        override fun getUrl(): Uri = Uri.parse(url)
+        override fun isForMainFrame(): Boolean = true
+        override fun isRedirect(): Boolean = false
+        override fun hasGesture(): Boolean = true
+        override fun getMethod(): String = "GET"
+        override fun getRequestHeaders(): Map<String, String> = emptyMap()
+    }
+
+    /** Commits a load into a tab the way a real navigation does. */
+    private fun commitLoad(host: FulgurisBrowserHost, tabId: Int, url: String) {
+        val view = host.engineWebView(tabId)!!
+        val client = view.webViewClient
+        client.shouldInterceptRequest(view, mainFrameRequest(url))
+        client.onPageStarted(view, url, null)
+        client.onPageFinished(view, url)
+    }
+
+    @Test
+    fun `target blank opens a new tab next to the parent and the host switches to it`() {
+        val (state, host, parentId) = hostWithParentTab()
+        // The restore starts with a fresh home tab, then the parent.
+        assertEquals(2, state.tabs.size)
+        assertTrue(createWindow(host, parentId, isUserGesture = true))
+
+        // The host must switch to the new tab the core just created.
+        val currentId = host.currentTabId
+        assertNotNull(currentId)
+        assertNotEquals(parentId, currentId)
+
+        // The new tab sits NEXT TO its parent in the synced list.
+        assertEquals(3, state.tabs.size)
+        assertEquals(parentId.toString(), state.tabs[1].engineTabId)
+        assertEquals(currentId.toString(), state.tabs[2].engineTabId)
+
+        // The target URL loads into the new tab and the UI follows it.
+        val targetUrl = "https://example.com/target"
+        commitLoad(host, currentId!!, targetUrl)
+        assertEquals(targetUrl, state.pageUrl)
+    }
+
+    @Test
+    fun `unsolicited popup is blocked and the host stays on the parent tab`() {
+        val (state, host, parentId) = hostWithParentTab()
+        assertFalse(createWindow(host, parentId, isUserGesture = false))
+        assertEquals(parentId, host.currentTabId)
+        assertEquals(2, state.tabs.size)
+        // Spec 021 (B-09): the block is offered back in the snackbar
+        // now, not a toast — the pop-up is held until the user picks.
+        assertEquals("example.com", state.blockedPopupDomain)
+        assertNull(state.toastMessage)
+    }
+
+    /**
+     * Bug 2 (spec 020 — Beta.3 device report): a target=_blank tap
+     * opened an EMPTY tab. The transport Message was sent during tab
+     * construction, while the new tab's WebView had never been hosted
+     * — the destination URL never landed. The transport must NOT be
+     * sent until the tab's view is hosted.
+     */
+    @Test
+    fun `target blank transport is not sent until the new tab view is hosted`() {
+        val (_, host, parentId) = hostWithParentTab()
+        val handler = RecordingHandler(Looper.getMainLooper())
+        assertTrue(createWindowRecorded(host, parentId, true, handler))
+        // The new tab exists and the host switched to it — but the
+        // transport must still be pending: nothing has hosted the
+        // new tab's WebView yet.
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, handler.received)
+    }
+
+    @Test
+    fun `target blank transport is delivered exactly once when the view is hosted and the URL lands`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val handler = RecordingHandler(Looper.getMainLooper())
+        assertTrue(createWindowRecorded(host, parentId, true, handler))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, handler.received)
+        val newTabId = host.currentTabId!!
+        val newTab = host.currentTab()!!
+        assertTrue(newTab.hasPendingTransport)
+        assertTrue(state.pageTabPending)
+        assertNull(state.pageUrl)
+
+        // Hosting the view delivers the transport exactly once.
+        val view = host.engineWebView(newTabId)!!
+        host.registerView(view, newTabId)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, handler.received)
+        assertFalse(newTab.hasPendingTransport)
+        host.registerView(view, newTabId)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, handler.received)
+
+        // The destination lands and the UI follows it.
+        val targetUrl = "https://example.com/target"
+        commitLoad(host, newTabId, targetUrl)
+        assertEquals(targetUrl, state.pageUrl)
+        assertFalse(state.pageTabPending)
+    }
+
+    @Test
+    fun `window open with no URL still opens an empty tab`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val handler = RecordingHandler(Looper.getMainLooper())
+        assertTrue(createWindowRecorded(host, parentId, true, handler))
+        val newTabId = host.currentTabId!!
+        val view = host.engineWebView(newTabId)!!
+        host.registerView(view, newTabId)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, handler.received)
+        // The popup carries no destination: it loads about:blank,
+        // which is an empty tab (NTP), not a page.
+        commitLoad(host, newTabId, "about:blank")
+        assertEquals(3, state.tabs.size)
+        assertNull(state.pageUrl)
+        assertFalse(state.pageTabPending)
+    }
+
+    @Test
+    fun `same-tab link is not overridden`() {
+        val (_, host, parentId) = hostWithParentTab()
+        val parentView = host.engineWebView(parentId)!!
+        val client = parentView.webViewClient
+        assertFalse(client.shouldOverrideUrlLoading(parentView, mainFrameRequest("https://example.com/page")))
+    }
+
+    // A tab without a WebView loads its URL — a frozen tab restores,
+    // an unknown tab is nothing (never a bare WebView), and the page
+    // resolves by the current tab first.
+
+    @Test
+    fun `webViewOrRestore returns the live view and null for an unknown tab`() {
+        val (_, host, parentId) = hostWithParentTab()
+        assertNotNull(host.webViewOrRestore(parentId))
+        assertNull(host.webViewOrRestore(999_999))
+    }
+
+    @Test
+    fun `a restored session tab is frozen until the page shows it`() {
+        val (state, host, _) = hostWithParentTab()
+        host.openTab("https://example.com/second", incognito = false)
+        assertEquals(3, state.tabs.size)
+        // Let the async session save land on disk (a real background
+        // write — virtual looper time does not advance it).
+        Thread.sleep(500)
+        // A fresh host restores the saved session: the current tab is
+        // live, the home tab is live too (its initializer is not
+        // freezable — it builds its WebView at once), and the other
+        // tab is frozen (no WebView until the page shows it).
+        val state2 = NeoState()
+        val host2 = FulgurisBrowserHost(context, state2)
+        awaitReady(host2)
+        assertTrue(host2.tabsReady)
+        assertEquals(3, state2.tabs.size)
+        // A restored tab is a new WebPageTab with a fresh id — the id
+        // is not persisted in the session. Identity across a restore
+        // is by URL, not by engine tab id.
+        assertEquals("https://example.com/second", state2.tabs[2].url)
+        assertEquals("https://example.com", state2.tabs[1].url)
+        val frozenId = state2.tabs[1].engineTabId!!.toInt()
+        assertNull(host2.engineWebView(frozenId))
+        assertNotNull(host2.webViewOrRestore(frozenId))
+        assertNotNull(host2.engineWebView(frozenId))
+    }
+
+    @Test
+    fun `tabIdForUrl resolves by the current tab first`() {
+        val (_, host, parentId) = hostWithParentTab()
+        // During a navigation the recorded URL lags — the page still
+        // renders the current tab, not "no tab".
+        assertEquals(parentId, host.tabIdForUrl("https://example.com/not-yet-recorded"))
+        // A fresh host with no current tab falls back to the URL match.
+        val fresh = FulgurisBrowserHost(context, NeoState())
+        assertNull(fresh.tabIdForUrl("https://example.com"))
+    }
+
+    @Test
+    fun `http 404 renders the site page instead of the error card (spec 021 A-05)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val parentView = host.engineWebView(parentId)!!
+        val client = parentView.webViewClient
+        // A 404 is the server's own page — the WebView renders it, so
+        // no error card and no toast.
+        val response = android.webkit.WebResourceResponse("text/html", "UTF-8", null)
+        response.setStatusCodeAndReasonPhrase(404, "Not Found")
+        client.onReceivedHttpError(parentView, mainFrameRequest("https://example.com/broken"), response)
+        assertNull(state.pageError)
+        assertNull(state.toastMessage)
+        // A transport failure (dead host) still raises the card.
+        val error = android.webkit.TestWebResourceError(
+            android.webkit.WebViewClient.ERROR_HOST_LOOKUP,
+            "net::ERR_NAME_NOT_RESOLVED",
+        )
+        client.onReceivedError(parentView, mainFrameRequest("https://example.com/dead"), error)
+        val pageError = state.pageError
+        assertNotNull(pageError)
+        assertEquals("https://example.com/dead", pageError!!.url)
+        // Spec 021 A-13: the card carries the canonical code + a
+        // friendly message, not the raw description.
+        assertEquals("ERR_NAME_NOT_RESOLVED", pageError.code)
+        assertTrue(pageError.friendly.contains("couldn't be found"))
+        assertEquals("net::ERR_NAME_NOT_RESOLVED", pageError.details)
+    }
+
+    @Test
+    fun `desktop site toggle reloads the page with the desktop UA (spec 021 A-04)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val view = host.engineWebView(parentId)!!
+        val tab = host.currentTab()!!
+        // The tab is mid-load after openTab; settle it so a fresh
+        // load is observable through isLoading.
+        tab.stopLoading()
+        assertFalse(tab.isLoading)
+        host.setDesktopSite(true)
+        assertTrue(state.desktopSite)
+        assertTrue(view.settings.userAgentString.contains("Windows NT"))
+        // The toggle reloaded the page: loadUrl marks the tab loading again.
+        assertTrue(tab.isLoading)
+        // Toggling back restores the mobile UA and reloads again.
+        tab.stopLoading()
+        host.setDesktopSite(false)
+        assertFalse(state.desktopSite)
+        assertFalse(view.settings.userAgentString.contains("Windows NT"))
+        assertTrue(tab.isLoading)
+    }
+
+    @Test
+    fun `a normal tab records its visit in history (spec 021 A-02 positive control)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        // The client's onPageFinished skips under Robolectric (the
+        // shadow WebView's progress is never 100), so drive the host
+        // callback directly — it is the code under test here. The
+        // parent tab was opened at https://example.com, which is the
+        // URL the host records.
+        host.onPageFinished(host.currentTab()!!)
+        assertEquals(1, state.history.size)
+        assertEquals("https://example.com", state.history[0].url)
+        assertEquals(1, state.visitedPages.size)
+    }
+
+    @Test
+    fun `per-site text size applies live without a reload (spec 021 A-16)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val view = host.engineWebView(parentId)!!
+        val tab = host.currentTab()!!
+        assertEquals(100, view.settings.textZoom)
+        // Settle the tab so a reload would be observable.
+        tab.stopLoading()
+        assertFalse(tab.isLoading)
+        state.onSiteSettingsChanged?.invoke(
+            "example.com",
+            com.dreamsofts.neodm.browser.SiteSettings(textZoom = 150),
+        )
+        // The apply is synchronous (the persist follows in a launch).
+        assertEquals(150, view.settings.textZoom)
+        // No reload was issued for a text-size change.
+        assertFalse(tab.isLoading)
+    }
+
+    @Test
+    fun `js alert routes through the host to the themed dialog (spec 021 A-14)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val view = host.engineWebView(parentId)!!
+        val chromeClient = view.webChromeClient as android.webkit.WebChromeClient
+        // A real JsResult cannot be built in a test (package-private
+        // constructor, final confirm/cancel, no Robolectric shadow),
+        // so the result is null here — the routing is what is under
+        // test; the confirm() call itself is a one-line lambda.
+        assertTrue(chromeClient.onJsAlert(view, "https://example.com", "Hello", null))
+        val pending = state.jsDialog
+        assertNotNull(pending)
+        assertEquals(com.neodm.ui.model.JsDialogKind.Alert, pending!!.kind)
+        assertEquals("example.com", pending.host)
+        assertEquals("Hello", pending.message)
+        // Answering the themed dialog clears it.
+        state.answerJsDialog("")
+        assertNull(state.jsDialog)
+    }
+
+    @Test
+    fun `js confirm cancel routes and clears the dialog (spec 021 A-14)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val view = host.engineWebView(parentId)!!
+        val chromeClient = view.webChromeClient as android.webkit.WebChromeClient
+        assertTrue(chromeClient.onJsConfirm(view, "https://example.com", "Are you sure?", null))
+        assertEquals(com.neodm.ui.model.JsDialogKind.Confirm, state.jsDialog?.kind)
+        state.answerJsDialog(null)
+        assertNull(state.jsDialog)
+    }
+
+    @Test
+    fun `file chooser forwards the page accept types and multiple flag (spec 021 A-10)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        var captured: Pair<Boolean, List<String>>? = null
+        state.onFileChooserRequest = { multiple, acceptTypes ->
+            captured = multiple to acceptTypes.toList()
+        }
+        val callback = android.webkit.ValueCallback<Array<android.net.Uri>> {}
+        host.showFileChooser(callback, arrayOf("image/*"), false)
+        assertEquals(false to listOf("image/*"), captured)
+        host.showFileChooser(callback, arrayOf(".pdf", "application/pdf"), true)
+        assertEquals(true to listOf(".pdf", "application/pdf"), captured)
+    }
+
+    @Test
+    fun `chrome client forwards the input accept types and mode (spec 021 A-10)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val view = host.engineWebView(parentId)!!
+        val chromeClient = view.webChromeClient as android.webkit.WebChromeClient
+        var captured: Pair<Boolean, List<String>>? = null
+        state.onFileChooserRequest = { multiple, acceptTypes ->
+            captured = multiple to acceptTypes.toList()
+        }
+        val params = object : android.webkit.WebChromeClient.FileChooserParams() {
+            override fun getAcceptTypes(): Array<String> = arrayOf("image/*")
+            override fun getMode(): Int = android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN
+            override fun isCaptureEnabled(): Boolean = false
+            override fun getTitle(): CharSequence? = null
+            override fun getFilenameHint(): String? = null
+            override fun createIntent(): android.content.Intent = android.content.Intent()
+        }
+        val callback = android.webkit.ValueCallback<Array<android.net.Uri>> {}
+        assertTrue(chromeClient.onShowFileChooser(view, callback, params))
+        assertEquals(false to listOf("image/*"), captured)
+        val multiParams = object : android.webkit.WebChromeClient.FileChooserParams() {
+            override fun getAcceptTypes(): Array<String> = arrayOf(".pdf")
+            override fun getMode(): Int = android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+            override fun isCaptureEnabled(): Boolean = false
+            override fun getTitle(): CharSequence? = null
+            override fun getFilenameHint(): String? = null
+            override fun createIntent(): android.content.Intent = android.content.Intent()
+        }
+        assertTrue(chromeClient.onShowFileChooser(view, callback, multiParams))
+        assertEquals(true to listOf(".pdf"), captured)
+    }
+
+    @Test
+    fun `closing a tab offers undo and restores it from Recently closed (spec 021 A-18)`() {
+        val (state, host, _) = hostWithParentTab()
+        val second = host.openTab("https://example.org/second", incognito = false)
+        val secondUi = state.tabs.firstOrNull { it.engineTabId == second.engineTabId }
+        assertNotNull(secondUi)
+        val countBefore = state.tabs.size
+        state.closeTab(secondUi!!.id)
+        assertEquals("https://example.org/second", state.tabClosedUndo?.tab?.url)
+        assertEquals(countBefore - 1, state.tabs.size)
+        assertTrue(state.tabs.none { it.id == secondUi.id })
+        state.undoCloseTab()
+        assertNull(state.tabClosedUndo)
+        assertTrue(state.tabs.any { it.url == "https://example.org/second" })
+    }
+
+    @Test
+    fun `blob progress drives the state row and clears on save and failure (spec 021 A-17)`() {
+        val (state, host, _) = hostWithParentTab()
+        assertNull(state.blobDownloadProgress)
+        host.onBlobDownloadProgress(42)
+        val progress = state.blobDownloadProgress
+        assertNotNull(progress)
+        assertEquals(42, progress!!.percent)
+        assertEquals("Downloading", progress.phase)
+        host.onBlobDownloadProgress(80, "Saving")
+        assertEquals(80, state.blobDownloadProgress?.percent)
+        assertEquals("Saving", state.blobDownloadProgress?.phase)
+        host.onBlobDownloadFailed()
+        assertNull(state.blobDownloadProgress)
+        host.onBlobDownloadProgress(10)
+        host.onBlobDownloadSaved("file.zip", android.net.Uri.parse("content://x"))
+        assertNull(state.blobDownloadProgress)
+    }
+
+    @Test
+    fun `blocked pop-up offers Show and Always allow, then opens freely (spec 021 B-09)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val countBefore = state.tabs.size
+        // A non-gesture pop-up is held, not opened — the snackbar offers it back.
+        assertFalse(createWindow(host, parentId, isUserGesture = false))
+        assertEquals("example.com", state.blockedPopupDomain)
+        assertEquals(countBefore, state.tabs.size)
+        // Show opens it once (driven through the state, as the snackbar does).
+        state.showBlockedPopupOnce()
+        assertNull(state.blockedPopupDomain)
+        assertEquals(countBefore + 1, state.tabs.size)
+        assertTrue(state.pageTabPending)
+        // A second block from the opener (the current tab is now the
+        // blank pop-up, so the opener's client is what matters), then
+        // Always allow: the exception persists and the pop-up opens —
+        // and a third block opens straight away.
+        assertFalse(createWindow(host, parentId, isUserGesture = false))
+        state.allowBlockedPopupForSite()
+        assertNull(state.blockedPopupDomain)
+        assertEquals(countBefore + 2, state.tabs.size)
+        assertTrue(createWindow(host, parentId, isUserGesture = false))
+        assertEquals(countBefore + 3, state.tabs.size)
+        assertNull(state.blockedPopupDomain)
+    }
+
+    @Test
+    fun `long-press menu carries the anchor text to the state (spec 021 B-07)`() {
+        val (state, host, _) = hostWithParentTab()
+        host.showLongPressMenu("https://example.com/page", null, "Click here")
+        assertEquals("https://example.com/page", state.linkMenuUrl)
+        assertEquals("Click here", state.linkMenuText)
+        host.showLongPressMenu("https://example.com/page", null, null)
+        assertNull(state.linkMenuText)
+        host.showLongPressMenu("https://example.com/page", "https://example.com/pic.jpg", "Pic")
+        assertEquals("https://example.com/pic.jpg", state.imageMenuUrl)
+        assertEquals("https://example.com/page", state.imageMenuLinkUrl)
+    }
+
+    @Test
+    fun `long-press menu creates a group and moves the tab into it (spec 021 A-09)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val engineTabId = state.tabs.firstOrNull()?.engineTabId
+        assertNotNull(engineTabId)
+        state.openGroupPicker(engineTabId!!)
+        assertTrue(state.groupPickerOpen)
+        assertEquals(engineTabId, state.groupPickerTabId)
+        val group = state.createGroupForTab(engineTabId)
+        assertNotNull(group)
+        state.moveTabToGroup(engineTabId, group!!.id)
+        assertFalse(state.groupPickerOpen)
+        // The host syncs the engine's assignment back to the state tab.
+        assertEquals(group.id, state.tabs.firstOrNull()?.groupId)
+        assertEquals(listOf(state.tabs.first()), state.tabsInGroup(group.id))
+    }
+
+    @Test
+    fun `ssl error shows the interstitial with domain and code (spec 021 A-07)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val view = host.engineWebView(parentId)!!
+        val client = view.webViewClient
+        val handler = android.webkit.TestSslErrorHandler()
+        val error = android.net.http.SslError(
+            android.net.http.SslError.SSL_UNTRUSTED,
+            android.net.http.SslCertificate("CN=example.com", "CN=CA", "Jan 1, 2020", "Jan 1, 2030"),
+            "https://example.com/",
+        )
+        client.onReceivedSslError(view, handler, error)
+        val pending = state.sslErrorRequest
+        assertNotNull(pending)
+        assertEquals("example.com", pending!!.domain)
+        assertEquals("NET::ERR_CERT_AUTHORITY_INVALID", pending.code)
+        // Back to safety cancels the load; the bypass is never remembered.
+        state.answerSslError(false)
+        assertNull(state.sslErrorRequest)
+        assertTrue(handler.cancelled)
+        assertFalse(handler.proceeded)
+        // Proceeding works for this one load.
+        client.onReceivedSslError(view, handler, error)
+        state.answerSslError(true)
+        assertTrue(handler.proceeded)
+    }
+
+    @Test
+    fun `close and restore round-trips a tab through Recently closed`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val second = host.openTab("https://example.com/second", incognito = false)
+        assertEquals(3, state.tabs.size)
+        assertTrue(host.closeEngineTab(second.engineTabId!!))
+        assertEquals(2, state.tabs.size)
+        assertEquals(1, state.recentlyClosedTabs.size)
+        assertEquals("https://example.com/second", state.recentlyClosedTabs[0].url)
+        val restored = host.restoreClosedTab(state.recentlyClosedTabs[0].engineTabId)
+        assertNotNull(restored)
+        assertEquals(3, state.tabs.size)
+        assertEquals("https://example.com/second", restored!!.url)
+        assertEquals(parentId.toString(), state.tabs[1].engineTabId)
+    }
+
+    @Test
+    fun `switching tabs stamps lastUsedAt on the shown tab (the switcher inactive group)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val second = host.openTab("https://example.com/second", incognito = false)
+        // Both tabs have been shown: the parent first, then the second.
+        val parentTab = state.tabs.first { it.engineTabId == parentId.toString() }
+        val secondTab = state.tabs.first { it.engineTabId == second.engineTabId }
+        assertTrue(parentTab.lastUsedAt > 0L)
+        assertTrue(secondTab.lastUsedAt > 0L)
+        // Switching back stamps the parent again (newer than the second's stamp).
+        assertTrue(host.switchEngineTab(parentId.toString()))
+        val parentAgain = state.tabs.first { it.engineTabId == parentId.toString() }
+        val secondAgain = state.tabs.first { it.engineTabId == second.engineTabId }
+        assertTrue(parentAgain.lastUsedAt >= secondAgain.lastUsedAt)
+    }
+
+    /**
+     * Spec 021 (B-12): duplicating a tab opens a second tab on the
+     * same URL, in the same group. The back/forward list itself is
+     * copied by saveState/restoreState — Robolectric's shadow
+     * WebView keeps no history list (its copyBackForwardList is
+     * always empty and restoreState is a no-op, verified with a
+     * throwaway probe), so the copy of the list is phone-only proof;
+     * this leg guards the duplicate flow the copy rides on.
+     */
+    @Test
+    fun `duplicating a tab opens a second tab on the same url in the same group`() {
+        val (state, host, parentId) = hostWithParentTab("https://example.com/article")
+        val engineTabId = parentId.toString()
+        val group = state.createGroupForTab(engineTabId)
+        assertNotNull(group)
+        state.moveTabToGroup(engineTabId, group!!.id)
+        val before = state.tabs.size
+        val copy = host.duplicateTab(engineTabId)
+        assertNotNull(copy)
+        assertEquals("https://example.com/article", copy!!.url)
+        assertEquals(group.id, copy.groupId)
+        assertNotEquals(engineTabId, copy.engineTabId)
+        assertEquals(before + 1, state.tabs.size)
+    }
+
+    /**
+     * Spec 021 (B-13): the ad-block toggle applies live — flipping
+     * it on a loaded page reloads the tab (the blocker reads the
+     * flag per request, so only a reload changes what the page
+     * shows). Same for the per-site exemption in the site settings.
+     */
+    @Test
+    fun `ad-block toggle reloads the loaded page, global and per-site`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val tab = host.currentTab()!!
+        tab.stopLoading()
+        assertFalse(tab.isLoading)
+        // Global toggle off: the tab reloads with blocking off.
+        state.applyAdBlock(false)
+        assertFalse(state.adBlock)
+        assertTrue(tab.isLoading)
+        // Global toggle on: the tab reloads with blocking on.
+        tab.stopLoading()
+        state.applyAdBlock(true)
+        assertTrue(state.adBlock)
+        assertTrue(tab.isLoading)
+        // Per-site exemption on: the tab reloads (same page, no blocker).
+        tab.stopLoading()
+        val siteSettings = com.dreamsofts.neodm.browser.SiteSettings(adBlockerOff = true)
+        state.onSiteSettingsChanged?.invoke("example.com", siteSettings)
+        assertTrue(tab.isLoading)
+    }
+
+    /**
+     * Spec 021 (C-02): the pull-to-refresh spinner belongs to the
+     * pull, not to page progress — a plain load never sets it, and a
+     * pull's spinner clears when its load finishes or errors.
+     */
+    @Test
+    fun `pull refresh spinner is the pull's own flag, cleared on finish or error`() {
+        val (state, host, _) = hostWithParentTab()
+        val tab = host.currentTab()!!
+        // A plain load never raises the pull flag.
+        assertFalse(state.isPullRefreshing)
+        host.onProgressChanged(tab, 50)
+        assertFalse(state.isPullRefreshing)
+        assertEquals(0.5f, state.pageProgress)
+        // A pull raises it; the load finishing clears it.
+        state.isPullRefreshing = true
+        host.onProgressChanged(tab, 50)
+        assertTrue(state.isPullRefreshing)
+        host.onProgressChanged(tab, 100)
+        assertFalse(state.isPullRefreshing)
+        assertEquals(0f, state.pageProgress)
+        // A pull that errors clears it too (no stuck spinner).
+        state.isPullRefreshing = true
+        host.onPageError(
+            tab, "https://example.com/",
+            android.webkit.WebViewClient.ERROR_HOST_LOOKUP, "net::ERR_NAME_NOT_RESOLVED",
+        )
+        assertFalse(state.isPullRefreshing)
+    }
+}

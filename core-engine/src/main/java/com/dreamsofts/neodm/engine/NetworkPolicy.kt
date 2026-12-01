@@ -41,6 +41,14 @@ data class ConnectivitySnapshot(
     /** The active network reports a captive portal. */
     val isCaptivePortal: Boolean,
     /**
+     * Beta (roaming policy, Settings-lane follow-up): the active
+     * network is roaming (from `NET_CAPABILITY_NOT_ROAMING` — absent
+     * means roaming). Default false — a snapshot built without it
+     * never blocks a download on roaming, the same permissive
+     * default as the power signals below.
+     */
+    val isRoaming: Boolean = false,
+    /**
      * Phase 3.14 (T103): power + VPN signals, overlaid by the engine
      * from DeviceSignals (the network callback cannot see them).
      * Defaults are permissive — a snapshot built without them never
@@ -67,6 +75,8 @@ enum class NetworkWaitReason {
     WIFI_ONLY,
     METERED_NOT_ALLOWED,
     CAPTIVE_PORTAL,
+    /** Beta (roaming policy): the network is roaming and `stopOnRoaming` is ON. */
+    ROAMING,
     /** Phase 3.14 (T103): the row requires charging and the device is not charging. */
     CHARGING_REQUIRED,
     /** Phase 3.14 (T103): the battery is below the row's minimum. */
@@ -92,10 +102,18 @@ sealed interface NetworkDecision {
 /**
  * The pure 2.11 rule evaluation (contracts §7.4, FR-1103–FR-1105).
  *
- * Precedence — loss first, then portal, then Wi-Fi-only, then metered:
- * a download that cannot transfer at all waits for the network itself
- * (null reason), never for a rule about a network that is not there.
+ * Precedence — loss first, then portal, then roaming, then Wi-Fi-only,
+ * then metered: a download that cannot transfer at all waits for the
+ * network itself (null reason), never for a rule about a network that
+ * is not there.
  *
+ * - Roaming (Beta): the network is roaming and `stopOnRoaming` is ON —
+ *   the download waits with ROAMING. Roaming is a cost rule like
+ *   metered, and it names the wait before the Wi-Fi-only / metered
+ *   rules so the user sees "roaming" (not the less specific
+ *   WIFI_ONLY / METERED_NOT_ALLOWED a roaming cellular network would
+ *   otherwise produce). With `stopOnRoaming` OFF, roaming never
+ *   blocks — the download transfers on the roaming network.
  * - Wi-Fi-only: the row's `wifiOnly` flag OR the global rule (FR-1103);
  *   a Wi-Fi-only download waits on any non-Wi-Fi network.
  * - Metered: the row's `allowMetered` flag wins where set (non-null);
@@ -113,9 +131,11 @@ fun evaluateNetworkPolicy(
     wifiOnlyGlobal: Boolean,
     allowMeteredGlobal: Boolean,
     snapshot: ConnectivitySnapshot,
+    stopOnRoaming: Boolean = true,
 ): NetworkDecision {
     if (!snapshot.isConnected) return NetworkDecision.Wait(null)
     if (snapshot.isCaptivePortal) return NetworkDecision.Wait(NetworkWaitReason.CAPTIVE_PORTAL)
+    if (stopOnRoaming && snapshot.isRoaming) return NetworkDecision.Wait(NetworkWaitReason.ROAMING)
     val wifiOnly = row.wifiOnly || wifiOnlyGlobal
     if (wifiOnly && !snapshot.isWifi) return NetworkDecision.Wait(NetworkWaitReason.WIFI_ONLY)
     val allowMetered = row.allowMetered ?: allowMeteredGlobal
@@ -144,6 +164,32 @@ fun evaluateNetworkPolicy(
     }
     return NetworkDecision.Allowed
 }
+
+/**
+ * Beta Bug 3: roaming from the active network's capability facts.
+ *
+ * `notRoamingDeclared` is whether the active network declares
+ * `NET_CAPABILITY_NOT_ROAMING` (null = the capabilities are unknown).
+ * `roamingPositivelyReported` is whether a positive roaming signal
+ * exists (today: none — the capabilities API cannot prove roaming,
+ * and the telephony signal needs READ_PHONE_STATE, an owner
+ * decision not taken here).
+ *
+ * Rule (fail-open): roaming blocks only on positive evidence.
+ * `NET_CAPABILITY_NOT_ROAMING` is a positive attestation ("this
+ * network is not roaming"); its absence is NOT evidence of roaming —
+ * several carriers and OEM ROMs do not report it on a home network,
+ * it is absent for VPN transports, and it is transiently absent
+ * during network setup. Treating absence as roaming strands
+ * home-network users behind the stop-on-roaming gate (default ON):
+ * every mobile download parks in WAITING_NETWORK with ROAMING, and
+ * the UI mislabels it "Waiting for Wi-Fi". The warn-before-data
+ * dialog (default ON) remains the cellular cost guard.
+ */
+fun resolveRoaming(
+    notRoamingDeclared: Boolean?,
+    roamingPositivelyReported: Boolean = false,
+): Boolean = roamingPositivelyReported
 
 /** True when the file name is an HTML file (`.html` / `.htm`, any case). */
 fun isHtmlFileName(fileName: String?): Boolean {
@@ -222,6 +268,11 @@ class ConnectivityManagerNetworkPolicy(
             // capabilities are metered (safe default — see class doc).
             isMetered = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true,
             isCaptivePortal = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true,
+            // Beta Bug 3: roaming resolves through [resolveRoaming] —
+            // absence of the NOT_ROAMING attestation is not roaming.
+            isRoaming = resolveRoaming(
+                capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING),
+            ),
             isVpn = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true,
         )
     }

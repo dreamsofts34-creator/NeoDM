@@ -405,6 +405,44 @@ class NetworkPolicyHarnessTest {
         assertEquals(digest, row.actualHash)
     }
 
+    // ---- Beta: engine-level roaming policy (Settings-lane follow-up) ----
+
+    @Test
+    fun `roaming parks a running download with ROAMING and clearing resumes it`() = runBlocking {
+        // The engine-level roaming policy (not the app-layer start gate
+        // + watcher): a RUNNING download parks the instant the network
+        // turns roaming (stopOnRoaming ON, the FakeEngineSettings
+        // default) and resumes from its offset when roaming clears.
+        // The row must carry the real ROAMING reason, never a blank
+        // wait — the same error-handling bar as Bug 5 (E3).
+        val id = k().engine.enqueue(EnqueueRequest(srv().url(transferScenario())))
+        awaitStatus(id, DownloadStatus.RUNNING)
+        awaitRowAtLeast(id, 128 * 1024)
+        pol().setRoaming(true)
+        awaitStatus(id, DownloadStatus.WAITING_NETWORK, timeoutMs = 60_000)
+        val parked = k().repository.get(id)!!
+        assertEquals("ROAMING", parked.errorReason)
+        assertTrue("roaming must park before completion", parked.downloadedBytes < srv().fileSize())
+        // Roaming clears: resume from the offset, hash matches.
+        pol().setRoaming(false)
+        awaitCompleted(id)
+    }
+
+    @Test
+    fun `roaming does not park when stop-on-roaming is OFF`() = runBlocking {
+        // With the setting OFF, a roaming network is just a network —
+        // the download keeps transferring (the user chose to allow it).
+        (k().engineSettings as FakeEngineSettings).setStopOnRoaming(false)
+        val id = k().engine.enqueue(EnqueueRequest(srv().url(transferScenario())))
+        awaitStatus(id, DownloadStatus.RUNNING)
+        awaitRowAtLeast(id, 128 * 1024)
+        pol().setRoaming(true)
+        // The download must NOT park: it completes on the roaming network.
+        awaitCompleted(id)
+        val row = k().repository.get(id)!!
+        assertEquals("ROAMING must never appear with the setting OFF", null, row.errorReason)
+    }
+
     // ---- US-11.4: metered rules are honoured per download (T068) ----
 
     @Test

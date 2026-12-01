@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NeoDM adaptive launcher icon (spec 013, Bug 4): cream background
+  (the app's light theme) + the "N" mark foreground (ink tile, orange
+  "N"). The launcher shows the Android robot before this — there was
+  no android:icon at all. If the owner sends a logo image, swap the
+  foreground drawable.
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/neodm_cream" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>

@@ -32,6 +32,20 @@ class NetworkPolicyTest {
         isMetered = true,
         isCaptivePortal = false,
     )
+    private val mobileRoaming = ConnectivitySnapshot(
+        isConnected = true,
+        isWifi = false,
+        isMetered = true,
+        isCaptivePortal = false,
+        isRoaming = true,
+    )
+    private val wifiRoaming = ConnectivitySnapshot(
+        isConnected = true,
+        isWifi = true,
+        isMetered = false,
+        isCaptivePortal = false,
+        isRoaming = true,
+    )
     private val noNetwork = ConnectivitySnapshot(
         isConnected = false,
         isWifi = false,
@@ -63,10 +77,11 @@ class NetworkPolicyTest {
         wifiOnlyGlobal: Boolean = false,
         allowMeteredGlobal: Boolean = true,
         snapshot: ConnectivitySnapshot = wifiUnmetered,
+        stopOnRoaming: Boolean = true,
     ) {
         assertEquals(
             NetworkDecision.Allowed,
-            evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot),
+            evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot, stopOnRoaming),
         )
     }
 
@@ -76,10 +91,11 @@ class NetworkPolicyTest {
         wifiOnlyGlobal: Boolean = false,
         allowMeteredGlobal: Boolean = true,
         snapshot: ConnectivitySnapshot = wifiUnmetered,
+        stopOnRoaming: Boolean = true,
     ) {
         assertEquals(
             NetworkDecision.Wait(expected),
-            evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot),
+            evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, snapshot, stopOnRoaming),
         )
     }
 
@@ -118,6 +134,63 @@ class NetworkPolicyTest {
             row(wifiOnly = true),
             snapshot = portalWifi,
         )
+    }
+
+    // ---- Beta: engine-level roaming policy (Settings-lane follow-up) ----
+
+    @Test
+    fun `roaming network waits with ROAMING when stop-on-roaming is ON`() {
+        assertWait(NetworkWaitReason.ROAMING, row(), snapshot = mobileRoaming)
+    }
+
+    @Test
+    fun `roaming network is allowed when stop-on-roaming is OFF`() {
+        assertAllowed(row(), snapshot = mobileRoaming, stopOnRoaming = false)
+    }
+
+    @Test
+    fun `roaming beats the wifi-only rule (the cost rule names the wait)`() {
+        // A roaming cellular network would otherwise wait as WIFI_ONLY
+        // for a wifi-only download; ROAMING is the specific reason.
+        assertWait(
+            NetworkWaitReason.ROAMING,
+            row(wifiOnly = true),
+            snapshot = mobileRoaming,
+        )
+    }
+
+    @Test
+    fun `roaming beats the metered rule (the cost rule names the wait)`() {
+        assertWait(
+            NetworkWaitReason.ROAMING,
+            row(allowMetered = false),
+            snapshot = mobileRoaming,
+        )
+    }
+
+    @Test
+    fun `portal beats roaming (a portal blocks transfer before any cost rule)`() {
+        assertWait(
+            NetworkWaitReason.CAPTIVE_PORTAL,
+            row(),
+            snapshot = mobileRoaming.copy(isCaptivePortal = true),
+        )
+    }
+
+    @Test
+    fun `loss beats roaming (no network waits for loss, not roaming)`() {
+        assertWait(
+            null,
+            row(),
+            snapshot = mobileRoaming.copy(isConnected = false),
+        )
+    }
+
+    @Test
+    fun `roaming applies regardless of transport (a roaming wifi still waits)`() {
+        // The snapshot's isRoaming is the signal, not the transport —
+        // a (contradictory) roaming Wi-Fi still parks with ROAMING.
+        assertWait(NetworkWaitReason.ROAMING, row(), snapshot = wifiRoaming)
     }
 
     @Test

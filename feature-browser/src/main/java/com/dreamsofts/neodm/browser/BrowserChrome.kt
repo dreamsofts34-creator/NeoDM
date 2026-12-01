@@ -47,6 +47,13 @@ data class SiteSettings(
     val textZoom: Int = 100,
     /** Per-site ad-blocker off (the global toggle is the DataStore key). */
     val adBlockerOff: Boolean = false,
+    /**
+     * Per-site pop-up exception (spec 021 B-09): non-gesture pop-ups
+     * from this site are allowed. The Room rows (browser.db, read
+     * only by the browser process) do not carry it — they read as
+     * false, the safe default.
+     */
+    val popupsAllowed: Boolean = false,
 )
 
 /**
@@ -133,6 +140,12 @@ fun BackForwardMenu(
  * Swipe-back/forward gestures (FR-441) are left to the platform
  * (predictive back) and page scroll — this wrapper never intercepts
  * horizontal swipes, so it cannot conflict with page scroll.
+ * Spec 021 C-02 (DECISION: keep): the spinner is driven by the
+ * caller's own pull flag, never by page-load progress — a plain
+ * navigation must not show a refresh spinner. The gesture is scoped
+ * by nested scroll: the box only sees overscroll the WebView does
+ * not consume, so a page with its own pull-to-refresh (touch-based)
+ * consumes the gesture first and the wrapper never fires.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
