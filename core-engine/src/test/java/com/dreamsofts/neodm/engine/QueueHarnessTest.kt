@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Call
@@ -277,17 +278,50 @@ class QueueHarnessTest {
         start(size = 16L * 1024 * 1024, deviceProfile = DeviceProfile(DeviceTier.HIGH, 1_000))
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val engine1 = buildEngine(scope1)
-        val ids = (1..6).map {
-            engine1.enqueue(EnqueueRequest(srv().url("range-ok")))
-        }
-        // Wait until 4 are RUNNING and 2 are still QUEUED.
-        withTimeout(120_000) {
+        // CI-13: poll the repository DIRECTLY, starting BEFORE the
+        // enqueue loop. The 4 RUNNING + 2 QUEUED state is transient
+        // — a 16 MiB download finishes in tens of ms on the fake, so
+        // a poll that starts AFTER the enqueue loop returns finds #1
+        // already COMPLETED and #5 promoted, and (4, 2) never recurs
+        // for the whole 120 s (the original failure). Starting the
+        // poll before enqueueing catches the state as it occurs.
+        // The poll reads the DB directly (getByStatus) rather than
+        // subscribing to observeAll(): a Room Flow conflates rapid
+        // emissions, and on a loaded VM (full-class run) the (4, 2)
+        // emission was dropped before the collector processed it —
+        // the observeAll latch passed in isolation but timed out in
+        // the combined run. A 5 ms direct poll cannot be conflated.
+        // The kit is fresh per test, so every row is one of the 6
+        // downloads — no id filter is needed (and none is possible
+        // before the ids exist). Do NOT enlarge the file instead: a
+        // 64 MiB file hung the test worker 12+ min (CI-36).
+        // CI-13 (2): even a 5 ms pre-enqueue poll missed the state
+        // in the full-class run — on a loaded VM the poll coroutine's
+        // delay + Room query stretch past the state's tens-of-ms
+        // lifetime. So the downloads use the `presence-flip`
+        // scenario (2 MiB/s per connection ⇒ ~4 MiB/s each while 4
+        // run ⇒ each 16 MiB download takes ~4 s), which stretches
+        // the (4, 2) state to seconds. The file stays 16 MiB, so the
+        // kill/restart/completion tail is unchanged.
+        val seenFourTwo = CompletableDeferred<Unit>()
+        val pollJob = scope1.launch {
             while (true) {
-                val running = ids.count { k().repository.get(it)?.status == DownloadStatus.RUNNING }
-                val queued = ids.count { k().repository.get(it)?.status == DownloadStatus.QUEUED }
-                if (running == 4 && queued == 2) break
-                delay(10)
+                val running = k().repository.getByStatus(DownloadStatus.RUNNING).size
+                val queued = k().repository.getByStatus(DownloadStatus.QUEUED).size
+                if (running == 4 && queued == 2) {
+                    seenFourTwo.complete(Unit)
+                    return@launch
+                }
+                delay(5)
             }
+        }
+        val ids = (1..6).map {
+            engine1.enqueue(EnqueueRequest(srv().url("presence-flip")))
+        }
+        try {
+            withTimeout(120_000) { seenFourTwo.await() }
+        } finally {
+            pollJob.cancel()
         }
         val before = k().repository.getByStatus(DownloadStatus.QUEUED)
             .filter { it.id in ids } + k().repository.getByStatus(DownloadStatus.RUNNING)

@@ -1125,7 +1125,6 @@ class RetryHarnessTest {
 
     @Test
     fun `signed-url-expiry with a matching fresh URL resumes and completes`() = runBlocking {
-        val freshUrl = srv().url("range-ok")
         // The refresher is gated: it answers only after the test has
         // started collecting. Without the gate the refresh (an
         // immediate refresher + a fast local harness) can finish
@@ -1138,8 +1137,18 @@ class RetryHarnessTest {
         start(
             linkRefresher = LinkRefresher { download ->
                 gate.await()
+                // CI-13: the fresh URL is resolved HERE, at refresh
+                // time — not captured before start(). The @Before
+                // setUp() already created a server, and start()
+                // below closes it and creates a NEW one on a
+                // different port; a URL captured before start()
+                // points at the closed server, so the resumed
+                // download failed every attempt with NETWORK_ERROR
+                // (connection refused) until the episode exhausted
+                // and the row FAILED. Resolving inside the lambda
+                // reads the live server.
                 RefreshedLink(
-                    url = freshUrl,
+                    url = srv().url("range-ok"),
                     fileName = download.fileName,
                     totalBytes = srv().fileSize(),
                     etag = "\"${srv().fileSize()}-1\"",
@@ -1278,7 +1287,6 @@ class RetryHarnessTest {
     @Test
     fun `while one download waits in REFRESHING_LINK another queued download starts - no run slot held`() = runBlocking {
         val gate = CompletableDeferred<RefreshedLink?>()
-        val freshUrl = srv().url("range-ok")
         start(linkRefresher = LinkRefresher { gate.await() })
         val idA = k().engine.enqueue(EnqueueRequest(srv().url("signed-url-expiry")))
         awaitStatus(idA, DownloadStatus.REFRESHING_LINK)
@@ -1289,9 +1297,14 @@ class RetryHarnessTest {
         assertEquals(DownloadStatus.REFRESHING_LINK, k().repository.get(idA)?.status)
         assertEquals(srv().expectedHash(1), k().repository.get(idB)?.actualHash)
         // Release A: it resumes on the fresh URL and completes.
+        // CI-13: the fresh URL is resolved HERE, after start() —
+        // a URL captured before start() points at the @Before
+        // server that start() closed, so the resumed download
+        // failed every attempt with NETWORK_ERROR (connection
+        // refused). See the signed-url-expiry test above.
         gate.complete(
             RefreshedLink(
-                url = freshUrl,
+                url = srv().url("range-ok"),
                 fileName = "file.bin",
                 totalBytes = srv().fileSize(),
                 etag = "\"${srv().fileSize()}-1\"",
@@ -1659,13 +1672,25 @@ class RetryHarnessTest {
             downloadClientOverride = factory,
             linkRefresher = echoRefresher(freshUrl),
         )
+        // CI-13: the collector MUST subscribe BEFORE enqueue — the
+        // 1 MiB download (drop → 410 → refresh → resume → complete)
+        // finishes in ms on the fake, so a collector launched after
+        // enqueue misses LinkRefreshed (replay=0 shared flow) and the
+        // test fails with "LinkRefreshed must have been emitted" even
+        // though the refresh happened (the row carried LINK_EXPIRED
+        // and the file completed). Same pattern as the room-row test's
+        // Leg 1: the kit is fresh per test, so the first enqueue is
+        // id 1; observe(1) with UNDISPATCHED + a 50 ms settle, then
+        // enqueue and assert the id.
+        val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
+        val collectJob = k().scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            k().engine.observe(1).collect { collected.add(it) }
+        }
+        delay(50)
         val id = k().engine.enqueue(
             EnqueueRequest(oldUrl, requestedConnections = 1),
         )
-        val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-        val collectJob = k().scope.launch {
-            k().engine.observe(id).collect { collected.add(it) }
-        }
+        assertEquals(1, id)
         awaitStatus(id, DownloadStatus.COMPLETED)
         collectJob.cancel()
         val row = k().repository.get(id)!!
@@ -1760,7 +1785,6 @@ class RetryHarnessTest {
         // Leg 2 — refresh episode: the parked row, then the resumed row.
         run {
             val gate = CompletableDeferred<RefreshedLink?>()
-            val freshUrl = srv().url("range-ok")
             start(linkRefresher = LinkRefresher { gate.await() })
             val id = k().engine.enqueue(EnqueueRequest(srv().url("signed-url-expiry")))
             val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
@@ -1773,9 +1797,14 @@ class RetryHarnessTest {
             assertEquals("LINK_EXPIRED", parked.errorReason)
             assertEquals(null, parked.nextRetryAt)
             assertEquals(0, parked.retryCount)
+            // CI-13: the fresh URL is resolved HERE, after start() —
+            // a URL captured before start() points at the @Before
+            // server that start() closed, so the resumed download
+            // failed every attempt with NETWORK_ERROR (connection
+            // refused). See the signed-url-expiry test above.
             gate.complete(
                 RefreshedLink(
-                    url = freshUrl,
+                    url = srv().url("range-ok"),
                     fileName = "file.bin",
                     totalBytes = srv().fileSize(),
                     etag = "\"${srv().fileSize()}-1\"",

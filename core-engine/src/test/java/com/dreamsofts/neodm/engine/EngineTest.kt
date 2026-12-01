@@ -116,11 +116,28 @@ class EngineTest {
 
     @Test
     fun `no progress event is emitted between checkpoints during a fast single-stream transfer`() = runBlocking {
-        // 1 MiB fake file, MID tier (500 ms progress tick, FR-1304):
-        // the whole transfer takes far less than one tick, so the only
-        // progress event must be the final one.
+        // 1 MiB file, MID tier (500 ms progress tick, FR-1304): the whole
+        // transfer takes far less than one tick, so the only progress
+        // event must be the final one.
+        // CI-36: the transfer is driven by a DeterministicCallFactory
+        // with a 100 ms hold (not the bare FakeHarness): on a fast or
+        // loaded machine the harness-served 1 MiB transfer can finish
+        // before the post-enqueue collector subscribes, and the final
+        // Progress — emitted on the replay=0 event flow — is lost, so
+        // the test spuriously sees 0 events (flaky under load). A 100 ms
+        // hold makes the transfer ~100 ms on any machine: the collector
+        // (UNDISPATCHED) is subscribed in ~ms, the transfer still spans
+        // far less than one 500 ms tick, and exactly the final event
+        // fires. Same pattern as the FR-1304 test's 500 ms hold.
+        // Assertions unchanged.
+        val totalBytes = 1L * 1024 * 1024
+        val factory = DeterministicCallFactory(totalBytes, holdMs = 100)
         val server = FakeHarness()
-        val kit = EngineTestKit(server)
+        val kit = EngineTestKit(
+            server,
+            probeClientOverride = FakeProbeClient(rangeProbe(totalBytes)),
+            downloadClientOverride = factory,
+        )
         try {
             val seenProgress = mutableListOf<DownloadEvent.Progress>()
             val id = kit.engine.enqueue(EnqueueRequest(server.url("range-ok")))
@@ -137,7 +154,7 @@ class EngineTest {
                 collectJob.cancel()
             }
             assertEquals("exactly one progress event (the final one)", 1, seenProgress.size)
-            assertEquals(server.fileSize(), seenProgress[0].downloadedBytes)
+            assertEquals(totalBytes, seenProgress[0].downloadedBytes)
         } finally {
             kit.close()
             server.close()

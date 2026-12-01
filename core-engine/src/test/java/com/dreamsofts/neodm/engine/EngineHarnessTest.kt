@@ -2664,11 +2664,16 @@ class EngineHarnessTest {
         assertEquals(total, row.downloadedBytes)
         awaitLogSettled("t044", "range-ok", minCount = 2)
         val starts = rangesFor("t044", "range-ok").map { it.first }.toSet()
-        // Two 32 MiB segments: seg0 resumes at its 256 KiB durable
-        // offset, seg1 at 32 MiB + its 128 KiB durable offset.
+        // CI-36: the expectation used to hardcode "two 32 MiB segments"
+        // (seg1 at 32 MiB + 128 KiB), but this harness file is 1 MiB, so
+        // the two segments are total/2 (512 KiB) each: seg0 resumes at
+        // its 256 KiB durable offset, seg1 at total/2 + its 128 KiB
+        // durable offset. Compute from total so the assertion stays
+        // correct if the harness file size changes; the engine was
+        // already resuming from the right durable offsets.
         assertEquals(
             "each segment resumes from its durable offset, never from the file length",
-            setOf(256 * 1024L, 32 * 1024 * 1024L + 128 * 1024L), starts,
+            setOf(256 * 1024L, total / 2 + 128 * 1024L), starts,
         )
     }
 }

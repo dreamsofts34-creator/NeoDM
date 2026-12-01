@@ -143,6 +143,31 @@ class CheckpointCoordinator(
         pendingSegments.size + if (pendingRowBytes != null) 1 else 0
     }
 
+    /**
+     * CI-13: a segment offset committed DIRECTLY (bypassing this
+     * coordinator — the clip checkpoint, completion, or reset) must
+     * invalidate this coordinator's view of that segment. Call BEFORE
+     * the direct Room write: dropping the pending entry first means a
+     * concurrent flush can only write the stale offset BEFORE the Room
+     * write lands, and the Room write — the last writer — overwrites
+     * it with the authoritative value. Without this, a pending offset
+     * recorded at an earlier tick is flushed later and moves the
+     * segment's durable bytes BACKWARD (or, for an overshoot tick,
+     * FORWARD past the clip): a DONE segment then reads short of its
+     * length and the download fails SEGMENT_INCOMPLETE with the bytes
+     * already on disk (the SpeedLimiter 16 KiB gap / HostLimits
+     * SEGMENT_INCOMPLETE). The watermark is set to [downloaded] (the
+     * value Room is about to hold) so the no-op skip and the
+     * pending-bytes accounting stay consistent. A segment relaunched
+     * after a failed direct commit re-records from its durable offset
+     * on its next tick, so dropping the entry never loses a live
+     * offset.
+     */
+    suspend fun noteCommitted(segmentId: Long, downloaded: Long) = mutex.withLock {
+        pendingSegments.remove(segmentId)
+        committedSegments[segmentId] = downloaded
+    }
+
     /** Last committed offset for [segmentId], or null (test seam). */
     suspend fun committedOffset(segmentId: Long): Long? = mutex.withLock {
         committedSegments[segmentId]

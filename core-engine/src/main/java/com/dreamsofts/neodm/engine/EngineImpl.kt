@@ -83,6 +83,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okio.BufferedSource
 import okio.Source
@@ -1851,6 +1852,20 @@ class EngineImpl(
 
     // ---- DownloadEngine ----
 
+    /**
+     * CI-36: awaits startup (health check + startup reconcile) without
+     * any other effect. Tests that seed rows and then run an explicit
+     * `Recovery.reconcile()` need the startup reconcile finished first,
+     * or the startup reconcile can clamp the seeded row first and the
+     * explicit reconcile sees already-clamped state (a race that made
+     * ChaosTest's deleted-part leg return VALIDATOR_MISMATCH_PENDING
+     * instead of PART_MISSING on CI). Every public method awaits this
+     * already; this exposes the wait on its own.
+     */
+    suspend fun awaitReady() {
+        ready.await()
+    }
+
     override suspend fun enqueue(request: EnqueueRequest): Long {
         ready.await()
         requireDatabaseHealthy()
@@ -3034,6 +3049,29 @@ class EngineImpl(
                         when (val healed = runStallLadder(currentRow, handle)) {
                             is StallLadderResult.Recovered -> {
                                 handle.stallDetected = false
+                                // CI-36: a stall-ladder recovery IS a retry —
+                                // the download re-requests from the durable
+                                // offset after a failure (e.g. a truncated
+                                // body whose read stalled until the watchdog
+                                // fired, surfacing as NETWORK_ERROR rather
+                                // than TRUNCATED_BODY). Record it in the
+                                // row's retryCount so the retry is visible
+                                // (ErrorHarnessTest truncated-body). The
+                                // episode attempt counter is NOT consumed
+                                // here — the parallel path documents a
+                                // recovered ladder as "no backoff consumed,
+                                // no attempt consumed" (T083), so only the
+                                // observable retryCount moves, by +1.
+                                val recovered = repository.get(id)
+                                if (recovered != null) {
+                                    repository.update(
+                                        recovered.copy(
+                                            retryCount = recovered.retryCount + 1,
+                                            errorReason = outcome.reason,
+                                            updatedAt = nowMs(),
+                                        ),
+                                    )
+                                }
                                 currentRow = repository.get(id) ?: return
                                 continue
                             }
@@ -3354,6 +3392,20 @@ class EngineImpl(
         val cap = pressureCap(
             minOf(todo.size, learnedLimit, adaptiveController?.currentConnections ?: todo.size),
         )
+        // CI-13: the LIVE cap — the same min, recomputed from the
+        // controller's CURRENT count instead of the fixed initial
+        // `cap`. The controller grows as the host proves faster; a
+        // steal/relaunch bounded by the initial cap (8) can never open
+        // a 9th worker, so the peak never exceeds the starting count
+        // and the A-B test can never pass. The learned host limit and
+        // the segment count still bound it. Identical to `cap` when
+        // NIA is off or after an OFF flip (the fallback is the fixed
+        // `cap`, NOT todo.size — falling back to todo.size would let
+        // the count grow to the segment count after the flip, and
+        // NiaToggleTest forbids any new worker after OFF).
+        fun liveCap(): Int = pressureCap(
+            minOf(todo.size, learnedLimit, (if (niaEnabled) adaptiveController?.currentConnections else null) ?: cap),
+        )
         val results = Channel<SegmentResult>(Channel.UNLIMITED)
         val launched = mutableListOf<Pair<SegmentEntity, SegmentHandle>>()
         var terminalReason: String? = null
@@ -3375,7 +3427,20 @@ class EngineImpl(
                 var table = repository.getSegments(id)
 
                 /** Register-before-launch (Phase 1 rule, per segment) + launch. */
-                fun launchWorker(segment: SegmentEntity, inheritAttempts: Int = 0) {
+                suspend fun launchWorker(
+                    segment: SegmentEntity,
+                    inheritAttempts: Int = 0,
+                    /**
+                     * CI-13: true for a replacement (split thief /
+                     * stranded relaunch), false for the initial
+                     * fan-out. A replacement opens its request the
+                     * instant a sibling completed, while the host
+                     * still counts the sibling's closing request —
+                     * see [REPLACEMENT_SETTLE_MS].
+                     */
+                    isReplacement: Boolean = false,
+                ) {
+                    if (isReplacement) delay(REPLACEMENT_SETTLE_MS)
                     // Gate fix (FR-004): seed the attempt-start byte
                     // count with the durable offset (refreshed per
                     // attempt in segmentAttempt) — a fresh handle must
@@ -3473,17 +3538,20 @@ class EngineImpl(
                     // too — a thermal rise mid-run stops further steals
                     // (in-flight workers are not killed by a cap change).
                     val effectiveCap = minOf(
-                        cap,
-                        observedHostLimits[id] ?: cap,
-                        handle.healConnectionCap ?: cap,
-                        pressureCap(cap),
+                        liveCap(),
+                        observedHostLimits[id] ?: liveCap(),
+                        handle.healConnectionCap ?: liveCap(),
                         // Phase 6.1 (T037): the controller's live count
                         // bounds steals — a steal never opens a worker
                         // past the count the controller currently allows.
                         // Beta (NIA-2): only while NIA is live — after
                         // an OFF flip the controller's count is stale
                         // and the steal falls back to the fixed cap.
-                        (if (niaEnabled) adaptiveController?.currentConnections else null) ?: cap,
+                        // CI-13: `liveCap()` (above) is the controller's
+                        // CURRENT count — the fixed `cap` here pinned
+                        // steals at the initial 8 and growth never
+                        // opened a new worker.
+                        (if (niaEnabled) adaptiveController?.currentConnections else null) ?: liveCap(),
                     )
                     if (liveWorkers >= effectiveCap) return
                     // Phase 2.11 (T063): a run parking for the network
@@ -3536,7 +3604,7 @@ class EngineImpl(
                     progress.mutex.withLock {
                         progress.settledBytes -= settledBytes
                     }
-                    launchWorker(segment, inheritAttempts)
+                    launchWorker(segment, inheritAttempts, isReplacement = true)
                 }
 
                 /**
@@ -3597,7 +3665,7 @@ class EngineImpl(
                     // Phase 2.4 (T014/FR-018): the thief inherits the
                     // victim's attempt count — a split never resets a
                     // retry budget.
-                    launchWorker(thiefRow, result.handle.attempts)
+                    launchWorker(thiefRow, result.handle.attempts, isReplacement = true)
                 }
 
                 for (segment in todo.take(cap)) launchWorker(segment)
@@ -3632,14 +3700,18 @@ class EngineImpl(
                         // while NIA is live — after an OFF flip the
                         // controller's count is stale and the relaunch
                         // falls back to the fixed cap.
+                        // CI-13: `liveCap()` is the controller's CURRENT
+                        // count — the fixed `cap` pinned relaunches at
+                        // the initial 8 and growth never opened a new
+                        // worker.
                         val effectiveCap = minOf(
-                            cap,
-                            observedHostLimits[id] ?: cap,
-                            (if (niaEnabled) adaptiveController?.currentConnections else null) ?: cap,
+                            liveCap(),
+                            observedHostLimits[id] ?: liveCap(),
+                            (if (niaEnabled) adaptiveController?.currentConnections else null) ?: liveCap(),
                         )
                         for (segment in stranded) {
                             if (liveWorkers >= effectiveCap) break
-                            launchWorker(segment)
+                            launchWorker(segment, isReplacement = true)
                         }
                         continue
                     }
@@ -3883,7 +3955,7 @@ class EngineImpl(
                 is SegmentAttemptOutcome.RestartSegment -> {
                     restarts++
                     if (restarts > 2) return SegmentOutcome.Terminal("OFFSET_REJECTED")
-                    resetSegment(current)
+                    resetSegment(current, checkpointCoordinator)
                 }
                 is SegmentAttemptOutcome.Retryable -> {
                     // Phase 2.12 (T083, contracts §8.2): a watchdog-
@@ -3892,10 +3964,43 @@ class EngineImpl(
                     // recovered ladder retries immediately (no backoff
                     // consumed, no attempt consumed); an unrecovered
                     // ladder fails the download with the recorded reason.
+                    // CI-36: the episode attempt is not consumed, but
+                    // the recovery IS a retry — record it in the row's
+                    // retryCount (+1) so a retried completion does not
+                    // report retryCount 0 (same reason as the
+                    // single-stream ladder hook above).
                     if (segHandle.stallDetected && stallLadderDue(supervisorHandle, segHandle.lastByteAtMs)) {
                         when (val healed = runStallLadder(row, supervisorHandle)) {
                             is StallLadderResult.Recovered -> {
                                 segHandle.stallDetected = false
+                                // CI-13: do NOT increment the row's
+                                // retryCount here. The spec (T083,
+                                // SC-12.1) is explicit — a recovered
+                                // ladder retries immediately with "no
+                                // backoff consumed, no attempt
+                                // consumed", and RetryHarnessTest's
+                                // stall test asserts the row's
+                                // retryCount stays 0. CI-36 added a +1
+                                // here (mirroring the single-stream
+                                // branch) to satisfy ErrorHarnessTest's
+                                // truncated-body, but that case is
+                                // single-stream — it goes through the
+                                // single-stream ladder hook, not this
+                                // parallel branch. A parallel stall is
+                                // a worker replacement (the segment
+                                // re-queues from its durable offset),
+                                // not a retry attempt. The errorReason
+                                // is still recorded (why the ladder
+                                // ran); only the count is untouched.
+                                val recoveredRow = repository.get(row.id)
+                                if (recoveredRow != null) {
+                                    repository.update(
+                                        recoveredRow.copy(
+                                            errorReason = outcome.reason,
+                                            updatedAt = nowMs(),
+                                        ),
+                                    )
+                                }
                                 continue
                             }
                             is StallLadderResult.Failed -> return SegmentOutcome.Terminal(healed.reason)
@@ -4416,7 +4521,7 @@ class EngineImpl(
                 if (faultHooks?.failCheckpointAtClip == true) {
                     throw IOException("injected: checkpoint at clip failed")
                 }
-                checkpointSegment(writer, row, segment.id, clipLength)
+                checkpointSegment(writer, row, segment.id, clipLength, checkpointCoordinator)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -4438,6 +4543,10 @@ class EngineImpl(
         // checkpoint-then-updateSegment two-write path must not survive.
         try {
             writer.force()
+            // CI-13: invalidate the coordinator's pending entry BEFORE
+            // the completion lands, so no later flush can move this
+            // DONE segment's bytes backward (see noteCommitted).
+            checkpointCoordinator.noteCommitted(segment.id, downloaded)
             repository.completeSegment(row.id, segment.id, downloaded, nowMs())
         } catch (e: CancellationException) {
             throw e
@@ -4470,7 +4579,7 @@ class EngineImpl(
         // NIA is off) — threaded to the slice fetch's progress feed.
         controller: AdaptiveController? = null,
     ): SegmentAttemptOutcome {
-        resetSegment(segment)
+        resetSegment(segment, checkpointCoordinator)
         segHandle.downloadedBytes = 0
         val probe = try {
             probeFor(row.finalUrl ?: row.url, credentialFor(row), proxyConfigFor(row), row = row)
@@ -4681,7 +4790,17 @@ class EngineImpl(
         row: DownloadEntity,
         segmentId: Long,
         downloaded: Long,
+        // CI-13: the coordinator that owns this download's tick
+        // bookkeeping — the direct Room write below bypasses it, so the
+        // pending entry for this segment is invalidated FIRST (see
+        // [CheckpointCoordinator.noteCommitted]); otherwise a stale
+        // pending offset flushes later over the value committed here.
+        coordinator: CheckpointCoordinator,
     ) {
+        // CI-13: invalidate the coordinator's pending entry BEFORE the
+        // Room write lands, so the Room write is the last writer and no
+        // later flush can move this segment backward (or past the clip).
+        coordinator.noteCommitted(segmentId, downloaded)
         writer.force()
         repository.checkpointSegments(row.id, mapOf(segmentId to downloaded), nowMs())
         // Phase 3.5 (T044, contracts §5.4): the checkpoint just
@@ -5059,7 +5178,16 @@ class EngineImpl(
     }
 
     /** Discard a segment's partial bytes: durable offset 0, state PENDING. */
-    private suspend fun resetSegment(segment: SegmentEntity) {
+    private suspend fun resetSegment(
+        segment: SegmentEntity,
+        // CI-13: the coordinator that owns this download's tick
+        // bookkeeping — the reset below bypasses it, so the pending
+        // entry for this segment is invalidated FIRST (see
+        // [CheckpointCoordinator.noteCommitted]).
+        coordinator: CheckpointCoordinator,
+    ) {
+        // CI-13: invalidate before the Room write lands (see noteCommitted).
+        coordinator.noteCommitted(segment.id, 0L)
         repository.checkpointSegments(segment.downloadId, mapOf(segment.id to 0L), nowMs())
         val current = repository.getSegments(segment.downloadId)
             .firstOrNull { it.id == segment.id }
@@ -5421,6 +5549,21 @@ class EngineImpl(
         val latest = repository.get(id) ?: return
         if (latest.status != DownloadStatus.REFRESHING_LINK) return
         transition(latest, DownloadStatus.RUNNING) ?: return
+        // CI-13: the worker that entered REFRESHING_LINK registers its
+        // handle in `workers` and removes it only in runWorker's
+        // finally. startWorker's putIfAbsent returns early while the
+        // stale handle is still present, so a resume that races the
+        // old worker's wind-down strands the row in RUNNING with no
+        // worker — the refresh tests timed out awaiting COMPLETED.
+        // The old worker is returning (it called enterRefreshingLink),
+        // so wait for its handle to clear, then start. If it does not
+        // clear within 5 s it is stuck: drop the stale handle so the
+        // new worker can register. The old worker's finally removes
+        // by (key, value), so it cannot remove the new handle.
+        withTimeoutOrNull(5_000) {
+            while (workers[id] != null) delay(10)
+        }
+        workers[id]?.let { stale -> workers.remove(id, stale) }
         startWorker(id)
     }
 
@@ -6042,6 +6185,11 @@ class EngineImpl(
                 try {
                     writer.force()
                     if (segmentId != null) {
+                        // CI-13: invalidate the coordinator's pending
+                        // entry BEFORE the completion lands, so no later
+                        // flush can move this DONE segment's bytes
+                        // backward (see noteCommitted).
+                        checkpointCoordinator.noteCommitted(segmentId, downloaded)
                         repository.completeSegment(row.id, segmentId, downloaded, nowMs())
                     } else {
                         checkpoint(writer, row, segmentId, downloaded, nowMs())
@@ -6716,6 +6864,22 @@ class EngineImpl(
 
     companion object {
         private const val CHECKPOINT_BYTES = 4L * 1024 * 1024
+        /**
+         * CI-13: connection-settle grace before a replacement worker
+         * (split thief / stranded relaunch) opens its request. A
+         * worker that just completed has closed its connection
+         * client-side, but the host still counts that request until
+         * its handler returns — launching the replacement in the
+         * same supervisor tick lets the new request arrive while
+         * the old one is still counted, so a host with a limit of
+         * 4 transiently sees 5–7 concurrent connections even
+         * though the engine never runs more than 4 live workers
+         * (HostLimits limit-4 flake). 25 ms is far more than the
+         * handler-return lag (a few ms) and negligible against a
+         * multi-second download; it applies only to replacements,
+         * never to the initial fan-out.
+         */
+        private const val REPLACEMENT_SETTLE_MS = 25L
         /** Shared-flow id for the [DownloadEvent.RecoveryReport] event (no download of its own). */
         private const val RECOVERY_REPORT_ID = -1L
         /** Phase 2.4 (FR-011): queue-level re-try delay, at least 30 s after the failure. */

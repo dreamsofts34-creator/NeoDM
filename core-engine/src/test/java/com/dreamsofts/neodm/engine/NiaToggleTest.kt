@@ -222,18 +222,25 @@ class NiaToggleTest {
             withTimeout(5_000) {
                 while (fastKit.engine.niaGateEnabled) delay(10)
             }
-            // One progress interval to let any tick already in flight
-            // (it read the gate before the flip) settle — the peak
-            // recorded after it is the true flip point, not a race.
-            delay(1_000)
-            val peakAtFlip = fastKit.engine.peakLiveWorkers(id)
-            // The download must still be running at the flip — if it
-            // already completed, the no-growth assertion is vacuous.
+            // CI-13: the RUNNING check reads the row BEFORE the 1 s
+            // settle delay, not after it. With the liveCap fix the
+            // download grows faster and completes sooner, so by the
+            // time the 1 s delay elapses the 256 MiB download can
+            // already be COMPLETED (the flip lands mid-download with
+            // ~0.85 s left) and the check fails on a finished download
+            // — a timing fact, not a growth bug. The row read here
+            // (ms after the flip) is the true flip point; the 1 s
+            // delay below only settles the peak.
             val rowAtFlip = fastKit.repository.get(id)!!
             assertTrue(
                 "the download must still be running at the flip (peak $peakAtFlipReady)",
                 rowAtFlip.status == DownloadStatus.RUNNING,
             )
+            // One progress interval to let any tick already in flight
+            // (it read the gate before the flip) settle — the peak
+            // recorded after it is the true flip point, not a race.
+            delay(1_000)
+            val peakAtFlip = fastKit.engine.peakLiveWorkers(id)
             awaitStatusOn(fastKit, id, DownloadStatus.COMPLETED, timeoutMs = 180_000)
             val row = fastKit.repository.get(id)!!
             assertEquals(fastServer.expectedHash(1), row.actualHash)

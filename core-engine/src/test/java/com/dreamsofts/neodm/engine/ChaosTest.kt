@@ -589,6 +589,13 @@ class ChaosTest {
 
     @Test
     fun `deleted part - reconcile resets the row and resume re-downloads the whole file`() = runBlocking {
+        // CI-36: await startup first. The engine's `ready` async runs
+        // the startup reconcile in the background; if it lands after
+        // the seed but before the explicit reconcile below, it clamps
+        // the row to 0 first and the explicit reconcile sees
+        // claimed=0 and returns VALIDATOR_MISMATCH_PENDING instead of
+        // PART_MISSING (a race that failed this test on CI).
+        k().engine.awaitReady()
         val total = srv().fileSize()
         val id = seedPaused(
             url = srv().url("range-ok"),

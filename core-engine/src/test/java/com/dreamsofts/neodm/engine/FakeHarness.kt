@@ -379,6 +379,26 @@ class FakeHarness(
             return out
         }
 
+        /**
+         * CI-36 fix: generate only the requested byte range, never the
+         * whole file. `deterministicByte` depends only on the absolute
+         * offset, so the slice `[start, endExclusive)` is byte-identical
+         * to `deterministicBytes(size).copyOfRange(start, endExclusive)`
+         * — but allocates the slice (<= 8 MiB) instead of the whole file
+         * (64/256 MiB). The old form allocated a fresh full-size array
+         * per request; with 8 concurrent segments on a 64 MiB file that
+         * is 512 MiB of live arrays in a 512 MiB test heap, so the server
+         * handlers stalled and some segment requests never got a response
+         * — the download froze mid-flight (diagnosed via thread dump:
+         * workers blocked in OkHttp readResponseHeaders, server never
+         * logged their ranges). No served byte changes.
+         */
+        fun deterministicBytesRange(start: Long, endExclusive: Long, generation: Int): ByteArray {
+            val out = ByteArray((endExclusive - start).toInt())
+            for (i in out.indices) out[i] = deterministicByte(start + i, generation)
+            return out
+        }
+
         fun deterministicSha256(size: Long, generation: Int): String {
             val digest = MessageDigest.getInstance("SHA-256")
             val chunk = ByteArray(64 * 1024)
@@ -482,22 +502,31 @@ class FakeHarness(
     private val lastModified = "Wed, 01 Jan 2025 00:00:00 GMT"
 
     private fun handle(exchange: HttpExchange) {
-        val path = exchange.requestURI.path
+        val barePath = exchange.requestURI.path
         val method = exchange.requestMethod
         val range = exchange.requestHeaders.getFirst("Range")
         val ifRange = exchange.requestHeaders.getFirst("If-Range")
-        val segments = path.split('/').filter { it.isNotEmpty() }
+        // CI-36: the real harness logs path-WITH-query (Ktor
+        // `req.pathWithQuery`), and the tests filter the log by the
+        // `?t=` tag (`endsWith("/range-ok/file.bin?t=t019b")`). The fake
+        // logged the bare path, so every tag filter matched nothing and
+        // the 200/416/no-validators log assertions failed even though
+        // the engine made the right requests. Log path-with-query to
+        // match the real harness; routing still uses the bare path.
+        val query = exchange.requestURI.rawQuery
+        val path = if (query.isNullOrEmpty()) barePath else "$barePath?$query"
+        val segments = barePath.split('/').filter { it.isNotEmpty() }
         try {
             when {
-                path == "/redirect-chain/step2" -> {
+                barePath == "/redirect-chain/step2" -> {
                     respond(exchange, 302, method, path, range, ifRange, mapOf("Location" to "$baseUrl/range-ok/file.bin"), ByteArray(0))
                 }
-                path == "/redirect-loop/loop" -> {
+                barePath == "/redirect-loop/loop" -> {
                     respond(exchange, 302, method, path, range, ifRange, mapOf("Location" to "$baseUrl/redirect-loop/file.bin"), ByteArray(0))
                 }
                 segments.size == 2 && segments[1] == "file.bin" -> serveScenario(exchange, segments[0], method, path, range, ifRange)
                 else -> {
-                    val body = """{"error":"not_found","message":"no such path '$path'"}""".toByteArray()
+                    val body = """{"error":"not_found","message":"no such path '$barePath'"}""".toByteArray()
                     respond(exchange, 404, method, path, range, ifRange, mapOf("Content-Type" to "application/json"), body)
                 }
             }
@@ -585,6 +614,27 @@ class FakeHarness(
             }
             "no-range" -> serveFull(exchange, method, path, range, ifRange, acceptRanges = "none")
             "slow" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = slowRateBytesPerSec)
+            // CI-13: the `slow-range` mirror — range-ok behavior, but
+            // ONLY the request whose parsed Range start equals
+            // `slowStart` is throttled to `slowRate` (real harness
+            // FaultScenarios.kt, Phase 2.2). The probe (bytes=0-0) and
+            // any thief range are never throttled, so exactly one
+            // segment's connection is slow. Query defaults: slowStart
+            // = fileSize - fileSize/4 (the last quarter), slowRate =
+            // 4 MiB/s. The NiaAdaptiveTest "throughput alone" leg uses
+            // this scenario with no query (defaults); without the
+            // mirror the fake 404s it (unknown scenario) and the
+            // download never completes.
+            "slow-range" -> {
+                val slowStart = queryParam(exchange, "slowStart")?.toLongOrNull()
+                    ?.takeIf { it >= 0 } ?: (size - size / 4)
+                val slowRate = queryParam(exchange, "slowRate")?.toLongOrNull()
+                    ?.takeIf { it > 0 } ?: (4L * 1024 * 1024)
+                val parsed = parseRange(range, size)
+                val start = if (parsed != null && parsed.first != -1L) parsed.first else null
+                val throttle = if (start != null && start == slowStart) slowRate else null
+                serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = throttle)
+            }
             "dropped-connection" -> {
                 if (range != null) serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
                 else serveTruncated(exchange, method, path, range, ifRange, declareLength = false)
@@ -671,7 +721,19 @@ class FakeHarness(
                         serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = slowRateBytesPerSec)
                     }
                 } finally {
-                    if (concurrentRequests.decrementAndGet() <= connectionLimit && first403Served.get()) {
+                    // CI-13: quiesce only on a FULL drain (count 0),
+                    // not on count <= limit. The initial fan-out's 8
+                    // requests arrive over a window; the 403s return
+                    // fast and the count drops to the limit while the
+                    // burst is still arriving, so a <= limit quiesce
+                    // starts the metric mid-burst and the late
+                    // arrivals (which the engine launched before any
+                    // evidence existed) are spuriously counted toward
+                    // the post-evidence max (5–7 against a limit of
+                    // 4). A full drain means the burst is over; the
+                    // relaunches and the second download that follow
+                    // are exactly what the cap must govern.
+                    if (concurrentRequests.decrementAndGet() == 0 && first403Served.get()) {
                         quiescedAfter403.set(true)
                     }
                 }
@@ -704,6 +766,23 @@ class FakeHarness(
             // (per-connection fairness, like the real harness), so the
             // aggregate scales with the connection count.
             "nia-fast-host" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = 16L * 1024 * 1024)
+            // CI-13: the `presence-flip` mirror — ranged bytes, each
+            // connection throttled to 2 MiB/s (8 connections on HIGH
+            // tier ⇒ 16 MiB/s aggregate). The full-speed-when-away
+            // bypass skips BOTH limiter buckets, so unthrottled the
+            // download races at ~112 MiB/s on localhost and covers
+            // the whole file inside one Progress-sample interval
+            // (~0.5 s, stretched past 1 s by the 8-worker mutex
+            // contention) — no observation instrument can catch it
+            // mid-flight and the away window always overshoots to
+            // completion. A 16 MiB/s aggregate bounds the overshoot
+            // to ~8 MiB per sample interval, so the 8 MiB away target
+            // and window 3 both stay observable on a 64 MiB file.
+            // The per-download cap (2 MiB/s) still binds in windows
+            // 1 and 3 — it is below the 16 MiB/s server rate — so the
+            // test still measures cap vs bypass, only the bypass
+            // ceiling is now the server, not the loopback.
+            "presence-flip" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = 2L * 1024 * 1024)
             // Phase 6.4 (T038/T040): the `nia-killed-link` mirror —
             // every request answers 404; the health check must flag
             // the link DEAD.
@@ -837,21 +916,26 @@ class FakeHarness(
         }
         // The flip applies to the served slice, wherever it falls: the
         // full body when no Range is honoured, the range slice otherwise.
-        // `deterministicBytes` allocates fresh on every call, so flipping
-        // in place cannot poison another scenario. The ETag stays the
-        // generation-1 ETag (fileHeaders) — same as the real harness.
-        val bytes = deterministicBytes(size, generation).also { body ->
-            if (flipAt != null && flipAt in 0 until size) {
-                body[flipAt.toInt()] = (body[flipAt.toInt()] + 1).toByte()
-            }
-        }
+        // Slice-only generation (see deterministicBytesRange): the slice
+        // bytes are identical to the old full-file-then-copy form, but
+        // without the per-request full-file allocation (CI-36).
         if (parsed == null || !ifRangeAllows(ifRange, generation)) {
+            val bytes = deterministicBytes(size, generation).also { body ->
+                if (flipAt != null && flipAt in 0 until size) {
+                    body[flipAt.toInt()] = (body[flipAt.toInt()] + 1).toByte()
+                }
+            }
             serveBody(exchange, method, path, range, ifRange, headers, 200, bytes, throttle, chunked)
             return
         }
         val (start, end) = parsed
         headers["Content-Range"] = "bytes $start-$end/$size"
-        val slice = bytes.copyOfRange(start.toInt(), (end + 1).toInt())
+        val slice = deterministicBytesRange(start, end + 1, generation).also { body ->
+            if (flipAt != null && flipAt in start..end) {
+                val at = (flipAt - start).toInt()
+                body[at] = (body[at] + 1).toByte()
+            }
+        }
         serveBody(exchange, method, path, range, ifRange, headers, 206, slice, throttle, chunked)
     }
 
@@ -911,8 +995,10 @@ class FakeHarness(
     ) {
         val headers = fileHeaders(1, weak = false).toMutableMap()
         headers["Connection"] = "close"
-        val body = deterministicBytes(size, 1)
+        // CI-36: generate only the half that is actually written, not
+        // the whole file (same slice-only reasoning as serveRanged).
         val half = (size / 2).toInt()
+        val body = deterministicBytesRange(0, half.toLong(), 1)
         log(method, path, range, ifRange, 200)
         if (declareLength) {
             exchange.responseHeaders.apply {

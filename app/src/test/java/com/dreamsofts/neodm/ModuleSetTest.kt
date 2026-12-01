@@ -88,6 +88,22 @@ class ModuleSetTest {
         // buffer + rotating file + export) — a real package, not a
         // stray; the set is bumped with it.
         "com.dreamsofts.neodm.logging",
+        // Spec 019 (Fulguris fork): the :fulguris-core module's
+        // packages — a real module, not a stray; the set is bumped
+        // with it.
+        "com.dreamsofts.neodm.fulguris",
+        "com.dreamsofts.neodm.fulguris.adblock",
+        "com.dreamsofts.neodm.fulguris.browser",
+        "com.dreamsofts.neodm.fulguris.browser.sessions",
+        "com.dreamsofts.neodm.fulguris.constant",
+        "com.dreamsofts.neodm.fulguris.download",
+        "com.dreamsofts.neodm.fulguris.extensions",
+        "com.dreamsofts.neodm.fulguris.favicon",
+        "com.dreamsofts.neodm.fulguris.js",
+        "com.dreamsofts.neodm.fulguris.ssl",
+        "com.dreamsofts.neodm.fulguris.utils",
+        "com.dreamsofts.neodm.fulguris.view",
+        "com.dreamsofts.neodm.fulguris.view.webrtc",
     )
 
     @Test

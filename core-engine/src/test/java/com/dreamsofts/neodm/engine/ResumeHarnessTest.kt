@@ -592,11 +592,18 @@ class ResumeHarnessTest {
         // so a fixed 1.5 s delay pauses a COMPLETED row (proven by the
         // T045 full gate). The durable (Room) offset tracks live bytes
         // within one checkpoint interval, so the window is wide.
+        // CI-36: the window was hardcoded for the 64 MiB real harness
+        // (8–48 MiB); on the 1 MiB fake it could never be reached and
+        // the test always threw "download finished before the pause
+        // window". Scale it to the file size (1/8–3/4): 8–48 MiB on the
+        // real harness, 128–768 KiB on the fake. The flip fires at 50%,
+        // inside the window on both.
+        val total = server.fileSize()
         withTimeout(60_000) {
             while (true) {
                 val row = kit.repository.get(id)
                 if (row?.status == DownloadStatus.RUNNING &&
-                    row.downloadedBytes in 8 * 1024 * 1024 until 48 * 1024 * 1024
+                    row.downloadedBytes in total / 8 until total * 3 / 4
                 ) break
                 if (row?.status == DownloadStatus.COMPLETED) {
                     throw AssertionError("download finished before the pause window")

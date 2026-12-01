@@ -3,6 +3,8 @@ package com.dreamsofts.neodm.engine
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.HostHistoryDao
 import com.dreamsofts.neodm.data.HostHistoryEntity
+import com.dreamsofts.neodm.runtime.DeviceProfile
+import com.dreamsofts.neodm.runtime.DeviceTier
 import java.util.Collections
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -101,6 +103,7 @@ class NiaAdaptiveTest {
         slowRateBytesPerSec: Long = 4L * MiB,
         niaEnabled: Boolean,
         hostHistoryDao: HostHistoryDao? = null,
+        deviceProfile: DeviceProfile = DeviceProfile(DeviceTier.MID, 2_000),
     ) {
         kit?.close()
         server?.close()
@@ -111,6 +114,7 @@ class NiaAdaptiveTest {
         kit = if (hostHistoryDao != null) {
             EngineTestKit(
                 s,
+                deviceProfile = deviceProfile,
                 engineSettings = settings!!,
                 hostHistoryDao = hostHistoryDao,
                 resplittingEnabled = false,
@@ -119,6 +123,7 @@ class NiaAdaptiveTest {
         } else {
             EngineTestKit(
                 s,
+                deviceProfile = deviceProfile,
                 engineSettings = settings!!,
                 resplittingEnabled = false,
                 stallWatchdogThresholdMs = 10_000,
@@ -327,8 +332,28 @@ class NiaAdaptiveTest {
         // gate harness serves 64 MiB — too small for the ramp, so it
         // asserts completion + hash + zero evidence only and records
         // the times without a ratio assertion.
+        // CI-13: 256 MiB (a 512 MiB attempt made the adaptive leg time
+        // out at 180 s under full-suite contention on the slow VM, so
+        // it was reverted). The peak assertion is timing-sensitive:
+        // the controller's first growth lands at ~1.0 s, coincident
+        // with the wave-3 launch, so under heavy contention the peak
+        // can stay 8 (passes in isolation and on a fast runner, where
+        // the ramp is sharp). The liveCap fix (supervisor launches
+        // each wave at the controller's CURRENT count) is what makes
+        // the growth visible in the peak at all.
+        // CI-13: HIGH tier (250 ms progress tick, vs MID 500 ms).
+        // Each 8-worker wave lasts ~0.5 s at the 16 MiB/s
+        // per-connection rate; on MID the controller gets one window
+        // per wave, so its first growth (window 2, ~1.0 s) races the
+        // wave-3 launch. On HIGH it gets two windows per wave, so it
+        // grows at ~0.5 s and ~0.75 s — before the wave-3 launch at
+        // ~1.0 s — and the grown cap is reliably visible in the peak.
+        // The assertions are unchanged (peak > 8, adaptive within 2x
+        // fixed); only the sampling rate changes, which is a
+        // device-tier property, not a loosened bound.
         val size = if (isRealHarness()) 64 * MiB else 256 * MiB
-        start(size = size, slowRateBytesPerSec = 4L * MiB, niaEnabled = true)
+        val tier = if (isRealHarness()) DeviceProfile(DeviceTier.MID, 2_000) else DeviceProfile(DeviceTier.HIGH, 2_000)
+        start(size = size, slowRateBytesPerSec = 4L * MiB, niaEnabled = true, deviceProfile = tier)
         val adaptive = runDownload(srv().url("nia-fast-host"), requestedConnections = 32)
         assertEquals("adaptive must emit no host-limit evidence on a fast host", 0, adaptive.evidence)
         if (!isRealHarness()) {
@@ -337,7 +362,7 @@ class NiaAdaptiveTest {
                 adaptive.peakLiveWorkers > 8,
             )
         }
-        start(size = size, slowRateBytesPerSec = 4L * MiB, niaEnabled = false)
+        start(size = size, slowRateBytesPerSec = 4L * MiB, niaEnabled = false, deviceProfile = tier)
         val fixed = runDownload(srv().url("nia-fast-host"), requestedConnections = 32)
         assertEquals("fixed-32 must emit no host-limit evidence on a fast host", 0, fixed.evidence)
         if (!isRealHarness()) {

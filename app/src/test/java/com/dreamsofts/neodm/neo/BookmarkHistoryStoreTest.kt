@@ -63,12 +63,16 @@ class BookmarkHistoryStoreTest {
     }
 
     @Test
-    fun `history save caps at 100 entries`() = runBlocking {
+    fun `history save caps at MAX_ENTRIES entries`() = runBlocking {
         val store = HistoryStore(context)
-        val list = (1..150).map { HistoryEntry("https://x$it.dev", "X$it", it.toLong()) }
+        // The cap is HistoryStore.MAX_ENTRIES (1000) — save past it
+        // and assert the store keeps exactly the cap, oldest first.
+        val list = (1..HistoryStore.MAX_ENTRIES + 50).map {
+            HistoryEntry("https://x$it.dev", "X$it", it.toLong())
+        }
         store.save(list)
         val loaded = store.load()
-        assertEquals(100, loaded.size)
+        assertEquals(HistoryStore.MAX_ENTRIES, loaded.size)
         assertEquals("https://x1.dev", loaded.first().url)
     }
 
