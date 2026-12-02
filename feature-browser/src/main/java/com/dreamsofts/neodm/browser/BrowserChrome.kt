@@ -36,12 +36,21 @@ private val TokenBg = Color(0xFFF5F1EA)
  * Per-site settings, as the chrome sees them (Phase 4.6, T062; FR-442/
  * FR-443). Mirrors data-model §2 `site_settings` (`javaScriptEnabled`,
  * `thirdPartyCookies`, `desktopMode`, `textZoom`, `adBlockerOff`).
- * Defaults match the table: JS on, third-party cookies off, desktop
- * off, zoom 100, blocker on.
+ * Defaults match the table: JS on, third-party cookies on (spec 023
+ * B-03 — Chrome parity), desktop off, zoom 100, blocker on.
  */
 data class SiteSettings(
     val javaScriptEnabled: Boolean = true,
-    val thirdPartyCookies: Boolean = false,
+    /**
+     * Third-party cookies (spec 023 B-03 — Chrome parity: Chrome
+     * allows them by default in normal browsing and blocks them in
+     * Incognito). The old default (false) broke cross-origin
+     * embedded players — the play.niazitv.pk video iframe in the
+     * owner's Beta.4 video stayed a black box. Incognito still
+     * blocks them: the call sites pass false for incognito tabs.
+     * A per-site toggle can still turn them off for one host.
+     */
+    val thirdPartyCookies: Boolean = true,
     val desktopMode: Boolean = false,
     /** Text zoom percent (50–200). */
     val textZoom: Int = 100,

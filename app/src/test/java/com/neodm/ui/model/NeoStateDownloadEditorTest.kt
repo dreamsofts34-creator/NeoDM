@@ -47,7 +47,8 @@ class NeoStateDownloadEditorTest {
         override fun clearBrowsingData(history: Boolean, cookies: Boolean, cache: Boolean): Boolean = true
         override fun goBackCurrent(): Boolean = false
         override fun goForwardCurrent(): Boolean = false
-        override fun reloadCurrent() {}
+        var reloadCalls = 0
+        override fun reloadCurrent() { reloadCalls++ }
         override fun setDesktopSite(enabled: Boolean) {}
         override fun findInPage(query: String) {}
         override fun findNext() {}
@@ -164,6 +165,113 @@ class NeoStateDownloadEditorTest {
         state.confirmWarnDownload()
         assertEquals(1, engine.captures.size)
         assertNull(state.pendingWarnCapture)
+    }
+
+    @Test
+    fun `warn dialog is pending for a parked browser capture (spec 023 B-01)`() {
+        val (state, engine) = stateWithEngine()
+        state.warnBeforeData = true
+        state.activeIsWifi = false
+        state.openDownloadEditor(media())
+        state.confirmDownloadEditor("clip.mp4", null, null)
+        // The capture is held AND the dialog trigger covers it: before
+        // the fix only the Add-sheet URL had a dialog, so this hold
+        // vanished silently (no dialog, no toast, no row).
+        assertTrue(engine.captures.isEmpty())
+        assertNotNull(state.pendingWarnCapture)
+        assertTrue(state.warnDialogPending)
+        state.confirmWarnDownload()
+        assertEquals(1, engine.captures.size)
+        assertFalse(state.warnDialogPending)
+    }
+
+    @Test
+    fun `warn dialog is pending for a parked add-sheet url (spec 023 B-01)`() {
+        val (state, engine) = stateWithEngine()
+        state.warnBeforeData = true
+        state.activeIsWifi = false
+        state.startDownload("https://cdn.example.org/clip.mp4")
+        assertNull(state.pendingWarnCapture)
+        assertNotNull(state.pendingWarnUrl)
+        assertTrue(state.warnDialogPending)
+        state.confirmWarnDownload()
+        assertEquals(1, engine.startedUrls.size)
+        assertFalse(state.warnDialogPending)
+    }
+
+    @Test
+    fun `warn cancel clears the dialog trigger for both entries (spec 023 B-01)`() {
+        val (state, engine) = stateWithEngine()
+        state.warnBeforeData = true
+        state.activeIsWifi = false
+        state.openDownloadEditor(media())
+        state.confirmDownloadEditor("clip.mp4", null, null)
+        assertTrue(state.warnDialogPending)
+        state.cancelWarnDownload()
+        assertFalse(state.warnDialogPending)
+        assertTrue(engine.captures.isEmpty())
+    }
+
+    @Test
+    fun `ssl error shows the attempted url on a blank tab (spec 023 B-02)`() {
+        val (state, _) = stateWithEngine()
+        state.pageUrl = null
+        state.showSslError(
+            "rushloiters.qpon", "NET::ERR_CERT_AUTHORITY_INVALID",
+            "SSL error on rushloiters.qpon: The certificate authority is not trusted.",
+            "https://rushloiters.qpon/",
+        )
+        assertEquals("rushloiters.qpon", state.sslErrorRequest?.domain)
+        assertEquals("https://rushloiters.qpon/", state.sslErrorRequest?.url)
+        // The omnibox keeps the attempted URL instead of an empty
+        // "Search or type a URL" while the interstitial is up.
+        assertEquals("https://rushloiters.qpon/", state.pageUrl)
+    }
+
+    @Test
+    fun `ssl error keeps the current page url on a loaded tab (spec 023 B-02)`() {
+        val (state, _) = stateWithEngine()
+        state.pageUrl = "https://movies4u.vet/"
+        state.showSslError(
+            "rushloiters.qpon", "NET::ERR_CERT_AUTHORITY_INVALID",
+            "SSL error on rushloiters.qpon: The certificate authority is not trusted.",
+            "https://rushloiters.qpon/",
+        )
+        assertEquals("https://movies4u.vet/", state.pageUrl)
+    }
+
+    @Test
+    fun `crashed tab shows and reload clears it (spec 023 B-04)`() {
+        val (state, _) = stateWithEngine()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        assertNull(state.tabCrashed)
+        state.showTabCrashed("https://example.com/watch")
+        assertEquals("https://example.com/watch", state.tabCrashed?.url)
+        state.reloadCrashedTab()
+        assertNull(state.tabCrashed)
+        assertEquals(1, bridge.reloadCalls)
+    }
+
+    @Test
+    fun `crashed tab with no url still shows (spec 023 B-04)`() {
+        val (state, _) = stateWithEngine()
+        state.showTabCrashed("")
+        assertNotNull(state.tabCrashed)
+        assertNull(state.tabCrashed?.url)
+        state.clearTabCrashed()
+        assertNull(state.tabCrashed)
+    }
+
+    @Test
+    fun `search suggestions default on (spec 023 B-05)`() {
+        assertTrue(NeoState().searchSuggestEnabled)
+    }
+
+    @Test
+    fun `warn dialog is not pending with nothing parked (spec 023 B-01)`() {
+        val (state, _) = stateWithEngine()
+        assertFalse(state.warnDialogPending)
     }
 
     @Test

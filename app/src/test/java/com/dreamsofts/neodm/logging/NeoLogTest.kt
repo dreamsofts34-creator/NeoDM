@@ -100,6 +100,35 @@ class NeoLogTest {
     }
 
     @Test
+    fun `export header carries the WebView version when known (spec 023 B-03)`() {
+        val info = DeviceInfo(
+            appVersion = "1.0.0-beta.1",
+            versionCode = 1000003,
+            androidVersion = "11",
+            apiLevel = 30,
+            deviceModel = "Xiaomi M2003J15SC",
+            abi = "arm64-v8a",
+            webViewVersion = "131.0.6778.39",
+        )
+        val header = NeoLog.formatHeader(info, exportedAtMillis = 1_764_554_400_000L)
+        assertTrue(header.contains("WebView: 131.0.6778.39"))
+    }
+
+    @Test
+    fun `export header omits the WebView line when unknown (spec 023 B-03)`() {
+        val info = DeviceInfo(
+            appVersion = "1.0.0-beta.1",
+            versionCode = 1000003,
+            androidVersion = "11",
+            apiLevel = 30,
+            deviceModel = "Xiaomi M2003J15SC",
+            abi = "arm64-v8a",
+        )
+        val header = NeoLog.formatHeader(info, exportedAtMillis = 1_764_554_400_000L)
+        assertTrue(!header.contains("WebView:"))
+    }
+
+    @Test
     fun `export text lists entries in order after the header`() {
         val info = DeviceInfo("1.0.0-beta.1", 1000003, "11", 30, "Xiaomi M2003J15SC", "arm64-v8a")
         NeoLog.i(LogTags.DOWNLOAD, "first line")

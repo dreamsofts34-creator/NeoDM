@@ -230,7 +230,7 @@ class FulgurisDownloadListenerTest {
         override fun showMessage(message: String) { messages += message }
         override fun showBlockedLocalFileDialog(onPositiveClick: () -> Unit, onNegativeClick: (() -> Unit)?) = Unit
         override fun showHttpAuthDialog(host: String, realm: String, onResult: (String?, String?) -> Unit) = Unit
-        override fun showSslErrorDialog(domain: String, code: String, message: String, onResult: (Boolean) -> Unit) = Unit
+        override fun showSslErrorDialog(domain: String, code: String, message: String, url: String, onResult: (Boolean) -> Unit) = Unit
         override fun showJsDialog(kind: String, url: String, message: String, defaultValue: String, onResult: (String?) -> Unit) = Unit
         override fun showFormResubmissionDialog(onResend: () -> Unit, onCancel: () -> Unit) = Unit
         override fun showGeolocationDialog(origin: String, onResult: (Boolean, Boolean) -> Unit) = Unit

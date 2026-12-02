@@ -413,8 +413,13 @@ class WebPageClient(
             }
         }
 
-        // Third-party cookies
-        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(view, domainSettings.thirdPartyCookiesEnabled(currentDomain))
+        // Third-party cookies — spec 023 (B-03): Chrome allows them
+        // by default in normal tabs and blocks them in Incognito.
+        // The per-site default is allow; incognito always blocks.
+        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(
+            view,
+            if (webPageTab.isIncognito) false else domainSettings.thirdPartyCookiesEnabled(currentDomain),
+        )
 
         // Only set the SSL state if there isn't an error for the current URL.
         sslState = if (sslErrorUrls.contains(url)) {
@@ -545,13 +550,17 @@ class WebPageClient(
             stringBuilder.append("❌ ").append(webPageTab.context.getString(messageCode)).append("\n\n")
         }
 
-        // Our HTML conversion is a mess when it comes to new lines handling thus that trim and \n
-        // TODO: sort it out at some point
-        val alertMessage = webPageTab.context.getString(R.string.message_ssl_error, currentDomain, stringBuilder.toString().trim() + "\n").trim()
-
+        // Spec 023 (B-02): the message names the host the error is
+        // ABOUT — the error URL's host, never the page we came from.
+        // Before this fix it used currentDomain (the previous page),
+        // so the interstitial said "SSL error on movies4u.vet" for a
+        // rushloiters.qpon certificate while its title named the
+        // right host. The title and the message must agree.
         val domain = runCatching { android.net.Uri.parse(error.url).host }
             .getOrNull()?.takeIf { it.isNotBlank() } ?: currentDomain
-        host.showSslErrorDialog(domain, sslErrorCode(error.primaryError), alertMessage) { proceed ->
+        val alertMessage = webPageTab.context.getString(R.string.message_ssl_error, domain, stringBuilder.toString().trim() + "\n").trim()
+
+        host.showSslErrorDialog(domain, sslErrorCode(error.primaryError), alertMessage, error.url) { proceed ->
             if (proceed) handler.proceed() else handler.cancel()
         }
     }

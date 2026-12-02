@@ -30,8 +30,8 @@ data class BrowserSettingsSnapshot(
     val adBlockerEnabled: Boolean = true,
     /** Choosable search engine id (DataStore `search_engine`, default "google"). */
     val searchEngine: String = "google",
-    /** Search-engine suggest opt-in (DataStore `search_suggest_enabled`, default false). */
-    val searchSuggestEnabled: Boolean = false,
+    /** Search-engine suggest opt-in (DataStore `search_suggest_enabled`, default true — spec 023 B-05, Chrome parity). */
+    val searchSuggestEnabled: Boolean = true,
     /** HTTPS-only mode (DataStore `https_only_mode`, default false). */
     val httpsOnlyMode: Boolean = false,
     /** Lite mode (DataStore `data_saver_enabled`, default false). */

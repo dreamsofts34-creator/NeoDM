@@ -133,6 +133,17 @@ fun BrowserScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+                // A dead renderer says so (spec 023 B-04 — Chrome's
+                // "Aw, Snap!"): a persistent card with Reload, never
+                // a silent blank tab and never a toast that vanishes
+                // while the page stays dead.
+                state.tabCrashed?.let { crashed ->
+                    CrashedTabCard(
+                        crashed = crashed,
+                        onReload = { state.reloadCrashedTab() },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 // An SSL error is Chrome's full-page interstitial
                 // (spec 021 A-07), not a dialog — it covers the page
                 // until the user chooses.
@@ -390,7 +401,10 @@ private fun Pill(text: String, icon: NeoIcon, modifier: Modifier, onClick: () ->
  * opens the shortcut editor. Each tile shows the page's real favicon
  * (resolved lazily through the host — [NeoState.requestUrlFavicon]);
  * the first-letter circle is only the while-loading fallback, never
- * a substitute for a known favicon. Long-press a custom tile to
+ * a substitute for a known favicon. Spec 023 (B-06): the fallback
+ * is a deliberate ink tile with a cream letter — the old pale-peach
+ * tone + orange letter read as washed-out and unfinished while the
+ * favicons were still loading. Long-press a custom tile to
  * remove it (built-ins are never removable). The trailing spacer
  * inside the horizontal scroll is the cut-off fix — the last tile
  * used to be clipped at the right edge because the scrollable row
@@ -432,7 +446,7 @@ private fun ShortcutRow(state: NeoState) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(
-                            Modifier.size(56.dp).clip(CircleShape).background(Neo.colors.tone),
+                            Modifier.size(56.dp).clip(CircleShape).background(Neo.colors.panel),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (favicon != null) {
@@ -442,7 +456,7 @@ private fun ShortcutRow(state: NeoState) {
                                 )
                             } else {
                                 Text(
-                                    name.take(1), color = Neo.colors.pri, fontSize = 20.sp,
+                                    name.take(1), color = Neo.colors.onPanel, fontSize = 20.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
@@ -738,5 +752,47 @@ private fun PageErrorCard(
             }
         }
         PrimaryButton("Retry", NeoIcon.Refresh, onClick = onRetry)
+    }
+}
+
+/**
+ * Chrome's "Aw, Snap!" (spec 023 B-04): the tab's renderer process
+ * died. A persistent full-page card over the dead WebView — the
+ * crashed page's URL (when known) and a Reload button that rebuilds
+ * the tab. Never a blank tab, never a toast that vanishes while the
+ * page stays dead. Shown until the user reloads, navigates, or
+ * switches tabs (the host clears the state on all three).
+ */
+@Composable
+private fun CrashedTabCard(
+    crashed: com.neodm.ui.model.TabCrashedInfo,
+    onReload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = Neo.colors
+    Column(
+        modifier.background(c.bg).padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Ico(NeoIcon.AlertTriangle, size = 40.dp, tint = c.pri)
+        Text(
+            "Aw, Snap!",
+            fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+        )
+        Text(
+            "Something went wrong while displaying this page.",
+            color = c.mute, fontSize = 13.sp, textAlign = TextAlign.Center,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        crashed.url?.let { url ->
+            Text(
+                url, color = c.mute, fontSize = 13.sp, textAlign = TextAlign.Center,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+        }
+        PrimaryButton("Reload", NeoIcon.Refresh, onClick = onReload)
     }
 }

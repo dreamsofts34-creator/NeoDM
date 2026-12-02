@@ -212,11 +212,24 @@ data class HttpAuthInfo(
 /** A just-closed tab offered back by the "Tab closed — Undo" snackbar (spec 021 A-18). */
 data class ClosedTabUndo(val tab: BrowserTab)
 
+/** A tab whose renderer process died — the "Aw, Snap!" card's content (spec 023 B-04). */
+data class TabCrashedInfo(
+    /** The crashed page's URL, or null when the tab never committed one. */
+    val url: String?,
+)
+
 /** A page's SSL error — the interstitial's content (Chrome's shape). */
 data class SslErrorInfo(
     val domain: String,
     val code: String,
     val message: String,
+    /**
+     * The full attempted URL (spec 023 B-02): a new tab whose load
+     * died on the SSL error never committed a URL, so the omnibox
+     * would show nothing — the interstitial keeps this URL visible
+     * instead. Empty when the caller does not know it.
+     */
+    val url: String = "",
 )
 
 /** A blob download's progress (spec 021 A-17) — the row under the toolbar. */
@@ -604,12 +617,13 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** Safe Browsing (spec 021 B-06) — persisted in EngineSettings.safeBrowsingEnabled. */
     var safeBrowsing by mutableStateOf(true)
     /**
-     * Search suggestions (spec 022 B-06): network completions under
-     * the omnibox. Persisted in EngineSettings.searchSuggestEnabled.
-     * Default OFF — a keystroke must never leave the device unless
-     * the user opts in.
+     * Search suggestions (spec 022 B-06; default ON since spec 023
+     * B-05 — Chrome parity: Chrome shows suggestions by default).
+     * Persisted in EngineSettings.searchSuggestEnabled. The Settings
+     * toggle ("Search suggestions") turns it off; a keystroke never
+     * leaves the device while it is off.
      */
-    var searchSuggestEnabled by mutableStateOf(false)
+    var searchSuggestEnabled by mutableStateOf(true)
     /**
      * Search-suggest fetcher override (tests only) — null = the real
      * network fetch (`SearchSuggest.fetch` in the omnibox). Follows
@@ -1663,9 +1677,17 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** A page's SSL error (null = none showing). */
     var sslErrorRequest by mutableStateOf<SslErrorInfo?>(null)
 
-    /** The host received an SSL error — shows the interstitial. */
-    fun showSslError(domain: String, code: String, message: String) {
-        sslErrorRequest = SslErrorInfo(domain, code, message)
+    /**
+     * The host received an SSL error — shows the interstitial.
+     * Spec 023 (B-02): when the current tab has no URL yet (a new
+     * tab whose load died before committing), the attempted URL is
+     * kept visible in the omnibox — the tab must never look like an
+     * empty "Search or type a URL" tab while the interstitial is up.
+     * A tab that already shows a page keeps its own URL.
+     */
+    fun showSslError(domain: String, code: String, message: String, url: String = "") {
+        sslErrorRequest = SslErrorInfo(domain, code, message, url)
+        if (pageUrl.isNullOrBlank() && url.isNotBlank()) pageUrl = url
     }
 
     /** The user's answer to the SSL-error interstitial (this load only — never persisted). */
@@ -2267,6 +2289,17 @@ class NeoState(private val engine: NeoEngine? = null) {
         if (feedCandidate != null) feedMedia = feedCandidate
     }
 
+    /**
+     * The warn-before-data dialog is pending — either entry point
+     * (spec 023 B-01): the Add-sheet URL ([pendingWarnUrl]) or a
+     * browser capture ([pendingWarnCapture]). The dialog must watch
+     * this, not just the URL — before this fix only the URL parked
+     * a visible dialog, so a browser download held here vanished
+     * silently: no dialog, no toast, no row, no error.
+     */
+    val warnDialogPending: Boolean
+        get() = pendingWarnUrl != null || pendingWarnCapture != null
+
     /** The user confirmed the pending mobile-data download: start it now. */
     fun confirmWarnDownload() {
         pendingWarnCapture?.let { startCaptureNow(it) }
@@ -2635,6 +2668,38 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** Retries the failed page (reloads the current tab). */
     fun retryPageError() {
         pageError = null
+        reloadPage()
+    }
+
+    // ---- Renderer crash (spec 023 B-04 — Chrome's "Aw, Snap!") ----
+    /**
+     * The current tab's renderer died (null = no crash showing).
+     * Chrome shows a full-page "Aw, Snap!" with Reload — never a
+     * silent blank tab and never a toast that vanishes while the
+     * page stays dead. The host sets this from
+     * `onRenderProcessGone`; the card's Reload recovers the tab.
+     */
+    var tabCrashed by mutableStateOf<TabCrashedInfo?>(null)
+        private set
+
+    /** The current tab's renderer died — shows the crash card. */
+    fun showTabCrashed(url: String?) {
+        tabCrashed = TabCrashedInfo(url?.takeIf { it.isNotBlank() })
+    }
+
+    /** Clears the crash card (a later navigation committed, or the tab changed). */
+    fun clearTabCrashed() {
+        tabCrashed = null
+    }
+
+    /**
+     * Reloads the crashed tab. The host's `reloadCurrent` rebuilds
+     * a frozen tab's WebView from its saved state (a plain
+     * `WebView.reload()` is a no-op once the renderer is gone), so
+     * this one call recovers the tab.
+     */
+    fun reloadCrashedTab() {
+        tabCrashed = null
         reloadPage()
     }
 

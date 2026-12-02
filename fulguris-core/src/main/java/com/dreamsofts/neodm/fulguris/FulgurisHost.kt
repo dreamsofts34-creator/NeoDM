@@ -202,8 +202,11 @@ interface FulgurisHost {
      * interstitial (domain + NET::ERR_ code + [message]) and answers
      * with the user's choice (true = proceed anyway for this one
      * load, false = back to safety). The bypass is never persisted.
+     * [url] is the full attempted URL (spec 023 B-02): a new tab
+     * whose load died here never committed a URL, so the host keeps
+     * this URL visible in the omnibox while the interstitial is up.
      */
-    fun showSslErrorDialog(domain: String, code: String, message: String, onResult: (proceed: Boolean) -> Unit)
+    fun showSslErrorDialog(domain: String, code: String, message: String, url: String, onResult: (proceed: Boolean) -> Unit)
 
     /**
      * A page's JS dialog (`alert` / `confirm` / `prompt` /

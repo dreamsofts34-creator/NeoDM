@@ -323,7 +323,11 @@ fun NeoDmApp(
             // ask-before-remove). Both live here, above every screen, so
             // they can appear from any entry point (Add sheet, feed card,
             // detail screen).
-            state.pendingWarnUrl?.let {
+            // Spec 023 (B-01): the dialog watches [NeoState.warnDialogPending],
+            // not just the Add-sheet URL — a browser capture parks in
+            // pendingWarnCapture, and before this fix that hold had no
+            // dialog at all, so the download vanished silently.
+            if (state.warnDialogPending) {
                 AlertDialog(
                     onDismissRequest = { state.cancelWarnDownload() },
                     title = { Text("Use mobile data?", fontWeight = FontWeight.Bold) },

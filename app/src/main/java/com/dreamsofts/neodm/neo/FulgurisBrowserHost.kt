@@ -576,6 +576,12 @@ class FulgurisBrowserHost(
             // group reads this (a background-opened tab has no entry
             // yet and counts as just-used).
             lastUsedAtByTab[tab.id] = System.currentTimeMillis()
+            // Spec 023 (B-04): switching to a different tab clears
+            // the crash card — it belongs to the crashed tab, and
+            // switching back rebuilds that tab anyway. Re-selecting
+            // the SAME tab (crash recovery) must NOT clear it here:
+            // the card clears when the reload commits (onPageStarted).
+            if (prevTab != null && prevTab != tab) state.clearTabCrashed()
             // A blank-URL tab is a target=_blank that has not committed
             // yet (spec 020): pageUrl stays null and the pending flag
             // (state.pageTabPending) keeps the tab's own page — its
@@ -695,6 +701,9 @@ class FulgurisBrowserHost(
     override fun onPageStarted(tab: WebPageTab) {
         if (tab == currentTab()) {
             state.clearPageError()
+            // Spec 023 (B-04): a navigation committing clears the
+            // crash card — the reload recovered the tab.
+            state.clearTabCrashed()
             // The destination is loading — the pending popup state is over.
             clearPendingTransport(tab)
         }
@@ -725,6 +734,8 @@ class FulgurisBrowserHost(
         if (tab != currentTab()) return
         state.pageUrl = mappedPageUrl(tab.url)
         state.clearPageError()
+        // Spec 023 (B-04): the URL landing clears the crash card.
+        state.clearTabCrashed()
         // The destination URL has landed — the pending popup state is over.
         clearPendingTransport(tab)
     }
@@ -775,13 +786,13 @@ class FulgurisBrowserHost(
             syncTabsToState()
             return
         }
-        state.toast("The page crashed")
-        // Re-select the tab: isForeground=true recreates its WebView
-        // from the frozen initializer (the page restores via
-        // WebView.restoreState). setTabView bumps the generation when
-        // the new view object arrives.
-        val position = tabsManager.indexOfTab(tab)
-        if (position >= 0) tabsManager.tabChanged(position, false, false)
+        // Spec 023 (B-04): Chrome's "Aw, Snap!" — the crash is a
+        // persistent card with Reload, not a toast that vanishes
+        // while the page stays dead, and NOT a silent auto-reload
+        // (the reload is the user's choice, on the card). The tab
+        // stays frozen until the user reloads, navigates, or
+        // switches away; all three clear the card.
+        state.showTabCrashed(tab.url.takeIf { it.isNotBlank() })
     }
 
     override fun onPageError(tab: WebPageTab, url: String, errorCode: Int, description: String?) {
@@ -873,10 +884,11 @@ class FulgurisBrowserHost(
         domain: String,
         code: String,
         message: String,
+        url: String,
         onResult: (proceed: Boolean) -> Unit,
     ) {
         pendingSslResult = onResult
-        state.showSslError(domain, code, message)
+        state.showSslError(domain, code, message, url)
     }
 
     override fun showJsDialog(
@@ -1282,7 +1294,20 @@ class FulgurisBrowserHost(
     }
 
     override fun reloadCurrent() {
-        currentTab()?.reload(false)
+        val tab = currentTab() ?: return
+        if (tab.isFrozen) {
+            // Spec 023 (B-04): the tab's WebView is gone (renderer
+            // crash, or a frozen restored tab) — reload() on it is a
+            // no-op, because WebPageTab.reload only acts on a live
+            // WebView. Re-selecting the tab rebuilds its WebView
+            // from the frozen initializer (the page restores via
+            // WebView.restoreState). This is what the crash card's
+            // Reload runs through.
+            val position = tabsManager.indexOfTab(tab)
+            if (position >= 0) tabsManager.tabChanged(position, false, false)
+            return
+        }
+        tab.reload(false)
     }
 
     override fun setDesktopSite(enabled: Boolean) {
@@ -1632,6 +1657,27 @@ class FulgurisBrowserHost(
     override fun answerSslError(proceed: Boolean) {
         pendingSslResult?.invoke(proceed)
         pendingSslResult = null
+        if (!proceed) {
+            // Spec 023 (B-02): "Back to safety" must never strand a
+            // blank tab. A new tab whose load died on the SSL error
+            // never committed a URL and has no back history — after
+            // the cancel it would sit white with an empty omnibox
+            // ("Search or type a URL"), exactly the Beta.4 video's
+            // f_010. Close it instead: the user lands back on the
+            // page they came from (or a fresh home tab when it was
+            // the only tab — deleteTab triggers showNoTabs).
+            val tab = currentTab()
+            if (tab != null && isStrandedSslTab(tab.url, tab.canGoBack())) {
+                closeCurrentTabIfEmpty()
+                // Single-tab case: closeCurrentTabIfEmpty no-ops
+                // (it keeps at least one tab) — delete directly and
+                // let showNoTabs open the home tab in its place.
+                if (currentTab() === tab) {
+                    val position = tabsManager.indexOfTab(tab)
+                    if (position >= 0) deleteTabAt(position)
+                }
+            }
+        }
     }
 
     override fun answerAppLaunch(chosen: AppLaunchOption?, remember: Boolean) {
@@ -1947,3 +1993,13 @@ private fun formatFeedBytes(bytes: Long): String {
     }
     return "%.1f %s".format(value, units[unit])
 }
+
+/**
+ * Spec 023 (B-02): a tab is stranded after "Back to safety" when
+ * it never committed a URL (blank / about:blank — a new tab whose
+ * load died on the SSL error) and has no back history to return
+ * to. A tab with a committed URL, or one that can go back to its
+ * previous page, is never stranded: cancelling leaves that page.
+ */
+internal fun isStrandedSslTab(url: String?, canGoBack: Boolean): Boolean =
+    (url.isNullOrBlank() || url == "about:blank") && !canGoBack

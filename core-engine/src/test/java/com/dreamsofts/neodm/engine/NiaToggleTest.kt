@@ -164,9 +164,10 @@ class NiaToggleTest {
         // leg uses `slow` (256 KiB/s, flat curve) — the controller
         // would not add on a flat curve regardless of the flip, so it
         // passes for the wrong reason. This leg flips OFF on a RISING
-        // curve (`nia-fast-host`, 16 MiB/s per connection, aggregate
-        // scales with the count) where the controller IS adding, and
-        // asserts the peak does not grow past the flip point.
+        // curve (`nia-fast-host`, 4 MiB/s per connection — CI-22,
+        // was 16; aggregate scales with the count) where the
+        // controller IS adding, and asserts the peak does not grow
+        // past the flip point.
         //
         // Fake harness only: the real harness serves 64 MiB — too
         // small for the ramp (the NiaAdaptiveTest fast-host leg

@@ -158,12 +158,18 @@ class DataModuleTest {
             assertTrue(settings.warnBeforeData.first())
             assertTrue(settings.stopOnRoaming.first())
             assertTrue(settings.askBeforeRemove.first())
+            // Spec 023 (B-05): search suggestions default ON (Chrome parity).
+            assertTrue(settings.searchSuggestEnabled.first())
             assertNull(settings.dailyMobileDataCapBytes.first())
             assertEquals(0L, settings.dailyMobileBytesUsed.first())
             assertNull(settings.dailyMobileBytesDate.first())
             // Round-trip.
             settings.setDualEnabled(false)
             assertFalse(settings.dualEnabled.first())
+            settings.setSearchSuggestEnabled(false)
+            assertFalse(settings.searchSuggestEnabled.first())
+            settings.setSearchSuggestEnabled(true)
+            assertTrue(settings.searchSuggestEnabled.first())
             settings.setWarnBeforeData(false)
             assertFalse(settings.warnBeforeData.first())
             settings.setStopOnRoaming(false)

@@ -671,8 +671,13 @@ class WebPageTab(
 
         settings.textZoom = prefs.browserTextSize + MIN_BROWSER_TEXT_SIZE
 
-        // Apply default settings for third-party cookies
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, domainSettings.thirdPartyCookiesEnabled(""))
+        // Apply default settings for third-party cookies — spec 023
+        // (B-03): Chrome allows them in normal tabs, blocks them in
+        // Incognito. The per-site default is allow.
+        CookieManager.getInstance().setAcceptThirdPartyCookies(
+            webView,
+            if (isIncognito) false else domainSettings.thirdPartyCookiesEnabled(""),
+        )
 
 
         applyDarkMode()

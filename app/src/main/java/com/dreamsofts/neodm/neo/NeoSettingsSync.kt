@@ -326,7 +326,8 @@ fun CoroutineScope.collectNeoSettingsSync(
         }
     }
     // Spec 022 (B-06): search suggestions — the opt-in the omnibox
-    // gate reads. Default OFF in EngineSettings too.
+    // gate reads. Default ON in EngineSettings too (spec 023 B-05,
+    // Chrome parity); the Settings toggle turns it off.
     launch {
         settings.searchSuggestEnabled.collect { enabled ->
             state.searchSuggestEnabled = enabled

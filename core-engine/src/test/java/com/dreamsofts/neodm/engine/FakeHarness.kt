@@ -762,10 +762,23 @@ class FakeHarness(
                 }
             }
             // Phase 6.1 (T038): the `nia-fast-host` mirror — ranged
-            // bytes, each connection throttled to 16 MiB/s
+            // bytes, each connection throttled to 4 MiB/s
             // (per-connection fairness, like the real harness), so the
             // aggregate scales with the connection count.
-            "nia-fast-host" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = 16L * 1024 * 1024)
+            // CI-22: was 16 MiB/s. At 16 MiB/s the starting 8
+            // connections demand 128 MiB/s aggregate — past what the
+            // slow local VM / a contended CI runner can serve — so the
+            // CPU, not the connection count, caps throughput, the
+            // curve goes flat, and the controller (correctly) never
+            // grows: the A-B peak stayed 8 in both pairs in sweep pass
+            // 2. At 4 MiB/s the starting 8 demand 32 MiB/s, well under
+            // the ~70 MiB/s the VM serves, so the rising curve — and
+            // the growth it drives — survives load. The ratio improves
+            // too (the ramp completes earlier relative to the
+            // download). The 8 MiB `starts at 8` leg still finishes
+            // inside one MID progress tick (0.25 s < 500 ms), so its
+            // peak stays 8.
+            "nia-fast-host" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = 4L * 1024 * 1024)
             // CI-13: the `presence-flip` mirror — ranged bytes, each
             // connection throttled to 2 MiB/s (8 connections on HIGH
             // tier ⇒ 16 MiB/s aggregate). The full-speed-when-away

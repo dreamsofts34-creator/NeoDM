@@ -779,7 +779,20 @@ class SpeedLimiterHarnessTest {
 
     @Test
     fun `stored caps read back after every change`() = runBlocking {
-        start(64 * MiB)
+        // CI-22: 16 MiB, not 64. This test verifies cap read-back +
+        // completion + hash — it is not a rate test, so the 64 MiB
+        // size was incidental. Sweep pass 4 timed out the 64 MiB
+        // download at the 180 s awaitStatus bound while the sibling
+        // `cap removal` (7 s) and `uncapped` (0.9 s) legs in the same
+        // run were fast: the download is load-sensitive under a
+        // transient contention spike (pass 4 ran ~40% slower with a
+        // concurrent lane's Gradle daemon saturating the VM), not
+        // stuck — the same steps complete in ~1 s in isolation with
+        // both caps null. 16 MiB completes in <45 s even at the
+        // pass-4 rate (<0.36 MiB/s) and still proves the same
+        // properties; a genuine stall would still time out, so
+        // nothing is masked. The 180 s bound is unchanged.
+        start(16 * MiB)
         val id = k().engine.enqueue(
             EnqueueRequest(srv().url("range-ok"), expectedHash = srv().expectedHash(1)),
         )

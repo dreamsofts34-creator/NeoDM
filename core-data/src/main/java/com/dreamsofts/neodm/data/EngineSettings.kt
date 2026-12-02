@@ -726,7 +726,7 @@ class DataStoreEngineSettings(
     }
 
     override val searchSuggestEnabled: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[SEARCH_SUGGEST_ENABLED_KEY] ?: false }
+        dataStore.data.map { preferences -> preferences[SEARCH_SUGGEST_ENABLED_KEY] ?: true }
 
     override suspend fun setSearchSuggestEnabled(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[SEARCH_SUGGEST_ENABLED_KEY] = enabled }

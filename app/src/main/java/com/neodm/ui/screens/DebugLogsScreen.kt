@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.webkit.WebViewCompat
 import com.dreamsofts.neodm.logging.LogLevel
 import com.dreamsofts.neodm.logging.LogTags
 import com.dreamsofts.neodm.logging.NeoLog
@@ -71,6 +72,15 @@ fun DebugLogsScreen(state: NeoState, onBack: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val entries by NeoLog.entriesFlow.collectAsState()
+    // Spec 023 (B-03): the export header carries the System WebView
+    // version — video playback (MSE/HLS) depends on the WebView
+    // build, so a black player is only diagnosable with this line.
+    val webViewVersion = remember(context) {
+        runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.versionName }.getOrNull()
+    }
+    val exportText: () -> String = {
+        NeoLog.exportText(NeoLog.deviceInfo(webViewVersion = webViewVersion))
+    }
     var levelFilter by remember { mutableStateOf<LogLevel?>(null) }
     var tagFilter by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
@@ -122,12 +132,12 @@ fun DebugLogsScreen(state: NeoState, onBack: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ActionButton("Copy", Modifier.weight(1f)) {
-                clipboard.setText(AnnotatedString(NeoLog.exportText()))
+                clipboard.setText(AnnotatedString(exportText()))
                 state.toast("Logs copied")
             }
             ActionButton("Save .txt", Modifier.weight(1f)) {
                 scope.launch {
-                    val text = NeoLog.exportText()
+                    val text = exportText()
                     val name = NeoLog.logFileName()
                     val uri = withContext(Dispatchers.IO) {
                         saveTextToDownloads(context, name, text)

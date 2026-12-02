@@ -56,6 +56,13 @@ data class DeviceInfo(
     val apiLevel: Int,
     val deviceModel: String,
     val abi: String,
+    /**
+     * System WebView version (spec 023 B-03 — the video player
+     * diagnosis: MSE/HLS playback depends on the WebView build, so
+     * a black player is only diagnosable with this line). Null when
+     * the caller cannot query the package (unit tests, no WebView).
+     */
+    val webViewVersion: String? = null,
 )
 
 /**
@@ -151,13 +158,14 @@ object NeoLog {
     }
 
     /** The real device + app identity (production only — Build is a stub in unit tests). */
-    fun deviceInfo(): DeviceInfo = DeviceInfo(
+    fun deviceInfo(webViewVersion: String? = null): DeviceInfo = DeviceInfo(
         appVersion = BuildConfig.VERSION_NAME,
         versionCode = BuildConfig.VERSION_CODE.toLong(),
         androidVersion = Build.VERSION.RELEASE ?: "unknown",
         apiLevel = Build.VERSION.SDK_INT,
         deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
         abi = Build.SUPPORTED_ABIS?.firstOrNull() ?: "unknown",
+        webViewVersion = webViewVersion,
     )
 
     /** Pure header builder (tested): the export's first lines. */
@@ -166,6 +174,7 @@ object NeoLog {
         appendLine("Android ${info.androidVersion} (API ${info.apiLevel})")
         appendLine("Device: ${info.deviceModel}")
         appendLine("ABI: ${info.abi}")
+        info.webViewVersion?.let { appendLine("WebView: $it") }
         appendLine("Exported: ${formatDateTime(exportedAtMillis)}")
         appendLine("---")
     }

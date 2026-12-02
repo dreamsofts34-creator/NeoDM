@@ -845,6 +845,25 @@ class RetryHarnessTest {
             // control, not a stall (the real stall path is T017).
             stallWatchdogThresholdMs = 60_000,
         )
+        // CI-22: await the KIT engine's startup reconcile before the
+        // download starts. The kit engine is idle (this test drives a
+        // second engine built below), but its `ready` async runs
+        // Recovery.reconcile() in the background — and reconcile rests
+        // a RUNNING row at PAUSED as a crash leftover. If it lands
+        // after this download's row turns RUNNING, the row flips to
+        // PAUSED mid-download and the Phase B wait for RUNNING times
+        // out after 30 s (CI run 46813045701: the row was never RUNNING
+        // for the whole wait). The reconcile usually wins the race
+        // (it runs within ~150 ms of kit creation), so the test passes
+        // most runs and fails only when a loaded runner delays it —
+        // the same startup-reconcile family CI-54/CI-2 fixed in
+        // ResumeHarnessTest, ChaosTest and EngineHarnessTest (there
+        // the clamp hit the seeding window; here it is the status
+        // flip). In production there is a single engine and every
+        // public call awaits its own ready, so the race cannot occur
+        // there — this is a test-only two-engine artifact, fixed
+        // test-side. No production code changed.
+        k().engine.awaitReady()
         // The first backoff delay blocks on a gate, so S0 sits in
         // backoff (inBackoff=true) while the other segments run.
         val backoffGate = CompletableDeferred<Unit>()

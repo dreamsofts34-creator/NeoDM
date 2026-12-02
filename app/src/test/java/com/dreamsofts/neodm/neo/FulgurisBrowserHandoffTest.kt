@@ -689,6 +689,76 @@ class FulgurisBrowserHandoffTest {
     }
 
     /**
+     * Spec 023 (B-02): "Back to safety" on a blank popup tab must
+     * not strand it. The Beta.4 video's movies4u "Download Now"
+     * opened an ad redirect (rushloiters.qpon) in a new tab; the
+     * load died on the SSL error before committing any URL, and
+     * after the interstitial the tab sat white with an empty
+     * omnibox. The fix closes the stranded tab — the user lands
+     * back on the page they came from — and keeps the attempted
+     * URL visible while the interstitial is up.
+     */
+    @Test
+    fun `ssl back-to-safety on a blank popup closes it and returns to the parent`() {
+        val (state, host, parentId) = hostWithParentTab("https://movies4u.vet/")
+        commitLoad(host, parentId, "https://movies4u.vet/")
+        assertEquals("https://movies4u.vet/", state.pageUrl)
+        assertTrue(createWindow(host, parentId, isUserGesture = true))
+        val popupId = host.currentTabId
+        assertNotNull(popupId)
+        assertNotEquals(parentId, popupId)
+        assertTrue(state.pageTabPending)
+        assertNull(state.pageUrl)
+
+        var answered: Boolean? = null
+        host.showSslErrorDialog(
+            "rushloiters.qpon", "NET::ERR_CERT_AUTHORITY_INVALID",
+            "SSL error on rushloiters.qpon: The certificate authority is not trusted.",
+            "https://rushloiters.qpon/",
+        ) { proceed -> answered = proceed }
+        // The attempted URL stays visible while the interstitial is up.
+        assertEquals("https://rushloiters.qpon/", state.pageUrl)
+
+        state.answerSslError(false)
+        assertEquals(false, answered)
+        assertEquals(parentId, host.currentTabId)
+        assertFalse(state.pageTabPending)
+        assertEquals("https://movies4u.vet/", state.pageUrl)
+        assertEquals(2, state.tabs.size)
+    }
+
+    /**
+     * Spec 023 (B-04): a renderer crash in the CURRENT tab shows
+     * Chrome's "Aw, Snap!" state — a persistent card with Reload —
+     * instead of a toast that vanishes while the page stays dead.
+     * The tab is not auto-reloaded: the reload is the user's choice
+     * on the card.
+     */
+    @Test
+    fun `current tab renderer crash shows the crash state`() {
+        val (state, host, parentId) = hostWithParentTab()
+        commitLoad(host, parentId, "https://example.com/")
+        val tab = host.currentTab()!!
+        val tabUrl = tab.url
+        host.onRenderProcessGone(tab)
+        assertNotNull(state.tabCrashed)
+        assertEquals(tabUrl, state.tabCrashed?.url)
+        assertEquals(parentId, host.currentTabId)
+    }
+
+    @Test
+    fun `background tab renderer crash shows no crash state`() {
+        val (state, host, _) = hostWithParentTab()
+        val backgroundTab = host.currentTab()!!
+        val foreground = host.openTab("https://example.org", incognito = false)
+        val foregroundId = foreground.engineTabId!!.toInt()
+        assertEquals(foregroundId, host.currentTabId)
+        host.onRenderProcessGone(backgroundTab)
+        assertNull(state.tabCrashed)
+        assertEquals(foregroundId, host.currentTabId)
+    }
+
+    /**
      * Spec 022 (R2-F1b, L2): a BACKGROUND tab's renderer crash must
      * not yank the user to the crashed tab. The pre-fix host
      * re-selected the crashed tab unconditionally, so a background
