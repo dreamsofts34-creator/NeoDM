@@ -243,12 +243,20 @@ class QueueHarnessTest {
     @Test
     fun `ten items at concurrency four never exceed four running`() = runBlocking {
         // HIGH tier: parallelFiles 4, so the tier cap does not bind below
-        // the queue default 4. 16 MiB files on range-ok: each wave lasts
-        // long enough to sample (a 1 MiB file finishes before the poll
-        // loop sees the peak on the shared-CPU sandbox).
+        // the queue default 4. 16 MiB files on the `presence-flip`
+        // scenario: each connection is throttled to 2 MiB/s, so each
+        // download takes ~4 s and the 4-running state lasts seconds.
+        // CI-20: the same test on unthrottled `range-ok` failed on CI
+        // with peak 3 — the fake serves ~112 MiB/s on localhost, so a
+        // 16 MiB wave lasts tens of ms; on a loaded runner the poll
+        // loop (Room query + 5 ms delay) and staggered worker starts
+        // can observe peak 3 even though 4 genuinely run. Stretching
+        // the state to seconds (the pattern CI-13 proved for the kill
+        // test's (4, 2) state in this file) makes the observation
+        // deterministic. The "exactly 4 at peak" assertion is unchanged.
         start(size = 16L * 1024 * 1024, deviceProfile = DeviceProfile(DeviceTier.HIGH, 1_000))
         val ids = (1..10).map {
-            k().engine.enqueue(EnqueueRequest(srv().url("range-ok")))
+            k().engine.enqueue(EnqueueRequest(srv().url("presence-flip")))
         }
         var peakRunning = 0
         withTimeout(180_000) {

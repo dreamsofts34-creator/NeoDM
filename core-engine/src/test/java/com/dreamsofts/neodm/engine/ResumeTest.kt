@@ -73,6 +73,15 @@ class ResumeTest {
         etagWeak: String? = null,
         lastModified: String? = this.lastModified,
     ): Long {
+        // CI-20: same startup-reconcile seeding race the CI-54/CI-2 lanes
+        // fixed in ResumeHarnessTest, ChaosTest and EngineHarnessTest —
+        // the kit engine's startup reconcile runs in the background from
+        // setUp; if it lands between the row insert below (partPath="")
+        // and the .part write, clampSegments trusts 0 bytes and the
+        // resume starts at offset 0 with a plain 200 GET (no 416 ever
+        // observed — the CI signature). Awaiting the engine ready here
+        // removes the window for every caller of this helper.
+        kit.engine.awaitReady()
         val url = server.url(scenario)
         val now = System.currentTimeMillis()
         val id = kit.repository.insert(
@@ -119,6 +128,14 @@ class ResumeTest {
         generation: Int = 1,
         status: DownloadStatus = DownloadStatus.PAUSED,
     ): Long {
+        // CI-20: same seeding-race guard as insertPausedRow — await the
+        // engine ready before inserting the crafted row, so the startup
+        // reconcile cannot land inside the seeding window and clamp the
+        // durable offsets to 0. Safe for the direct-reconcile test too:
+        // it calls Recovery.reconcile() explicitly, and the engine's
+        // startup reconcile having already finished only removes
+        // interference.
+        kit.engine.awaitReady()
         val url = server.url(scenario)
         val now = System.currentTimeMillis()
         val total = server.fileSize()
