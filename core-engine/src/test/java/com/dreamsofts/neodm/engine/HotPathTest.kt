@@ -115,7 +115,20 @@ class HotPathTest {
     @Test
     fun `second download of the same file adds zero pool misses`() = runBlocking {
         start(4 * MiB)
-        val url = srv().url("range-ok")
+        // CI-21: `presence-flip` (ranged, generation 1, 2 MiB/s per
+        // connection — the same file and hash as `range-ok`) instead of
+        // `range-ok`. The pool is demand-grown from the first download's
+        // PEAK concurrent borrows: a 4 MiB file plans 4 × 1 MiB segments,
+        // each worker holding one buffer for its whole segment. On
+        // `range-ok` a segment streams in ~9 ms on a fast runner, so
+        // whether all 4 workers overlap is a scheduling race — the first
+        // download can peak at 3 (3 buffers pooled) while the second
+        // peaks at 4, legitimately adding one miss (CI run 46802510665:
+        // miss 3 -> 4). Throttled to 2 MiB/s each segment lasts ~500 ms,
+        // so all 4 workers overlap in BOTH legs deterministically and the
+        // zero-miss assertion below measures pool reuse, not launch
+        // stagger. The assertion itself is unchanged.
+        val url = srv().url("presence-flip")
         val id1 = k().engine.enqueue(
             EnqueueRequest(url, expectedHash = srv().expectedHash(1)),
         )
