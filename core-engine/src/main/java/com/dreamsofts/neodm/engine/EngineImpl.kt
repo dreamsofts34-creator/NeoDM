@@ -3860,8 +3860,22 @@ class EngineImpl(
                             // headerless 429 binds the host for 5 s in
                             // the host gate (the 2.4 evidence rule),
                             // the same way a Retry-After does.
+                            // CI-24: a 403 is a CONNECTION limit, not a
+                            // rate limit — it clears when a connection
+                            // frees (the stranded guard relaunches once
+                            // the siblings finish), so it must not bind
+                            // the host for 5 s: the relaunch would await
+                            // the remainder of the bind (~2.4 s on a fast
+                            // runner, where the trickle finishes in
+                            // ~2.56 s) and the connection-limit leg's
+                            // "no re-queue wait" assertion fails — while
+                            // on a slow runner the trickle outlasts the
+                            // bind and the same test passes. The 429 /
+                            // reset bind is unchanged.
                             val waitMs = hostWaitRegistry.waitMs(outcome.host)
-                            if (waitMs == null && outcome.host.isNotEmpty()) {
+                            if (waitMs == null && outcome.host.isNotEmpty() &&
+                                outcome.signal != "FORBIDDEN_403"
+                            ) {
                                 hostWaitRegistry.record(outcome.host, RATE_LIMIT_BACKOFF_MS)
                             }
                         }

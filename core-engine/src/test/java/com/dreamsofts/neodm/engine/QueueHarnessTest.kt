@@ -387,6 +387,18 @@ class QueueHarnessTest {
         // crashed RUNNING rows to PAUSED (T048) and its promotion starts
         // the QUEUED rows — the queue itself must come back identical.
         // (No val: the engine is kept alive by its own ready coroutine.)
+        // CI-24: smart download OFF for this engine. Spec 025 G2 §11
+        // resumes killed rows at startup when the pref is on
+        // (FakeEngineSettings defaults it true): reconcile rests them
+        // at PAUSED and the smart step immediately re-queues them, so
+        // the all-PAUSED state this test observes lasts microseconds
+        // and the 120 s poll times out (CI run 46939079433 + local
+        // reproduction, 121.4 s). T048 pins reconcile, which needs the
+        // pref off to be observable; the ON behaviour is pinned by
+        // SmartResumeTest ("smart download on resumes a killed
+        // download..."). The kit is fresh per test, so the pref change
+        // cannot leak to another test.
+        k().engineSettings.setSmartDownload(false)
         val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         buildEngine(scope2)
         try {
