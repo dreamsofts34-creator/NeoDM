@@ -51,7 +51,19 @@ object AdBlockEngineHolder {
             ownListText = { NeoDmFilters.loadAsset(appContext) },
             scope = scope,
         )
-        scope.launch { adBlock.start() }
+        scope.launch {
+            try {
+                adBlock.start()
+            } catch (_: Exception) {
+                // The engine stays empty (fail-open: nothing blocked)
+                // when the bundled list cannot load — a missing or
+                // corrupt asset, a failed seed, or a failed compile
+                // must never escape as an uncaught coroutine exception
+                // (on a device that would kill the process; in a test
+                // JVM it poisons the next runTest). The next start
+                // recompiles from the lists.
+            }
+        }
         return adBlock
     }
 

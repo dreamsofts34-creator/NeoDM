@@ -1,12 +1,9 @@
 package com.neodm.ui.screens
 
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
-import android.provider.Settings
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -36,7 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.dreamsofts.neodm.downloads.DownloadLinkImporter
 import com.dreamsofts.neodm.downloads.OemBatteryGuide
 import com.dreamsofts.neodm.downloads.PatternExpander
+import com.dreamsofts.neodm.execution.ExactAlarmGuide
 import com.neodm.ui.components.*
 import com.neodm.ui.model.*
 import com.neodm.ui.theme.Neo
@@ -229,11 +229,11 @@ fun DownloadsScreen(
             },
             onOpenSettings = {
                 batteryPromptOpen = false
-                val intent = Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:${context.packageName}"),
-                )
-                runCatching { context.startActivity(intent) }
+                // Phase 2.8 (FR-808): the exemption is never requested
+                // directly — guide the user to the system
+                // battery-optimization list (ExactAlarmGuide), where
+                // they pick NeoDM themselves.
+                runCatching { context.startActivity(ExactAlarmGuide.batterySettingsIntent()) }
             },
         )
     }
@@ -693,6 +693,10 @@ private fun BatchDownloadDialog(state: NeoState, onDismiss: () -> Unit) {
 private fun ExportLinksDialog(text: String, onDismiss: () -> Unit) {
     val c = Neo.colors
     val context = LocalContext.current
+    // Compose's clipboard manager (the UI copy/paste API — not the
+    // system ClipboardManager, which ClipboardPromptTest reserves for
+    // the foreground-only reader + the omnibox focus read).
+    val clipboard = LocalClipboardManager.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Exported links", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
@@ -701,10 +705,7 @@ private fun ExportLinksDialog(text: String, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                clipboard?.setPrimaryClip(
-                    android.content.ClipData.newPlainText("NeoDM links", text),
-                )
+                clipboard.setText(AnnotatedString(text))
                 onDismiss()
             }) { Text("Copy", color = c.pri, fontWeight = FontWeight.Bold) }
         },

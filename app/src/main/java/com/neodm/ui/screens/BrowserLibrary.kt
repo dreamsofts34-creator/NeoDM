@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -660,7 +661,10 @@ private fun LibraryScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                // Test tag for the history test's scroll-to-index
+                // (the list is taller than the viewport once the
+                // UX-02 controls row is counted).
+                modifier = Modifier.weight(1f).testTag("library-list"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 content()

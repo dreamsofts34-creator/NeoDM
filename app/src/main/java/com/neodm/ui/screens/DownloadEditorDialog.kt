@@ -1,6 +1,5 @@
 package com.neodm.ui.screens
 
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -23,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,6 +67,12 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
     val c = Neo.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // Compose's clipboard manager for the Paste button (the UI
+    // copy/paste API — not the system ClipboardManager, which
+    // ClipboardPromptTest reserves for the foreground-only reader +
+    // the omnibox focus read). Read here, during composition: the
+    // click handler below only calls getText() on it.
+    val clipboard = LocalClipboardManager.current
     val isRefresh = target.refreshDownloadId != null
     val isMagnet = target.isMagnet
     var name by remember(target) { mutableStateOf(target.fileName) }
@@ -292,8 +298,7 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                             }
                         })
                         FolderChip("Paste", false, onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val pasted = clipboard?.primaryClip?.getItemAt(0)?.text?.toString()
+                            val pasted = clipboard.getText()?.text
                             if (!pasted.isNullOrBlank()) videoUrl = pasted.trim()
                         })
                         FolderChip("Open", false, onClick = {

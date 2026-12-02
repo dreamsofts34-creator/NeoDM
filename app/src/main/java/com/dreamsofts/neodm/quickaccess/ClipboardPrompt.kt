@@ -34,8 +34,11 @@ import kotlinx.coroutines.flow.map
  *   (Android 10+ forbids background reads; the prompt fires only on
  *   foreground with a URL on the clipboard). The single read site is
  *   [ClipboardReader.readForeground], called from the activity's
- *   `onResume` — never from a service, worker, or listener. There is
- *   no clipboard listener anywhere.
+ *   `onResume` and from the foreground clipboard listener (spec 025
+ *   G2 §11 — registered in `onResume`, unregistered in `onPause`,
+ *   gated by the `clipboardCapture` pref, default OFF) — never from a
+ *   service, worker, or background path. There is exactly one
+ *   clipboard listener in the app (that one, in MainActivity).
  * - The prompt offers exactly the copied URL, on one line; dismissing
  *   never repeats for that URL (the dismissed set is persisted).
  * - The share target ("Add to NeoDM") takes ACTION_SEND text/plain
@@ -71,8 +74,10 @@ object ClipboardPromptDecider {
 
 /**
  * The ONLY clipboard read in the app. Call only from the activity's
- * `onResume` (foreground). Returns the clipped text, or null when
- * the clipboard is empty or holds something else.
+ * `onResume` or from the foreground clipboard listener (both
+ * foreground, both pref-gated — see the file header). Returns the
+ * clipped text, or null when the clipboard is empty or holds
+ * something else.
  */
 class ClipboardReader(private val context: Context) {
     fun readForeground(): String? {

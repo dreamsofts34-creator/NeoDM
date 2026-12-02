@@ -71,6 +71,16 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
  *   `txStack` against the live native state
  *   (`SQLiteConnection.inTransaction()`, i.e. sqlite3 autocommit) and
  *   the outermost end asserts the handle is back in autocommit.
+ * - One monitor for two paths: the pool path (`useConnection` — the
+ *   DAO reads inside `withTransaction` and the InvalidationTracker
+ *   refresh) steps its statements on `arch_disk_io` threads OUTSIDE
+ *   any bridge lock, while the legacy path steps its own on the
+ *   transaction executor. Two threads on one sqlite3 handle corrupt
+ *   its heap (proven 2026-12-02: SIGSEGV in `sqlite3DbMallocRawNN`,
+ *   and the same race loses the last-inserted row). The shared
+ *   connection is therefore a [SynchronizedConnection]: every native
+ *   call on it and on every statement it prepares serializes on one
+ *   per-connection monitor ([SharedConnectionState]).
  *
  * All access to the single underlying connection is serialized through
  * one monitor (`synchronized` is re-entrant, so nested calls from
@@ -120,8 +130,84 @@ private class SharedConnectionDriver(
         if (cached != null && runCatching { cached.inTransaction() }.isFailure) {
             connections.remove(fileName, cached)
         }
-        return connections.computeIfAbsent(fileName) { delegate.open(it) }
+        return connections.computeIfAbsent(fileName) {
+            // One monitor for the connection AND every statement it
+            // prepares (see SharedConnectionState): the pool path and
+            // the legacy path must serialize on the same lock.
+            SynchronizedConnection(delegate.open(it), SharedConnectionState())
+        }
     }
+}
+
+/**
+ * One monitor per shared connection. Room 2.8.5 drives the single
+ * shared connection through TWO paths on different `arch_disk_io`
+ * threads — the legacy helper (this bridge, whose [BundledDriverDatabase]
+ * serializes only its own begin/end through its per-instance lock)
+ * and the connection pool (`PassthroughConnectionPool.useConnection`:
+ * the DAO reads inside `withTransaction` and the InvalidationTracker
+ * refresh) — and the DAO/tracker's statement stepping happens OUTSIDE
+ * any bridge lock. Two threads stepping statements on one sqlite3
+ * handle corrupt its heap: proven 2026-12-02, the :core-data suite
+ * crashed with SIGSEGV in `sqlite3DbMallocRawNN`, and the same race
+ * loses the last-inserted row (a ROLLBACK landing across the other
+ * path's uncommitted work). Every native call on the connection and
+ * on every statement it prepares therefore serializes on this one
+ * monitor, whichever path issues it. (Java monitors are re-entrant,
+ * so a bridge call that prepares and steps inside one
+ * `BundledDriverDatabase` method nests safely.)
+ */
+private class SharedConnectionState {
+    val lock = Any()
+}
+
+/** A [SQLiteConnection] whose every call serializes on [state].lock. */
+private class SynchronizedConnection(
+    private val delegate: SQLiteConnection,
+    private val state: SharedConnectionState,
+) : SQLiteConnection {
+    override fun inTransaction(): Boolean = synchronized(state.lock) { delegate.inTransaction() }
+    override fun prepare(sql: String): SQLiteStatement =
+        synchronized(state.lock) { SynchronizedStatement(delegate.prepare(sql), state) }
+    override fun close() = synchronized(state.lock) { delegate.close() }
+}
+
+/** A [SQLiteStatement] whose every call serializes on [state].lock. */
+private class SynchronizedStatement(
+    private val delegate: SQLiteStatement,
+    private val state: SharedConnectionState,
+) : SQLiteStatement {
+    override fun bindBlob(index: Int, value: ByteArray) =
+        synchronized(state.lock) { delegate.bindBlob(index, value) }
+    override fun bindDouble(index: Int, value: Double) =
+        synchronized(state.lock) { delegate.bindDouble(index, value) }
+    override fun bindFloat(index: Int, value: Float) =
+        synchronized(state.lock) { delegate.bindFloat(index, value) }
+    override fun bindLong(index: Int, value: Long) =
+        synchronized(state.lock) { delegate.bindLong(index, value) }
+    override fun bindInt(index: Int, value: Int) =
+        synchronized(state.lock) { delegate.bindInt(index, value) }
+    override fun bindBoolean(index: Int, value: Boolean) =
+        synchronized(state.lock) { delegate.bindBoolean(index, value) }
+    override fun bindText(index: Int, value: String) =
+        synchronized(state.lock) { delegate.bindText(index, value) }
+    override fun bindNull(index: Int) = synchronized(state.lock) { delegate.bindNull(index) }
+    override fun getBlob(index: Int): ByteArray = synchronized(state.lock) { delegate.getBlob(index) }
+    override fun getDouble(index: Int): Double = synchronized(state.lock) { delegate.getDouble(index) }
+    override fun getFloat(index: Int): Float = synchronized(state.lock) { delegate.getFloat(index) }
+    override fun getLong(index: Int): Long = synchronized(state.lock) { delegate.getLong(index) }
+    override fun getInt(index: Int): Int = synchronized(state.lock) { delegate.getInt(index) }
+    override fun getBoolean(index: Int): Boolean = synchronized(state.lock) { delegate.getBoolean(index) }
+    override fun getText(index: Int): String = synchronized(state.lock) { delegate.getText(index) }
+    override fun isNull(index: Int): Boolean = synchronized(state.lock) { delegate.isNull(index) }
+    override fun getColumnCount(): Int = synchronized(state.lock) { delegate.getColumnCount() }
+    override fun getColumnName(index: Int): String = synchronized(state.lock) { delegate.getColumnName(index) }
+    override fun getColumnNames(): List<String> = synchronized(state.lock) { delegate.getColumnNames() }
+    override fun getColumnType(index: Int): Int = synchronized(state.lock) { delegate.getColumnType(index) }
+    override fun step(): Boolean = synchronized(state.lock) { delegate.step() }
+    override fun reset() = synchronized(state.lock) { delegate.reset() }
+    override fun clearBindings() = synchronized(state.lock) { delegate.clearBindings() }
+    override fun close() = synchronized(state.lock) { delegate.close() }
 }
 
 private class BundledDriverOpenHelper(

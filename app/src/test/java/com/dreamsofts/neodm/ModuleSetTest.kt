@@ -52,6 +52,10 @@ class ModuleSetTest {
         "com.dreamsofts.neodm.downloads.ui",
         "com.dreamsofts.neodm.downloads.di",
         "com.dreamsofts.neodm.browser",
+        // Spec 025 Batch C: the filter engine lives in :feature-browser
+        // (AdBlock facade + compiler + Room lists) — a real package,
+        // not a stray; the set is bumped with it.
+        "com.dreamsofts.neodm.browser.adblock",
         "com.dreamsofts.neodm.extractor",
         "com.dreamsofts.neodm.extractor.sites",
         "com.dreamsofts.neodm.torrent",
@@ -95,11 +99,20 @@ class ModuleSetTest {
         "com.dreamsofts.neodm.fulguris.browser",
         "com.dreamsofts.neodm.fulguris.browser.sessions",
         "com.dreamsofts.neodm.fulguris.constant",
+        // Spec 025 Batch D: the 7-script document-start engine — a
+        // real package, not a stray; the set is bumped with it.
+        "com.dreamsofts.neodm.fulguris.documentstart",
         "com.dreamsofts.neodm.fulguris.download",
         "com.dreamsofts.neodm.fulguris.extensions",
         "com.dreamsofts.neodm.fulguris.favicon",
         "com.dreamsofts.neodm.fulguris.js",
+        // Spec 025 Batch B: the 18-step request pipeline — a real
+        // package, not a stray; the set is bumped with it.
+        "com.dreamsofts.neodm.fulguris.pipeline",
         "com.dreamsofts.neodm.fulguris.ssl",
+        // Spec 025 Batch E: the ServiceWorker download bridge — a
+        // real package, not a stray; the set is bumped with it.
+        "com.dreamsofts.neodm.fulguris.sw",
         "com.dreamsofts.neodm.fulguris.utils",
         "com.dreamsofts.neodm.fulguris.view",
         "com.dreamsofts.neodm.fulguris.view.webrtc",

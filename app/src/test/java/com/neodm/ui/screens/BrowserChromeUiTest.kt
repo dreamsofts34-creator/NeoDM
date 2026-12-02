@@ -86,7 +86,7 @@ class BrowserChromeUiTest {
     }
 
     @Test
-    fun `NTP has one hero omnibox, AI Mode and Incognito pills, no Page grabber, no duplicated N`() {
+    fun `NTP has one hero omnibox, the Incognito pill only, no Page grabber, no duplicated N`() {
         val state = ntpState()
         composeRule.setContent { BrowserScreen(state) }
 
@@ -100,8 +100,10 @@ class BrowserChromeUiTest {
         composeRule.onNodeWithText("n").assertDoesNotExist()
         // The single "N" is the avatar in the top row.
         composeRule.onNodeWithText("N").assertIsDisplayed()
-        // Chrome's pill pair — and no "Page grabber" on the NTP.
-        composeRule.onNodeWithText("AI Mode").assertIsDisplayed()
+        // The Incognito pill only — the "AI Mode" pill went with the
+        // NIA strip (spec 025, owner decision) and must not come
+        // back; no "Page grabber" on the NTP either.
+        composeRule.onNodeWithText("AI Mode").assertDoesNotExist()
         composeRule.onNodeWithText("Incognito").assertIsDisplayed()
         composeRule.onNodeWithText("Page grabber").assertDoesNotExist()
         // The Discover feed shows the real history (no fake feed) —
@@ -313,10 +315,24 @@ class BrowserChromeUiTest {
         )
         composeRule.setContent { HistoryScreen(state) }
 
-        composeRule.onNodeWithText("Today").assertIsDisplayed()
+        // Spec 025 UX-02 added the range-filter chips, so "Today" is
+        // on screen twice: the "Today" range chip + the "Today"
+        // day-group header. The grouping proof is that "Yesterday" is
+        // its own header below.
+        composeRule.onAllNodesWithText("Today").assertCountEquals(2)
         composeRule.onNodeWithText("Yesterday").assertIsDisplayed()
         composeRule.onNodeWithText("harryflix").assertIsDisplayed()
+        // "Second page" sits below the fold (the UX-02 controls row
+        // grew the header): scroll the library list to its index
+        // first — items are 0 = search, 1 = controls, 2 = Today
+        // header, 3 = harryflix, 4 = Yesterday header, 5 = Second
+        // page — then it is displayed. The list tag lives in the
+        // unmerged tree (the screen root merges semantics). Scroll
+        // back to the top before typing: the search field is disposed
+        // while scrolled down.
+        composeRule.onNodeWithTag("library-list", useUnmergedTree = true).performScrollToIndex(5)
         composeRule.onNodeWithText("Second page").assertIsDisplayed()
+        composeRule.onNodeWithTag("library-list", useUnmergedTree = true).performScrollToIndex(0)
         composeRule.onNode(hasSetTextAction()).performTextInput("harry")
         composeRule.onNodeWithText("harryflix").assertIsDisplayed()
         composeRule.onNodeWithText("Second page").assertDoesNotExist()
