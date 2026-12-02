@@ -33,8 +33,8 @@ plugins {
 val releaseMajor = 1
 val releaseMinor = 0
 val releasePatch = 0
-val releaseBuild = 5
-val releaseVersionName = "1.0.0-beta.3"
+val releaseBuild = 6
+val releaseVersionName = "1.0.0-beta.4"
 val releaseVersionCode = releaseMajor * 1_000_000 + releaseMinor * 10_000 + releasePatch * 100 + releaseBuild
 
 // Release signing (T022): the owner-held release key comes from the
