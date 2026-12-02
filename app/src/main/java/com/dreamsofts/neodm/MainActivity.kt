@@ -1160,31 +1160,37 @@ class MainActivity : FragmentActivity() {
                                 val downloadsDir = Environment.getExternalStoragePublicDirectory(
                                     Environment.DIRECTORY_DOWNLOADS,
                                 )
-                                val storageItems by downloadRepository.observeAll()
-                                    .map { entities ->
-                                        entities.filter {
-                                            it.status == DownloadStatus.COMPLETED
-                                        }.map { entity ->
-                                            val file = File(downloadsDir, entity.fileName)
-                                            StorageItem(
-                                                downloadId = entity.id,
-                                                fileName = entity.fileName,
-                                                path = file.absolutePath,
-                                                sizeBytes = if (file.exists()) {
-                                                    file.length()
-                                                } else {
-                                                    entity.totalBytes ?: entity.downloadedBytes
-                                                },
-                                                status = entity.status,
-                                                // updatedAt moves on every
-                                                // status change — for a
+                                // Spec 022 (L-5): the Flow operator must
+                                // not run in composition — it re-collects
+                                // on every recomposition. Build the mapped
+                                // Flow once per repository, then collect it.
+                                val storageItemsFlow = remember(downloadRepository) {
+                                    downloadRepository.observeAll()
+                                        .map { entities ->
+                                            entities.filter {
+                                                it.status == DownloadStatus.COMPLETED
+                                            }.map { entity ->
+                                                val file = File(downloadsDir, entity.fileName)
+                                                StorageItem(
+                                                    downloadId = entity.id,
+                                                    fileName = entity.fileName,
+                                                    path = file.absolutePath,
+                                                    sizeBytes = if (file.exists()) {
+                                                        file.length()
+                                                    } else {
+                                                        entity.totalBytes ?: entity.downloadedBytes
+                                                    },
+                                                    status = entity.status,
+                                                    // updatedAt moves on every
+                                                    // status change — for a
                                                 // COMPLETED row that is
                                                 // the completion time.
                                                 completedAtMs = entity.updatedAt,
                                             )
                                         }
                                     }
-                                    .collectAsState(initial = emptyList())
+                                }
+                                val storageItems by storageItemsFlow.collectAsState(initial = emptyList())
                                 val totalBytes = storageItems.sumOf { it.sizeBytes }
                                 val storageScope = rememberCoroutineScope()
                                 StorageScreen(

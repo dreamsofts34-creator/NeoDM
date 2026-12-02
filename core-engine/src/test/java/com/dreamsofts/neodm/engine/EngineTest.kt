@@ -162,6 +162,26 @@ class EngineTest {
     }
 
     @Test
+    fun `enqueue tags the incognito bit on the row and the summary (spec 022 S-4)`() = runBlocking {
+        val server = FakeHarness()
+        val kit = EngineTestKit(server)
+        try {
+            // The row insert is synchronous in enqueue — no transfer
+            // needs to run for the flag to land.
+            val privateId = kit.engine.enqueue(EnqueueRequest(server.url("range-ok"), incognito = true))
+            val normalId = kit.engine.enqueue(EnqueueRequest(server.url("range-ok")))
+            assertEquals(true, kit.repository.get(privateId)?.incognito)
+            assertEquals(false, kit.repository.get(normalId)?.incognito)
+            val summaries = kit.engine.observeAll().first()
+            assertEquals(true, summaries.first { it.id == privateId }.incognito)
+            assertEquals(false, summaries.first { it.id == normalId }.incognito)
+        } finally {
+            kit.close()
+            server.close()
+        }
+    }
+
+    @Test
     fun `parallel progress events are throttled to the HIGH tier tick (FR-1304)`() = runBlocking {
         // Phase 2.13 (FR-1304): the conflated progress interval is the
         // tier progress tick, not the checkpoint cadence — HIGH is 4 Hz

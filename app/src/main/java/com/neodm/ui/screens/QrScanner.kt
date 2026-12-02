@@ -194,6 +194,13 @@ fun QrScanner(state: NeoState, modifier: Modifier = Modifier) {
 }
 
 /** Runs one frame through ML Kit; calls [onResult] with the first QR value found. */
+// Spec 022 (L-4): `imageProxy.image` is experimental, but in this
+// CameraX version `ExperimentalGetImage` is a plain marker, not a
+// `@RequiresOptIn` annotation — `@OptIn` has no effect (the compiler
+// warns as much) and marking the API experimental would cascade the
+// marker through QrScanner into its callers. The analyzer is ML Kit's
+// documented path, so the lint check is suppressed here with cause.
+@Suppress("UnsafeOptInUsageError")
 private fun analyze(
     imageProxy: ImageProxy,
     scanner: com.google.mlkit.vision.barcode.BarcodeScanner,

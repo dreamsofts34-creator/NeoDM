@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<checkstyle version="4.3">
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/dreamsofts/neodm/neo/FulgurisBrowserHost.kt">
+	<error line="143" column="7" severity="warning" message="Class FulgurisBrowserHost is too large. Consider splitting it into smaller pieces." source="detekt.LargeClass" />
+	<error line="143" column="7" severity="warning" message="Class &apos;FulgurisBrowserHost&apos; with &apos;120&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+	<error line="604" column="13" severity="warning" message="This condition is too complex (5). Defined complexity threshold for conditions is set to &apos;5&apos;" source="detekt.ComplexCondition" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/dreamsofts/neodm/neo/NeoSettingsSync.kt">
+	<error line="215" column="20" severity="warning" message="The function collectNeoSettingsSync is too long (368). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="215" column="20" severity="warning" message="The function collectNeoSettingsSync appears to be too complex based on Cyclomatic Complexity (complexity: 53). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="215" column="20" severity="warning" message="The function collectNeoSettingsSync appears to be too complex based on Cognitive Complexity (complexity: 154). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/model/NeoState.kt">
+	<error line="529" column="7" severity="warning" message="Class NeoState is too large. Consider splitting it into smaller pieces." source="detekt.LargeClass" />
+	<error line="2736" column="17" severity="warning" message="The function logDownloadTransitions appears to be too complex based on Cognitive Complexity (complexity: 24). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="2736" column="17" severity="warning" message="Function logDownloadTransitions is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="247" column="11" severity="warning" message="Interface &apos;BrowserHostBridge&apos; with &apos;46&apos; functions detected. Defined threshold inside interfaces is set to &apos;11&apos;" source="detekt.TooManyFunctions" />
+	<error line="529" column="7" severity="warning" message="Class &apos;NeoState&apos; with &apos;176&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/screens/OmniboxBar.kt">
+	<error line="173" column="5" severity="warning" message="The function OmniboxBar is too long (189). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="173" column="5" severity="warning" message="The function OmniboxBar appears to be too complex based on Cyclomatic Complexity (complexity: 28). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="173" column="5" severity="warning" message="The function OmniboxBar appears to be too complex based on Cognitive Complexity (complexity: 72). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/screens/BrowserScreen.kt">
+	<error line="67" column="5" severity="warning" message="The function BrowserScreen is too long (66). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="400" column="13" severity="warning" message="The function ShortcutRow is too long (62). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="483" column="13" severity="warning" message="The function DiscoverFeed is too long (61). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="67" column="5" severity="warning" message="The function BrowserScreen appears to be too complex based on Cyclomatic Complexity (complexity: 20). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="67" column="5" severity="warning" message="The function BrowserScreen appears to be too complex based on Cognitive Complexity (complexity: 22). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/screens/SettingsScreen.kt">
+	<error line="55" column="5" severity="warning" message="The function SettingsScreen is too long (184). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="55" column="5" severity="warning" message="The function SettingsScreen appears to be too complex based on Cognitive Complexity (complexity: 31). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/screens/QrScanner.kt">
+	<error line="63" column="5" severity="warning" message="The function QrScanner is too long (127). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="63" column="5" severity="warning" message="The function QrScanner appears to be too complex based on Cognitive Complexity (complexity: 32). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/dreamsofts/neodm/MainActivity.kt">
+	<error line="492" column="18" severity="warning" message="The function onCreate is too long (668). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="174" column="7" severity="warning" message="Class MainActivity is too large. Consider splitting it into smaller pieces." source="detekt.LargeClass" />
+	<error line="492" column="18" severity="warning" message="The function onCreate appears to be too complex based on Cyclomatic Complexity (complexity: 34). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="492" column="18" severity="warning" message="The function onCreate appears to be too complex based on Cognitive Complexity (complexity: 108). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/core-engine/src/main/java/com/dreamsofts/neodm/engine/EngineImpl.kt">
+	<error line="4322" column="25" severity="warning" message="The function streamIntoSegment is too long (142). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="2523" column="25" severity="warning" message="The function runWorker is too long (123). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="3317" column="25" severity="warning" message="The function runSegmentWorkers is too long (180). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="5889" column="25" severity="warning" message="The function downloadAttempt is too long (234). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="5603" column="25" severity="warning" message="The function applyPlaylistRefresh is too long (76). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="6464" column="25" severity="warning" message="The function publishStep is too long (106). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="1869" column="26" severity="warning" message="The function enqueue is too long (105). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="4068" column="25" severity="warning" message="The function segmentAttempt is too long (132). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="2932" column="25" severity="warning" message="The function runSingleStream is too long (150). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="2085" column="25" severity="warning" message="The function enqueuePlaylist is too long (86). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="4617" column="25" severity="warning" message="The function fetchSegmentSlice is too long (97). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="3148" column="25" severity="warning" message="The function runParallel is too long (110). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="3921" column="25" severity="warning" message="The function runSegment is too long (81). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="177" column="7" severity="warning" message="Class EngineImpl is too large. Consider splitting it into smaller pieces." source="detekt.LargeClass" />
+	<error line="1869" column="26" severity="warning" message="The function enqueue appears to be too complex based on Cyclomatic Complexity (complexity: 25). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="2523" column="25" severity="warning" message="The function runWorker appears to be too complex based on Cyclomatic Complexity (complexity: 41). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="2932" column="25" severity="warning" message="The function runSingleStream appears to be too complex based on Cyclomatic Complexity (complexity: 63). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="3148" column="25" severity="warning" message="The function runParallel appears to be too complex based on Cyclomatic Complexity (complexity: 39). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="3317" column="25" severity="warning" message="The function runSegmentWorkers appears to be too complex based on Cyclomatic Complexity (complexity: 115). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="3921" column="25" severity="warning" message="The function runSegment appears to be too complex based on Cyclomatic Complexity (complexity: 36). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="4068" column="25" severity="warning" message="The function segmentAttempt appears to be too complex based on Cyclomatic Complexity (complexity: 35). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="4322" column="25" severity="warning" message="The function streamIntoSegment appears to be too complex based on Cyclomatic Complexity (complexity: 45). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="4617" column="25" severity="warning" message="The function fetchSegmentSlice appears to be too complex based on Cyclomatic Complexity (complexity: 23). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="5210" column="25" severity="warning" message="The function reProbeForResume appears to be too complex based on Cyclomatic Complexity (complexity: 21). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="5889" column="25" severity="warning" message="The function downloadAttempt appears to be too complex based on Cyclomatic Complexity (complexity: 69). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="6464" column="25" severity="warning" message="The function publishStep appears to be too complex based on Cyclomatic Complexity (complexity: 23). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="1869" column="26" severity="warning" message="The function enqueue appears to be too complex based on Cognitive Complexity (complexity: 20). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="2523" column="25" severity="warning" message="The function runWorker appears to be too complex based on Cognitive Complexity (complexity: 50). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="2932" column="25" severity="warning" message="The function runSingleStream appears to be too complex based on Cognitive Complexity (complexity: 116). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="3148" column="25" severity="warning" message="The function runParallel appears to be too complex based on Cognitive Complexity (complexity: 53). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="3317" column="25" severity="warning" message="The function runSegmentWorkers appears to be too complex based on Cognitive Complexity (complexity: 167). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="3921" column="25" severity="warning" message="The function runSegment appears to be too complex based on Cognitive Complexity (complexity: 54). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="4068" column="25" severity="warning" message="The function segmentAttempt appears to be too complex based on Cognitive Complexity (complexity: 33). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="4322" column="25" severity="warning" message="The function streamIntoSegment appears to be too complex based on Cognitive Complexity (complexity: 84). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="4617" column="25" severity="warning" message="The function fetchSegmentSlice appears to be too complex based on Cognitive Complexity (complexity: 25). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="5889" column="25" severity="warning" message="The function downloadAttempt appears to be too complex based on Cognitive Complexity (complexity: 140). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="2523" column="25" severity="warning" message="Function runWorker is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="2904" column="30" severity="warning" message="Function fetchKey is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="2932" column="25" severity="warning" message="Function runSingleStream is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="3148" column="25" severity="warning" message="Function runParallel is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="3921" column="25" severity="warning" message="Function runSegment is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="4068" column="25" severity="warning" message="Function segmentAttempt is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="4322" column="25" severity="warning" message="Function streamIntoSegment is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="4617" column="25" severity="warning" message="Function fetchSegmentSlice is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="5889" column="25" severity="warning" message="Function downloadAttempt is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="177" column="7" severity="warning" message="Class &apos;EngineImpl&apos; with &apos;115&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+	<error line="3693" column="29" severity="warning" message="This condition is too complex (7). Defined complexity threshold for conditions is set to &apos;5&apos;" source="detekt.ComplexCondition" />
+	<error line="1453" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="2714" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="5076" column="22" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="6603" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="1453" column="18" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+	<error line="2700" column="18" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+	<error line="3328" column="18" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+	<error line="4154" column="22" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+	<error line="5912" column="18" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+	<error line="5988" column="22" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+	<error line="6603" column="18" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt">
+	<error line="718" column="17" severity="warning" message="Function readSavedStateFromDisk is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="90" column="7" severity="warning" message="Class &apos;TabsManager&apos; with &apos;46&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+	<error line="231" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="284" column="26" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="317" column="22" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="397" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="726" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="741" column="22" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="231" column="18" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/view/WebPageClient.kt">
+	<error line="644" column="17" severity="warning" message="The function launchAppIfNeeded appears to be too complex based on Cognitive Complexity (complexity: 25). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="118" column="7" severity="warning" message="Class &apos;WebPageClient&apos; with &apos;26&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+	<error line="740" column="13" severity="warning" message="This condition is too complex (5). Defined complexity threshold for conditions is set to &apos;5&apos;" source="detekt.ComplexCondition" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/view/WebPageTab.kt">
+	<error line="136" column="7" severity="warning" message="Class &apos;WebPageTab&apos; with &apos;48&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+	<error line="654" column="22" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/utils/IntentUtils.kt">
+	<error line="122" column="14" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="282" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/utils/UrlUtils.kt">
+	<error line="304" column="14" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+	<error line="308" column="14" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+</file>
+</checkstyle>

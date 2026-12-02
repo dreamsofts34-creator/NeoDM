@@ -1962,6 +1962,10 @@ class EngineImpl(
                 cookieRef = request.cookieRef?.alias,
                 userAgent = request.userAgent,
                 sourceType = request.sourceType,
+                // Spec 022 (S-4 / A-02): the incognito bit — the row
+                // column exists since schema v4 (FR-3.13-09); enqueue
+                // is the single choke point, so this is where it lands.
+                incognito = request.incognito,
                 // Phase 3.1 (FR-3.1-01/02, FR-3.2-02): the queue,
                 // category, and explicit destination the add sheet
                 // carries; nulls mean Main / extension-resolved /
@@ -2119,6 +2123,11 @@ class EngineImpl(
                 cookieRef = request.cookieRef?.alias,
                 userAgent = request.userAgent,
                 sourceType = request.sourceType,
+                // Spec 022 (S-4 / A-02): the incognito bit (same choke
+                // point as the file path — the playlist row carries it
+                // too, so a playlist started from an incognito tab
+                // never enters history either).
+                incognito = request.incognito,
                 queueId = queueId,
                 categoryId = request.categoryId,
                 destination = request.destination,
@@ -2408,6 +2417,7 @@ class EngineImpl(
                     bytesPerSecond = workers[it.id]?.lastBytesPerSecond ?: 0,
                     categoryId = it.categoryId,
                     queueId = it.queueId,
+                    incognito = it.incognito,
                     // Beta Bug 3: the row's failure / wait reason rides
                     // to the UI so a stuck row can say why (never a
                     // guessed stage).

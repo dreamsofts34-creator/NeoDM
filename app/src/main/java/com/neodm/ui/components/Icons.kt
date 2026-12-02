@@ -91,6 +91,10 @@ enum class NeoIcon(val path: String) {
     // Spec 021 (B-11): the in-browser download progress row (feather
     // `download` shape, same hand-drawn path style as the rest).
     Download("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" + "M7 10l5 5 5-5" + "M12 15V3"),
+    // Spec 022 (V-04): the "Not secure" warning triangle for HTTP
+    // pages (feather `alert-triangle`, same hand-drawn path style) —
+    // Chrome shows a warning on HTTP, a lock only on HTTPS.
+    AlertTriangle("M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" + "M12 9v4" + "M12 17h.01"),
 }
 
 @Composable

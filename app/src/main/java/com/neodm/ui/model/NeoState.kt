@@ -48,6 +48,12 @@ data class Download(
     val errorReason: String? = null,
     /** True when the engine failed this row (ERROR / FAILED) — shown as a failure, never as a plain pause. */
     val isFailed: Boolean = false,
+    /**
+     * Spec 022 (S-4 / A-02): started from an incognito tab. The list
+     * hides such rows once no incognito tab is open (see
+     * [NeoState.updateDownloads]); the download itself is unaffected.
+     */
+    val incognito: Boolean = false,
 )
 
 /**
@@ -597,6 +603,20 @@ class NeoState(private val engine: NeoEngine? = null) {
     var gpcEnabled by mutableStateOf(false)
     /** Safe Browsing (spec 021 B-06) — persisted in EngineSettings.safeBrowsingEnabled. */
     var safeBrowsing by mutableStateOf(true)
+    /**
+     * Search suggestions (spec 022 B-06): network completions under
+     * the omnibox. Persisted in EngineSettings.searchSuggestEnabled.
+     * Default OFF — a keystroke must never leave the device unless
+     * the user opts in.
+     */
+    var searchSuggestEnabled by mutableStateOf(false)
+    /**
+     * Search-suggest fetcher override (tests only) — null = the real
+     * network fetch (`SearchSuggest.fetch` in the omnibox). Follows
+     * the same hook pattern as [onVoiceSearchRequest]: production
+     * never sets it.
+     */
+    var searchSuggestFetcher: ((engineId: String, query: String) -> List<String>)? = null
     /**
      * Global text-size offset (spec 021 B-06): textZoom = textScale
      * + 50. Default 50 (100%). Persisted in
@@ -1333,6 +1353,22 @@ class NeoState(private val engine: NeoEngine? = null) {
         browserBridge?.findInPage(query)
     }
 
+    /**
+     * Re-runs the open find on the current page (spec 022, S-1):
+     * Chrome re-applies the query when the page commits or the tab
+     * switches — the counts belong to the new page, not the old one.
+     * No-op when the bar is closed or the query is blank. The counts
+     * reset synchronously (the engine's result arrives
+     * asynchronously); the bar stays open and the query is kept.
+     */
+    fun rerunFindIfOpen() {
+        if (!findBarOpen || findQuery.isBlank()) return
+        findCurrent = 0
+        findTotal = 0
+        findFound = true
+        browserBridge?.findInPage(findQuery)
+    }
+
     /** Moves to the next match of the current query. */
     fun findNext() = browserBridge?.findNext()
 
@@ -1812,6 +1848,16 @@ class NeoState(private val engine: NeoEngine? = null) {
         if (safeBrowsing == enabled) return
         safeBrowsing = enabled
         onBrowserSettingsChanged?.invoke(false)
+    }
+
+    /**
+     * Search suggestions (spec 022 B-06): the omnibox reads this
+     * field live, so no engine application is needed — the toggle
+     * only flips the gate (and the sync persists it).
+     */
+    fun applySearchSuggest(enabled: Boolean) {
+        if (searchSuggestEnabled == enabled) return
+        searchSuggestEnabled = enabled
     }
 
     /** Global text size (spec 021 B-06) — persists + applies live (no reload). */
@@ -2427,7 +2473,7 @@ class NeoState(private val engine: NeoEngine? = null) {
     fun searchImageWithLens() {
         val url = imageMenuUrl ?: return
         closeImageMenu()
-        val encoded = java.net.URLEncoder.encode(url, Charsets.UTF_8)
+        val encoded = java.net.URLEncoder.encode(url, "UTF-8")
         openUrl("https://lens.google.com/uploadbyurl?url=$encoded")
     }
 
@@ -2509,6 +2555,9 @@ class NeoState(private val engine: NeoEngine? = null) {
             referrer = pageUrl?.takeIf { it.isNotBlank() && it != "about:blank" },
             userAgent = browserUserAgent,
             sourceType = SourceType.BROWSER,
+            // Spec 022 (S-4 / A-02): a download started from an
+            // incognito tab is tagged so it never enters history.
+            incognito = currentBrowserTab?.isIncognito == true,
         )
         startCapture(request)
     }
@@ -2657,9 +2706,15 @@ class NeoState(private val engine: NeoEngine? = null) {
 
     /** Feed the real list from the engine here. Call only from the main thread. */
     fun updateDownloads(list: List<Download>) {
-        logDownloadTransitions(list)
+        // Spec 022 (S-4 / A-02): incognito rows are visible only while
+        // an incognito tab is open (Chrome: they download and recover,
+        // they just never enter history). Once the last incognito tab
+        // closes, the rows vanish from the list — the engine keeps
+        // them running; nothing is deleted.
+        val visible = if (tabs.any { it.isIncognito }) list else list.filter { !it.incognito }
+        logDownloadTransitions(visible)
         downloads.clear()
-        downloads.addAll(list)
+        downloads.addAll(visible)
     }
 
     /**

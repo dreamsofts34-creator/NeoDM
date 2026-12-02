@@ -78,4 +78,40 @@ class TabStoreTest {
         assertEquals("A", state.title)
         assertEquals(PersistedTab.from(state), tab)
     }
+
+    // Spec 022 (E-5): the recently-closed list persists across
+    // process death (same JSON shape, second key) — only id/url/title
+    // survive; the WebView Bundle does not.
+    @Test
+    fun `closed tabs save then load in most-recent-first order`() = runBlocking {
+        val store = TabStore(context)
+        val closed = listOf(
+            tab("7", "https://b.example", "B"),
+            tab("3", "https://a.example", "A"),
+        )
+        store.saveClosed(closed)
+        assertEquals(closed, store.loadClosed())
+    }
+
+    @Test
+    fun `closed save replaces the whole closed list`() = runBlocking {
+        val store = TabStore(context)
+        store.saveClosed(listOf(tab("7", "https://b.example")))
+        store.saveClosed(listOf(tab("3", "https://a.example")))
+        assertEquals(listOf(tab("3", "https://a.example")), store.loadClosed())
+    }
+
+    @Test
+    fun `fresh store loads an empty closed list`() = runBlocking {
+        assertTrue(TabStore(context).loadClosed().isEmpty())
+    }
+
+    @Test
+    fun `live and closed lists are independent keys`() = runBlocking {
+        val store = TabStore(context)
+        store.save(listOf(tab("eng-1", "https://live.example")))
+        store.saveClosed(listOf(tab("9", "https://closed.example")))
+        assertEquals(listOf(tab("eng-1", "https://live.example")), store.load())
+        assertEquals(listOf(tab("9", "https://closed.example")), store.loadClosed())
+    }
 }

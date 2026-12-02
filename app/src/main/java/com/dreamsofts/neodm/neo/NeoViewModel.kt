@@ -223,6 +223,9 @@ private fun DownloadSummary.toUiDownload(byAi: Boolean): Download {
         // row so a stuck download says why instead of guessing.
         errorReason = errorReason,
         isFailed = status == DownloadStatus.ERROR || status == DownloadStatus.FAILED,
+        // Spec 022 (S-4 / A-02): the incognito bit rides to the row so
+        // the list can hide it once no incognito tab is open.
+        incognito = incognito,
     )
 }
 

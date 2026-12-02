@@ -685,6 +685,11 @@ class WebPageTab(
      * tab. The headers only reach the page on the next navigation, so
      * the host reloads the tab after calling this.
      */
+    // Spec 022 (L-10): RequiresFeature is a false positive — the
+    // profile calls below run only inside the isFeatureSupported
+    // guard (CUSTOM_REQUEST_HEADERS + MULTI_PROFILE); lint cannot see
+    // through the guard.
+    @Suppress("RequiresFeature")
     fun reapplyRequestHeaders() {
         val view = webView ?: return
         // Outgoing request headers are set at the profile level (DNT, Save-Data and
@@ -730,6 +735,9 @@ class WebPageTab(
      * B-06) — the host calls this when the toggle changes; it takes
      * effect for the next navigation, no reload needed.
      */
+    // Spec 022 (L-10): RequiresFeature is a false positive — this
+    // guards on isFeatureSupported(SAFE_BROWSING_ENABLE) itself.
+    @Suppress("RequiresFeature")
     fun reapplySafeBrowsing() {
         val settings = webView?.settings ?: return
         if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
@@ -744,6 +752,10 @@ class WebPageTab(
      * header itself. Re-adding the same name+value is idempotent (the profile
      * merges the origin rules), so calling this on every resume is safe.
      */
+    // Spec 022 (L-10): RequiresFeature is a false positive — the only
+    // caller is reapplyRequestHeaders, inside its isFeatureSupported
+    // guard; lint cannot see through the indirection.
+    @Suppress("RequiresFeature")
     private fun setProfileHeader(profile: Profile, name: String, value: String, enabled: Boolean) {
         if (enabled) {
             profile.addCustomHeader(CustomHeader(name, value, setOf("*")))

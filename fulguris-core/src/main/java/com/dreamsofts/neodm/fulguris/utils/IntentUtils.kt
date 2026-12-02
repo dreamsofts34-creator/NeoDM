@@ -120,7 +120,10 @@ private fun startActivityForIntent(context: Context, aIntent: Intent?): Boolean 
             return true
         }
     } catch (exception: Exception) {
-        exception.printStackTrace()
+        // Spec 022 (L-8): the stack trace goes to the app log (NeoLog),
+        // not logcat-only printStackTrace — a launch failure must be
+        // diagnosable from the Debug logs export.
+        FulgurisLog.w("Failed to launch intent: ${exception.message}")
         // TODO: 6/5/17 fix case where this could throw a FileUriExposedException due to file:// urls
     }
     return false

@@ -229,7 +229,7 @@ class TabsManager @Inject constructor(
                 resetRecentTabsList()
             }
         } catch (ex: Exception) {
-            FulgurisLog.d("Failed to load recent tab list")
+            FulgurisLog.d("Failed to load recent tab list (${ex.message})")
             resetRecentTabsList()
         }
 
@@ -682,7 +682,7 @@ class TabsManager @Inject constructor(
             .forEach { (index, tab) ->
                 // Index padding with zero to make sure they are restored in the correct order
                 // That gives us proper sorting up to 99999 tabs which should be more than enough :)
-                outState.putBundle(TAB_KEY_PREFIX + String.format("%05d", index), tab.saveState())
+                outState.putBundle(TAB_KEY_PREFIX + String.format(java.util.Locale.US, "%05d", index), tab.saveState())
             }
 
         //Now save our recent tabs

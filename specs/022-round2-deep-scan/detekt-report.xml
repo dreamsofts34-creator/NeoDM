@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<checkstyle version="4.3">
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/screens/BrowserScreen.kt">
+	<error line="66" column="5" severity="warning" message="The function BrowserScreen is too long (66). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="399" column="13" severity="warning" message="The function ShortcutRow is too long (62). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="482" column="13" severity="warning" message="The function DiscoverFeed is too long (61). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="66" column="5" severity="warning" message="The function BrowserScreen appears to be too complex based on Cyclomatic Complexity (complexity: 20). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="66" column="5" severity="warning" message="The function BrowserScreen appears to be too complex based on Cognitive Complexity (complexity: 22). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/screens/OmniboxBar.kt">
+	<error line="172" column="5" severity="warning" message="The function OmniboxBar is too long (177). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="172" column="5" severity="warning" message="The function OmniboxBar appears to be too complex based on Cyclomatic Complexity (complexity: 23). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="172" column="5" severity="warning" message="The function OmniboxBar appears to be too complex based on Cognitive Complexity (complexity: 62). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/screens/BrowserLibrary.kt">
+	<error line="416" column="13" severity="warning" message="The function LibraryScreen is too long (62). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="65" column="5" severity="warning" message="The function BookmarksScreen is too long (70). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="326" column="5" severity="warning" message="The function HistoryScreen is too long (83). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="157" column="13" severity="warning" message="The function BookmarkEditDialog is too long (81). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="157" column="13" severity="warning" message="The function BookmarkEditDialog appears to be too complex based on Cognitive Complexity (complexity: 26). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/screens/BrowserDialogs.kt">
+	<error line="415" column="5" severity="warning" message="The function BrowserAppLaunchDialog is too long (74). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="296" column="5" severity="warning" message="The function BackForwardMenu appears to be too complex based on Cognitive Complexity (complexity: 20). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/screens/TabSwitcherScreen.kt">
+	<error line="401" column="13" severity="warning" message="The function TabCard is too long (73). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="104" column="5" severity="warning" message="The function TabSwitcherScreen is too long (218). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="104" column="5" severity="warning" message="The function TabSwitcherScreen appears to be too complex based on Cyclomatic Complexity (complexity: 20). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CyclomaticComplexMethod" />
+	<error line="104" column="5" severity="warning" message="The function TabSwitcherScreen appears to be too complex based on Cognitive Complexity (complexity: 85). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="401" column="13" severity="warning" message="The function TabCard appears to be too complex based on Cognitive Complexity (complexity: 24). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/neodm/ui/model/NeoState.kt">
+	<error line="523" column="7" severity="warning" message="Class NeoState is too large. Consider splitting it into smaller pieces." source="detekt.LargeClass" />
+	<error line="2681" column="17" severity="warning" message="The function logDownloadTransitions appears to be too complex based on Cognitive Complexity (complexity: 24). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="2681" column="17" severity="warning" message="Function logDownloadTransitions is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="241" column="11" severity="warning" message="Interface &apos;BrowserHostBridge&apos; with &apos;46&apos; functions detected. Defined threshold inside interfaces is set to &apos;11&apos;" source="detekt.TooManyFunctions" />
+	<error line="523" column="7" severity="warning" message="Class &apos;NeoState&apos; with &apos;174&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/dreamsofts/neodm/neo/FulgurisBrowserHost.kt">
+	<error line="143" column="7" severity="warning" message="Class FulgurisBrowserHost is too large. Consider splitting it into smaller pieces." source="detekt.LargeClass" />
+	<error line="143" column="7" severity="warning" message="Class &apos;FulgurisBrowserHost&apos; with &apos;120&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+	<error line="588" column="13" severity="warning" message="This condition is too complex (5). Defined complexity threshold for conditions is set to &apos;5&apos;" source="detekt.ComplexCondition" />
+</file>
+<file name="/home/hatch/workspace/project-neo/app/src/main/java/com/dreamsofts/neodm/neo/FulgurisBrowserPage.kt">
+	<error line="68" column="5" severity="warning" message="The function FulgurisBrowserPage is too long (63). The maximum length is 60." source="detekt.LongMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/feature-browser/src/main/java/com/dreamsofts/neodm/browser/BrowserEngine.kt">
+	<error line="17" column="11" severity="warning" message="Interface &apos;BrowserEngine&apos; with &apos;17&apos; functions detected. Defined threshold inside interfaces is set to &apos;11&apos;" source="detekt.TooManyFunctions" />
+</file>
+<file name="/home/hatch/workspace/project-neo/feature-browser/src/main/java/com/dreamsofts/neodm/browser/MediaPanel.kt">
+	<error line="59" column="5" severity="warning" message="The function MediaPanel is too long (69). The maximum length is 60." source="detekt.LongMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/feature-browser/src/main/java/com/dreamsofts/neodm/browser/TabSwitcher.kt">
+	<error line="129" column="5" severity="warning" message="The function TabSwitcher is too long (82). The maximum length is 60." source="detekt.LongMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/feature-browser/src/main/java/com/dreamsofts/neodm/browser/Omnibox.kt">
+	<error line="185" column="5" severity="warning" message="The function Omnibox is too long (73). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="185" column="5" severity="warning" message="The function Omnibox appears to be too complex based on Cognitive Complexity (complexity: 41). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+</file>
+<file name="/home/hatch/workspace/project-neo/feature-browser/src/main/java/com/dreamsofts/neodm/browser/WebPlatform.kt">
+	<error line="87" column="8" severity="warning" message="Object &apos;WebPlatform&apos; with &apos;17&apos; functions detected. Defined threshold inside objects is set to &apos;11&apos;" source="detekt.TooManyFunctions" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/utils/FileUtils.kt">
+	<error line="168" column="9" severity="warning" message="Function isWriteAccessAvailable is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="203" column="17" severity="warning" message="Function getFirstRealParentDirectory is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="64" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="138" column="22" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="142" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/utils/SessionRecovery.kt">
+	<error line="286" column="17" severity="warning" message="The function findUrls appears to be too complex based on Cognitive Complexity (complexity: 23). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="134" column="17" severity="warning" message="Function findStringInParcel is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="164" column="17" severity="warning" message="Function findTabKeys is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="286" column="17" severity="warning" message="Function findUrls is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="48" column="8" severity="warning" message="Object &apos;SessionRecovery&apos; with &apos;14&apos; functions detected. Defined threshold inside objects is set to &apos;11&apos;" source="detekt.TooManyFunctions" />
+	<error line="81" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="427" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/FulgurisHost.kt">
+	<error line="36" column="11" severity="warning" message="Interface &apos;FulgurisHost&apos; with &apos;50&apos; functions detected. Defined threshold inside interfaces is set to &apos;11&apos;" source="detekt.TooManyFunctions" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/view/WebPageClient.kt">
+	<error line="689" column="17" severity="warning" message="The function launchAppIfNeeded appears to be too complex based on Cognitive Complexity (complexity: 25). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="118" column="7" severity="warning" message="Class &apos;WebPageClient&apos; with &apos;27&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+	<error line="785" column="13" severity="warning" message="This condition is too complex (5). Defined complexity threshold for conditions is set to &apos;5&apos;" source="detekt.ComplexCondition" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/view/WebPageChromeClient.kt">
+	<error line="78" column="7" severity="warning" message="Class &apos;WebPageChromeClient&apos; with &apos;27&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/view/WebPageTab.kt">
+	<error line="136" column="7" severity="warning" message="Class &apos;WebPageTab&apos; with &apos;48&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+	<error line="654" column="22" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/download/FulgurisDownloadListener.kt">
+	<error line="100" column="17" severity="warning" message="The function doDownloadStart is too long (61). The maximum length is 60." source="detekt.LongMethod" />
+	<error line="100" column="17" severity="warning" message="The function doDownloadStart appears to be too complex based on Cognitive Complexity (complexity: 20). Defined complexity threshold for methods is set to &apos;20&apos;" source="detekt.CognitiveComplexMethod" />
+	<error line="334" column="14" severity="warning" message="Function writeBlobDataUrl is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="291" column="22" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt">
+	<error line="718" column="17" severity="warning" message="Function readSavedStateFromDisk is nested too deeply." source="detekt.NestedBlockDepth" />
+	<error line="90" column="7" severity="warning" message="Class &apos;TabsManager&apos; with &apos;46&apos; functions detected. Defined threshold inside classes is set to &apos;25&apos;" source="detekt.TooManyFunctions" />
+	<error line="231" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="284" column="26" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="317" column="22" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="397" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="726" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="741" column="22" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="231" column="18" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+	<error line="685" column="53" severity="warning" message="String.format(&quot;%05d&quot;, index) uses implicitly default locale for string formatting." source="detekt.ImplicitDefaultLocale" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/utils/UrlUtils.kt">
+	<error line="304" column="14" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+	<error line="307" column="14" severity="warning" message="The caught exception is swallowed. The original exception could be lost." source="detekt.SwallowedException" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/utils/UserAgent.kt">
+	<error line="110" column="14" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/utils/IntentUtils.kt">
+	<error line="122" column="14" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="279" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="123" column="9" severity="warning" message="Do not print a stack trace. These debug statements should be removed or replaced with a logger." source="detekt.PrintStackTrace" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/view/TabInitializer.kt">
+	<error line="161" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="170" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/extensions/CloseableExtensions.kt">
+	<error line="16" column="14" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+<file name="/home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabPreviewStore.kt">
+	<error line="84" column="26" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="88" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+	<error line="110" column="18" severity="warning" message="The caught exception is too generic. Prefer catching specific exceptions to the case that is currently handled." source="detekt.TooGenericExceptionCaught" />
+</file>
+</checkstyle>

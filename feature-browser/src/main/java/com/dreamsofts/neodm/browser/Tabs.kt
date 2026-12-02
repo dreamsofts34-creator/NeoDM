@@ -194,11 +194,10 @@ class TabManager(
      * suspend, LRU-first, pinned last — the one [TabSuspensionPolicy]).
      * Returns the tabs now held by the manager.
      *
-     * Recently-closed tabs are NOT restored here: closing deletes the
-     * row (`TabRepository.delete`), so a closed tab has no persisted
-     * record after death. In-session recently-closed restore is
-     * [restoreClosed]; persisting closed tabs needs a closed-tabs
-     * design (schema decision, recorded as a gap for the combined gate).
+     * Recently-closed tabs are NOT restored here — they arrive through
+     * [restoreClosedAll] (spec 022, E-5): closing deletes the live
+     * row (`TabRepository.delete`), so the closed list is a separate
+     * persisted record the startup path feeds in after the live tabs.
      */
     fun restoreAll(states: List<TabState>): List<TabState> {
         for (state in states) {
@@ -207,6 +206,25 @@ class TabManager(
         val victims = TabSuspensionPolicy.selectToSuspend(tabsInternal.toList(), liveCap)
         victims.forEach { updateTab(it.id) { tab -> tab.copy(suspended = true) } }
         return tabs
+    }
+
+    /**
+     * Seeds the recently-closed stack from the persisted closed list
+     * (spec 022, E-5): the startup path after process death, fed by
+     * the store that kept the closed rows (the app-level TabStore
+     * closed list for the in-process host). Most-recent first, capped
+     * at [MAX_RECENTLY_CLOSED]; a closed tab that is live again is
+     * skipped (it was re-opened, not closed). Returns the restored
+     * closed list.
+     */
+    fun restoreClosedAll(states: List<TabState>): List<TabState> {
+        closedStack.clear()
+        for (state in states) {
+            if (getTab(state.id) != null) continue
+            closedStack.addLast(state)
+            while (closedStack.size > MAX_RECENTLY_CLOSED) closedStack.removeLast()
+        }
+        return recentlyClosed()
     }
 
     /**

@@ -303,9 +303,11 @@ private fun parseContentDisposition(contentDisposition: String): String? {
             ?: parseContentDispositionWithFileNameAsterisk(contentDisposition)
     } catch (ex: IllegalStateException) {
         // This function is defined as returning null when it can't parse the header
+        FulgurisLog.d("Content-Disposition unparsable: $contentDisposition (${ex.message})")
         null
     } catch (ex: UnsupportedEncodingException) {
         // Do nothing
+        FulgurisLog.d("Content-Disposition unsupported encoding: $contentDisposition (${ex.message})")
         null
     }
 }

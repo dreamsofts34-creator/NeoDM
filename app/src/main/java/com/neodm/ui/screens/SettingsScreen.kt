@@ -194,6 +194,9 @@ fun SettingsScreen(
             ToggleRow("Do Not Track", state.dntEnabled, NeoIcon.Eye) { state.applyDnt(it) }
             ToggleRow("Global Privacy Control", state.gpcEnabled, NeoIcon.Shield) { state.applyGpc(it) }
             ToggleRow("Safe Browsing", state.safeBrowsing, NeoIcon.Lock) { state.applySafeBrowsing(it) }
+            // Spec 022 (B-06): search suggestions — OFF by default, so
+            // a keystroke never leaves the device unless opted in.
+            ToggleRow("Search suggestions", state.searchSuggestEnabled, NeoIcon.Search) { state.applySearchSuggest(it) }
             // Spec 021 (B-05): the global site-permissions list — every
             // site with a stored grant, editable per site. (The
             // per-site grants are still managed in the browser's

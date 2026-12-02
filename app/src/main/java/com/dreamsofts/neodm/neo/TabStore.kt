@@ -81,6 +81,37 @@ class TabStore(
     /** Reads the current list once (startup load). */
     suspend fun load(): List<PersistedTab> = tabs.first()
 
+    /**
+     * Recently-closed tabs (spec 022, E-5): the same JSON shape, a
+     * second key. Only id/url/title survive a restart — the WebView's
+     * saved state (scroll, form, history) lives in a Bundle that
+     * cannot be written to JSON, so a restored closed tab re-opens
+     * its URL fresh (Chrome restores the URL + title the same way
+     * after a restart; the live-session Bundle is what a same-run
+     * restore uses). A corrupt value loads as an empty list.
+     */
+    val closedTabs: Flow<List<PersistedTab>> =
+        dataStore.data.map { parse(it[CLOSED_TABS_KEY].orEmpty()) }
+
+    /** Reads the persisted recently-closed list once (startup load). */
+    suspend fun loadClosed(): List<PersistedTab> = closedTabs.first()
+
+    /** Replaces the persisted recently-closed list (called on every close/restore). */
+    suspend fun saveClosed(list: List<PersistedTab>) {
+        val json = JSONArray()
+        for (item in list) {
+            val obj = JSONObject()
+            obj.put("id", item.id)
+            obj.put("url", item.url)
+            obj.put("title", item.title)
+            obj.put("profile", item.profile)
+            if (item.groupId != null) obj.put("groupId", item.groupId)
+            obj.put("suspended", item.suspended)
+            json.put(obj)
+        }
+        dataStore.edit { it[CLOSED_TABS_KEY] = json.toString() }
+    }
+
     /** Replaces the whole list (called on every tab-list change). */
     suspend fun save(list: List<PersistedTab>) {
         val json = JSONArray()
@@ -99,6 +130,7 @@ class TabStore(
 
     companion object {
         private val TABS_KEY = stringPreferencesKey("browser_tabs_json")
+        private val CLOSED_TABS_KEY = stringPreferencesKey("browser_closed_tabs_json")
 
         /**
          * One DataStore per file for the whole process (spec 019 —

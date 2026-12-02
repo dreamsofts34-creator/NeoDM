@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -643,7 +644,10 @@ private fun SslErrorInterstitial(
     modifier: Modifier = Modifier,
 ) {
     val c = Neo.colors
-    var advancedOpen by remember { mutableStateOf(false) }
+    // Spec 022 (E-3): rememberSaveable — the expander must survive
+    // rotation; plain remember collapses it when the composition is
+    // disposed.
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier.background(c.bg).padding(horizontal = 24.dp)
             .verticalScroll(rememberScrollState()),
@@ -695,7 +699,9 @@ private fun PageErrorCard(
     modifier: Modifier = Modifier,
 ) {
     val c = Neo.colors
-    var detailsOpen by remember { mutableStateOf(false) }
+    // Spec 022 (E-3): rememberSaveable, same as the SSL interstitial's
+    // expander — the Details section must survive rotation.
+    var detailsOpen by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier.background(c.bg).padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.Center,

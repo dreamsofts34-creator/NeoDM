@@ -51,6 +51,46 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <!-- Spec 022 (L-3): package visibility — Android 11+ (API 30)
+         hides other apps from `queryIntentActivities` unless the
+         package is declared here. The browser asks which apps can
+         handle a link before offering "Open in app" (IntentUtils'
+         specialized-handler check + WebPageClient's app-launch
+         picker), so the VIEW schemes it launches are declared:
+         web (specialized handlers like Maps/YouTube), tel, mailto,
+         sms, geo and market. Without these the queries return empty
+         and external-app links never offer their app. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="tel" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="mailto" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="sms" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="market" />
+        </intent>
+    </queries>
+
     <!-- Spec 013 (Bug 4): the launcher icon — before this there was no
          android:icon at all, so the launcher showed Android's default
          robot. Adaptive icon (mipmap-anydpi-v26) + legacy PNGs in the
@@ -103,7 +143,14 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.NeoDM.Splash">
+            android:theme="@style/Theme.NeoDM.Splash"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|layoutDirection">
+            <!-- Spec 022 (E-1): configChanges — a rotation must NOT
+                 recreate this activity. The browser host (and its
+                 WebViews) lives in the composition; a recreate would
+                 destroy every tab's page and reload them all. Chrome
+                 handles config changes the same way; the Compose UI
+                 adapts to the new configuration by recomposition. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -124,7 +171,10 @@
                  with no MIME. MainActivity still gates every VIEW
                  through ViewTarget before opening the Add sheet, so
                  the filter is the coarse net, not the decision. -->
-            <intent-filter>
+            <!-- Spec 022 (L-7): this filter claims https URLs by file
+                 extension, not a domain — it is never an App Link, so
+                 it opts out of verification explicitly. -->
+            <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />

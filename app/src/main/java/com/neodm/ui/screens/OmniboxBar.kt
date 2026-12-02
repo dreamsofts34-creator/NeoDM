@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -183,27 +184,43 @@ fun OmniboxBar(
     // The live URL (page) or empty (home). Re-synced when the page URL
     // changes while the field is NOT focused (a navigation must not
     // clobber text the user is typing).
-    var field by remember { mutableStateOf(TextFieldValue(state.pageUrl.orEmpty())) }
+    // Spec 022 (E-2): rememberSaveable, not remember — typed text
+    // must survive rotation (and process death); plain remember loses
+    // it when the composition is disposed.
+    var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(state.pageUrl.orEmpty())) }
     var focused by remember { mutableStateOf(false) }
+    // Spec 022 (E-2b): the last URL the field synced to. A navigation (new
+    // URL) always wins; a re-composition with the SAME URL (rotation /
+    // process-death restore) must not clobber text the user typed. Without
+    // this, the effect below resets the restored typed query to the URL.
+    var lastSyncedUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var suggestions by remember { mutableStateOf(state.omniboxSuggestions("")) }
     var clipboardText by remember { mutableStateOf<String?>(null) }
     var networkSuggestions by remember { mutableStateOf(emptyList<String>()) }
     val isGoogle = state.searchEngineId.equals("google", ignoreCase = true)
 
     LaunchedEffect(state.pageUrl) {
-        if (!focused) field = TextFieldValue(state.pageUrl.orEmpty())
+        val url = state.pageUrl.orEmpty()
+        if (!focused && (url != lastSyncedUrl || field.text == lastSyncedUrl)) {
+            field = TextFieldValue(url)
+        }
+        lastSyncedUrl = url
     }
 
     // Network suggestions (spec 021 B-10), debounced: a new
     // keystroke restarts the delay (and cancels the in-flight
     // fetch) — one request per pause. Any engine with a suggest
     // endpoint gets completions; other engines get history only.
-    LaunchedEffect(field.text, state.searchEngineId) {
+    // Spec 022 (B-06): gated on the opt-in — OFF (the default) means
+    // no keystroke ever leaves the device.
+    LaunchedEffect(field.text, state.searchEngineId, state.searchSuggestEnabled) {
         networkSuggestions = emptyList()
+        if (!state.searchSuggestEnabled) return@LaunchedEffect
         val query = field.text.trim()
         if (query.isEmpty()) return@LaunchedEffect
         delay(250)
-        networkSuggestions = SearchSuggest.fetch(state.searchEngineId, query)
+        networkSuggestions = state.searchSuggestFetcher?.invoke(state.searchEngineId, query)
+            ?: SearchSuggest.fetch(state.searchEngineId, query)
     }
 
     fun submit(text: String) {
@@ -246,7 +263,15 @@ fun OmniboxBar(
                 // it opens the site-info sheet (connection + site
                 // settings + site permissions). The icon is a button,
                 // not a static decoration.
-                IconBtn(NeoIcon.Lock, "Site info", onClick = { state.openSiteInfo() }, tint = c.mute)
+                // Spec 022 (V-04): the icon follows the scheme — a lock
+                // only on HTTPS; HTTP shows Chrome's "Not secure"
+                // warning triangle instead of the identical lock.
+                val isSecure = state.pageUrl?.startsWith("https://", ignoreCase = true) == true
+                if (isSecure) {
+                    IconBtn(NeoIcon.Lock, "Site info", onClick = { state.openSiteInfo() }, tint = c.mute)
+                } else {
+                    IconBtn(NeoIcon.AlertTriangle, "Not secure", onClick = { state.openSiteInfo() }, tint = c.mute)
+                }
             } else if (isGoogle) {
                 // Chrome's "G" mark (the engine picker decides the
                 // mark — Google's is the G, not the Neo "n", which

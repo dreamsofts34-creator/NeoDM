@@ -1,7 +1,9 @@
 package com.neodm.ui.screens
 
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -75,5 +77,31 @@ class BrowserMenuTest {
         composeRule.setContent { BrowserMenu(state) }
         composeRule.onNodeWithText("Voice search").performScrollTo().performClick()
         assertTrue(called)
+    }
+
+    // Spec 022 (R2-2 sweep): spec 021 A-11 — the Desktop site row
+    // shows a check while desktop mode is on (Chrome's menu
+    // checkbox); A-12 — the menu has exactly one Downloads row.
+    @Test
+    fun `Desktop site row shows a check while desktop mode is on`() {
+        val state = pageState("https://example.com/series")
+        state.desktopSite = true
+        composeRule.setContent { BrowserMenu(state) }
+        composeRule.onNodeWithContentDescription("On").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `Desktop site row shows no check while desktop mode is off`() {
+        val state = pageState("https://example.com/series")
+        state.desktopSite = false
+        composeRule.setContent { BrowserMenu(state) }
+        composeRule.onNodeWithContentDescription("On").assertDoesNotExist()
+    }
+
+    @Test
+    fun `menu has exactly one Downloads row`() {
+        val state = pageState("https://example.com/series")
+        composeRule.setContent { BrowserMenu(state) }
+        composeRule.onAllNodesWithText("Downloads").assertCountEquals(1)
     }
 }

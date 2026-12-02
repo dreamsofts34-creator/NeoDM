@@ -687,4 +687,30 @@ class FulgurisBrowserHandoffTest {
         )
         assertFalse(state.isPullRefreshing)
     }
+
+    /**
+     * Spec 022 (R2-F1b, L2): a BACKGROUND tab's renderer crash must
+     * not yank the user to the crashed tab. The pre-fix host
+     * re-selected the crashed tab unconditionally, so a background
+     * crash stole the foreground. The crashed tab is recreated when
+     * the user switches to it; the current tab must not move.
+     */
+    @Test
+    fun `background tab renderer crash does not switch away from the current tab`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val backgroundTab = host.currentTab()!!
+        assertEquals(parentId, host.currentTabId)
+        val foreground = host.openTab("https://example.org", incognito = false)
+        val foregroundId = foreground.engineTabId!!.toInt()
+        assertEquals(foregroundId, host.currentTabId)
+        host.onRenderProcessGone(backgroundTab)
+        assertEquals(
+            "a background crash must not switch tabs",
+            foregroundId, host.currentTabId,
+        )
+        assertEquals(
+            foregroundId.toString(),
+            state.tabs.first { it.engineTabId == foregroundId.toString() }.engineTabId,
+        )
+    }
 }

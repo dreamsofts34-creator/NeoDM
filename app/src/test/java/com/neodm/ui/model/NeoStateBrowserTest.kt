@@ -720,4 +720,40 @@ class NeoStateBrowserTest {
         assertEquals(0, state.findCurrent)
         assertEquals(0, state.findTotal)
     }
+
+    @Test
+    fun `rerunFindIfOpen resets the counts and re-runs the query (spec 022 S-1)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.openFindBar()
+        state.findInPage("needle")
+        state.onFindResult(3, 12, true)
+        bridge.lastFind = null
+        // The host calls this on page commit / tab switch: the counts
+        // belong to the new page, the bar stays open, the query is kept.
+        state.rerunFindIfOpen()
+        assertEquals(0, state.findCurrent)
+        assertEquals(0, state.findTotal)
+        assertTrue(state.findFound)
+        assertTrue(state.findBarOpen)
+        assertEquals("needle", state.findQuery)
+        assertEquals("needle", bridge.lastFind)
+    }
+
+    @Test
+    fun `rerunFindIfOpen is a no-op with a closed bar or a blank query (spec 022 S-1)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        // Closed bar: nothing re-runs.
+        state.findQuery = "needle"
+        bridge.lastFind = null
+        state.rerunFindIfOpen()
+        assertNull(bridge.lastFind)
+        // Open bar, blank query: nothing re-runs.
+        state.openFindBar()
+        state.rerunFindIfOpen()
+        assertNull(bridge.lastFind)
+    }
 }

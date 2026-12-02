@@ -135,6 +135,16 @@ data class EnqueueRequest(
     val userAgent: String? = null,
     val sourceType: SourceType = SourceType.DIRECT,
     /**
+     * Spec 022 (S-4 / A-02): started from an incognito tab. The row's
+     * `incognito` column already exists (schema v4, FR-3.13-09) and
+     * the history/recents/FTS queries already exclude such rows — this
+     * request field is what actually SETS it at enqueue (nothing did
+     * before, so every row landed as non-incognito). The live list
+     * hides incognito rows once no incognito tab is open; the download
+     * itself still runs and recovers.
+     */
+    val incognito: Boolean = false,
+    /**
      * Phase 3.1 (FR-3.1-01/02, FR-3.2-02): the queue this download
      * belongs to (null = Main) and its category (null = resolved from
      * the file extension at publish time). The row columns already
@@ -340,6 +350,12 @@ data class DownloadSummary(
     val categoryId: Long? = null,
     /** Phase 3.2: the row's queue (null = Main). */
     val queueId: Long? = null,
+    /**
+     * Spec 022 (S-4 / A-02): started from an incognito tab (the row's
+     * `incognito` column, schema v4). The UI hides such rows once no
+     * incognito tab is open; the download itself is unaffected.
+     */
+    val incognito: Boolean = false,
     /**
      * Beta Bug 3: the row's failure / wait reason, verbatim from the
      * engine (`errorReason`: ROAMING, WIFI_ONLY, NETWORK_ERROR, ...).

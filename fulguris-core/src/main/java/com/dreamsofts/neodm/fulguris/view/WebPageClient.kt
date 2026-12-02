@@ -491,51 +491,6 @@ class WebPageClient(
     }
 
     /**
-     * Deprecated but still called for main frame errors on older APIs
-     * This deprecated callback is still in use and conveniently called only when the error affect the page main frame.
-     */
-    @Deprecated("Deprecated in Java")
-    override fun onReceivedError(webview: WebView, errorCode: Int, error: String, failingUrl: String) {
-
-        // None of those were working so we did Base64 encoding instead
-        //"file:///android_asset/ask.png"
-        //"android.resource://${BuildConfig.APPLICATION_ID}/${R.drawable.ic_about}"
-        //"file:///android_res/drawable/ic_about"
-
-        FulgurisLog.e("onReceivedError: $currentDomain")
-
-        val context = webPageTab.context
-        //Encode image to base64 string
-        val output = ByteArrayOutputStream()
-        val bitmap = context.getDrawable(R.drawable.ic_web)?.toBitmap() ?: return
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-        val imageBytes: ByteArray = output.toByteArray()
-        val imageString = "data:image/png;base64," + Base64.encodeToString(imageBytes, Base64.NO_WRAP)
-
-        // Generate a JavaScript that's going to modify the standard WebView error page for us.
-        // It saves us from making up our own error texts and having to manage the translations ourselves.
-        // Thus we simply use the standard and localized error messages from WebView.
-        // The down side is that it makes a bunch of assumptions about WebView's error page that could fail us on some device or in case it gets changed at some point.
-        val script = """(function() {
-        document.getElementsByTagName('style')[0].innerHTML += "body { margin: 10px; background-color: ${htmlColor(context.getColor(R.color.neodm_surface))}; color: ${htmlColor(context.getColor(R.color.neodm_on_surface))};}"
-        var img = document.getElementsByTagName('img')[0]
-        img.src = "$imageString"
-        img.width = ${bitmap.width}
-        img.height = ${bitmap.height}
-        })()"""
-
-        // Run our script once, did not help anything apparently
-        //webview.evaluateJavascript(script) {}
-        // Stall our thread to workaround issues were our JavaScript would not apply to our error page for some reason
-        // That works better than post or post delayed
-        Thread.sleep(100)
-        // Just run that script now
-        FulgurisLog.w("evaluateJavascript: error page theming")
-        webview.evaluateJavascript(script) {}
-    }
-
-
-    /**
      *
      */
     override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {

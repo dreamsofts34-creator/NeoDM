@@ -64,6 +64,11 @@ class IncognitoManager(
      * it. The session id is the record's own id (the engine does not
      * need it — the profile is the identity).
      */
+    // Spec 022 (L-10): RequiresFeature is a false positive here — the
+    // host opens an incognito tab only after isIncognitoAvailable()
+    // passes, and the ProfileStore call is runCatching-guarded for
+    // old WebViews anyway.
+    @Suppress("RequiresFeature")
     fun openSession(): IncognitoSession {
         val sessionId = newSessionId()
         runCatching {
@@ -82,15 +87,21 @@ class IncognitoManager(
     }
 
     /** Deletes the incognito profile and all its data (the last incognito tab closed). Best effort. */
+    // Spec 022 (L-10): RequiresFeature is a false positive — see openSession (gated + runCatching).
+    @Suppress("RequiresFeature")
     fun deleteProfile() {
         runCatching { ProfileStore.getInstance().deleteProfile(INCOGNITO_PROFILE) }
     }
 
     /** The normal profile's cookie manager is the engine's default; this is the incognito profile's. Null when unavailable. */
+    // Spec 022 (L-10): RequiresFeature is a false positive — see openSession (gated + runCatching).
+    @Suppress("RequiresFeature")
     fun profileCookieManager(): android.webkit.CookieManager? =
         runCatching { ProfileStore.getInstance().getProfile(INCOGNITO_PROFILE)?.cookieManager }.getOrNull()
 
     /** The incognito profile's WebStorage (local storage / databases). Null when unavailable. */
+    // Spec 022 (L-10): RequiresFeature is a false positive — see openSession (gated + runCatching).
+    @Suppress("RequiresFeature")
     fun profileWebStorage(): android.webkit.WebStorage? =
         runCatching { ProfileStore.getInstance().getProfile(INCOGNITO_PROFILE)?.webStorage }.getOrNull()
 

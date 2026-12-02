@@ -1,0 +1,10 @@
+NestedBlockDepth - 4/4 - [readSavedStateFromDisk] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt:718:17 - Signature=TabsManager.kt$TabsManager$private fun readSavedStateFromDisk(aBundle: Bundle?): MutableList<TabModel>
+TooManyFunctions - 46/25 - [TabsManager] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt:90:7 - Signature=TabsManager.kt$TabsManager
+TooGenericExceptionCaught - [ex] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt:231:18 - Signature=TabsManager.kt$TabsManager$ex: Exception
+TooGenericExceptionCaught - [ex] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt:284:26 - Signature=TabsManager.kt$TabsManager$ex: Throwable
+TooGenericExceptionCaught - [e] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt:317:22 - Signature=TabsManager.kt$TabsManager$e: Exception
+TooGenericExceptionCaught - [ex] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt:397:18 - Signature=TabsManager.kt$TabsManager$ex: Throwable
+TooGenericExceptionCaught - [e] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt:726:18 - Signature=TabsManager.kt$TabsManager$e: Exception
+TooGenericExceptionCaught - [e] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/browser/TabsManager.kt:741:22 - Signature=TabsManager.kt$TabsManager$e: Exception
+TooGenericExceptionCaught - [exception] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/utils/IntentUtils.kt:122:14 - Signature=IntentUtils.kt$exception: Exception
+TooGenericExceptionCaught - [e] at /home/hatch/workspace/project-neo/fulguris-core/src/main/java/com/dreamsofts/neodm/fulguris/utils/IntentUtils.kt:282:18 - Signature=IntentUtils.kt$e: Exception

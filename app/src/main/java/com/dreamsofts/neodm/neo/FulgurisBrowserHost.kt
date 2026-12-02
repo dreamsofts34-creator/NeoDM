@@ -261,6 +261,9 @@ class FulgurisBrowserHost(
     /** Last saved session snapshot (url/title/incognito per tab) — dedupes [TabsManager.saveState]. */
     private var lastSavedTabSnapshot: List<Triple<String, String, Boolean>>? = null
 
+    /** The current tab at the last save — part of the D1 dedup key (spec 022 R2-F1b). */
+    private var lastSavedCurrentTabId: String? = null
+
     /** The previous tab's URL per tab id — the preview-capture guard (once per URL). */
     private val lastThumbnailUrlByTab = mutableMapOf<Int, String>()
 
@@ -373,6 +376,19 @@ class FulgurisBrowserHost(
             // Spec 021 B-05: the global site-permissions list loads with the cache.
             state.loadAllSitePermissions(domainSettings.allSitePermissions())
             val saved = tabStore.load()
+            // Spec 022 (E-5): the persisted Recently closed list seeds
+            // the in-memory stack (empty Bundles — the WebView state
+            // does not survive a restart, only the URL + title do).
+            // The entries carry the core tab ids as strings; a
+            // non-numeric id is skipped, never a crash.
+            val savedClosed = tabStore.loadClosed()
+            for (persisted in savedClosed.take(MAX_RECENTLY_CLOSED)) {
+                val tabId = persisted.id.toIntOrNull() ?: continue
+                recentlyClosed.addLast(
+                    ClosedTabEntry(tabId, Bundle(), persisted.title ?: "", persisted.url),
+                )
+            }
+            syncRecentlyClosed()
             val fulgurisHasSession = sessionsManager.sessionExists(DEFAULT_SESSION_NAME)
             if (saved.isNotEmpty() && !fulgurisHasSession) {
                 tabStoreImportPending = saved
@@ -645,6 +661,10 @@ class FulgurisBrowserHost(
     override fun isIncognito(): Boolean =
         nextTabIncognito || currentTab()?.isIncognito == true
 
+    // Spec 022 (L-10): RequiresFeature is a false positive — the gate
+    // above returns early on WebViews without multi-profile support,
+    // and the call is runCatching-guarded anyway.
+    @Suppress("RequiresFeature")
     override fun bindIncognitoProfile(view: View) {
         if (!incognitoManager.isIncognitoAvailable()) return
         if (view !is WebView) return
@@ -664,6 +684,10 @@ class FulgurisBrowserHost(
             state.canGoBack = tab.canGoBack()
             state.canGoForward = tab.canGoForward()
             state.browserUserAgent = tab.userAgent
+            // Spec 022 (S-1): a tab switch is a new page for the open
+            // find — re-apply the query (the bar stays open per tab,
+            // Chrome's behaviour).
+            state.rerunFindIfOpen()
         }
         syncTabsToState()
     }
@@ -691,6 +715,9 @@ class FulgurisBrowserHost(
                 publishPreview(tab)
             }
         }
+        // Spec 022 (S-1): the page committed — the open find (if any)
+        // re-runs on the new page; the old counts are about the old page.
+        state.rerunFindIfOpen()
         syncTabsToState()
     }
 
@@ -737,7 +764,18 @@ class FulgurisBrowserHost(
 
     override fun onRenderProcessGone(tab: WebPageTab) {
         val wasCurrent = tab == currentTab()
-        if (wasCurrent) state.toast("The page crashed")
+        // Spec 022 (R2-F1b, L2): a BACKGROUND tab's renderer crash
+        // must not yank the user to the crashed tab — only a crash in
+        // the visible tab re-selects (and reloads) it. A crashed
+        // background tab is recreated when the user switches to it
+        // (tabChanged on switch rebuilds it from the frozen
+        // initializer); the sync refreshes its suspended flag in the
+        // switcher so the crash is visible there.
+        if (!wasCurrent) {
+            syncTabsToState()
+            return
+        }
+        state.toast("The page crashed")
         // Re-select the tab: isForeground=true recreates its WebView
         // from the frozen initializer (the page restores via
         // WebView.restoreState). setTabView bumps the generation when
@@ -1275,11 +1313,17 @@ class FulgurisBrowserHost(
             else recentlyClosed.firstOrNull { it.tabId.toString() == engineTabId }
         if (entry == null) return null
         recentlyClosed.remove(entry)
-        val model = TabModelFromBundle(
-            entry.bundle,
-            faviconModel.createDefaultBitmapForTitle(entry.title),
-        )
-        val tab = tabsManager.newTab(FreezableBundleInitializer(model), show = true)
+        // Spec 022 (E-5): a restart-restored entry has no WebView state
+        // (empty Bundle) — re-open its URL fresh instead of a blank tab.
+        val tab = if (entry.bundle.isEmpty) {
+            tabsManager.newTab(UrlInitializer(entry.url), show = true)
+        } else {
+            val model = TabModelFromBundle(
+                entry.bundle,
+                faviconModel.createDefaultBitmapForTitle(entry.title),
+            )
+            tabsManager.newTab(FreezableBundleInitializer(model), show = true)
+        }
         syncTabsToState()
         syncRecentlyClosed()
         return toUiTab(tab)
@@ -1439,6 +1483,12 @@ class FulgurisBrowserHost(
         pendingSitePermissions = null
         if (decision == null) return
         if (!allow) {
+            // Spec 022 (E-4): a remembered denial IS persisted (DENY)
+            // — the site must not re-prompt on every visit, and the
+            // stored-DENY auto-deny in onWebRtcPermissionRequest can
+            // then fire. (An unremembered denial still persists
+            // nothing — the site asks again next time, Chrome's Ask.)
+            persistWebRtcGrant(origin, permissions, remember, allow = false)
             decision(false)
             return
         }
@@ -1765,16 +1815,40 @@ class FulgurisBrowserHost(
         // Prune the thumbnail guard's memory for tabs that are gone.
         lastThumbnailUrlByTab.keys.retainAll(uiTabs.mapNotNull { it.engineTabId?.toIntOrNull() }.toSet())
         // Persist the session (deduped — a title update with the same
-        // list does not rewrite the file).
+        // list does not rewrite the file). Spec 022 (R2-F1b, D1): the
+        // dedup also covers WHICH tab is current — switching tabs
+        // changes the recent order but not the tab list, so without
+        // this nothing is saved and a restart reopens the
+        // previously-current tab instead of the one being viewed.
         val snapshot = tabsManager.allTabs.map { Triple(it.url, it.title, it.isIncognito) }
-        if (snapshot != lastSavedTabSnapshot) {
+        val currentId = currentTabId?.toString()
+        if (snapshot != lastSavedTabSnapshot || currentId != lastSavedCurrentTabId) {
             lastSavedTabSnapshot = snapshot
+            lastSavedCurrentTabId = currentId
             tabsManager.saveState()
         }
     }
 
     private fun syncRecentlyClosed() {
         state.setRecentlyClosed(recentlyClosedTabs())
+        // Spec 022 (E-5): persist the closed list — this is the choke
+        // point every close/restore path funnels through, so the list
+        // survives process death. Only id/url/title are stored (the
+        // WebView Bundle cannot be written to JSON).
+        hostScope.launch {
+            tabStore.saveClosed(
+                recentlyClosed.map {
+                    PersistedTab(
+                        id = it.tabId.toString(),
+                        url = it.url,
+                        title = it.title.takeIf { t -> t.isNotBlank() },
+                        profile = com.dreamsofts.neodm.browser.BrowserProfile.NORMAL.name,
+                        groupId = null,
+                        suspended = false,
+                    )
+                },
+            )
+        }
     }
 
     /**

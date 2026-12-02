@@ -238,6 +238,9 @@ fun CoroutineScope.collectNeoSettingsSync(
     var gpcLoaded = false
     var lastSafeBrowsing = true
     var safeBrowsingLoaded = false
+    // Spec 022 (B-06): search suggestions — default OFF.
+    var lastSearchSuggest = false
+    var searchSuggestLoaded = false
     var lastTextScale = 50
     var textScaleLoaded = false
     var lastHomepageUrl: String? = null
@@ -320,6 +323,15 @@ fun CoroutineScope.collectNeoSettingsSync(
             state.safeBrowsing = enabled
             lastSafeBrowsing = enabled
             safeBrowsingLoaded = true
+        }
+    }
+    // Spec 022 (B-06): search suggestions — the opt-in the omnibox
+    // gate reads. Default OFF in EngineSettings too.
+    launch {
+        settings.searchSuggestEnabled.collect { enabled ->
+            state.searchSuggestEnabled = enabled
+            lastSearchSuggest = enabled
+            searchSuggestLoaded = true
         }
     }
     launch {
@@ -495,6 +507,13 @@ fun CoroutineScope.collectNeoSettingsSync(
             if (!safeBrowsingLoaded || enabled == lastSafeBrowsing) return@collect
             lastSafeBrowsing = enabled
             settings.setSafeBrowsingEnabled(enabled)
+        }
+    }
+    launch {
+        snapshotFlow { state.searchSuggestEnabled }.collect { enabled ->
+            if (!searchSuggestLoaded || enabled == lastSearchSuggest) return@collect
+            lastSearchSuggest = enabled
+            settings.setSearchSuggestEnabled(enabled)
         }
     }
     launch {

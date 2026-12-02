@@ -1,0 +1,119 @@
+# Minimal detekt config for spec 022 round 2 (R2-1).
+# Only the rulesets that find real defects are active: potential-bugs
+# (unsafe calls, implicit defaults, coroutine hazards) and complexity
+# (long methods, large classes, too many functions — hotspots worth a
+# look). Style/naming/formatting rulesets are OFF: the forked Fulguris
+# code predates this project and churning its style is out of scope.
+# Run: java -jar /tmp/detekt-cli.jar --input <dirs> --config
+# specs/022-round2-deep-scan/detekt.yml --report xml:specs/022-round2-deep-scan/detekt-report.xml
+# (CLI 1.23.8, downloaded from Maven Central; not a project dependency.)
+build:
+  maxIssues: 0
+  excludeCorrectable: false
+  weights:
+    complexity: 2
+    LongMethod: 1
+    LargeClass: 1
+    TooManyFunctions: 1
+    potential-bugs: 2
+
+complexity:
+  active: true
+  LongMethod:
+    active: true
+    threshold: 60
+  LongParameterList:
+    active: false
+  LargeClass:
+    active: true
+    threshold: 600
+  TooManyFunctions:
+    active: true
+    thresholdInFiles: 25
+    thresholdInClasses: 25
+  ComplexCondition:
+    active: true
+    threshold: 5
+  CyclomaticComplexMethod:
+    active: true
+    threshold: 20
+  CognitiveComplexMethod:
+    active: true
+    threshold: 20
+  NestedBlockDepth:
+    active: true
+    threshold: 4
+
+potential-bugs:
+  active: true
+  UnsafeCallOnNullableType:
+    active: true
+  UnsafeCast:
+    active: true
+  ImplicitDefaultLocale:
+    active: true
+  UnnecessarySafeCall:
+    active: false
+  DoubleMutabilityForCollection:
+    active: true
+  EqualsAlwaysReturnsTrueOrFalse:
+    active: true
+  ExitOutsideMain:
+    active: true
+  ImplicitUnitReturnType:
+    active: false
+  InvalidRange:
+    active: true
+  IteratorHasNextCallsNextMethod:
+    active: true
+  IteratorNotThrowingNoSuchElementException:
+    active: true
+  LateinitUsage:
+    active: false
+  MapGetWithNotNullAssertionOperator:
+    active: true
+  UnconditionalJumpStatementInLoop:
+    active: true
+  UnreachableCode:
+    active: true
+
+style:
+  active: false
+naming:
+  active: false
+comments:
+  active: false
+coroutines:
+  active: true
+  GlobalCoroutineUsage:
+    active: true
+  RedundantSuspendModifier:
+    active: true
+  SleepInsteadOfDelay:
+    active: true
+  SuspendFunWithFlowReturnType:
+    active: true
+exceptions:
+  active: true
+  TooGenericExceptionCaught:
+    active: true
+  PrintStackTrace:
+    active: true
+  RethrowCaughtException:
+    active: true
+  ReturnFromFinally:
+    active: true
+  SwallowedException:
+    active: true
+  ThrowingExceptionFromFinally:
+    active: true
+empty-blocks:
+  active: true
+  EmptyCatchBlock:
+    active: true
+  EmptyFunctionBlock:
+    active: false
+  EmptyIfBlock:
+    active: true
+  EmptyWhenBlock:
+    active: true
