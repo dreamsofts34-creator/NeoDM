@@ -81,6 +81,22 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
  *   connection is therefore a [SynchronizedConnection]: every native
  *   call on it and on every statement it prepares serializes on one
  *   per-connection monitor ([SharedConnectionState]).
+ * - One transaction at a time: serializing the statement stepping is
+ *   not enough — the legacy and pool paths also share ONE transaction
+ *   stack ([BundledDriverDatabase.txStack] + txFailed) across threads,
+ *   so a refresh transaction and a test transaction can nest levels on
+ *   each other. A failed level in one then poisons the shared txFailed
+ *   and the other's end ROLLBACKs the whole native transaction,
+ *   including the first one's already-visible writes (proven 2026-12-03:
+ *   the split-fault test lost seg3 this way). The bridge therefore
+ *   tracks the owning thread ([BundledDriverDatabase.txOwner]) and a
+ *   begin on another thread WAITS for the open transaction to end.
+ *   Each logical transaction runs on one thread (the transaction
+ *   context is limitedParallelism(1); a pool transaction() brackets one
+ *   suspend call with no dispatcher switch inside), so the waiter is
+ *   always a concurrent transaction, never a nested level of the open
+ *   one — and a nested begin on the owning thread never waits, so this
+ *   cannot deadlock.
  *
  * All access to the single underlying connection is serialized through
  * one monitor (`synchronized` is re-entrant, so nested calls from
@@ -309,6 +325,32 @@ private class BundledDriverDatabase(
     private val txStack = ArrayDeque<Boolean>()
     private var txFailed = false
     private var txListener: android.database.sqlite.SQLiteTransactionListener? = null
+    // The thread that opened the current outermost transaction, or null
+    // when no transaction is open. Room 2.8.5 drives the one shared
+    // connection through two paths on different threads — the legacy
+    // `withTransaction` (transaction executor, limitedParallelism(1))
+    // and the pool (`PassthroughConnection`, the calling thread or
+    // arch_disk_io) plus the InvalidationTracker refresh (arch_disk_io).
+    // Each logical transaction runs on ONE thread (the transaction
+    // context is limitedParallelism(1); a pool transaction() brackets
+    // one suspend call with no dispatcher switch inside), so a begin on
+    // a DIFFERENT thread while a transaction is open is always a
+    // CONCURRENT transaction, never a nested level of the open one —
+    // and it must wait for the open one to end instead of nesting on
+    // it. Without this, the two transactions share one txStack: the
+    // second one's levels nest on the first one's, a failed level
+    // poisons the shared txFailed, and the first one's end then
+    // ROLLBACKs the whole native transaction — including the second
+    // one's already-visible writes (proven 2026-12-03: the split-fault
+    // test lost seg3, the last insert, exactly this way — the refresh
+    // owned the native transaction, the insert nested on it, the
+    // faulted split poisoned txFailed, the refresh's end rolled it all
+    // back; the DIAG trace is in proof-ci-fix-25.md). The wait uses the
+    // bridge lock's monitor; endTransaction notifies when the stack
+    // empties, close() notifies too. A nested begin on the owning
+    // thread never waits, so no deadlock: the waiter holds nothing the
+    // owner needs.
+    private var txOwner: Thread? = null
 
     // ---- transactions (the legacy path Room's withTransaction uses) ----
 
@@ -338,6 +380,16 @@ private class BundledDriverDatabase(
             // past the commit boundary.
             txStack.clear()
             txFailed = false
+            txOwner = null
+        }
+        // Serialize logical transactions (see txOwner): if a transaction
+        // is open on another thread, wait for it to end instead of
+        // nesting on it — sharing one native transaction would let a
+        // failed level in one poison the other's commit. A begin on the
+        // owning thread is a nested level and proceeds. wait() releases
+        // the bridge lock while waiting, so the owner can finish.
+        while (txStack.isNotEmpty() && txOwner != null && txOwner != Thread.currentThread()) {
+            (lock as java.lang.Object).wait()
         }
         if (txStack.isEmpty() && !nativeInTransaction()) {
             execLocked(if (exclusive) "BEGIN IMMEDIATE" else "BEGIN")
@@ -348,6 +400,7 @@ private class BundledDriverDatabase(
         // BEGIN (SQLite would reject it). This level's end closes the
         // adopted transaction.
         txStack.addLast(false)
+        if (txStack.size == 1) txOwner = Thread.currentThread()
     }
 
     override fun beginTransactionWithListener(listener: android.database.sqlite.SQLiteTransactionListener) {
@@ -382,6 +435,11 @@ private class BundledDriverDatabase(
             } finally {
                 txFailed = false
             }
+            // The outermost level closed: this logical transaction is
+            // done — release the owner and wake any thread waiting to
+            // begin the next one (see txOwner).
+            txOwner = null
+            (lock as java.lang.Object).notifyAll()
             // Regression guard: the outermost end must leave the handle
             // back in autocommit. If a native transaction is still open,
             // the bridge has lost a level somewhere — fail loudly here
@@ -568,6 +626,8 @@ private class BundledDriverDatabase(
                     runCatching { if (nativeInTransaction()) execLocked("ROLLBACK") }
                     txStack.clear()
                     txFailed = false
+                    txOwner = null
+                    (lock as java.lang.Object).notifyAll()
                 }
                 // The pool closes this same shared connection too;
                 // a second close must not throw.
