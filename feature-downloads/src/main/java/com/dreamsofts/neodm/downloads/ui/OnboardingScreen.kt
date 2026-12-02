@@ -53,14 +53,12 @@ object OnboardingSteps {
 
 /**
  * One onboarding step. State is hoisted: the host owns the current
- * step, the NIA/crash toggles, and the permission request — this
- * screen never requests a permission itself.
+ * step, the crash toggle, and the permission request — this screen
+ * never requests a permission itself.
  */
 @Composable
 fun OnboardingScreen(
     step: OnboardingStep,
-    niaEnabled: Boolean,
-    onNiaChange: (Boolean) -> Unit,
     crashOptIn: Boolean,
     onCrashOptInChange: (Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
@@ -101,24 +99,6 @@ fun OnboardingScreen(
             OnboardingStep.PRIVACY -> {
                 Text(stringResource(R.string.onboarding_privacy), style = MaterialTheme.typography.headlineMedium)
                 TextButton(onClick = onPrivacyPolicy) { Text(stringResource(R.string.onboarding_privacy_policy)) }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(stringResource(R.string.onboarding_nia))
-                    Switch(
-                        checked = niaEnabled,
-                        onCheckedChange = onNiaChange,
-                        modifier = Modifier.semantics { contentDescription = context.getString(R.string.onboarding_nia_desc) },
-                    )
-                }
-                Text(
-                    "Off by default. When on, NeoDM adapts to your network " +
-                        "and device, on-device only.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

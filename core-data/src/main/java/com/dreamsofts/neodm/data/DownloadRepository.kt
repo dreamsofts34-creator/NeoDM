@@ -33,16 +33,27 @@ interface DownloadRepository {
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+        /** Spec 025 UX-13: reverse the sort's default order. */
+        reversed: Boolean = false,
     ): Flow<List<DownloadEntity>>
 
     suspend fun getBranch(
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+        /** Spec 025 UX-13: reverse the sort's default order. */
+        reversed: Boolean = false,
     ): List<DownloadEntity>
 
     suspend fun getByStatus(status: DownloadStatus): List<DownloadEntity>
     suspend fun getByStatuses(statuses: List<DownloadStatus>): List<DownloadEntity>
+
+    /**
+     * Spec 025 G1 (UX-13): every row's `.part` path (the live set
+     * for the orphan cleanup — a `.part` file whose path is not in
+     * this set belongs to no row).
+     */
+    suspend fun getPartPaths(): Set<String>
 
     /** Phase 3.13 (T093): history rows — incognito rows excluded. */
     suspend fun getHistoryByStatuses(statuses: List<DownloadStatus>): List<DownloadEntity>
@@ -70,6 +81,40 @@ interface DownloadRepository {
     suspend fun getPromotionSnapshot(queueId: Long?): PromotionSnapshot
     suspend fun insert(download: DownloadEntity): Long
     suspend fun update(download: DownloadEntity)
+
+    /**
+     * Spec 025 G2 (§26): the persisted `Resume` record (1DM's
+     * `com.aspsine.multithreaddownload.util.Resume`) — the atomic
+     * resume snapshot (URL, per-part ranges, validators, temp paths).
+     * Read on resume when the row's `useDBResume` is on; written on
+     * every checkpoint + pause. Deleted with the row.
+     */
+    suspend fun getResumeRecord(downloadId: Long): ResumeRecord?
+    suspend fun upsertResumeRecord(record: ResumeRecord)
+    suspend fun deleteResumeRecord(downloadId: Long)
+
+    /**
+     * Spec 025 UX-15: the per-download scheduler rows (1DM's Scheduler
+     * per download) — the row menu's "Schedule…" dialog reads/writes
+     * one row per download; the global row (id 0) is the default.
+     * [observeSchedules] feeds the list's "Scheduled" indicator.
+     */
+    suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity?
+    suspend fun upsertSchedule(entity: DownloadScheduleEntity)
+    suspend fun deleteSchedule(downloadId: Long)
+    fun observeSchedules(): Flow<List<DownloadScheduleEntity>>
+
+    /**
+     * Spec 025 G2 (§26): resets every row's `retriedInSession` flag
+     * (a new session retries fresh). Called once at engine start.
+     */
+    suspend fun clearRetriedInSession()
+
+    /**
+     * Spec 025 G2 (§11): the row handed to the Android DownloadManager,
+     * by its system download id (null when no row was handed off).
+     */
+    suspend fun getBySystemDownloadId(systemDownloadId: Long): DownloadEntity?
 
     /**
      * Phase 2.5 (FR-507, contracts §1.8): targeted write of one
@@ -200,20 +245,25 @@ class RoomDownloadRepository internal constructor(
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+        reversed: Boolean,
     ): Flow<List<DownloadEntity>> =
-        downloads.observeBranchRaw(BranchQueryBuilder.build(statuses, sort, groupByQueue))
+        downloads.observeBranchRaw(BranchQueryBuilder.build(statuses, sort, groupByQueue, reversed))
 
     override suspend fun getBranch(
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+        reversed: Boolean,
     ): List<DownloadEntity> =
-        downloads.getBranchRaw(BranchQueryBuilder.build(statuses, sort, groupByQueue))
+        downloads.getBranchRaw(BranchQueryBuilder.build(statuses, sort, groupByQueue, reversed))
     override suspend fun getByStatus(status: DownloadStatus): List<DownloadEntity> =
         downloads.getByStatus(status)
 
     override suspend fun getByStatuses(statuses: List<DownloadStatus>): List<DownloadEntity> =
         downloads.getByStatuses(statuses)
+
+    override suspend fun getPartPaths(): Set<String> =
+        downloads.getPartPaths().toSet()
 
     override suspend fun getHistoryByStatuses(statuses: List<DownloadStatus>): List<DownloadEntity> =
         downloads.getHistoryByStatuses(statuses)
@@ -254,6 +304,38 @@ class RoomDownloadRepository internal constructor(
         DownloadValidation.validate(download)
         writeMutex.withLock { downloads.update(download) }
     }
+
+    override suspend fun clearRetriedInSession() {
+        writeMutex.withLock { downloads.clearRetriedInSession() }
+    }
+
+    override suspend fun getResumeRecord(downloadId: Long): ResumeRecord? =
+        db.resumeDao().get(downloadId)
+
+    override suspend fun getBySystemDownloadId(systemDownloadId: Long): DownloadEntity? =
+        downloads.getBySystemDownloadId(systemDownloadId)
+
+    override suspend fun upsertResumeRecord(record: ResumeRecord) {
+        writeMutex.withLock { db.resumeDao().upsert(record) }
+    }
+
+    override suspend fun deleteResumeRecord(downloadId: Long) {
+        writeMutex.withLock { db.resumeDao().delete(downloadId) }
+    }
+
+    override suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity? =
+        db.downloadScheduleDao().get(downloadId)
+
+    override suspend fun upsertSchedule(entity: DownloadScheduleEntity) {
+        writeMutex.withLock { db.downloadScheduleDao().upsert(entity) }
+    }
+
+    override suspend fun deleteSchedule(downloadId: Long) {
+        writeMutex.withLock { db.downloadScheduleDao().delete(downloadId) }
+    }
+
+    override fun observeSchedules(): Flow<List<DownloadScheduleEntity>> =
+        db.downloadScheduleDao().observeAll()
 
     override suspend fun setSpeedLimitBytesPerSec(id: Long, bytesPerSec: Long?, nowMs: Long) {
         writeMutex.withLock { downloads.setSpeedLimitBytesPerSec(id, bytesPerSec, nowMs) }
@@ -364,6 +446,10 @@ class RoomDownloadRepository internal constructor(
     override suspend fun delete(id: Long) {
         writeMutex.withLock {
             downloads.delete(id)
+            // Spec 025 G2 (§26): the resume record dies with its row —
+            // a later add of the same URL must not resurrect a stale
+            // resume snapshot.
+            db.resumeDao().delete(id)
             // Phase 6.3 (T031, FR-636, matrix case 8): deleting the
             // download row prunes its `hash_index` row, so a later add
             // of the same URL finds NO_MATCH instead of warning about

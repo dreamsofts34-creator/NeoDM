@@ -260,6 +260,19 @@
             android:name="com.dreamsofts.neodm.browser.BrowserActivity"
             android:exported="false"
             android:process=":browser" />
+
+        <!-- Spec 025 H (§15): the camera capture for a page's file
+             input — the camera app writes the photo through this
+             provider into our cache (never exported). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

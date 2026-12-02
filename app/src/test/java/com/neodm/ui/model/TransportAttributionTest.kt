@@ -121,13 +121,12 @@ class TransportAttributionTest {
     }
 
     @Test
-    fun `both available with wifi active - wifi line carries the speed, dual rule applies`() {
+    fun `both available with wifi active - wifi line carries the speed`() {
         val state = stateOn(wifiAvailable = true, cellularAvailable = true, activeIsWifi = true)
         state.downloads.add(runningRow(5.2f))
         assertEquals(ActiveTransport.WIFI, state.activeTransport)
         assertEquals(5.2f, state.wifiSpeed, 0.001f)
         assertEquals(0f, state.mobileSpeed, 0.001f)
-        assertTrue(dualEnabledEffective(preference = true, wifiAvailable = true, cellularAvailable = true))
     }
 
     @Test

@@ -844,4 +844,42 @@ class SpeedLimiterHarnessTest {
             afterUnthrottled.learnedConnectionLimit,
         )
     }
+
+    // ---- Spec 025 Batch F (UX-24): the per-download speed cap on
+    // the EnqueueRequest reaches the row, on both enqueue paths ----
+
+    @Test
+    fun `enqueue file with a speed limit stores it on the row`() = runBlocking {
+        start()
+        val id = k().engine.enqueue(
+            EnqueueRequest(
+                srv().url("range-ok"),
+                speedLimitBytesPerSec = 4 * MiB,
+            ),
+        )
+        assertEquals(4 * MiB, k().repository.get(id)!!.speedLimitBytesPerSec)
+    }
+
+    @Test
+    fun `enqueue file without a speed limit stores null`() = runBlocking {
+        start()
+        val id = k().engine.enqueue(EnqueueRequest(srv().url("range-ok")))
+        assertEquals(null, k().repository.get(id)!!.speedLimitBytesPerSec)
+    }
+
+    @Test
+    fun `enqueue playlist with a speed limit stores it on the row`() = runBlocking {
+        start()
+        val id = k().engine.enqueue(
+            EnqueueRequest(
+                srv().url("range-ok"),
+                transferKind = com.dreamsofts.neodm.data.TransferKind.PLAYLIST,
+                segments = listOf(PlaylistSegmentInput(url = srv().url("range-ok"))),
+                speedLimitBytesPerSec = 2 * MiB,
+            ),
+        )
+        val row = k().repository.get(id)!!
+        assertEquals(com.dreamsofts.neodm.data.TransferKind.PLAYLIST, row.transferKind)
+        assertEquals(2 * MiB, row.speedLimitBytesPerSec)
+    }
 }

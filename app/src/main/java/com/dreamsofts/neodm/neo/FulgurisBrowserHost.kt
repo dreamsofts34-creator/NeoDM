@@ -8,9 +8,11 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -34,21 +36,45 @@ import android.print.PrintManager
 import androidx.webkit.WebViewCompat
 import com.dreamsofts.neodm.BuildConfig
 import com.dreamsofts.neodm.R
-import com.dreamsofts.neodm.browser.AdBlockListLoader
+import com.dreamsofts.neodm.browser.BrowserDownloadInfo
+import com.dreamsofts.neodm.browser.DownloadHandoff
+import com.dreamsofts.neodm.browser.DownloadInfoBuilder
+import com.dreamsofts.neodm.browser.DownloadRefresh
+import com.dreamsofts.neodm.browser.FacebookSource
+import com.dreamsofts.neodm.browser.MegaSource
+import com.dreamsofts.neodm.browser.MegaTokenStore
+import com.dreamsofts.neodm.browser.GrabberRepository
 import com.dreamsofts.neodm.browser.IncognitoManager
 import com.dreamsofts.neodm.browser.MediaKind
+import com.dreamsofts.neodm.browser.MediaProber
 import com.dreamsofts.neodm.browser.MediaSniffer
 import com.dreamsofts.neodm.browser.NavHistoryEntry
+import com.dreamsofts.neodm.browser.SnifferSiteSettings
 import com.dreamsofts.neodm.browser.PermissionGrant
 import com.dreamsofts.neodm.browser.SitePermission
 import com.dreamsofts.neodm.browser.SiteSettings
+import com.dreamsofts.neodm.browser.adblock.AdBlockDecision
+import com.dreamsofts.neodm.browser.adblock.AdBlockEngineHolder
+import com.dreamsofts.neodm.browser.adblock.FilterResourceType
+import com.dreamsofts.neodm.browser.adblock.ScriptletCatalog
+import com.dreamsofts.neodm.browser.canonicalPermissionHost
+import com.dreamsofts.neodm.data.HlsAesKeyStore
 import com.dreamsofts.neodm.fulguris.AppLaunchOption
 import com.dreamsofts.neodm.fulguris.DomainSettings
 import com.dreamsofts.neodm.fulguris.FulgurisCorePreferences
 import com.dreamsofts.neodm.fulguris.FulgurisHost
 import com.dreamsofts.neodm.fulguris.NoYesAsk
 import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
-import com.dreamsofts.neodm.fulguris.adblock.ListAdBlocker
+import com.dreamsofts.neodm.fulguris.sw.ServiceWorkerDownloadBridge
+import com.dreamsofts.neodm.network.DownloadHttpClient
+import com.dreamsofts.neodm.network.OkHttpProbeClient
+import com.dreamsofts.neodm.network.ProbeClient
+import com.dreamsofts.neodm.fulguris.adblock.FilterEngineAdBlock
+import com.dreamsofts.neodm.fulguris.adblock.PopupDecision
+import com.dreamsofts.neodm.fulguris.adblock.PopupHandling
+import com.dreamsofts.neodm.fulguris.adblock.PopupPolicy
+import com.dreamsofts.neodm.fulguris.adblock.ResourceTypeHintWaiter
+import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
 import com.dreamsofts.neodm.fulguris.browser.SessionsManager
 import com.dreamsofts.neodm.fulguris.browser.TabModelFromBundle
 import com.dreamsofts.neodm.fulguris.browser.TabPreviewStore
@@ -72,6 +98,7 @@ import com.dreamsofts.neodm.fulguris.view.WebViewEx
 import com.dreamsofts.neodm.fulguris.view.webrtc.WebRtcPermissionsModel
 import com.dreamsofts.neodm.logging.LogTags
 import com.dreamsofts.neodm.logging.NeoLog
+import com.dreamsofts.neodm.logging.WebViewSettingsSnapshot
 import com.neodm.ui.model.BrowserHostBridge
 import com.neodm.ui.model.BrowserTab
 import com.neodm.ui.model.BlobDownloadProgress
@@ -90,6 +117,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.util.UUID
 
 /**
@@ -143,6 +172,36 @@ import java.util.UUID
 class FulgurisBrowserHost(
     context: Context,
     private val state: NeoState,
+    /**
+     * Spec 025 Batch F (§5/§6): the Connect prober's client
+     * (injected by MainActivity; null in tests — the host builds
+     * its own probe client then, and the sniffer still works
+     * without a prober, just without MIME/size resolution).
+     */
+    probeClient: ProbeClient? = null,
+    /**
+     * Spec 025 Batch F (UX-28): the stored HLS AES keys (injected
+     * by MainActivity — the Hilt @Singleton over the
+     * `neodm_settings` DataStore; a second DataStore instance on
+     * the same file would corrupt it, so the host never builds its
+     * own). Null in tests — the HLS-keys section hides then.
+     */
+    val hlsAesKeyStore: HlsAesKeyStore? = null,
+    /**
+     * Spec 025 Batch G1 (§10): the browser refresh coordinator
+     * (injected by MainActivity; null in tests — the hand-off then
+     * treats every capture as a normal download and the refresh
+     * session never starts, which is the same outcome as no binding).
+     */
+    val refreshCoordinator: BrowserRefreshCoordinator? = null,
+    /**
+     * Spec 025 Batch G1 (UX-27): the MEGA login token's store
+     * (injected by MainActivity — the EngineSettings-backed impl
+     * over the `megaToken` DataStore key; null in tests — the MEGA
+     * dialog hides the token field then). The token is a credential:
+     * never logged, never in a row.
+     */
+    val megaTokenStore: MegaTokenStore? = null,
 ) : BrowserHostBridge, FulgurisHost {
 
     override val activityContext: Context = context
@@ -153,7 +212,43 @@ class FulgurisBrowserHost(
     val prefsStore = BrowserPrefsStore(appContext)
     private val tabStore = TabStore(appContext)
     private val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val sniffer = MediaSniffer()
+    /**
+     * Spec 025 Batch F (§5/§6): the 3-input sniffer (intercept
+     * records + the document-start engine + the SW bridge) with its
+     * Connect prober. The per-site settings come from the host's
+     * `DomainSettings` cache (sync reads); a new capture refreshes
+     * the media sheet when it is the current tab's.
+     */
+    private val mediaProber: MediaProber? = runCatching {
+        MediaProber(probeClient ?: OkHttpProbeClient(DownloadHttpClient.createProbeClient()))
+    }.getOrNull()
+    private val sniffer = MediaSniffer(
+        siteSettings = object : SnifferSiteSettings {
+            override fun captureResources(domain: String): Boolean =
+                domainSettings.getCaptureResources(domain)
+            override fun cacheIFrameUrlsEnabled(domain: String): Boolean =
+                domainSettings.getCacheIFrameUrlsEnabled(domain)
+            override fun additionalContentTypes(domain: String): Set<String> =
+                domainSettings.getAdditionalContentTypesInSniffer(domain)
+            override fun additionalFileExtensions(domain: String): Set<String> =
+                domainSettings.getAdditionalFileExtensionsInSniffer(domain)
+            override fun additionalFileTypeAndContentType(domain: String): String =
+                domainSettings.getAdditionalFileTypeAndContentTypeInSnifferStr(domain)
+            override fun additionalResourceSniffing(domain: String): Boolean =
+                domainSettings.getAdditionalResourceSniffing(domain)
+            override fun additionalResourceContentTypes(domain: String): Set<String> =
+                domainSettings.getAdditionalResourceContentTypes(domain)
+            override fun additionalResourceExtensions(domain: String): Set<String> =
+                domainSettings.getAdditionalResourceExtensions(domain)
+        },
+        prober = mediaProber,
+        scope = hostScope,
+        onCaptured = { tabId, _ ->
+            if (currentTabId?.toString() == tabId) refreshDetectedMedia()
+        },
+    )
+    /** Spec 025 Batch F (§6): the Grabber over the sniffer's store. */
+    val grabber = GrabberRepository(sniffer, mediaProber)
     private val incognitoManager = IncognitoManager()
     private val tabPreviewStore = TabPreviewStore(application)
     private val faviconModel = FaviconModel(application)
@@ -165,6 +260,101 @@ class FulgurisBrowserHost(
     /** The core's per-domain settings, backed by the in-memory cache. */
     private val domainSettings = NeoDomainSettings()
 
+    /**
+     * The §7 ad-block engine (spec 025 Batch C): the real three-engine
+     * AdBlock (base / manual / temp, compiled filter lists, loadurl
+     * rules, cosmetics), one per process, shared with Settings (the
+     * controller). The per-site and global gates are wired live: the
+     * engine reads them per request, so toggling the blocker needs no
+     * rebuild.
+     */
+    private val adBlock = AdBlockEngineHolder.get(appContext).also { engine ->
+        engine.isBlockAdForPage = { pageUrl ->
+            domainSettings.adBlockEnabled(hostOf(pageUrl) ?: "")
+        }
+        engine.globalEnabled = { state.adBlock }
+    }
+
+    /**
+     * The §7 engine seam for the pipeline (spec 025 Batch C): the
+     * real engine behind the [NetworkAdBlock] interface. The decision
+     * lambda calls the facade and maps its answer to the pipeline's
+     * [NetworkDecision] (redirect / noopframe / empty responses);
+     * the hint waiter consults the engine's compiled rules (generation
+     * ≥ 0) and falls back to the extension hint.
+     */
+    private val networkAdBlock = FilterEngineAdBlock(
+        isBlockAdForPage = { pageUrl -> adBlock.isBlockAd(pageUrl) },
+        decide = { tabId, request, pageUrl, isMainFrame, isSubdocument, xhrConsumed, hint ->
+            val decision = adBlock.getNetworkResponse(
+                tabId = tabId,
+                pageUrl = pageUrl,
+                url = request.url.toString(),
+                isBlockAd = adBlock.isBlockAd(pageUrl),
+                headers = request.requestHeaders,
+                mainFrame = isMainFrame,
+                subdoc = isSubdocument,
+                xhrConsumed = xhrConsumed,
+                method = request.method,
+                hint = (hint ?: ResourceTypeHint.fromUrl(request.url.toString())).toFilterResourceType(),
+            )
+            decision.toNetworkDecision(ScriptletCatalog::redirectResource)
+        },
+        skipTarget = { tabId, url, blocked -> adBlock.getUrlSkipTarget(tabId, url, blocked) },
+        cacheCosmetics = { pageUrl -> adBlock.cosmetics.cacheCosmeticFiltersInfo(pageUrl) },
+        hintWaiter = ResourceTypeHintWaiter(
+            completedGeneration = { adBlock.engine.completedBaseGeneration },
+            engineHintFor = { url -> adBlock.engine.hintFor(url, url)?.toResourceTypeHint() },
+        ),
+        // §7.5 block-page actions: allow once = a session-only
+        // exception for the exact URL (temp engine — never
+        // persisted), whitelist = the persisted site whitelist.
+        // Both wait until the engine has picked the change up, then
+        // reload the page so the user sees the result.
+        allowOnceAction = { url ->
+            hostScope.launch {
+                adBlock.addTempExceptionAndWait(url)
+                reloadCurrent()
+            }
+        },
+        whitelistSiteAction = { host ->
+            hostScope.launch {
+                adBlock.addWhiteListAndWait(host)
+                reloadCurrent()
+            }
+        },
+        // Batch D (§3.1): the AJAX allow check — the facade's
+        // getAjaxResponse (same rules, XHR type). Allowed only
+        // when the engine answers Allowed (a Redirect is an
+        // interception, not an allow — the script neuters it).
+        ajaxAllowed = { tabId, pageUrl, url, method ->
+            adBlock.getAjaxResponse(
+                tabId = tabId,
+                pageUrl = pageUrl,
+                url = url,
+                isBlockAd = adBlock.isBlockAd(pageUrl),
+                headers = emptyMap(),
+                method = method,
+            ) == AdBlockDecision.Allowed
+        },
+        // Batch D (§3.8): the WebSocket allow check — the facade's
+        // getNetworkResponse with the WEBSOCKET resource type.
+        webSocketAllowed = { tabId, pageUrl, url ->
+            adBlock.getNetworkResponse(
+                tabId = tabId,
+                pageUrl = pageUrl,
+                url = url,
+                isBlockAd = adBlock.isBlockAd(pageUrl),
+                headers = emptyMap(),
+                mainFrame = false,
+                subdoc = false,
+                xhrConsumed = false,
+                method = "GET",
+                hint = FilterResourceType.WEBSOCKET,
+            ) == AdBlockDecision.Allowed
+        },
+    )
+
     private val tabsManager = TabsManager(
         application = application,
         homePageInitializer = HomePageInitializer(),
@@ -173,14 +363,53 @@ class FulgurisBrowserHost(
         prefs = corePrefs,
         sessionsManager = sessionsManager,
         domainSettings = domainSettings,
-        adBlocker = ListAdBlocker(
-            blockedHosts = AdBlockListLoader.load(appContext),
-            isSiteExempt = { host -> domainSettings.siteSettings(host).adBlockerOff },
-            enabled = { state.adBlock },
-        ),
+        networkAdBlock = networkAdBlock,
         faviconModel = faviconModel,
         webRtcPermissionsModel = WebRtcPermissionsModel(),
     ).also { it.host = this }
+
+    init {
+        // The Settings screen drives the engine through this controller
+        // (lists, manual rules, whitelist, maintenance actions).
+        state.adBlockController = adBlock
+        // Spec 025 Batch G1 (§9): when the editor closes, the blob
+        // it retained while open is released (the owner is dropped,
+        // the blob itself stays for the download to read).
+        state.onDownloadEditorClosed = {
+            editorBlobUrl?.let { releaseBlobForEditor(it) }
+            editorBlobUrl = null
+        }
+    }
+
+    /**
+     * Spec 025 Batch G1 (§9): opens the editor for a hand-off
+     * `DownloadInfo`, 10 ms after the hand-off (1DM's `postDelayed`
+     * — the WebView finishes its current work before the dialog
+     * appears, so the editor never races the listener's thread).
+     * A blob target is retained first (the editor's owner), so the
+     * page's blob registry cannot evict it while the user decides.
+     */
+    private suspend fun openEditor(info: BrowserDownloadInfo) {
+        if (info.isBlob) retainBlobForEditor(info.url)
+        kotlinx.coroutines.delay(10)
+        state.openDownloadEditorForInfo(info)
+    }
+
+    /** The blob URL the editor retained (null = none). */
+    private var editorBlobUrl: String? = null
+
+    /** Retains a blob for the editor (the `download-editor` owner). */
+    private fun retainBlobForEditor(url: String) {
+        editorBlobUrl = url
+        val script = DownloadHandoff.buildBlobRetainScript(url, EDITOR_BLOB_OWNER)
+        currentTab()?.webView?.evaluateJavascript(script, null)
+    }
+
+    /** Releases the editor's retain on a blob (the blob itself is kept). */
+    private fun releaseBlobForEditor(url: String) {
+        val script = DownloadHandoff.buildBlobReleaseScript(url, EDITOR_BLOB_OWNER, remove = false)
+        currentTab()?.webView?.evaluateJavascript(script, null)
+    }
 
     // ---- Live state (read by FulgurisBrowserPage / the UI) ----
 
@@ -231,12 +460,27 @@ class FulgurisBrowserHost(
         private set
 
     // ---- Pending answers (one dialog at a time per kind) ----
+    //
+    // Spec 025 H (P-3, spec 022 deferred): the site-permission
+    // requests (WebRTC + geolocation) share ONE FIFO queue
+    // ([PendingPermissionQueue]) — the old single slot per kind let
+    // two simultaneous requests clobber each other and left the
+    // second callback unanswered. The host shows the head's dialog
+    // only; on answer or dismiss it completes the head and shows
+    // the next. (HTTP auth, SSL, JS, and form-resubmission keep
+    // their own single slots — a page asks those one at a time.)
 
-    private var pendingSitePermissions: List<SitePermission>? = null
-    private var pendingWebRtcOrigin: String? = null
-    private var pendingWebRtcDecision: ((Boolean) -> Unit)? = null
-    private var pendingGeolocationOrigin: String? = null
-    private var pendingGeolocationResult: ((Boolean, Boolean) -> Unit)? = null
+    private val pendingPermissions = PendingPermissionQueue()
+
+    /**
+     * Spec 025 H (§15): the transient per-host permission map —
+     * session-only overrides (never persisted, never written to
+     * disk). Consulted before the persisted store in both request
+     * paths.
+     */
+    private val sessionPermissions = SessionPermissionOverrides()
+
+    private var pendingAskOpenTab: android.os.Message? = null
     private var pendingHttpAuthResult: ((String?, String?) -> Unit)? = null
     private var pendingSslResult: ((Boolean) -> Unit)? = null
     private var pendingJsResult: ((String?) -> Unit)? = null
@@ -273,6 +517,25 @@ class FulgurisBrowserHost(
     /** The current tab's SSL state (recorded; the lock UI reads the URL scheme today). */
     private var currentSslState: SslState = SslState.None
 
+    /**
+     * Spec 025 H (§13): per-tab crash-retry counts (engine tab id →
+     * crashes since the tab's last successful page finish). At the
+     * threshold ([CRASH_RETRY_LIMIT]) the crash card offers no
+     * Reload — only Close — so a crash-loop URL cannot loop
+     * forever. A tab's count is dropped when it finishes a page or
+     * is closed.
+     */
+    private val crashRetries = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+
+    /**
+     * Spec 025 H (§13): the one-card guard — true while the crash
+     * card is showing. `onRenderProcessGone` can fire off the main
+     * thread (the renderer thread), so the guard is atomic where the
+     * Compose state alone would race; every site that clears the
+     * card clears this with it (see [clearCrashCard]).
+     */
+    private val crashCardShowing = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private var nextLocalId = 1000L
     private var nextTabIncognito = false
     private var lastFeedMedia: FeedMedia? = null
@@ -283,6 +546,11 @@ class FulgurisBrowserHost(
     private var tabStoreImportPending: List<PersistedTab>? = null
 
     init {
+        // Spec 025 Batch A (§1): the Debug-logs export header
+        // carries the current tab's WebView settings — the provider
+        // reads them live, so the export always proves the
+        // configuration the report was taken with.
+        NeoLog.webViewSettingsProvider = ::currentWebViewSettingsSnapshot
         // The link menu's Copy / Share (set here — the host owns the
         // clipboard and the share intent; the state only holds hooks).
         state.onCopyLink = { url ->
@@ -366,6 +634,9 @@ class FulgurisBrowserHost(
                 if (reload) tab.reload()
             }
         }
+        // Spec 025 UX-11: the gesture override changed — re-apply the
+        // exclusion rects + swipe detector to the current tab's WebView.
+        state.onGestureOverrideChanged = { applyGestureOverride() }
         state.onConfirmBlobDownload = { request, name ->
             currentTab()?.downloadListener?.confirmBlobDownload(request.copy(filename = name))
         }
@@ -409,7 +680,7 @@ class FulgurisBrowserHost(
         override val textEncoding: String = "UTF-8"
         override val newTabPosition: NewTabPosition = NewTabPosition.AFTER_CURRENT_TAB
         override val maxTabCount: Int = 10000
-        override val restoreTabsOnStartup: Boolean = true
+        override val restoreTabsOnStartup: Boolean get() = state.restoreTabsOnStartup
         override val popupsEnabled: Boolean = true
         override val loadImages: Boolean = true
         override val forceZoom: Boolean = false
@@ -447,6 +718,10 @@ class FulgurisBrowserHost(
         private var siteSslError: Map<String, NoYesAsk> = emptyMap()
 
         suspend fun loadAll(store: BrowserPrefsStore) {
+            // Spec 025 H (P-2): the one-time permission-key migration
+            // runs with the startup load (idempotent; best-effort —
+            // a failed migration must not block the browser start).
+            runCatching { store.migratePermissionKeys() }
             siteSettings = store.allSiteSettings()
             sitePermissions = store.all()
             siteLaunchApp = store.allSiteLaunchApp()
@@ -454,42 +729,106 @@ class FulgurisBrowserHost(
         }
 
         fun siteSettings(host: String): SiteSettings =
-            siteSettings[host.lowercase()] ?: SiteSettings()
+            siteSettings[canonicalPermissionHost(host)] ?: SiteSettings()
 
         fun sitePermission(host: String, permission: SitePermission): PermissionGrant? =
-            sitePermissions[host.lowercase()]?.get(permission)
+            sitePermissions[canonicalPermissionHost(host)]?.get(permission)
 
         /** Every stored grant, by host (spec 021 B-05 — the Site permissions screen's source). */
         fun allSitePermissions(): Map<String, Map<SitePermission, PermissionGrant>> = sitePermissions
 
         fun refreshSiteSettings(host: String, settings: SiteSettings) {
-            siteSettings = siteSettings + (host.lowercase() to settings)
+            siteSettings = siteSettings + (canonicalPermissionHost(host) to settings)
         }
 
         fun refreshSitePermission(host: String, permission: SitePermission, grant: PermissionGrant) {
-            val hostMap = (sitePermissions[host.lowercase()] ?: emptyMap()) + (permission to grant)
-            sitePermissions = sitePermissions + (host.lowercase() to hostMap)
+            val key = canonicalPermissionHost(host)
+            val hostMap = (sitePermissions[key] ?: emptyMap()) + (permission to grant)
+            sitePermissions = sitePermissions + (key to hostMap)
         }
 
         override fun desktopMode(domain: String): Boolean = siteSettings(domain).desktopMode
-        override fun darkMode(domain: String): Boolean = isAppDarkTheme()
+        override fun darkMode(domain: String): Boolean =
+            // Spec 025 Batch A (§21): a site can force dark mode
+            // (its stored `darkMode` flag) on top of the app theme.
+            // Stored rows default to false, so existing behaviour
+            // (app theme only) is unchanged.
+            siteSettings(domain).darkMode || isAppDarkTheme()
         override fun javaScriptEnabled(domain: String): Boolean = siteSettings(domain).javaScriptEnabled
         override fun thirdPartyCookiesEnabled(domain: String): Boolean = siteSettings(domain).thirdPartyCookies
         override fun domStorageEnabled(domain: String): Boolean = true
+        override fun blockImages(domain: String): Boolean = siteSettings(domain).blockImages
+        override fun userAgentMode(domain: String): Int = siteSettings(domain).useragent
+        override fun adBlockEnabled(domain: String): Boolean =
+            // Spec 025 Batch B (§2 step 8): the global toggle AND not
+            // per-site off. Stored rows default adBlockerOff to false,
+            // so existing behaviour (global only) is unchanged.
+            state.adBlock && !siteSettings(domain).adBlockerOff
+        override fun blockWebsite(domain: String): Boolean = siteSettings(domain).blockWebsite
+        override fun ignoreSslErrors(domain: String): Boolean = siteSettings(domain).ignoreSSLErrors
+        override fun httpsEverywhere(domain: String): Boolean = siteSettings(domain).httpsEverywhere
+        override fun blockWebRTCLeak(domain: String): Boolean = siteSettings(domain).blockWebRTCLeak
+        override fun allowOpenExternalApp(domain: String): Boolean = siteSettings(domain).allowOpenExternalApp
+        override fun askOpenTab(domain: String): Boolean = siteSettings(domain).askOpenTab
+
+        /**
+         * Spec 025 Batch F (§5 rows 22–24): the media sniffer's
+         * per-site settings, read from the cached `SiteSettings`.
+         * `captureResources` defaults TRUE (1DM's m9076 default) —
+         * the model default is true and the v2→v3 migration flips
+         * stored rows to 1, so an unconfigured site captures.
+         */
+        override fun getCaptureResources(domain: String): Boolean =
+            siteSettings(domain).captureResources
+        override fun getCacheIFrameUrlsEnabled(domain: String): Boolean =
+            siteSettings(domain).cacheIFrameUrls
+        override fun getAdditionalContentTypesInSniffer(domain: String): Set<String> =
+            siteSettings(domain).additionalContentTypes
+        override fun getAdditionalFileExtensionsInSniffer(domain: String): Set<String> =
+            siteSettings(domain).additionalFileExtensions
+        override fun getAdditionalFileTypeAndContentTypeInSnifferStr(domain: String): String =
+            siteSettings(domain).additionalFileTypeAndContentType
+        override fun getAdditionalResourceSniffing(domain: String): Boolean =
+            siteSettings(domain).additionalResourceSniffing
+        override fun getAdditionalResourceContentTypes(domain: String): Set<String> =
+            siteSettings(domain).additionalResourceContentTypes
+        override fun getAdditionalResourceExtensions(domain: String): Set<String> =
+            siteSettings(domain).additionalResourceExtensions
         override fun locationEnabled(domain: String): Boolean =
             sitePermission(domain, SitePermission.LOCATION) == PermissionGrant.ALLOW
 
         override fun launchApp(domain: String): NoYesAsk =
-            siteLaunchApp[domain.lowercase()] ?: NoYesAsk.ASK
+            siteLaunchApp[canonicalPermissionHost(domain)] ?: NoYesAsk.ASK
 
         override fun sslError(domain: String): NoYesAsk =
-            siteSslError[domain.lowercase()] ?: NoYesAsk.ASK
+            siteSslError[canonicalPermissionHost(domain)] ?: NoYesAsk.ASK
+
+        /**
+         * Spec 025 Batch D (§8): whether this site may open popups
+         * (the 1DM popup policy, read at the JS layer). ALLOW opens
+         * natively; BLOCK / ASK do not (the JS records the call and
+         * the native side vetoes it — the notice offers Show /
+         * Always allow instead). The resolved policy is
+         * [popupPolicyFor]; the global default is BLOCK.
+         */
+        override fun isPopupAllowed(domain: String): Boolean =
+            popupPolicyFor(domain) == PopupHandling.ALLOW
+
+        /**
+         * Spec 025 Batch D (§3.4): the popup override mode — 0
+         * (off, let `window.open` through natively) when the site
+         * explicitly allows popups, else 1 (capture — record the
+         * call through `prepareWindowOpen` so the native side can
+         * match it to a token and veto it).
+         */
+        override fun getPopupOverrideMode(domain: String): Int =
+            if (isPopupAllowed(domain)) 0 else 1
 
         override fun textZoom(domain: String): Int =
-            siteSettings[domain.lowercase()]?.textZoom ?: (corePrefs.browserTextSize + 50)
+            siteSettings[canonicalPermissionHost(domain)]?.textZoom ?: (corePrefs.browserTextSize + 50)
 
         /** True when the host has a stored per-site setting (spec 021 B-06: its textZoom wins over the global size). */
-        fun hasSiteTextZoom(host: String): Boolean = siteSettings.containsKey(host.lowercase())
+        fun hasSiteTextZoom(host: String): Boolean = siteSettings.containsKey(canonicalPermissionHost(host))
 
         override fun setDomainOverride(
             domain: String,
@@ -501,23 +840,33 @@ class FulgurisBrowserHost(
             locationEnabled: Boolean?,
             launchApp: NoYesAsk?,
             sslError: NoYesAsk?,
+            blockImages: Boolean?,
+            useragent: Int?,
         ) {
-            val key = domain.lowercase()
+            // Spec 025 H (P-2): the override key is the canonical
+            // host, never a full origin.
+            val key = canonicalPermissionHost(domain)
             // Site settings: merge the override into the stored row.
+            // `copy` preserves every field the override does not
+            // touch (the old constructor form silently dropped
+            // `popupsAllowed` and the §21-minimal fields).
             val base = siteSettings(key)
-            val merged = SiteSettings(
+            val merged = base.copy(
                 javaScriptEnabled = javaScriptEnabled ?: base.javaScriptEnabled,
                 thirdPartyCookies = thirdPartyCookiesEnabled ?: base.thirdPartyCookies,
                 desktopMode = desktopMode ?: base.desktopMode,
-                textZoom = base.textZoom,
-                adBlockerOff = base.adBlockerOff,
+                darkMode = darkMode ?: base.darkMode,
+                blockImages = blockImages ?: base.blockImages,
+                useragent = useragent ?: base.useragent,
             )
-            if (desktopMode != null || javaScriptEnabled != null || thirdPartyCookiesEnabled != null) {
+            if (desktopMode != null || javaScriptEnabled != null || thirdPartyCookiesEnabled != null ||
+                darkMode != null || blockImages != null || useragent != null
+            ) {
                 refreshSiteSettings(key, merged)
                 hostScope.launch { prefsStore.set(key, merged) }
             }
-            // darkMode / domStorageEnabled have no per-site NeoDM
-            // setting — the override is a no-op (documented).
+            // domStorageEnabled has no per-site NeoDM setting — the
+            // override is a no-op (documented).
             if (locationEnabled != null) {
                 val grant = if (locationEnabled) PermissionGrant.ALLOW else PermissionGrant.DENY
                 refreshSitePermission(key, SitePermission.LOCATION, grant)
@@ -543,6 +892,9 @@ class FulgurisBrowserHost(
     )
 
     companion object {
+        /** The blob registry owner for the editor's retain (§9). */
+        const val EDITOR_BLOB_OWNER: String = "download-editor"
+
         /** The pinned-shortcut action: open MainActivity at a browser URL. */
         const val ACTION_OPEN_BROWSER_URL: String = "com.dreamsofts.neodm.action.OPEN_BROWSER_URL"
 
@@ -581,7 +933,7 @@ class FulgurisBrowserHost(
             // switching back rebuilds that tab anyway. Re-selecting
             // the SAME tab (crash recovery) must NOT clear it here:
             // the card clears when the reload commits (onPageStarted).
-            if (prevTab != null && prevTab != tab) state.clearTabCrashed()
+            if (prevTab != null && prevTab != tab) clearCrashCard()
             // A blank-URL tab is a target=_blank that has not committed
             // yet (spec 020): pageUrl stays null and the pending flag
             // (state.pageTabPending) keeps the tab's own page — its
@@ -643,8 +995,22 @@ class FulgurisBrowserHost(
         // the page) — open a fresh home tab when the last one closed.
         if (tabsManager.size() == 0) {
             nextTabIncognito = false
-            tabsManager.newTab(HomePageInitializer(), show = true)
+            runCatching { tabsManager.newTab(HomePageInitializer(), show = true) }
+                .onFailure { state.showTabCreateFailed() }
         }
+    }
+
+    override fun onTabCreateFailedDismissed() {
+        // Spec 025 H (§12): dismissing the tab-creation error with
+        // zero tabs left closes the browser — there is nothing to show.
+        if (tabsManager.size() == 0) {
+            (activityContext as? Activity)?.finish()
+        }
+    }
+
+    override fun closeBrowser() {
+        // Spec 025 H (§13): the crash card's "Close browser" action.
+        (activityContext as? Activity)?.finish()
     }
 
     override fun onMaxTabReached() {
@@ -690,6 +1056,9 @@ class FulgurisBrowserHost(
             state.canGoBack = tab.canGoBack()
             state.canGoForward = tab.canGoForward()
             state.browserUserAgent = tab.userAgent
+            // Spec 025 Batch C (§7.5): the site-info sheet's blocked
+            // count follows the current tab.
+            refreshBlockedCount()
             // Spec 022 (S-1): a tab switch is a new page for the open
             // find — re-apply the query (the bar stays open per tab,
             // Chrome's behaviour).
@@ -703,7 +1072,7 @@ class FulgurisBrowserHost(
             state.clearPageError()
             // Spec 023 (B-04): a navigation committing clears the
             // crash card — the reload recovered the tab.
-            state.clearTabCrashed()
+            clearCrashCard()
             // The destination is loading — the pending popup state is over.
             clearPendingTransport(tab)
         }
@@ -711,6 +1080,11 @@ class FulgurisBrowserHost(
 
     override fun onPageFinished(tab: WebPageTab) {
         if (tab != currentTab()) return
+        // Spec 025 H (§13): the tab finished a page — it is healthy
+        // again, so its crash-retry count drops and the crash-loop
+        // session exclusion lifts (a later crash starts from zero).
+        crashRetries.remove(tab.id)
+        tab.excludeFromSession = false
         val url = tab.url
         if (url.isNotBlank() && !url.isHomeUri() && !url.isIncognitoUri()) {
             // Spec 021 A-02: the tab's incognito state gates the
@@ -727,7 +1101,21 @@ class FulgurisBrowserHost(
         // Spec 022 (S-1): the page committed — the open find (if any)
         // re-runs on the new page; the old counts are about the old page.
         state.rerunFindIfOpen()
+        // Spec 025 Batch C (§7.5): the page finished — the blocked
+        // count for this page has settled.
+        refreshBlockedCount()
         syncTabsToState()
+    }
+
+    /**
+     * Refreshes the site-info sheet's blocked count for the current
+     * tab (§7.5): the engine's page state for the tab (0 when the tab
+     * has no state yet).
+     */
+    private fun refreshBlockedCount() {
+        val tab = currentTab()
+        state.currentPageBlockedCount = if (tab == null) 0
+        else adBlock.currentPageState(tab.id.toString())?.blockedCount ?: 0
     }
 
     override fun onTabChangedUrl(tab: WebPageTab) {
@@ -735,7 +1123,7 @@ class FulgurisBrowserHost(
         state.pageUrl = mappedPageUrl(tab.url)
         state.clearPageError()
         // Spec 023 (B-04): the URL landing clears the crash card.
-        state.clearTabCrashed()
+        clearCrashCard()
         // The destination URL has landed — the pending popup state is over.
         clearPendingTransport(tab)
     }
@@ -759,6 +1147,10 @@ class FulgurisBrowserHost(
 
     override fun updateSslState(sslState: SslState) {
         currentSslState = sslState
+        // Spec 025 H (§14): the per-tab SslState reaches the UI —
+        // an invalid certificate clears the omnibox lock (and the
+        // site-info secure flag) even on an https URL.
+        state.pageSslInvalid = sslState == SslState.Invalid
     }
 
     override fun updateHistory(tab: WebPageTab, title: String?, url: String) {
@@ -781,9 +1173,20 @@ class FulgurisBrowserHost(
         // background tab is recreated when the user switches to it
         // (tabChanged on switch rebuilds it from the frozen
         // initializer); the sync refreshes its suspended flag in the
-        // switcher so the crash is visible there.
+        // switcher so the crash is visible there. (The stale
+        // renderer itself was already destroyed silently in the
+        // tab's onRenderProcessGone.)
         if (!wasCurrent) {
             syncTabsToState()
+            return
+        }
+        // Spec 025 H (§13) didCrash() branch: the system KILLED the
+        // renderer (out of memory, not a crash) and the tab never
+        // committed a URL — there is nothing to show and nothing to
+        // reload, so the tab is removed silently, no card.
+        if (shouldSilentlyRemoveCrashedTab(tab.renderProcessCrashed, tab.url)) {
+            val position = tabsManager.indexOfTab(tab)
+            if (position >= 0) deleteTabAt(position)
             return
         }
         // Spec 023 (B-04): Chrome's "Aw, Snap!" — the crash is a
@@ -792,7 +1195,25 @@ class FulgurisBrowserHost(
         // (the reload is the user's choice, on the card). The tab
         // stays frozen until the user reloads, navigates, or
         // switches away; all three clear the card.
-        state.showTabCrashed(tab.url.takeIf { it.isNotBlank() })
+        //
+        // Spec 025 H (§13): the one-card guard — a second crash
+        // while the card is showing must not overwrite the first
+        // card's URL. At the retry threshold the card offers no
+        // Reload, only Close.
+        if (!crashCardShowing.compareAndSet(false, true)) return
+        val retries = (crashRetries[tab.id] ?: 0) + 1
+        crashRetries[tab.id] = retries
+        state.showTabCrashed(tab.url.takeIf { it.isNotBlank() }, canRetry = canRetryAfterCrash(retries))
+    }
+
+    /**
+     * Spec 025 H (§13): clears the crash card and its one-card
+     * guard together — every site that dismissed the card goes
+     * through here, so a later crash can show the card again.
+     */
+    private fun clearCrashCard() {
+        crashCardShowing.set(false)
+        state.clearTabCrashed()
     }
 
     override fun onPageError(tab: WebPageTab, url: String, errorCode: Int, description: String?) {
@@ -849,11 +1270,27 @@ class FulgurisBrowserHost(
         // capture panel, attributed to the current tab (background
         // tabs are paused/frozen, so in practice requests come from
         // the current tab).
+        //
+        // Spec 025 Batch F (§5, input 1): the sniffer's first input
+        // is the pipeline's intercept record (the tab's resource
+        // list already holds it — the pipeline's step 14 ran before
+        // this call), not just the URL + method. The record carries
+        // the type hint, the iframe flag, and the block rule, so the
+        // sniffer can skip blocked/main-frame/fragment/iframe
+        // requests instead of listing them. When the record is not
+        // found (a defensive fallback), the old URL+method observe
+        // still captures the link.
         val tabId = currentTabId?.toString() ?: return null
         val requestUrl = request.url.toString()
-        val alreadySeen = sniffer.observationsFor(tabId).any { it.url == requestUrl }
-        val observed = sniffer.observe(tabId, requestUrl, request.method)
-        if (observed != null && !alreadySeen && currentTabId?.toString() == tabId) {
+        val alreadySeen = sniffer.isUrlCaptured(tabId, requestUrl)
+        val record = currentTab()?.resourceList?.resources
+            ?.lastOrNull { it.url == requestUrl && it.method == request.method }
+        val captured = if (record != null) {
+            sniffer.observeRecord(tabId, record) != null
+        } else {
+            sniffer.observe(tabId, requestUrl, request.method) != null
+        }
+        if (captured && !alreadySeen && currentTabId?.toString() == tabId) {
             refreshDetectedMedia()
         }
         return null
@@ -933,24 +1370,107 @@ class FulgurisBrowserHost(
         origin: String,
         onResult: (granted: Boolean, remember: Boolean) -> Unit,
     ) {
-        pendingGeolocationOrigin = origin
-        pendingGeolocationResult = onResult
-        // The stored WebView grant must go first when the Android
-        // permission is missing, or the prompt never fires again.
-        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
-        ) {
-            runCatching { GeolocationPermissions.getInstance().clear(origin) }
-        }
-        state.showPermissionRequest(
-            PermissionRequestInfo(
-                host = hostOf(origin) ?: origin,
-                url = origin,
-                permissions = listOf(SitePermission.LOCATION),
-                isGeolocation = true,
-                origin = origin,
-            ),
+        // Spec 025 H (§15): a stored or session grant decides
+        // without asking — the geolocation path consults the grant
+        // the WebRTC path already consulted (P-2 persisted it, but
+        // this path never read it back). DENY answers at once with
+        // the blocked message; ALLOW takes the OS path below with
+        // no dialog.
+        val host = hostOf(origin) ?: origin
+        val resolved = resolvePermissionGrant(
+            sessionPermissions.get(origin, SitePermission.LOCATION),
+            domainSettings.sitePermission(origin, SitePermission.LOCATION),
         )
+        if (resolved == PermissionGrant.DENY) {
+            onResult(false, false)
+            state.toast(blockedPermissionMessage(host, SitePermission.LOCATION))
+            return
+        }
+        if (resolved == PermissionGrant.ALLOW) {
+            grantGeolocationWithoutDialog(origin, onResult)
+            return
+        }
+        // P-3: the request queues; its dialog shows only when it
+        // becomes the head (one prompt at a time).
+        if (pendingPermissions.enqueue(PendingPermissionRequest.Geolocation(origin, onResult))) {
+            showNextPendingPermission()
+        }
+    }
+
+    /**
+     * Spec 025 H (§15): the stored-ALLOW fast path — the Android
+     * location permission is the only remaining gate. No dialog is
+     * shown, and the stored WebView grant is never cleared (we are
+     * granting, not asking). An OS denial records a session DENY so
+     * the site does not re-prompt this session.
+     */
+    private fun grantGeolocationWithoutDialog(
+        origin: String,
+        onResult: (granted: Boolean, remember: Boolean) -> Unit,
+    ) {
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        ) {
+            onResult(true, false)
+            return
+        }
+        val request = state.onAndroidPermissionRequest
+        if (request == null) {
+            onResult(false, false)
+            state.toast("Location permission is needed")
+            return
+        }
+        request(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)) { granted ->
+            if (granted) {
+                onResult(true, false)
+            } else {
+                sessionPermissions.set(origin, SitePermission.LOCATION, PermissionGrant.DENY)
+                onResult(false, false)
+                state.toast("Location permission denied")
+            }
+        }
+    }
+
+    /**
+     * Spec 025 H (P-3): shows the queued head's dialog (or nothing
+     * when the queue is empty). The geolocation clear-grant step
+     * runs here — when the request is SHOWN, not when it is
+     * enqueued — so a queued request never clears a live grant
+     * before its turn.
+     */
+    private fun showNextPendingPermission() {
+        when (val head = pendingPermissions.head()) {
+            is PendingPermissionRequest.WebRtc -> state.showPermissionRequest(
+                PermissionRequestInfo(
+                    host = hostOf(head.origin) ?: head.origin,
+                    url = head.origin,
+                    permissions = head.permissions,
+                    isGeolocation = false,
+                ),
+            )
+
+            is PendingPermissionRequest.Geolocation -> {
+                // The stored WebView grant must go first when the
+                // Android permission is missing, or the prompt never
+                // fires again.
+                if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+                    ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    runCatching { GeolocationPermissions.getInstance().clear(head.origin) }
+                }
+                state.showPermissionRequest(
+                    PermissionRequestInfo(
+                        host = hostOf(head.origin) ?: head.origin,
+                        url = head.origin,
+                        permissions = listOf(SitePermission.LOCATION),
+                        isGeolocation = true,
+                        origin = head.origin,
+                    ),
+                )
+            }
+
+            null -> Unit
+        }
     }
 
     override fun requestAndroidPermissions(
@@ -977,31 +1497,31 @@ class FulgurisBrowserHost(
                 else -> null
             }
         }
-        pendingWebRtcOrigin = origin
-        pendingWebRtcDecision = onDecision
-        pendingSitePermissions = sitePermissions
         hostScope.launch {
-            // A remembered grant decides without asking (the core's
-            // model only remembers within the session).
-            val stored = sitePermissions.map { domainSettings.sitePermission(origin, it) }
-            if (sitePermissions.isNotEmpty() && stored.all { it == PermissionGrant.ALLOW }) {
-                pendingWebRtcDecision = null
+            // Spec 025 H (§15): the session override wins over the
+            // persisted store; a DENY answers at once with the
+            // blocked message, an ALLOW grants without asking.
+            val resolved = sitePermissions.map { permission ->
+                permission to resolvePermissionGrant(
+                    sessionPermissions.get(origin, permission),
+                    domainSettings.sitePermission(origin, permission),
+                )
+            }
+            if (sitePermissions.isNotEmpty() && resolved.all { it.second == PermissionGrant.ALLOW }) {
                 onDecision(true)
                 return@launch
             }
-            if (stored.any { it == PermissionGrant.DENY }) {
-                pendingWebRtcDecision = null
+            val denied = resolved.firstOrNull { it.second == PermissionGrant.DENY }?.first
+            if (denied != null) {
                 onDecision(false)
+                state.toast(blockedPermissionMessage(hostOf(origin) ?: origin, denied))
                 return@launch
             }
-            state.showPermissionRequest(
-                PermissionRequestInfo(
-                    host = hostOf(origin) ?: origin,
-                    url = origin,
-                    permissions = sitePermissions,
-                    isGeolocation = false,
-                ),
-            )
+            // P-3: the request queues; its dialog shows only when
+            // it becomes the head (one prompt at a time).
+            if (pendingPermissions.enqueue(PendingPermissionRequest.WebRtc(origin, sitePermissions, onDecision))) {
+                showNextPendingPermission()
+            }
         }
     }
 
@@ -1063,30 +1583,81 @@ class FulgurisBrowserHost(
         state.fullscreenActive = false
     }
 
-    override fun onCreateWindow(opener: WebPageTab, resultMsg: Message, isUserGesture: Boolean): Boolean {
-        if (!isUserGesture) {
-            // Spec 021 (B-09): a blocked pop-up is offered back instead
-            // of a toast. The transport message is held (it can only be
-            // sent once, by the tab that opens for it) until the user
-            // picks Show / Always allow, or the snackbar dismisses it.
-            // A site with a stored pop-up exception opens straight away.
-            // The domain comes from the OPENER tab, not the current one
-            // — after a pop-up opens, the current tab is the (blank)
-            // pop-up itself.
-            val domain = runCatching { android.net.Uri.parse(opener.url).host }.getOrNull()
-                .orEmpty()
-            if (domain.isNotBlank() && domainSettings.siteSettings(domain).popupsAllowed) {
-                return openPopupTab(resultMsg)
+    /**
+     * The resolved popup policy for a site (spec 025 Batch C, §8):
+     * the per-site three-state policy (`popupHandling`) wins; DEFAULT
+     * falls back to the old boolean exception (existing
+     * `popupsAllowed` exceptions keep working); the resolved default
+     * is BLOCK. The domain comes from the OPENER tab, not the
+     * current one — after a pop-up opens, the current tab is the
+     * (blank) pop-up itself.
+     */
+    private fun popupPolicyFor(domain: String): PopupHandling {
+        if (domain.isBlank()) return PopupPolicy.GLOBAL_DEFAULT
+        val siteSettings = domainSettings.siteSettings(domain)
+        val sitePolicy = PopupHandling.fromSiteValue(siteSettings.popupHandling)
+        if (sitePolicy == PopupHandling.DEFAULT && siteSettings.popupsAllowed) {
+            return PopupHandling.ALLOW
+        }
+        return PopupPolicy.resolve(sitePolicy)
+    }
+
+    /**
+     * Per-site `getOpenNewWindow()` (spec 025 Batch C, §8): whether
+     * a new window from this site opens as a tab. ALLOW opens; BLOCK
+     * / ASK do not (the notice offers Show / Always allow instead);
+     * the global pref is the BLOCK default.
+     */
+    fun getOpenNewWindow(domain: String): Boolean =
+        popupPolicyFor(domain) == PopupHandling.ALLOW
+
+    override fun onCreateWindow(
+        opener: WebPageTab,
+        resultMsg: Message,
+        isUserGesture: Boolean,
+        popupUrl: String?,
+        disableNewWindow: Boolean,
+    ): Boolean {
+        // Spec 025 Batch C (§8): the native popup layer. The
+        // resolved policy is [popupPolicyFor]; the decision table
+        // is [PopupDecision.evaluate].
+        val domain = runCatching { android.net.Uri.parse(opener.url).host }.getOrNull()
+            .orEmpty()
+        val effectivePolicy = popupPolicyFor(domain)
+        val decision = PopupDecision.evaluate(
+            isUserGesture = isUserGesture,
+            disableNewWindow = disableNewWindow,
+            policy = effectivePolicy,
+            openerUrl = opener.url,
+            popupUrl = popupUrl,
+        )
+        if (decision.allow) {
+            // Spec 025 H (§15): askOpenTab — this site asks before
+            // opening a new tab. The transport is held until the
+            // user answers; a denial drops it and the tab never
+            // opens. Blocked pop-ups keep the Batch C notice (no
+            // double gate); the user-initiated link menu never asks
+            // (the user already chose it).
+            if (domainSettings.askOpenTab(domain)) {
+                pendingAskOpenTab = resultMsg
+                state.showOpenTabConfirm(domain)
+                return true
             }
-            if (domain.isBlank()) {
-                state.toast("Pop-up blocked")
-                return false
-            }
-            pendingBlockedPopup = resultMsg to domain
-            state.showBlockedPopup(domain)
+            return openPopupTab(resultMsg)
+        }
+        // Refused: a blocked pop-up is offered back instead of a
+        // toast. The transport message is held (it can only be sent
+        // once, by the tab that opens for it) until the user picks
+        // Show / Always allow, or the snackbar dismisses it. The
+        // notice carries the popup's URL (from the §3.4 token when
+        // known, else the opener's URL) so the user can judge it.
+        if (domain.isBlank()) {
+            state.toast("Pop-up blocked")
             return false
         }
-        return openPopupTab(resultMsg)
+        pendingBlockedPopup = resultMsg to domain
+        state.showBlockedPopup(domain, decision.noticeUrl)
+        return false
     }
 
     /**
@@ -1117,12 +1688,273 @@ class FulgurisBrowserHost(
         return openPopupTab(resultMsg)
     }
 
+    /**
+     * A Cloudflare challenge page was detected (spec 025 Batch D,
+     * UX-34): show the Cloudflare-issue dialog with a live preview
+     * of the URL. The bridge debounces by URL (one dialog per
+     * challenge URL), so this is called at most once per URL.
+     */
+    override fun onCloudflareChallengeDetected(url: String, title: String) {
+        state.showCloudflareIssue(url, title)
+    }
+
+    /**
+     * The device's System WebView does not support AndroidX
+     * `DOCUMENT_START_SCRIPT` (spec 025 Batch D, §3): the
+     * document-start scripts were NOT installed. The features
+     * that depend on them degrade to intercept-only — logged in
+     * Debug logs so a missing feature is diagnosable, not silent.
+     */
+    override fun onDocumentStartUnsupported() {
+        NeoLog.i(LogTags.BROWSER, "Document-start scripts unsupported on this WebView — intercept-only mode")
+    }
+
+    /**
+     * The device's System WebView lacks a feature flag the
+     * service-worker download bridge needs (spec 025 Batch E, §4):
+     * the bridge was NOT installed on this tab and SW downloads
+     * fall back to the normal path — logged in Debug logs so a
+     * missing bridge is diagnosable, not silent.
+     */
+    override fun onServiceWorkerBridgeUnsupported() {
+        NeoLog.i(LogTags.BROWSER, "Service-worker download bridge unsupported on this WebView — SW downloads fall back to the normal path")
+    }
+
+    // ---- Spec 025 Batch F (§5/§6): the sniffer + Grabber ----
+
+    /**
+     * A tab's WebView was created: wire the tab's media-capture
+     * sink to the sniffer, so the JsBridge's `handleM3u8Url`
+     * decisions reach it from the first navigation.
+     */
+    override fun onTabWebViewCreated(tab: WebPageTab) {
+        tab.mediaCaptureSink = sniffer.captureSink(tab.id.toString())
+    }
+
+    /** A banner was clicked: the sniffer parses the JSON and opens the URL when one is found. */
+    override fun onBannerClick(bannerJson: String) {
+        sniffer.handleBannerClick(bannerJson) { url ->
+            // A banner opens in the current tab's mode (incognito
+            // when the current tab is incognito).
+            openTab(url, currentTab()?.isIncognito == true)
+        }
+    }
+
+    /** The Grabber's link capture, delegated to the sniffer (the current tab's store). */
+    override fun grabDownloadLink(urls: List<String>, flags: List<Int>): Boolean {
+        val tabId = currentTabId?.toString() ?: return false
+        return sniffer.grabDownloadLink(tabId, urls, flags)
+    }
+
+    /** The generic-video-link lookup, delegated to the sniffer (the current tab's store). */
+    override fun getGenericVideoLink(url: String): String? {
+        val tabId = currentTabId?.toString() ?: return null
+        return sniffer.getGenericVideoLink(tabId, url)
+    }
+
+    /** Whether a URL is already captured, delegated to the sniffer (the current tab's store). */
+    override fun isUrlCaptured(url: String): Boolean {
+        val tabId = currentTabId?.toString() ?: return false
+        return sniffer.isUrlCaptured(tabId, url)
+    }
+
+    /**
+     * A service-worker download is ready (spec 025 Batch E, §4):
+     * the page's worker validated the fetch and [prepared] is
+     * streaming. Batch F stores it here (closing any previous
+     * un-consumed one — a Prepared holds a live stream and must not
+     * leak); Batch G1 consumes it ([takePendingSwPrepared]) when
+     * the download hand-off builds the `DownloadInfo` whose source
+     * is the bridge stream. The download editor still opens in the
+     * meantime — the Prepared is only the stream, not the decision.
+     */
+    override fun onServiceWorkerDownloadReady(prepared: ServiceWorkerDownloadBridge.Prepared) {
+        pendingSwPrepared?.close()
+        pendingSwPrepared = prepared
+        NeoLog.i(LogTags.BROWSER, "Service-worker download ready: ${NeoLog.sanitizeUrl(prepared.url)}")
+    }
+
+    /**
+     * The pending service-worker download (Batch G1 consumes it).
+     * Null when no SW download was prepared, or after G1 took it.
+     */
+    var pendingSwPrepared: ServiceWorkerDownloadBridge.Prepared? = null
+        private set
+
+    /** Takes (and clears) the pending service-worker download, if any. */
+    fun takePendingSwPrepared(): ServiceWorkerDownloadBridge.Prepared? {
+        val prepared = pendingSwPrepared
+        pendingSwPrepared = null
+        return prepared
+    }
+
+    /**
+     * Drives the service-worker download for a captured link (the
+     * §5/§6 third input): when the current tab's bridge is
+     * installed, the link is prepared through the worker and the
+     * ready stream lands in [pendingSwPrepared] for Batch G1.
+     * Returns false when there is no installed bridge — the caller
+     * falls back to the normal editor flow.
+     */
+    fun prepareServiceWorkerDownload(link: com.dreamsofts.neodm.browser.CapturedLink): Boolean {
+        val tab = currentTab() ?: return false
+        return sniffer.prepareServiceWorkerDownload(tab.serviceWorkerBridge, link) { prepared ->
+            onServiceWorkerDownloadReady(prepared)
+        }
+    }
+
+    /** The current tab's captured links (the Grabber's source). */
+    fun currentCapturedLinks(): List<com.dreamsofts.neodm.browser.CapturedLink> {
+        val tabId = currentTabId?.toString() ?: return emptyList()
+        return sniffer.capturedLinksFor(tabId)
+    }
+
+    /** The current tab's intercept records (the Grabber's "Refresh links" re-reads them). */
+    fun currentResourceList(): List<com.dreamsofts.neodm.fulguris.pipeline.InterceptedResource> {
+        val list = currentTab()?.resourceList ?: return emptyList()
+        // After a main-frame navigation the live list is empty until
+        // requests flow; the snapshot keeps the previous page's
+        // resources visible instead of a blank list.
+        return if (list.resources.isEmpty()) list.lastResources else list.resources
+    }
+
+    /**
+     * Fetches at most [maxBytes] raw bytes of [url] (UX-31's byte
+     * preview on the PageResourceList). Null when the prober is
+     * unavailable or the fetch fails.
+     */
+    suspend fun fetchResourcePreview(url: String, maxBytes: Int): ByteArray? =
+        mediaProber?.fetchBytes(url, maxBytes)
+
+    /** The current tab's Facebook videos (UX-26), from its captured links. */
+    fun currentFacebookVideos(postTitle: String?): List<com.dreamsofts.neodm.browser.RemoteFile> {
+        val tabId = currentTabId?.toString() ?: return emptyList()
+        return FacebookSource.extractVideos(
+            sniffer.capturedLinksFor(tabId),
+            state.pageUrl.orEmpty(),
+            postTitle,
+        ) { url -> isAlreadyDownloaded(url) }
+    }
+
+    /**
+     * True when a URL already has a download row (UX-25's
+     * skip-existing). The UI layer has no URL on its rows
+     * (`DownloadSummary` / `Download` carry the filename, not the
+     * URL), so the match is by filename — conservative: two
+     * different URLs with the same filename count as one existing
+     * download, and the duplicate is skipped rather than
+     * re-downloaded.
+     */
+    fun isAlreadyDownloaded(url: String): Boolean {
+        val name = com.neodm.ui.model.fileNameOf(url)
+        return state.downloads.any { it.name == name }
+    }
+
+    /** Refreshes the current tab's Grabber snapshot from the sniffer's live store. */
+    fun refreshGrabber() {
+        val tabId = currentTabId?.toString() ?: return
+        grabber.refreshFromSniffer(tabId)
+    }
+
+    /** "Refresh links" (the Grabber screen): re-reads the records, re-probes, recurses (UX-29). */
+    fun refreshGrabberLinks(onDone: () -> Unit = {}) {
+        val tabId = currentTabId?.toString() ?: return
+        val pageUrl = state.pageUrl ?: return
+        hostScope.launch {
+            grabber.refreshLinks(tabId, pageUrl, currentResourceList(), onDone)
+        }
+    }
+
+    /**
+     * Starts every selected Grabber file through the normal gates
+     * (the host's `startCapture` runs roaming / cap / warn): the
+     * multi-link (UX-24) or multi-post (UX-25) requests the
+     * repository built.
+     */
+    fun startGrabberDownloads(requests: List<com.dreamsofts.neodm.engine.EnqueueRequest>) {
+        for (request in requests) {
+            state.startCapture(request)
+        }
+    }
+
+    /**
+     * The hide-element picker (spec 025 Batch D, §19): start it on
+     * the current tab's page. The picked selector arrives through
+     * [onHideElementPicked] (the confirm dialog), a cancel through
+     * [onHideElementPickerCancelled]. No-op when there is no
+     * current tab.
+     */
+    override fun startHideElementPicker() {
+        val tab = tabsManager.currentTab ?: return
+        state.hideElementPickerActive = true
+        tab.startHideElementPicker(
+            onPicked = { selector -> onHideElementPicked(selector) },
+            onCancelled = { onHideElementPickerCancelled() },
+        )
+    }
+
+    /** The picker reported a selector — show the confirm dialog (the rule is added on confirm). */
+    private fun onHideElementPicked(selector: String) {
+        state.hideElementPickerActive = false
+        val tab = tabsManager.currentTab ?: return
+        val domain = runCatching { android.net.Uri.parse(tab.url).host }.getOrNull().orEmpty()
+        if (domain.isBlank()) return
+        state.showHideElementConfirm(domain, selector)
+    }
+
+    /** The picker was cancelled (Escape) — clear the banner. */
+    private fun onHideElementPickerCancelled() {
+        state.hideElementPickerActive = false
+    }
+
+    /** Stop the picker (the banner's Cancel). */
+    override fun stopHideElementPicker() {
+        tabsManager.currentTab?.stopHideElementPicker()
+        state.hideElementPickerActive = false
+    }
+
+    /**
+     * The user confirmed hiding an element (the confirm dialog's
+     * Hide): add the `domain##selector` manual rule through the
+     * ad-block controller (Batch C's composer) and clear the
+     * dialog. The rule takes effect on the next navigation (the
+     * cosmetic cache rebuilds).
+     */
+    override fun confirmHideElement(domain: String, selector: String) {
+        // (NeoState already cleared the confirm before calling the
+        // bridge — the state is null here; the rule is the only work.)
+        val rule = "$domain##$selector"
+        val controller = state.adBlockController ?: return
+        controller.addManualRule(rule)
+        state.toast("Element hidden on $domain")
+    }
+
+    /** The user dismissed the hide-element confirm dialog. */
+    override fun dismissHideElementConfirm() {
+        // (NeoState already cleared the confirm before calling the
+        // bridge — there is nothing to clear here.)
+    }
+
+    /**
+     * Spec 025 H (§15): the ask-before-open-new-tab answer — the
+     * held transport opens the tab only on Allow; on Deny (or a
+     * dismiss) it is dropped and the tab never opens.
+     */
+    override fun answerOpenTabConfirm(allow: Boolean) {
+        val resultMsg = pendingAskOpenTab
+        pendingAskOpenTab = null
+        if (allow && resultMsg != null) openPopupTab(resultMsg)
+    }
+
     override fun allowPopupsForSite(): Boolean {
         val (resultMsg, domain) = pendingBlockedPopup ?: return false
         pendingBlockedPopup = null
         // Persist the per-site exception (the same apply-then-persist
-        // shape as onSiteSettingsChanged), then open the pop-up.
-        val settings = domainSettings.siteSettings(domain).copy(popupsAllowed = true)
+        // shape as onSiteSettingsChanged), then open the pop-up. Both
+        // the boolean exception and the three-state policy are set to
+        // ALLOW so they agree (spec 025 Batch C, §8).
+        val settings = domainSettings.siteSettings(domain)
+            .copy(popupsAllowed = true, popupHandling = 1)
         domainSettings.refreshSiteSettings(domain, settings)
         hostScope.launch { prefsStore.set(domain, settings) }
         return openPopupTab(resultMsg)
@@ -1132,6 +1964,32 @@ class FulgurisBrowserHost(
         pendingBlockedPopup = null
     }
 
+    /**
+     * Spec 025 Batch G1 (§9.1): opens the editor for a download the
+     * ad-blocker blocked, bypassing the check — the blocked-download
+     * snackbar's "Allow" (the user's explicit override for this one
+     * download). The editor still opens (no direct start — the
+     * override is for THIS download, and the editor is where the
+     * user confirms it).
+     */
+    override fun allowBlockedDownload(url: String) {
+        val tab = currentTab()
+        val info = DownloadInfoBuilder()
+            .setUri(url)
+            .setFileName(null)
+            .setContentType(null)
+            .setLength(-1L)
+            .setUserAgent(tab?.userAgent)
+            .setReferer(tab?.url)
+            .setRefererOriginal(tab?.url)
+            .setAdditionalHeaders(tab?.requestContext?.headersFor(url).orEmpty())
+            .setCookies(null)
+            .setType(DownloadHandoff.deriveLinkType(url, null))
+            .build()
+        NeoLog.i(LogTags.BROWSER, "Blocked download allowed once: ${NeoLog.sanitizeUrl(url)}")
+        hostScope.launch { openEditor(info) }
+    }
+
     override fun onCloseWindow(tab: WebPageTab) {
         val position = tabsManager.indexOfTab(tab)
         if (position >= 0) deleteTabAt(position)
@@ -1139,7 +1997,357 @@ class FulgurisBrowserHost(
 
     override fun onDownloadRequested(request: BrowserDownloadRequest) {
         if (request.isBlob) currentBlobFilename = request.filename
-        state.openDownloadEditorForRequest(request)
+        // Spec 025 Batch G1 (§9): the hand-off is async (the
+        // ad-block check runs on a background thread) — the
+        // listener's thread must not block on it. NeoLog at every
+        // step; no silent gate.
+        hostScope.launch { resolveDownload(request) }
+    }
+
+    /**
+     * Spec 025 Batch G1 (§9): the download hand-off — 1DM's
+     * `onDownloadStartResolved` re-implemented in NeoDM's own code.
+     * Order (the §9 checklist, line by line):
+     * 1. The SW Prepared (Batch E): a prepared stream for THIS url
+     *    becomes the download's source (`isServiceWorker`); a
+     *    Prepared for a different url is left alone for its own
+     *    capture (Batch E's one-slot rule closes the previous one
+     *    when a new one arrives — never close it here).
+     * 2. The refresh session (§10): a capture from a referer tab
+     *    opened for a refresh — the ad-block check still gates it,
+     *    then the auto path feeds the engine silently and the manual
+     *    path opens the editor pre-filled.
+     * 3. The ad-block check (§9.1): `getDownloadResponse` on a
+     *    background thread, the same call the pipeline uses. Blocked
+     *    → the 3000 ms SnackBar with action (the Prepared is closed
+     *    so the stream never leaks); Redirect → blocked too (the
+     *    rule redirects the request to a stub resource, not the
+     *    file — the download must not proceed to the original URL).
+     *    An exception → the Prepared is closed and the user is
+     *    told (a toast), never a silent drop.
+     * 4. The `DownloadInfo` builder: referer + headers from the
+     *    tab's request context (Batch B steps 16–17), cookies from
+     *    the WebView session, the link type, and the SW Prepared's
+     *    id when one was consumed.
+     * 5. The skip-editor decision: blob / data-URI / SW always the
+     *    editor; else the per-site flag (Room Boolean: true → skip,
+     *    false → unset — no site has ever set an explicit "show")
+     *    → the global pref → editor or direct start. The direct
+     *    start still runs through `startCapture`'s gates — the
+     *    warn-before-data dialog (spec 023 B-01, the deliberate
+     *    divergence) still applies.
+     */
+    private suspend fun resolveDownload(request: BrowserDownloadRequest) {
+        val tab = currentTab()
+        val tabId = tab?.id?.toString().orEmpty()
+        val referer = request.referer ?: tab?.url
+        NeoLog.i(LogTags.BROWSER, "Download hand-off: ${NeoLog.sanitizeUrl(request.url)}")
+        // 1. The SW Prepared for THIS url (Batch E's partial #2).
+        val prepared = takePendingSwPrepared()?.takeIf { it.url == request.url }
+        // 2. The refresh session (§10) — the ad-block check gates it
+        //    first (a blocked fresh link never becomes the row's URL).
+        val session = refreshCoordinator?.sessionForTab(tabId)
+        if (session != null) {
+            resolveRefreshCapture(request, tabId, session, prepared)
+            return
+        }
+        // 3. The ad-block check (§9.1) — background thread. SKIPPED
+        //    for a pre-vetted SW Prepared (§9: a DownloadInfo already
+        //    exists on the view — the SW bridge already fetched and
+        //    verified it, so the check would only re-block a download
+        //    the user explicitly prepared).
+        val isBlockAd = adBlock.isBlockAd(referer ?: request.url)
+        val decision = if (prepared != null) {
+            NeoLog.i(LogTags.BROWSER, "Download hand-off: pre-vetted SW Prepared, check skipped")
+            AdBlockDecision.Allowed
+        } else try {
+            withContext(Dispatchers.Default) {
+                adBlock.getDownloadResponse(
+                    isBlockAd,
+                    tabId,
+                    referer ?: request.url,
+                    request.url,
+                )
+            }
+        } catch (e: Exception) {
+            prepared?.close()
+            NeoLog.e(LogTags.BROWSER, "Download hand-off check failed: ${e.message}")
+            state.toast("Could not check the download link")
+            return
+        }
+        when (decision) {
+            is AdBlockDecision.Blocked -> {
+                prepared?.close()
+                NeoLog.i(
+                    LogTags.BROWSER,
+                    "Download blocked (${decision.rule}): ${NeoLog.sanitizeUrl(request.url)}",
+                )
+                state.showBlockedDownload(request.url, decision.rule)
+                return
+            }
+            is AdBlockDecision.Redirect -> {
+                // The rule redirects the request to a stub resource —
+                // the download must not proceed to the original URL.
+                prepared?.close()
+                NeoLog.i(
+                    LogTags.BROWSER,
+                    "Download redirected (${decision.rule}): ${NeoLog.sanitizeUrl(request.url)}",
+                )
+                state.showBlockedDownload(request.url, decision.rule)
+                return
+            }
+            AdBlockDecision.Allowed -> { /* proceed */ }
+        }
+        // 4. The DownloadInfo.
+        val info = buildDownloadInfo(request, tab, referer, prepared)
+        // 5. The skip-editor decision.
+        val perSiteSkip = perSiteSkipEditor(referer)
+        val skipDecision = DownloadHandoff.decideSkipEditor(
+            isBlob = request.isBlob,
+            isDataUri = DownloadHandoff.isDataUri(request.url),
+            isServiceWorker = prepared != null,
+            perSiteSkip = perSiteSkip,
+            globalSkipEditor = state.skipDownloadEditorGlobal,
+        )
+        when (skipDecision) {
+            DownloadHandoff.SkipDecision.ShowEditor -> {
+                NeoLog.i(LogTags.BROWSER, "Download hand-off: editor for ${NeoLog.sanitizeUrl(request.url)}")
+                openEditor(info)
+            }
+            DownloadHandoff.SkipDecision.DirectStart -> {
+                NeoLog.i(LogTags.BROWSER, "Download hand-off: direct start for ${NeoLog.sanitizeUrl(request.url)}")
+                state.directStartDownload(info)
+            }
+        }
+    }
+
+    /**
+     * Spec 025 Batch G1 (§10): a capture from a referer tab opened
+     * for a refresh. The ad-block check gates it first (a blocked
+     * fresh link never becomes the row's URL — the session is
+     * cancelled so the engine's wait ends with null and the row
+     * stays FAILED LINK_EXPIRED). Allowed:
+     * - AUTO: the capture feeds the engine (the coordinator emits
+     *   it to the session's flow) and the tab closes — no editor,
+     *   the engine validates + resumes.
+     * - MANUAL: the editor opens pre-filled (old folder/filename,
+     *   NEW url) and the tab closes — the confirm replaces the URL
+     *   on the same row and resumes.
+     */
+    private suspend fun resolveRefreshCapture(
+        request: BrowserDownloadRequest,
+        tabId: String,
+        session: BrowserRefreshCoordinator.RefreshSession,
+        prepared: ServiceWorkerDownloadBridge.Prepared?,
+    ) {
+        val coordinator = refreshCoordinator ?: return
+        val referer = request.referer ?: currentTab()?.url
+        val isBlockAd = adBlock.isBlockAd(referer ?: request.url)
+        val decision = try {
+            withContext(Dispatchers.Default) {
+                adBlock.getDownloadResponse(
+                    isBlockAd,
+                    tabId,
+                    referer ?: request.url,
+                    request.url,
+                )
+            }
+        } catch (e: Exception) {
+            prepared?.close()
+            coordinator.cancelSession(tabId)
+            NeoLog.e(LogTags.BROWSER, "Refresh capture check failed: ${e.message}")
+            state.toast("Could not check the refreshed link")
+            closeTabById(tabId)
+            return
+        }
+        if (decision != AdBlockDecision.Allowed) {
+            prepared?.close()
+            coordinator.cancelSession(tabId)
+            val rule = (decision as? AdBlockDecision.Blocked)?.rule
+                ?: (decision as? AdBlockDecision.Redirect)?.rule
+                ?: ""
+            NeoLog.i(LogTags.BROWSER, "Refreshed link blocked ($rule): ${NeoLog.sanitizeUrl(request.url)}")
+            state.showBlockedDownload(request.url, rule)
+            closeTabById(tabId)
+            return
+        }
+        val captured = com.dreamsofts.neodm.browser.CapturedDownload(
+            url = request.url,
+            userAgent = request.userAgent,
+            contentDisposition = null,
+            mimeType = request.mimeType,
+            contentLength = request.contentLength.takeIf { it >= 0 },
+        )
+        val consumed = coordinator.onCapture(tabId, captured)
+        prepared?.close()
+        if (consumed == null) return
+        if (consumed.auto) {
+            NeoLog.i(LogTags.BROWSER, "Refresh capture fed the engine: ${NeoLog.sanitizeUrl(request.url)}")
+            closeTabById(tabId)
+            return
+        }
+        // Manual: the editor pre-filled (old folder/filename, NEW
+        // url) — built from the session's attachment (the old row's
+        // info, stored at open time; the host has no row read).
+        val refreshInfo = DownloadRefresh.buildRefreshInfo(
+            info = consumed.info,
+            captured = captured,
+        )
+        NeoLog.i(LogTags.BROWSER, "Refresh capture: editor for ${NeoLog.sanitizeUrl(request.url)}")
+        openEditor(refreshInfo)
+        closeTabById(tabId)
+    }
+
+    /** Builds the hand-off's `DownloadInfo` from the request + the tab's session. */
+    private fun buildDownloadInfo(
+        request: BrowserDownloadRequest,
+        tab: WebPageTab?,
+        referer: String?,
+        prepared: ServiceWorkerDownloadBridge.Prepared?,
+    ): BrowserDownloadInfo {
+        val context = tab?.requestContext
+        val headers = context?.headersFor(request.url).orEmpty()
+        val contextReferer = context?.refererFor(request.url)?.referer
+        return DownloadInfoBuilder()
+            .setUri(request.url)
+            .setFileName(request.filename)
+            .setContentType(request.mimeType)
+            .setLength(request.contentLength)
+            .setUserAgent(request.userAgent)
+            .setReferer(contextReferer ?: referer)
+            .setRefererOriginal(referer)
+            .setAdditionalHeaders(headers)
+            .setCookies(request.cookies)
+            .setBlob(request.isBlob)
+            .setMagnet(DownloadHandoff.isMagnetUri(request.url))
+            .setOverlay(false)
+            .setServiceWorker(prepared != null)
+            .setType(DownloadHandoff.deriveLinkType(request.url, request.mimeType))
+            .setPreparedId(prepared?.id)
+            .build()
+    }
+
+    /**
+     * The per-site skip-editor flag (Room `skipDownloadEditor`).
+     * True → skip the editor; false → UNSET (no site has ever set
+     * an explicit "show" in the UI, so "false" today means "never
+     * set" — Batch J's tri-state per-site model supplies the
+     * explicit false then). Null when there is no stored setting
+     * for the host.
+     */
+    private fun perSiteSkipEditor(referer: String?): Boolean? {
+        val host = referer?.let { hostOf(it) } ?: return null
+        val settings = domainSettings.siteSettings(host)
+        return if (settings.skipDownloadEditor) true else null
+    }
+
+    /**
+     * Spec 025 Batch G1 (§9): opens a tab at the referer URL with a
+     * refresh DownloadInfo attached, at position 0 (the §10 launch
+     * intent — the referer tab opens at the START of the tab list).
+     * Returns the engine tab id (null when the tab could not open).
+     * The attachment lives in [refreshAttachments] until the
+     * capture arrives (or the tab closes).
+     */
+    fun openRefreshTab(refererUrl: String, info: BrowserDownloadInfo): String? {
+        val tab = try {
+            tabsManager.newTab(UrlInitializer(refererUrl), NewTabPosition.START_OF_TAB_LIST)
+        } catch (e: Throwable) {
+            state.showTabCreateFailed()
+            return null
+        }
+        refreshAttachments[tab.id.toString()] = info
+        return tab.id.toString()
+    }
+
+    /** The refresh attachments (engine tab id → the DownloadInfo attached to the referer tab). */
+    private val refreshAttachments = mutableMapOf<String, BrowserDownloadInfo>()
+
+    /** Closes the engine tab (the refresh tab closes after its capture). */
+    private fun closeTabById(tabId: String) {
+        val tab = tabsManager.allTabs.firstOrNull { it.id.toString() == tabId } ?: return
+        val position = tabsManager.indexOfTab(tab)
+        if (position >= 0) deleteTabAt(position)
+    }
+
+    /**
+     * Spec 025 Batch G1 (§9, overlay-player form): the overlay
+     * player's download — the video link the player is showing, with
+     * the referer + headers from the tab's request context. The
+     * hand-off is the same as a normal capture (ad-block check →
+     * skip decision → editor / direct start); the overlay flag marks
+     * the source so the editor can say where the link came from.
+     */
+    fun onOverlayVideoPlayerDownload(
+        url: String,
+        userAgent: String?,
+        mimeType: String?,
+        filename: String?,
+    ) {
+        val tab = currentTab()
+        val referer = tab?.url
+        val info = DownloadInfoBuilder()
+            .setUri(url)
+            .setFileName(filename)
+            .setContentType(mimeType)
+            .setLength(-1L)
+            .setUserAgent(userAgent ?: tab?.userAgent)
+            .setReferer(referer)
+            .setRefererOriginal(referer)
+            .setAdditionalHeaders(tab?.requestContext?.headersFor(url).orEmpty())
+            .setCookies(null)
+            .setOverlay(true)
+            .setType(DownloadHandoff.deriveLinkType(url, mimeType))
+            .build()
+        hostScope.launch {
+            val isBlockAd = adBlock.isBlockAd(referer ?: url)
+            val decision = try {
+                withContext(Dispatchers.Default) {
+                    adBlock.getDownloadResponse(isBlockAd, tab?.id?.toString().orEmpty(), referer ?: url, url)
+                }
+            } catch (e: Exception) {
+                NeoLog.e(LogTags.BROWSER, "Overlay download check failed: ${e.message}")
+                state.toast("Could not check the download link")
+                return@launch
+            }
+            if (decision != AdBlockDecision.Allowed) {
+                val rule = (decision as? AdBlockDecision.Blocked)?.rule
+                    ?: (decision as? AdBlockDecision.Redirect)?.rule ?: ""
+                state.showBlockedDownload(url, rule)
+                return@launch
+            }
+            openEditor(info)
+        }
+    }
+
+    /**
+     * Spec 025 Batch G1 (§9, magnet form): a `magnet:` URI — it
+     * funnels into the full editor form, which shows the honest
+     * "torrents not available yet" (torrent is deferred, plan only
+     * — no silent nothing, no fake enqueue).
+     */
+    fun onMagnetDownloadStart(url: String) {
+        val info = DownloadInfoBuilder()
+            .setUri(url)
+            .setFileName(DownloadHandoff.magnetDisplayName(url))
+            .setContentType(null)
+            .setLength(-1L)
+            .setUserAgent(currentTab()?.userAgent)
+            .setReferer(currentTab()?.url)
+            .setMagnet(true)
+            .setType("magnet")
+            .build()
+        hostScope.launch { openEditor(info) }
+    }
+
+    /** The current tab's MEGA links (UX-27), from its captured links — the separate source module (like Facebook's). */
+    fun currentMegaLinks(postTitle: String?): List<com.dreamsofts.neodm.browser.RemoteFile> {
+        val tabId = currentTabId?.toString() ?: return emptyList()
+        return MegaSource.extractLinks(
+            sniffer.capturedLinksFor(tabId),
+            state.pageUrl.orEmpty(),
+            postTitle,
+        ) { url -> isAlreadyDownloaded(url) }
     }
 
     override fun onBlobDownloadSaved(filename: String, uri: Uri) {
@@ -1172,9 +2380,22 @@ class FulgurisBrowserHost(
             url.isNullOrBlank() -> if (incognito) IncognitoPageInitializer() else HomePageInitializer()
             else -> UrlInitializer(url)
         }
-        // A user-opened tab goes to the end, like Chrome; a
-        // target=_blank goes after its parent (onCreateWindow).
-        val tab = tabsManager.newTab(initializer, NewTabPosition.END_OF_TAB_LIST)
+        // Spec 025 H (§12): a link opened in a new tab goes right
+        // after the current tab (1DM + Chrome); only the "+" blank
+        // tab goes to the end. (A target=_blank goes after its
+        // parent via onCreateWindow, unchanged.)
+        val position = if (url.isNullOrBlank()) NewTabPosition.END_OF_TAB_LIST else NewTabPosition.AFTER_CURRENT_TAB
+        val tab = try {
+            tabsManager.newTab(initializer, position)
+        } catch (e: Throwable) {
+            // Tab construction failed (a broken system WebView throws
+            // from the WebView constructor) — the non-cancelable
+            // error dialog; its dismiss closes the browser when zero
+            // tabs remain. The placeholder mirrors the
+            // incognito-unavailable path above.
+            state.showTabCreateFailed()
+            return BrowserTab(nextLocalId++, "New tab")
+        }
         nextTabIncognito = false
         tabsManager.tabChanged(tabsManager.indexOfTab(tab), false, false)
         syncTabsToState()
@@ -1182,6 +2403,61 @@ class FulgurisBrowserHost(
         state.pageUrl = mappedPageUrl(url)
         state.desktopSite = false
         return toUiTab(tab)
+    }
+
+    override fun openTabInBackground(url: String, incognito: Boolean): BrowserTab {
+        if (incognito && !incognitoManager.isIncognitoAvailable()) {
+            state.toast(incognitoManager.unsupportedReason())
+            return BrowserTab(nextLocalId++, "New tab")
+        }
+        nextTabIncognito = incognito
+        val initializer = UrlInitializer(url)
+        // A link opened in a new tab goes right after the current
+        // tab (1DM + Chrome, spec 025 H §12) — but unlike openTab,
+        // the tab is NOT switched to: no tabChanged, no pageUrl
+        // change, so the current page stays put.
+        val tab = try {
+            tabsManager.newTab(initializer, NewTabPosition.AFTER_CURRENT_TAB)
+        } catch (e: Throwable) {
+            state.showTabCreateFailed()
+            return BrowserTab(nextLocalId++, "New tab")
+        }
+        nextTabIncognito = false
+        syncTabsToState()
+        syncRecentlyClosed()
+        return toUiTab(tab)
+    }
+
+    override fun shareUrl(url: String, title: String?) {
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, clean)
+            title?.takeIf { it.isNotBlank() }?.let { putExtra(Intent.EXTRA_SUBJECT, it) }
+        }
+        appContext.startActivity(
+            Intent.createChooser(intent, "Share link")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+
+    override fun copyLink(url: String) {
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        com.dreamsofts.neodm.quickaccess.ClipboardWriter.copy(appContext, clean)
+        state.toast("Link copied")
+    }
+
+    /**
+     * Spec 025 Batch F (§6): copies arbitrary text (the Grabber's
+     * "Export selected" — the selected links, one per line).
+     */
+    fun copyText(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        com.dreamsofts.neodm.quickaccess.ClipboardWriter.copy(appContext, clean)
+        state.toast("Links copied")
     }
 
     override fun closeEngineTab(engineTabId: String): Boolean {
@@ -1293,6 +2569,78 @@ class FulgurisBrowserHost(
         return ok
     }
 
+    /**
+     * Spec 025 UX-11: applies the navigation-gesture override to the
+     * current tab's WebView — the exclusion rects (so the system back
+     * gesture does not fire inside the override strips) + the swipe
+     * detector (a top-to-bottom swipe from the left edge goes back,
+     * from the right edge goes forward). The listener never consumes
+     * the touch, so scrolling and taps are unaffected. Called when
+     * the override settings change and when a WebView is registered.
+     */
+    fun applyGestureOverride() {
+        val view = currentTab()?.webView ?: return
+        val density = appContext.resources.displayMetrics.density
+        val config = GestureOverrideConfig(
+            leftEnabled = state.gestureLeftTopToBottom,
+            leftHeightDp = state.gestureLeftHeightDp,
+            rightEnabled = state.gestureRightTopToBottom,
+            rightHeightDp = state.gestureRightHeightDp,
+        )
+        val detector = GestureOverrideDetector(config, density)
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> detector.onDown(event.x, event.y, view.width.toFloat())
+                MotionEvent.ACTION_MOVE -> detector.onMove(event.x, event.y)
+                MotionEvent.ACTION_UP -> {
+                    when (detector.onUp(event.x, event.y)) {
+                        GestureAction.BACK -> goBackCurrent()
+                        GestureAction.FORWARD -> goForwardCurrent()
+                        GestureAction.NONE -> Unit
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> detector.onCancel()
+            }
+            false
+        }
+        applyGestureExclusionRects(view, config, density)
+    }
+
+    /**
+     * Spec 025 UX-11: the override strips as system-gesture
+     * exclusion rects (top-anchored, 24 dp wide per edge). A view
+     * that is not laid out yet (width 0) retries after layout, so
+     * the right edge's rect is never computed from a zero width.
+     */
+    private fun applyGestureExclusionRects(
+        view: View,
+        config: GestureOverrideConfig,
+        density: Float,
+    ) {
+        if (view.width == 0) {
+            view.post { applyGestureExclusionRects(view, config, density) }
+            return
+        }
+        val edgePx = (GestureOverrideDetector.EDGE_WIDTH_DP * density).roundToInt()
+        view.systemGestureExclusionRects = listOfNotNull(
+            if (config.leftEnabled && config.leftHeightDp > 0) {
+                Rect(0, 0, edgePx, (config.leftHeightDp * density).roundToInt())
+            } else {
+                null
+            },
+            if (config.rightEnabled && config.rightHeightDp > 0) {
+                Rect(
+                    view.width - edgePx,
+                    0,
+                    view.width,
+                    (config.rightHeightDp * density).roundToInt(),
+                )
+            } else {
+                null
+            },
+        )
+    }
+
     override fun reloadCurrent() {
         val tab = currentTab() ?: return
         if (tab.isFrozen) {
@@ -1303,8 +2651,30 @@ class FulgurisBrowserHost(
             // from the frozen initializer (the page restores via
             // WebView.restoreState). This is what the crash card's
             // Reload runs through.
+            //
+            // Spec 025 H (§13): this reload IS the crash retry — the
+            // tab is excluded from the next session save (a kill
+            // during the retried load must not restore the
+            // crash-loop URL), and the card's one-card guard lifts
+            // (the reload dismissed the card; a later crash may show
+            // it again).
+            tab.excludeFromSession = true
+            crashCardShowing.set(false)
             val position = tabsManager.indexOfTab(tab)
             if (position >= 0) tabsManager.tabChanged(position, false, false)
+            return
+        }
+        if (state.tabCrashed != null) {
+            // Spec 025 Batch A (§1): the crash card is showing for
+            // a LIVE WebView — the 1DM re-init (`reinitWebViewOnCrash`):
+            // re-run the settings init for the URL and reload it.
+            // The frozen-tab path above (re-select → thaw) is the
+            // common recovery; this is the defensive live-WebView
+            // case (a renderer that died without refreezing).
+            tab.excludeFromSession = true
+            crashCardShowing.set(false)
+            tab.reinitWebViewOnCrash(tab.url)
+            clearCrashCard()
             return
         }
         tab.reload(false)
@@ -1500,20 +2870,27 @@ class FulgurisBrowserHost(
     // ---- Page-request answers ----
 
     override fun answerPermissionRequest(allow: Boolean, remember: Boolean) {
-        val decision = pendingWebRtcDecision
-        val origin = pendingWebRtcOrigin
-        val permissions = pendingSitePermissions
-        pendingWebRtcDecision = null
-        pendingWebRtcOrigin = null
-        pendingSitePermissions = null
-        if (decision == null) return
+        // P-3: the head is the request being answered; completing it
+        // first means the next queued prompt shows even if a branch
+        // below returns early. (A Geolocation head here is a state
+        // bug — NeoState routes by the shown dialog's kind — so it
+        // is left queued, never eaten.)
+        val head = pendingPermissions.head() as? PendingPermissionRequest.WebRtc ?: return
+        pendingPermissions.completeHead()
+        showNextPendingPermission()
+        val decision = head.onDecision
+        val origin = head.origin
+        val permissions = head.permissions
         if (!allow) {
             // Spec 022 (E-4): a remembered denial IS persisted (DENY)
             // — the site must not re-prompt on every visit, and the
             // stored-DENY auto-deny in onWebRtcPermissionRequest can
-            // then fire. (An unremembered denial still persists
-            // nothing — the site asks again next time, Chrome's Ask.)
+            // then fire. An unremembered denial is recorded as a
+            // session DENY instead (spec 025 H §15 — the transient
+            // map): the site does not re-prompt this session, and
+            // asks again next session.
             persistWebRtcGrant(origin, permissions, remember, allow = false)
+            if (!remember) recordSessionGrant(origin, permissions, allow = false)
             decision(false)
             return
         }
@@ -1529,11 +2906,13 @@ class FulgurisBrowserHost(
         }.distinct().toTypedArray()
         if (androidPermissions.isEmpty()) {
             persistWebRtcGrant(origin, permissions, remember, allow = true)
+            if (!remember) recordSessionGrant(origin, permissions, allow = true)
             decision(true)
             return
         }
         if (androidPermissions.all { ContextCompat.checkSelfPermission(appContext, it) == PackageManager.PERMISSION_GRANTED }) {
             persistWebRtcGrant(origin, permissions, remember, allow = true)
+            if (!remember) recordSessionGrant(origin, permissions, allow = true)
             decision(true)
             return
         }
@@ -1548,14 +2927,32 @@ class FulgurisBrowserHost(
         request(androidPermissions) { granted ->
             if (granted) {
                 persistWebRtcGrant(origin, permissions, remember, allow = true)
+                if (!remember) recordSessionGrant(origin, permissions, allow = true)
                 decision(true)
             } else {
                 // The Android permission was denied — do NOT remember
-                // ALLOW (the page cannot actually use it); the site
-                // asks again next time.
+                // ALLOW (the page cannot actually use it); a session
+                // DENY records the attempt so the site does not
+                // re-prompt this session.
+                recordSessionGrant(origin, permissions, allow = false)
                 decision(false)
                 state.toast("Camera or microphone permission denied")
             }
+        }
+    }
+
+    /**
+     * Spec 025 H (§15): records an unremembered choice as a
+     * session-only override (the site does not re-prompt this
+     * session; next session asks again). Never touches the store.
+     */
+    private fun recordSessionGrant(origin: String?, permissions: List<SitePermission>?, allow: Boolean) {
+        if (origin.isNullOrBlank()) return
+        val host = canonicalPermissionHost(origin)
+        if (host.isEmpty()) return
+        val grant = if (allow) PermissionGrant.ALLOW else PermissionGrant.DENY
+        for (permission in permissions.orEmpty()) {
+            sessionPermissions.set(host, permission, grant)
         }
     }
 
@@ -1566,28 +2963,43 @@ class FulgurisBrowserHost(
         allow: Boolean,
     ) {
         if (!remember || origin.isNullOrBlank()) return
+        // Spec 025 H (P-2): the grant is stored under the canonical
+        // host, never the full origin.
+        val host = canonicalPermissionHost(origin)
+        if (host.isEmpty()) return
         val grant = if (allow) PermissionGrant.ALLOW else PermissionGrant.DENY
         hostScope.launch {
             for (permission in permissions.orEmpty()) {
-                prefsStore.set(origin, permission, grant)
-                domainSettings.refreshSitePermission(origin, permission, grant)
+                prefsStore.set(host, permission, grant)
+                domainSettings.refreshSitePermission(host, permission, grant)
             }
         }
     }
 
     override fun answerGeolocation(allow: Boolean, remember: Boolean) {
-        val result = pendingGeolocationResult
-        val origin = pendingGeolocationOrigin
-        pendingGeolocationResult = null
-        pendingGeolocationOrigin = null
-        if (result == null || origin == null) return
+        // P-3: the head is the request being answered (same rule as
+        // answerPermissionRequest — complete first, show the next,
+        // then run this request's logic).
+        val head = pendingPermissions.head() as? PendingPermissionRequest.Geolocation ?: return
+        pendingPermissions.completeHead()
+        showNextPendingPermission()
+        val result = head.onResult
+        val origin = head.origin
         if (!allow) {
+            // Spec 025 H (P-2): a remembered denial IS persisted
+            // (DENY) — the site must not re-prompt on every visit,
+            // the same rule as the WebRTC denial (spec 022 E-4). An
+            // unremembered denial is a session DENY (§15).
+            if (remember) persistGeolocationGrant(origin, allow = false)
+            else sessionPermissions.set(origin, SitePermission.LOCATION, PermissionGrant.DENY)
             result(false, remember)
             return
         }
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         ) {
+            if (remember) persistGeolocationGrant(origin, allow = true)
+            else sessionPermissions.set(origin, SitePermission.LOCATION, PermissionGrant.ALLOW)
             result(true, remember)
             return
         }
@@ -1599,11 +3011,31 @@ class FulgurisBrowserHost(
         }
         request(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)) { granted ->
             if (granted) {
+                // The grant takes effect, so the remember choice is
+                // persisted; an unremembered grant is a session
+                // ALLOW (§15). An OS denial persists nothing (the
+                // site asks again next time — the WebRTC rule) but
+                // records a session DENY so it does not re-prompt
+                // this session.
+                if (remember) persistGeolocationGrant(origin, allow = true)
+                else sessionPermissions.set(origin, SitePermission.LOCATION, PermissionGrant.ALLOW)
                 result(true, remember)
             } else {
+                sessionPermissions.set(origin, SitePermission.LOCATION, PermissionGrant.DENY)
                 result(false, false)
                 state.toast("Location permission denied")
             }
+        }
+    }
+
+    /** Spec 025 H (P-2): a remembered geolocation choice enters the store under the canonical host key. */
+    private fun persistGeolocationGrant(origin: String, allow: Boolean) {
+        val host = canonicalPermissionHost(origin)
+        if (host.isEmpty()) return
+        val grant = if (allow) PermissionGrant.ALLOW else PermissionGrant.DENY
+        hostScope.launch {
+            prefsStore.set(host, SitePermission.LOCATION, grant)
+            domainSettings.refreshSitePermission(host, SitePermission.LOCATION, grant)
         }
     }
 
@@ -1680,6 +3112,25 @@ class FulgurisBrowserHost(
         }
     }
 
+    override fun answerSslErrorAlwaysIgnore(domain: String) {
+        // Spec 025 H (§14): the remembered choice — only after the
+        // user's explicit tap on the interstitial's third outcome.
+        // The per-site flag is persisted (revocable in the site-info
+        // sheet like any per-site setting); this load then proceeds
+        // like a normal Proceed (the client reloads with the
+        // one-time bypass).
+        val host = canonicalPermissionHost(domain)
+        if (host.isNotEmpty()) {
+            val settings = domainSettings.siteSettings(host).copy(ignoreSSLErrors = true)
+            hostScope.launch {
+                prefsStore.set(host, settings)
+                domainSettings.refreshSiteSettings(host, settings)
+            }
+        }
+        pendingSslResult?.invoke(true)
+        pendingSslResult = null
+    }
+
     override fun answerAppLaunch(chosen: AppLaunchOption?, remember: Boolean) {
         pendingAppLaunch?.invoke(chosen, remember)
         pendingAppLaunch = null
@@ -1704,6 +3155,40 @@ class FulgurisBrowserHost(
 
     /** The current tab, or null before the first tab exists. */
     fun currentTab(): WebPageTab? = tabsManager.currentTab
+
+    /**
+     * The current tab's WebView settings snapshot for the Debug-logs
+     * export header (spec 025 Batch A, §1). Null when there is no
+     * live WebView (no tab yet, or a frozen tab). The mixed-content
+     * mode is the setting's name; the third-party-cookie flag is
+     * read from the CookieManager for this WebView.
+     */
+    fun currentWebViewSettingsSnapshot(): WebViewSettingsSnapshot? {
+        val tab = currentTab() ?: return null
+        val view = tab.webView ?: return null
+        val settings = runCatching { view.settings }.getOrNull() ?: return null
+        val mode = when (settings.mixedContentMode) {
+            WebSettings.MIXED_CONTENT_NEVER_ALLOW -> "NEVER_ALLOW"
+            WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE -> "COMPATIBILITY"
+            WebSettings.MIXED_CONTENT_ALWAYS_ALLOW -> "ALWAYS_ALLOW"
+            else -> "UNKNOWN(${settings.mixedContentMode})"
+        }
+        val thirdPartyCookies = try {
+            CookieManager.getInstance().acceptThirdPartyCookies(view)
+        } catch (_: Exception) {
+            true
+        }
+        return WebViewSettingsSnapshot(
+            mixedContentMode = mode,
+            mediaPlaybackRequiresUserGesture = settings.mediaPlaybackRequiresUserGesture,
+            thirdPartyCookies = thirdPartyCookies,
+            userAgent = tab.userAgent,
+            // Spec 025 Batch E (§4): the bridge flag is read live
+            // from the current tab (null bridge = not installed on
+            // this device — the Debug log must say so).
+            serviceWorkerBridgeInstalled = tab.serviceWorkerBridge?.isInstalled == true,
+        )
+    }
 
     private fun tabById(id: Int): WebPageTab? =
         tabsManager.allTabs.firstOrNull { it.id == id }
@@ -1771,6 +3256,9 @@ class FulgurisBrowserHost(
                 else "Pop-up tab $tabId destination still pending",
             )
         }
+        // Spec 025 UX-11: a newly hosted WebView gets the gesture
+        // override (exclusion rects + swipe detector).
+        applyGestureOverride()
     }
 
     fun unregisterView(view: WebViewEx, tabId: Int) {
@@ -1908,8 +3396,15 @@ class FulgurisBrowserHost(
             pendingTransportTabId = null
             state.pageTabPending = false
         }
+        // Spec 025 H (§13): the tab is gone — its crash-retry count
+        // dies with it, and a crashed current tab takes its card
+        // (and the one-card guard) with it.
+        crashRetries.remove(tab.id)
+        if (tab == currentTab()) clearCrashCard()
         val wasIncognito = tab.isIncognito
-        if (!wasIncognito) {
+        // A blank tab has nothing to reopen — it never enters
+        // Recently closed (its "reopen" would be a blank tab).
+        if (!wasIncognito && tab.url.isNotBlank()) {
             recentlyClosed.addFirst(
                 ClosedTabEntry(tab.id, tab.saveState(), tab.title, tab.url),
             )
@@ -1921,6 +3416,10 @@ class FulgurisBrowserHost(
         state.tabThumbnails.remove(tab.id.toString())
         lastThumbnailUrlByTab.remove(tab.id)
         lastUsedAtByTab.remove(tab.id)
+        // Spec 025 Batch G1 (§10): a closed tab ends its refresh
+        // session (the engine's wait returns null).
+        refreshCoordinator?.onTabClosed(tab.id.toString())
+        refreshAttachments.remove(tab.id.toString())
         tabsManager.deleteTab(position)
         if (wasIncognito && tabsManager.allTabs.none { it.isIncognito }) {
             incognitoManager.deleteProfile()
@@ -1945,10 +3444,8 @@ class FulgurisBrowserHost(
         // AFTER_CURRENT_TAB inserts after the current tab, so import
         // in reverse to keep the saved order.
         for (persisted in saved.asReversed()) {
-            if (persisted.url.isBlank()) continue
-            nextTabIncognito = persisted.profile == com.dreamsofts.neodm.browser.BrowserProfile.INCOGNITO.name
+            if (!shouldImportPersistedTab(persisted.profile, persisted.url, saved.size)) continue
             val tab = tabsManager.newTab(UrlInitializer(persisted.url), show = false)
-            nextTabIncognito = false
             persisted.groupId?.let { tabGroups[tab.id] = it }
         }
         hostScope.launch { tabStore.save(emptyList()) }
@@ -2003,3 +3500,38 @@ private fun formatFeedBytes(bytes: Long): String {
  */
 internal fun isStrandedSslTab(url: String?, canGoBack: Boolean): Boolean =
     (url.isNullOrBlank() || url == "about:blank") && !canGoBack
+
+/** Spec 025 H (§13): the crash-retry threshold — at this many crashes since the tab's last successful page finish, the crash card offers no Reload, only Close. */
+const val CRASH_RETRY_LIMIT: Int = 3
+
+/**
+ * Spec 025 H (§13) didCrash() branch: the system KILLED the
+ * renderer (not a crash) and the tab never committed a URL — the
+ * tab is removed silently, no card. Any other combination (a real
+ * crash, or a killed tab with a URL to reload) shows the card.
+ */
+fun shouldSilentlyRemoveCrashedTab(crashed: Boolean, url: String?): Boolean =
+    !crashed && (url.isNullOrBlank() || url == "about:blank")
+
+/**
+ * Spec 025 H (§13): Reload is offered while the tab's crash count
+ * is below [CRASH_RETRY_LIMIT]; at the threshold only Close is
+ * offered, so a crash-loop URL cannot loop forever.
+ */
+fun canRetryAfterCrash(crashCount: Int): Boolean = crashCount < CRASH_RETRY_LIMIT
+
+/**
+ * Spec 025 H (§12): whether a saved tab is imported from the
+ * one-time TabStore migration — a blank URL never imports; an
+ * incognito row never re-opens (its URL must not survive a
+ * restart — the stored incognito list dies with the import, it is
+ * never restored); a lone saved home page reuses the existing home
+ * tab instead of opening a duplicate (single-tab reuse). Pure, so
+ * the rule is testable without a browser host fixture.
+ */
+fun shouldImportPersistedTab(profile: String, url: String, savedSize: Int): Boolean {
+    if (url.isBlank()) return false
+    if (profile == com.dreamsofts.neodm.browser.BrowserProfile.INCOGNITO.name) return false
+    if (savedSize == 1 && url.isHomeUri()) return false
+    return true
+}

@@ -125,13 +125,13 @@ class CredentialStoreTest {
         }
 
     /**
-     * Phase 7.5 (T016, contract §10.2): the token-ref seam. A paired
-     * device's token is stored through the [CredentialStore] interface
+     * Phase 7.5 (T016, contract §10.2): the token-ref seam. A download's
+     * auth credential is stored through the [CredentialStore] interface
      * and the Room row holds the alias ONLY — the token value never
      * appears in the row, in the entity, or in any error string.
      */
     @Test
-    fun `paired-device token lives in the store, never in Room`() = runBlocking {
+    fun `auth credential ref lives in the store, never in Room`() = runBlocking {
         val token = "mcp-token-do-not-leak-987654321"
         val ref = CredentialRef("mcp-device-abcdef0123456789abcdef0123456789")
         // The seam is on the interface: store/resolve/remove through the
@@ -140,16 +140,16 @@ class CredentialStoreTest {
         store.store(ref, token.toCharArray())
         assertArrayEquals(token.toCharArray(), store.resolve(ref))
 
-        val entity = PairedDeviceEntity(
-            id = "dev_abcdef0123456789abcdef0123456789",
-            displayName = "Muse",
-            tokenRef = ref.alias,
-            transport = "LAN",
+        val entity = DownloadEntity(
+            url = "https://example.com/a.bin",
+            fileName = "a.bin",
+            partPath = "a.bin.part",
             createdAt = 1000L,
-            lastSeenAt = 2000L,
+            updatedAt = 1000L,
+            authCredentialRef = ref.alias,
         )
         // The entity itself carries the alias, never the value.
-        assertEquals(ref.alias, entity.tokenRef)
+        assertEquals(ref.alias, entity.authCredentialRef)
         assertFalse(entity.toString().contains(token))
 
         // The real Room row holds the alias only: dump every column as
@@ -161,14 +161,13 @@ class CredentialStoreTest {
                 .allowMainThreadQueries()
                 .build()
             try {
-                db.pairedDeviceDao().upsert(entity)
-                val readBack = db.pairedDeviceDao().get(entity.id)
-                assertTrue("paired row must persist", readBack != null)
-                assertEquals(ref.alias, readBack!!.tokenRef)
+                val rowId = db.downloadDao().insert(entity)
+                val readBack = db.downloadDao().get(rowId)
+                assertTrue("download row must persist", readBack != null)
+                assertEquals(ref.alias, readBack!!.authCredentialRef)
                 val cursor = db.openHelper.writableDatabase.query(
                     SimpleSQLiteQuery(
-                        "SELECT id, displayName, tokenRef, transport, createdAt, lastSeenAt " +
-                            "FROM paired_devices",
+                        "SELECT id, url, fileName, authCredentialRef FROM downloads",
                     ),
                 )
                 cursor.use {
@@ -181,9 +180,9 @@ class CredentialStoreTest {
                     assertTrue("the alias is what the row stores", dump.contains(ref.alias))
                 }
                 // Revocation drops both halves: the row and the stored value.
-                db.pairedDeviceDao().delete(entity.id)
+                db.downloadDao().delete(rowId)
                 store.remove(ref)
-                assertNull(db.pairedDeviceDao().get(entity.id))
+                assertNull(db.downloadDao().get(rowId))
                 assertNull(store.resolve(ref))
             } finally {
                 db.close()

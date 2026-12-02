@@ -25,7 +25,6 @@ include(":feature-extractor")
 include(":feature-torrent")
 include(":automation")
 include(":harness")
-include(":mcp")
 // Spec 019 (Fulguris fork): the forked browser core lives in its own
 // module so the fork boundary stays visible and the license headers
 // travel with the code.

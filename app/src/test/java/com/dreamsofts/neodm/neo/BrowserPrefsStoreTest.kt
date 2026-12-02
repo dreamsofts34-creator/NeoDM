@@ -107,6 +107,84 @@ class BrowserPrefsStoreTest {
         assertEquals(emptyMap<String, Map<SitePermission, PermissionGrant>>(), store.all())
     }
 
+    @Test
+    fun `origin-keyed grants are found by host lookup (P-2)`() = runBlocking {
+        val (store, dataStore) = testStore("browser_prefs_p2_legacy")
+        // An older build stored the grant under the full origin.
+        dataStore.edit {
+            it[stringPreferencesKey("site_permissions")] =
+                """{"https://example.com:443":{"CAMERA":"ALLOW"}}"""
+        }
+        assertEquals(PermissionGrant.ALLOW, store.get("example.com", SitePermission.CAMERA))
+        assertEquals(PermissionGrant.ALLOW, store.get("https://example.com/", SitePermission.CAMERA))
+        assertEquals(listOf("example.com"), store.all().keys.toList())
+    }
+
+    @Test
+    fun `set under an origin stores under the host (P-2)`() = runBlocking {
+        val (store, _) = testStore("browser_prefs_p2_write")
+        store.set("https://example.com:443/path", SitePermission.CAMERA, PermissionGrant.ALLOW)
+        assertEquals(PermissionGrant.ALLOW, store.get("example.com", SitePermission.CAMERA))
+        assertEquals(listOf("example.com"), store.all().keys.toList())
+    }
+
+    @Test
+    fun `migration re-keys origin keys with deny winning (P-2)`() = runBlocking {
+        val (store, dataStore) = testStore("browser_prefs_p2_migrate")
+        dataStore.edit {
+            it[stringPreferencesKey("site_permissions")] =
+                """{"https://example.com":{"CAMERA":"ALLOW"},"http://example.com:80":{"CAMERA":"DENY"}}"""
+        }
+        // DENY wins the collapse (fail closed).
+        assertEquals(PermissionGrant.DENY, store.get("example.com", SitePermission.CAMERA))
+        assertEquals(true, store.migratePermissionKeys())
+        assertEquals(PermissionGrant.DENY, store.get("example.com", SitePermission.CAMERA))
+        assertEquals(listOf("example.com"), store.all().keys.toList())
+        // Idempotent: the second run rewrites nothing.
+        assertEquals(false, store.migratePermissionKeys())
+    }
+
+    @Test
+    fun `blank host is never stored (P-2)`() = runBlocking {
+        val (store, _) = testStore("browser_prefs_p2_blank")
+        store.set("   ", SitePermission.CAMERA, PermissionGrant.ALLOW)
+        assertEquals(emptyMap<String, Map<SitePermission, PermissionGrant>>(), store.all())
+    }
+
+    @Test
+    fun `site settings round-trip keeps the section 15 flags`() = runBlocking {
+        val store = BrowserPrefsStore(context)
+        val settings = SiteSettings(
+            blockWebRTCLeak = true,
+            allowOpenExternalApp = false,
+            askOpenTab = true,
+        )
+        store.set("example.com", settings)
+        assertEquals(settings, store.get("example.com"))
+    }
+
+    @Test
+    fun `site settings default flags allow external apps and do not ask for tabs`() {
+        val defaults = SiteSettings()
+        assertEquals(true, defaults.allowOpenExternalApp)
+        assertEquals(false, defaults.askOpenTab)
+        assertEquals(false, defaults.blockWebRTCLeak)
+    }
+
+    @Test
+    fun `origin-keyed site settings are found by host lookup (section 15)`() = runBlocking {
+        val (store, dataStore) = testStore("browser_prefs_s15_legacy")
+        // An older build stored the row under the full origin.
+        dataStore.edit {
+            it[stringPreferencesKey("site_settings")] =
+                """{"https://example.com:443":{"askOpenTab":true,"allowOpenExternalApp":false}}"""
+        }
+        val settings = store.get("example.com")
+        assertEquals(true, settings.askOpenTab)
+        assertEquals(false, settings.allowOpenExternalApp)
+        assertEquals(listOf("example.com"), store.allSiteSettings().keys.toList())
+    }
+
     /**
      * A store over its own temp file (so the corrupt-value tests do
      * not touch the shared `browser_prefs` file). The primary

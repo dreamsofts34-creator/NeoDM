@@ -12,6 +12,8 @@ import com.dreamsofts.neodm.browser.SitePermission
 import com.dreamsofts.neodm.browser.SitePermissionStore
 import com.dreamsofts.neodm.browser.SiteSettings
 import com.dreamsofts.neodm.browser.SiteSettingsStore
+import com.dreamsofts.neodm.browser.canonicalPermissionHost
+import com.dreamsofts.neodm.browser.mergePermissionGrant
 import com.dreamsofts.neodm.fulguris.NoYesAsk
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -34,11 +36,12 @@ import org.json.JSONObject
  * integration point — not a second store.
  *
  * Storage: five keys — `search_engine` (a plain string), and four
- * JSON objects (`site_settings`: host → the five settings;
- * `site_permissions`: host → permission → grant; `site_launch_app`:
- * host → the remembered app-launch choice; `site_ssl_error`: host →
- * the remembered SSL-error choice). A corrupt or unparseable value
- * loads as the default (never a crash, never a fake grant — a corrupt
+ * JSON objects (`site_settings`: host → the per-site settings (spec
+ * 025 §21 minimal: nineteen fields); `site_permissions`: host →
+ * permission → grant; `site_launch_app`: host → the remembered
+ * app-launch choice; `site_ssl_error`: host → the remembered
+ * SSL-error choice). A corrupt or unparseable value loads as the
+ * default (never a crash, never a fake grant — a corrupt
  * permissions value means ASK, the safe default).
  */
 class BrowserPrefsStore(
@@ -65,12 +68,16 @@ class BrowserPrefsStore(
 
     override suspend fun get(host: String): SiteSettings {
         val all = loadSiteSettings()
-        return all[host.lowercase()] ?: SiteSettings()
+        // Spec 025 H (P-2): the key is the canonical host, never a
+        // full origin (same bug class as the permission store).
+        return all[canonicalPermissionHost(host)] ?: SiteSettings()
     }
 
     override suspend fun set(host: String, settings: SiteSettings) {
+        val key = canonicalPermissionHost(host)
+        if (key.isEmpty()) return
         val all = loadSiteSettings().toMutableMap()
-        all[host.lowercase()] = settings
+        all[key] = settings
         saveSiteSettings(all)
     }
 
@@ -85,8 +92,13 @@ class BrowserPrefsStore(
             val out = mutableMapOf<String, SiteSettings>()
             val keys = obj.keys()
             while (keys.hasNext()) {
-                val host = keys.next()
-                val row = obj.getJSONObject(host)
+                val rawKey = keys.next()
+                // Spec 025 H (P-2): a legacy origin-key re-keys to
+                // its canonical host (same rule as the permission
+                // store — the later row wins on a collapse).
+                val host = canonicalPermissionHost(rawKey)
+                if (host.isEmpty()) continue
+                val row = obj.getJSONObject(rawKey)
                 out[host] = SiteSettings(
                     javaScriptEnabled = row.optBoolean("javaScriptEnabled", true),
                     thirdPartyCookies = row.optBoolean("thirdPartyCookies", false),
@@ -94,6 +106,40 @@ class BrowserPrefsStore(
                     textZoom = row.optInt("textZoom", 100).coerceIn(50, 200),
                     adBlockerOff = row.optBoolean("adBlockerOff", false),
                     popupsAllowed = row.optBoolean("popupsAllowed", false),
+                    // Spec 025 Batch A (§21 minimal): new keys read
+                    // as their defaults when an old row lacks them.
+                    blockWebsite = row.optBoolean("blockWebsite", false),
+                    blockImages = row.optBoolean("blockImages", false),
+                    popupHandling = row.optInt("popupHandling", 0),
+                    // Spec 025 Batch F (§5 rows 22–24): capture on by
+                    // default (1DM's m9076 default true); the new
+                    // sniffer lists read as their defaults when an
+                    // old row lacks them.
+                    captureResources = row.optBoolean("captureResources", true),
+                    cacheIFrameUrls = row.optBoolean("cacheIFrameUrls", true),
+                    additionalContentTypes = row.optString("additionalContentTypes", "")
+                        .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+                    additionalFileExtensions = row.optString("additionalFileExtensions", "")
+                        .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+                    additionalFileTypeAndContentType = row.optString("additionalFileTypeAndContentType", ""),
+                    additionalResourceSniffing = row.optBoolean("additionalResourceSniffing", false),
+                    additionalResourceContentTypes = row.optString("additionalResourceContentTypes", "")
+                        .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+                    additionalResourceExtensions = row.optString("additionalResourceExtensions", "")
+                        .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+                    skipDownloadEditor = row.optBoolean("skipDownloadEditor", false),
+                    useragent = row.optInt("useragent", 0),
+                    darkMode = row.optBoolean("darkMode", false),
+                    cookies = row.optBoolean("cookies", true),
+                    doNotTrack = row.optBoolean("doNotTrack", false),
+                    saveData = row.optBoolean("saveData", false),
+                    blockWebRTCLeak = row.optBoolean("blockWebRTCLeak", false),
+                    ignoreSSLErrors = row.optBoolean("ignoreSSLErrors", false),
+                    httpsEverywhere = row.optBoolean("httpsEverywhere", false),
+                    // Spec 025 H (§15): new keys read as their
+                    // defaults when an old row lacks them.
+                    allowOpenExternalApp = row.optBoolean("allowOpenExternalApp", true),
+                    askOpenTab = row.optBoolean("askOpenTab", false),
                 )
             }
             out
@@ -110,27 +156,83 @@ class BrowserPrefsStore(
             row.put("textZoom", settings.textZoom)
             row.put("adBlockerOff", settings.adBlockerOff)
             row.put("popupsAllowed", settings.popupsAllowed)
+            row.put("blockWebsite", settings.blockWebsite)
+            row.put("blockImages", settings.blockImages)
+            row.put("popupHandling", settings.popupHandling)
+            row.put("captureResources", settings.captureResources)
+            row.put("cacheIFrameUrls", settings.cacheIFrameUrls)
+            row.put("additionalContentTypes", settings.additionalContentTypes.joinToString(","))
+            row.put("additionalFileExtensions", settings.additionalFileExtensions.joinToString(","))
+            row.put("additionalFileTypeAndContentType", settings.additionalFileTypeAndContentType)
+            row.put("additionalResourceSniffing", settings.additionalResourceSniffing)
+            row.put("additionalResourceContentTypes", settings.additionalResourceContentTypes.joinToString(","))
+            row.put("additionalResourceExtensions", settings.additionalResourceExtensions.joinToString(","))
+            row.put("skipDownloadEditor", settings.skipDownloadEditor)
+            row.put("useragent", settings.useragent)
+            row.put("darkMode", settings.darkMode)
+            row.put("cookies", settings.cookies)
+            row.put("doNotTrack", settings.doNotTrack)
+            row.put("saveData", settings.saveData)
+            row.put("blockWebRTCLeak", settings.blockWebRTCLeak)
+            row.put("ignoreSSLErrors", settings.ignoreSSLErrors)
+            row.put("httpsEverywhere", settings.httpsEverywhere)
+            row.put("allowOpenExternalApp", settings.allowOpenExternalApp)
+            row.put("askOpenTab", settings.askOpenTab)
             obj.put(host, row)
         }
         dataStore.edit { it[SITE_SETTINGS_KEY] = obj.toString() }
     }
 
     // ---- Site permissions (SitePermissionStore) ----
+    //
+    // Spec 025 H (P-2, spec 022 deferred): the key is the canonical
+    // host ([canonicalPermissionHost]) — never a full origin. Every
+    // access normalises through it, so a grant stored under
+    // `https://example.com:443` by an older build is found by a
+    // host lookup, and no write can store a non-canonical key again.
 
     override suspend fun get(host: String, permission: SitePermission): PermissionGrant? {
         val all = loadSitePermissions()
-        return all[host.lowercase()]?.get(permission)
+        return all[canonicalPermissionHost(host)]?.get(permission)
     }
 
     override suspend fun set(host: String, permission: SitePermission, grant: PermissionGrant) {
+        val key = canonicalPermissionHost(host)
+        if (key.isEmpty()) return
         val all = loadSitePermissions().mapValues { it.value.toMutableMap() }.toMutableMap()
-        val hostMap = all.getOrPut(host.lowercase()) { mutableMapOf() }
+        val hostMap = all.getOrPut(key) { mutableMapOf() }
         hostMap[permission] = grant
         saveSitePermissions(all)
     }
 
     override suspend fun all(): Map<String, Map<SitePermission, PermissionGrant>> =
         loadSitePermissions()
+
+    /**
+     * Spec 025 H (P-2): the one-time migration — re-keys stored
+     * origin-keys to canonical host keys (DENY wins on conflict, see
+     * [loadSitePermissions]). Idempotent; returns true when it
+     * rewrote the stored JSON. Called once at browser startup (the
+     * host's `loadAll`); every `set` also rewrites canonically, so
+     * the stored JSON converges even without it.
+     */
+    suspend fun migratePermissionKeys(): Boolean {
+        val json = dataStore.data.first()[SITE_PERMISSIONS_KEY].orEmpty()
+        if (json.isBlank()) return false
+        val rawKeys = runCatching {
+            val obj = JSONObject(json)
+            val keys = obj.keys()
+            val out = mutableListOf<String>()
+            while (keys.hasNext()) out += keys.next()
+            out
+        }.getOrDefault(emptyList())
+        val loaded = loadSitePermissions()
+        if (rawKeys.all { it == canonicalPermissionHost(it) } && rawKeys.size == loaded.size) {
+            return false
+        }
+        saveSitePermissions(loaded)
+        return true
+    }
 
     private suspend fun loadSitePermissions(): Map<String, Map<SitePermission, PermissionGrant>> {
         val json = dataStore.data.first()[SITE_PERMISSIONS_KEY].orEmpty()
@@ -140,20 +242,26 @@ class BrowserPrefsStore(
             val out = mutableMapOf<String, MutableMap<SitePermission, PermissionGrant>>()
             val keys = obj.keys()
             while (keys.hasNext()) {
-                val host = keys.next()
-                val row = obj.getJSONObject(host)
-                val grants = mutableMapOf<SitePermission, PermissionGrant>()
+                val rawKey = keys.next()
+                // P-2: a legacy origin-key re-keys to its canonical
+                // host; two keys collapsing onto one host merge with
+                // DENY winning (fail closed).
+                val host = canonicalPermissionHost(rawKey)
+                if (host.isEmpty()) continue
+                val row = obj.getJSONObject(rawKey)
+                val grants = out.getOrPut(host) { mutableMapOf() }
                 for (permission in SitePermission.entries) {
                     val raw = row.optString(permission.name, "")
                     if (raw.isNotBlank()) {
                         runCatching { PermissionGrant.valueOf(raw) }.getOrNull()?.let {
-                            grants[permission] = it
+                            mergePermissionGrant(grants[permission], it)?.let { merged ->
+                                grants[permission] = merged
+                            }
                         }
                     }
                 }
-                if (grants.isNotEmpty()) out[host] = grants
             }
-            out
+            out.filterValues { it.isNotEmpty() }
         }.getOrDefault(emptyMap())
     }
 

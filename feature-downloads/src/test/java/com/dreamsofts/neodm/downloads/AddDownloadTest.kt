@@ -14,9 +14,11 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.dreamsofts.neodm.automation.DownloadCommands
+import com.dreamsofts.neodm.automation.FileOpResult
 import com.dreamsofts.neodm.data.CategoryEntity
 import com.dreamsofts.neodm.data.CategoryRepository
 import com.dreamsofts.neodm.data.DownloadEntity
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.QueueEntity
@@ -294,6 +296,7 @@ class AddDownloadTest {
             statuses: Set<DownloadStatus>?,
             sort: DownloadSort,
             groupByQueue: Boolean,
+            reversed: Boolean,
         ): Flow<List<DownloadEntity>> = emptyFlow()
 
         override suspend fun probe(
@@ -315,6 +318,28 @@ class AddDownloadTest {
         override suspend fun remove(id: Long, deleteFiles: Boolean) = Unit
         override suspend fun startQueue(queueId: Long?) = Unit
         override suspend fun stopQueue(queueId: Long?) = Unit
+        // Spec 025 UX-15: the add sheet never reads schedules.
+        override fun observeSchedules(): Flow<List<DownloadScheduleEntity>> = emptyFlow()
+        override suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity? = null
+        override suspend fun setSchedule(entity: DownloadScheduleEntity) = Unit
+        override suspend fun clearSchedule(downloadId: Long) = Unit
+        // Spec 025 UX-16: the add sheet never runs file ops.
+        override suspend fun decryptFile(id: Long, keyB64: String, ivB64: String): FileOpResult =
+            FileOpResult.Unavailable
+        override suspend fun mergeSplitFiles(id: Long, force: Boolean): FileOpResult =
+            FileOpResult.Unavailable
+        override suspend fun removeFinished() = Unit
+        override suspend fun removeLeftoverParts(): Int = 0
+        override suspend fun swapPriority(a: Long, b: Long) = Unit
+        override suspend fun forceStart(id: Long) = Unit
+        override suspend fun recheck(id: Long): FileOpResult = FileOpResult.Unavailable
+        override suspend fun renameFile(id: Long, newName: String): FileOpResult = FileOpResult.Unavailable
+        override suspend fun copyFile(id: Long): FileOpResult = FileOpResult.Unavailable
+        override suspend fun moveFile(id: Long, destinationFolder: String): FileOpResult = FileOpResult.Unavailable
+        override suspend fun exportLinks(ids: List<Long>): List<Pair<String, String>> = emptyList()
+        override suspend fun replaceUrlAndResume(id: Long, newUrl: String, fileName: String, folder: String?): Boolean = false
+
+        override suspend fun get(id: Long): com.dreamsofts.neodm.data.DownloadEntity? = null
 
         private fun probeOkDefault() = ProbeResult(
             finalUrl = "https://example.com/file.bin",

@@ -129,6 +129,74 @@ class NeoLogTest {
     }
 
     @Test
+    fun `export header carries the WebView settings snapshot when known (spec 025 Batch A)`() {
+        val info = DeviceInfo(
+            appVersion = "1.0.0-beta.5",
+            versionCode = 1000007,
+            androidVersion = "11",
+            apiLevel = 30,
+            deviceModel = "Xiaomi M2003J15SC",
+            abi = "arm64-v8a",
+            webViewSettings = WebViewSettingsSnapshot(
+                mixedContentMode = "NEVER_ALLOW",
+                mediaPlaybackRequiresUserGesture = true,
+                thirdPartyCookies = true,
+                userAgent = "Mozilla/5.0 (Linux; Android 11) Chrome/126.0.0.0 Mobile Safari/537.36",
+            ),
+        )
+        val header = NeoLog.formatHeader(info, exportedAtMillis = 1_764_554_400_000L)
+        assertTrue(
+            header.contains(
+                "WebView settings: mixed-content=NEVER_ALLOW, gesture=true, " +
+                    "third-party-cookies=true, UA=Mozilla/5.0 (Linux; Android 11) Chrome/126.0.0.0 Mobile Safari/537.36",
+            ),
+        )
+    }
+
+    @Test
+    fun `export header carries the service-worker bridge flag when installed (spec 025 Batch E)`() {
+        val info = DeviceInfo(
+            appVersion = "1.0.0-beta.5",
+            versionCode = 1000007,
+            androidVersion = "11",
+            apiLevel = 30,
+            deviceModel = "Xiaomi M2003J15SC",
+            abi = "arm64-v8a",
+            webViewSettings = WebViewSettingsSnapshot(
+                mixedContentMode = "NEVER_ALLOW",
+                mediaPlaybackRequiresUserGesture = true,
+                thirdPartyCookies = true,
+                userAgent = "Mozilla/5.0 (Linux; Android 11) Chrome/126.0.0.0 Mobile Safari/537.36",
+                serviceWorkerBridgeInstalled = true,
+            ),
+        )
+        val header = NeoLog.formatHeader(info, exportedAtMillis = 1_764_554_400_000L)
+        assertTrue(header.contains("sw-bridge=true"))
+        // And the default (not installed) still reads false.
+        val absent = WebViewSettingsSnapshot(
+            mixedContentMode = "NEVER_ALLOW",
+            mediaPlaybackRequiresUserGesture = true,
+            thirdPartyCookies = true,
+            userAgent = "UA",
+        )
+        assertTrue(absent.format().contains("sw-bridge=false"))
+    }
+
+    @Test
+    fun `export header omits the WebView settings line when unknown (spec 025 Batch A)`() {
+        val info = DeviceInfo(
+            appVersion = "1.0.0-beta.5",
+            versionCode = 1000007,
+            androidVersion = "11",
+            apiLevel = 30,
+            deviceModel = "Xiaomi M2003J15SC",
+            abi = "arm64-v8a",
+        )
+        val header = NeoLog.formatHeader(info, exportedAtMillis = 1_764_554_400_000L)
+        assertTrue(!header.contains("WebView settings:"))
+    }
+
+    @Test
     fun `export text lists entries in order after the header`() {
         val info = DeviceInfo("1.0.0-beta.1", 1000003, "11", 30, "Xiaomi M2003J15SC", "arm64-v8a")
         NeoLog.i(LogTags.DOWNLOAD, "first line")

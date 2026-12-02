@@ -65,8 +65,6 @@
     <string name="history_type_desc">File type %1$s</string>
     <string name="onboarding_allow_notifications">Allow notifications</string>
     <string name="onboarding_crash_reporting">Crash reporting</string>
-    <string name="onboarding_nia">Neo Intelligence Algorithm (NIA)</string>
-    <string name="onboarding_nia_desc">Neo Intelligence Algorithm</string>
     <string name="onboarding_notifications_body">NeoDM shows download progress and completion in notifications. Allow notifications to see them.</string>
     <string name="onboarding_privacy">Privacy</string>
     <string name="onboarding_privacy_policy">Privacy policy</string>
@@ -145,28 +143,4 @@
     <string name="storage_title">Storage</string>
     <string name="storage_total_n">Downloads use %1$s</string>
     <!-- Phase 7.5 (T065): "Connect to Muse" screen. -->
-    <string name="muse_connect_title">Connect to Muse</string>
-    <string name="muse_connect_back">Back</string>
-    <string name="muse_connect_intro">Pair this phone with Muse so it can manage downloads for you.</string>
-    <string name="muse_connect_generate">Generate link and key</string>
-    <string name="muse_connect_new_key">Generate a new key</string>
-    <string name="muse_connect_server_down">The MCP server is not running — the link appears when it starts.</string>
-    <string name="muse_connect_link_label">Link</string>
-    <string name="muse_connect_key_label">Pairing key</string>
-    <string name="muse_connect_copy_link">Copy link</string>
-    <string name="muse_connect_copy_key">Copy key</string>
-    <string name="muse_connect_expires">Key expires %1$s — valid for 10 minutes</string>
-    <string name="muse_connect_qr_desc">QR code for the pairing link</string>
-    <string name="muse_connect_connected">Muse connected</string>
-    <string name="muse_connect_disconnect">Disconnect</string>
-    <string name="muse_connect_last_paired">Last paired %1$s</string>
-    <string name="muse_connect_pair_new">Pair a new device</string>
-    <string name="muse_connect_pair_new_note">Pairing a new device disconnects the current one.</string>
-    <!-- Phase 7.8 (T074): audit-log screen. -->
-    <string name="audit_log_title">Audit log</string>
-    <string name="audit_log_back">Back</string>
-    <string name="audit_log_empty">No AI actions yet.</string>
-    <string name="audit_log_privacy">File names and addresses Muse reads go to the AI service.</string>
-    <string name="audit_log_destructive">Muse must ask you before deleting files.</string>
-    <string name="audit_log_failed">Audit writes failed: %1$d</string>
 </resources>

@@ -83,6 +83,219 @@ data class DownloadEntity(
      */
     @ColumnInfo(defaultValue = "0")
     val liveRecording: Boolean = false,
+    /**
+     * Spec 025 G2 (§26, identity group): stable external identity.
+     * `uuid` is generated at enqueue (see `getUUID()` semantics — a
+     * null uuid means "generate on first access"); `identifier` is
+     * the stable external id (falls back to the uuid); `key` is the
+     * dedupe key; `version` is the record version. `nameOrig` is the
+     * filename before sanitization; `nameTitle` the display title
+     * (falls back to [fileName] at read time). `rawUri` is the URI
+     * before normalization; `secureUri` the URI after auth/secure
+     * resolution. `scriptId` / `scriptDownloadId` are the userscript
+     * refs (Batch K2). `linkType` / `specialType` / `type` classify
+     * the link; `flags` is the bit-flag field; `expandDetails` is
+     * the persisted UI expand state. Added in schema v6.
+     */
+    val uuid: String? = null,
+    val identifier: String? = null,
+    val key: String? = null,
+    @ColumnInfo(defaultValue = "1")
+    val version: Int = 1,
+    val nameOrig: String? = null,
+    val nameTitle: String? = null,
+    val rawUri: String? = null,
+    val secureUri: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val dirIsFolder: Boolean = false,
+    val jsonPath: String? = null,
+    val scriptId: String? = null,
+    val scriptDownloadId: String? = null,
+    val linkType: String? = null,
+    val specialType: String? = null,
+    val type: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val flags: Int = 0,
+    @ColumnInfo(defaultValue = "0")
+    val expandDetails: Boolean = false,
+    /**
+     * Spec 025 G2 (§26, network group): `refererOriginal` is the
+     * referer before any rewrite (`referrer` is the effective one);
+     * `useReferer` gates sending the referer header at all.
+     * `additionalHeadersJson` / `additionalFieldsJson` /
+     * `additionalFileDetailsJson` are JSON maps (LinkedHashMap
+     * order preserved). `contentEncoding` is the probe's
+     * Content-Encoding. `authUser` is the HTTP-auth username;
+     * `authCredentialRef` is the opaque credential reference for
+     * the password — never a credential value. `forceDownload`
+     * forces the download path over the view path. Added in v6.
+     * (`cookies` maps to [cookieRef] — NeoDM never stores a raw
+     * cookie value in Room.)
+     */
+    val refererOriginal: String? = null,
+    @ColumnInfo(defaultValue = "1")
+    val useReferer: Boolean = true,
+    val additionalHeadersJson: String? = null,
+    val additionalFieldsJson: String? = null,
+    val additionalFileDetailsJson: String? = null,
+    val contentEncoding: String? = null,
+    val authUser: String? = null,
+    val authCredentialRef: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val forceDownload: Boolean = false,
+    /**
+     * Spec 025 G2 (§26 + §9.3): the system-downloader path.
+     * `systemDownload` = this row is handed to Android's
+     * DownloadManager; `systemDownloadId` is its download id
+     * (completed via `SystemDownloadCompleteReceiver`). Added in v6.
+     */
+    @ColumnInfo(defaultValue = "0")
+    val systemDownload: Boolean = false,
+    val systemDownloadId: Long? = null,
+    /**
+     * Spec 025 G2 (§26, progress/state group). `lastCompletedBytes`
+     * is the last committed byte count; `tempLengthBytes` the
+     * `.part` length at the last checkpoint; `downloadedInSessionBytes`
+     * the bytes in the current session (reset on engine start);
+     * `activeTimeMs` / `lastActiveTimeMs` the transfer wall-clock;
+     * `completedAtMs` the completion epoch; `runtimeSeconds` the
+     * transfer runtime; `extraMessage` the free-form extra line;
+     * `forceStopped` the user force-stop flag; `retryRequested` the
+     * 1DM `retry` flag; `fromScheduler` / `scheduled` the scheduler
+     * provenance; `moveFile` / `moved` the post-completion move;
+     * `oldPartsType` / `useUuidForPartsName` / `splitFileType` the
+     * part-file layout; `conversionNeeded` the "needs a mux/remux"
+     * flag (set when the A/V split has no FFmpeg yet). Added in v6.
+     */
+    @ColumnInfo(defaultValue = "0")
+    val lastCompletedBytes: Long = 0,
+    @ColumnInfo(defaultValue = "0")
+    val tempLengthBytes: Long = 0,
+    @ColumnInfo(defaultValue = "0")
+    val downloadedInSessionBytes: Long = 0,
+    @ColumnInfo(defaultValue = "0")
+    val activeTimeMs: Long = 0,
+    val lastActiveTimeMs: Long? = null,
+    val completedAtMs: Long? = null,
+    @ColumnInfo(defaultValue = "0.0")
+    val runtimeSeconds: Double = 0.0,
+    val extraMessage: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val forceStopped: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val retryRequested: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val fromScheduler: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val scheduled: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val moveFile: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val moved: Boolean = false,
+    val oldPartsType: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val useUuidForPartsName: Boolean = false,
+    val splitFileType: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val conversionNeeded: Boolean = false,
+    /**
+     * Spec 025 G2 (§26 + §11, retry model): `maxRetries` is the cap
+     * for one failure episode (NeoDM's episode is 5 attempts —
+     * Phase 2.4 FR-014 — so the default is 5); `retriedInSession`
+     * is true once this session already retried the row (reset on
+     * engine start). `retries` maps to the existing [retryCount].
+     * Added in schema v6.
+     */
+    @ColumnInfo(defaultValue = "5")
+    val maxRetries: Int = 5,
+    @ColumnInfo(defaultValue = "0")
+    val retriedInSession: Boolean = false,
+    /**
+     * Spec 025 G2 (§26, segmented group): `threadCount` is the
+     * planned connection count; `threadCountUser` the user's
+     * requested count (null = policy default); `threadnum` the
+     * currently active thread count; `totalPartsCount` /
+     * `totalPartsFinished` the part accounting; `acceptRanges`
+     * whether the server supports ranges (known after the probe);
+     * `advanceDownloadMethod` the advanced-method selector. Added
+     * in schema v6. (`connectOk` / `connecting` are transient
+     * engine state, not columns.)
+     */
+    @ColumnInfo(defaultValue = "0")
+    val threadCount: Int = 0,
+    val threadCountUser: Int? = null,
+    @ColumnInfo(defaultValue = "0")
+    val threadnum: Int = 0,
+    @ColumnInfo(defaultValue = "0")
+    val totalPartsCount: Int = 0,
+    @ColumnInfo(defaultValue = "0")
+    val totalPartsFinished: Int = 0,
+    @ColumnInfo(defaultValue = "0")
+    val acceptRanges: Boolean = false,
+    val advanceDownloadMethod: String? = null,
+    /**
+     * Spec 025 G2 (§26, A/V split group — download-only until
+     * FFmpeg lands, see plan.md open question 3): `audioUri` is the
+     * audio leg URL (null = no A/V split); the `avAudio*` /
+     * `avVideo*` fields are the legs' independent finished/length
+     * counters and range support; `hasNoAudio` marks a video-only
+     * stream; the `ffmpegConcatRequired*` flags mark legs that need
+     * muxing on completion. Added in schema v6.
+     */
+    val audioUri: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val avAudioAcceptRanges: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val avAudioFinished: Long = 0,
+    val avAudioLength: Long? = null,
+    @ColumnInfo(defaultValue = "0")
+    val avVideoAcceptRanges: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val avVideoFinished: Long = 0,
+    val avVideoLength: Long? = null,
+    @ColumnInfo(defaultValue = "0")
+    val hasNoAudio: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val ffmpegConcatRequired: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val ffmpegConcatRequiredForAudio: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val ffmpegConcatRequiredForVideo: Boolean = false,
+    /**
+     * Spec 025 G2 (§26): `useDBResume` — resume from the persisted
+     * `Resume` record (`resume_records`), not from re-probing only.
+     * Default ON (1DM semantics). Added in schema v6.
+     */
+    @ColumnInfo(defaultValue = "1")
+    val useDBResume: Boolean = true,
+    /**
+     * Spec 025 G2 (§26): `hidden` — the editor's hidden toggle;
+     * hidden rows are excluded from the list unless "show hidden"
+     * is on. `fileMissing` — the published file was deleted outside
+     * the app: the row shows "file missing" with a re-download
+     * action, not a generic error. `isStream` — a stream download
+     * with no length upfront: the UI shows an indeterminate state,
+     * not 0%. Added in schema v6.
+     */
+    @ColumnInfo(defaultValue = "0")
+    val hidden: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val fileMissing: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val isStream: Boolean = false,
+    /**
+     * Spec 025 G2 (§26, speed limits): `upLimitBytesPerSec` is the
+     * per-download upload cap (stored for parity — a download-only
+     * engine never uploads, so it is not enforced);
+     * `downLimitScheduler` is the scheduler's speed limit for this
+     * row; `wifiOnlyScheduler` the scheduler's Wi-Fi-only flag.
+     * `downLimit` maps to the existing [speedLimitBytesPerSec].
+     * Added in schema v6.
+     */
+    val upLimitBytesPerSec: Long? = null,
+    val downLimitScheduler: Long? = null,
+    @ColumnInfo(defaultValue = "0")
+    val wifiOnlyScheduler: Boolean = false,
     val status: DownloadStatus = DownloadStatus.QUEUED,
     /** Default 0; queue ordering is Phase 3 — stored now, unused now. */
     val priority: Int = 0,

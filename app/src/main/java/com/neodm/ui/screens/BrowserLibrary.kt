@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,8 +43,13 @@ import com.neodm.ui.components.IconBtn
 import com.neodm.ui.components.Ico
 import com.neodm.ui.components.NeoIcon
 import com.neodm.ui.components.plainClick
+import com.dreamsofts.neodm.neo.HistoryEntry
+import com.neodm.ui.model.HistoryRange
+import com.neodm.ui.model.HistorySort
 import com.neodm.ui.model.NeoState
+import com.neodm.ui.model.filterHistoryByRange
 import com.neodm.ui.model.hostOf
+import com.neodm.ui.model.sortHistory
 import com.neodm.ui.theme.Neo
 
 /**
@@ -317,16 +324,25 @@ fun groupHistoryByDay(
 }
 
 /**
- * The History screen (spec 021 B-01): a search field (title/URL) and
- * day-grouped entries ("Today", "Yesterday", date) — Chrome's shape.
- * The archive keeps up to 1000 entries / 90 days; the omnibox's
- * session list stays at 100.
+ * The History screen (spec 021 B-01 + spec 025 UX-02): a search field
+ * (title/URL) and day-grouped entries ("Today", "Yesterday", date) —
+ * Chrome's shape. UX-02 adds the date/name sort, the date-range
+ * filter, the history-limit dialog, and the per-row menu (open in a
+ * new / background / incognito tab, copy link, share). The archive
+ * keeps up to the user's limit / 90 days; the omnibox's session list
+ * stays at 100.
  */
 @Composable
 fun HistoryScreen(state: NeoState) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(state.history.toList(), query) {
-        filterHistory(state.history, query)
+    var limitDialogOpen by remember { mutableStateOf(false) }
+    // Range → search → sort, in that order: the range narrows the
+    // set, the search narrows it further, the sort orders it.
+    val filtered = remember(state.history.toList(), query, state.historyRange, state.historySort) {
+        sortHistory(
+            filterHistory(filterHistoryByRange(state.history, state.historyRange), query),
+            state.historySort,
+        )
     }
     val grouped = remember(filtered) { groupHistoryByDay(filtered) }
     LibraryScreen(
@@ -375,10 +391,43 @@ fun HistoryScreen(state: NeoState) {
             }
             Spacer(Modifier.height(14.dp))
         }
+        // Spec 025 UX-02: the range filter chips + the sort menu +
+        // the limit button (the cap the archive keeps).
+        item(key = "history-controls") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    for (range in HistoryRange.entries) {
+                        HistoryChip(
+                            label = historyRangeLabel(range),
+                            selected = state.historyRange == range,
+                            onClick = { state.applyHistoryRange(range) },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HistorySortMenu(sort = state.historySort, onSort = state::applyHistorySort)
+                    Text(
+                        "Limit: ${state.historyLimitEntries}",
+                        color = Neo.colors.pri,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { limitDialogOpen = true },
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
         if (filtered.isEmpty()) {
             item(key = "history-no-results") {
                 Text(
-                    if (query.isBlank()) "No history yet" else "No results for \"$query\"",
+                    if (query.isBlank() && state.historyRange == HistoryRange.ALL) "No history yet" else "No results",
                     color = Neo.colors.mute, fontSize = 15.sp,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                 )
@@ -400,11 +449,147 @@ fun HistoryScreen(state: NeoState) {
                             state.openUrl(entry.url)
                         },
                         onDelete = { state.deleteHistoryEntry(entry.url, entry.visitedAt) },
+                        trailing = { HistoryRowMenu(state = state, entry = entry) },
                     )
                 }
             }
         }
     }
+    // Spec 025 UX-02: the history-limit dialog (the cap the archive keeps).
+    if (limitDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { limitDialogOpen = false },
+            title = { Text("History limit", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "How many entries to keep (older ones are dropped).",
+                        fontSize = 14.sp, color = Neo.colors.mute,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (limit in listOf(100, 250, 500, 1000)) {
+                            HistoryChip(
+                                label = "$limit",
+                                selected = state.historyLimitEntries == limit,
+                                onClick = {
+                                    state.applyHistoryLimitEntries(limit)
+                                    limitDialogOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { limitDialogOpen = false }) { Text("Done") }
+            },
+        )
+    }
+}
+
+/** One chip in the History screen's range / limit rows. */
+@Composable
+private fun HistoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(20.dp))
+            .background(if (selected) Neo.colors.pri else Neo.colors.card)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            color = if (selected) androidx.compose.ui.graphics.Color.White else Neo.colors.mute,
+        )
+    }
+}
+
+/** The History screen's sort menu (date newest/oldest, name A–Z). */
+@Composable
+private fun HistorySortMenu(sort: HistorySort, onSort: (HistorySort) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Text(
+            "Sort: ${historySortLabel(sort)}",
+            color = Neo.colors.pri,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clickable { expanded = true },
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for (entry in HistorySort.entries) {
+                DropdownMenuItem(
+                    text = { Text(historySortLabel(entry)) },
+                    onClick = {
+                        onSort(entry)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** The per-row menu (spec 025 UX-02): open targets, copy link, share. */
+@Composable
+private fun HistoryRowMenu(state: NeoState, entry: HistoryEntry) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).clickable { expanded = true },
+            contentAlignment = Alignment.Center,
+        ) { Ico(NeoIcon.Dots, size = 18.dp, tint = Neo.colors.mute, description = "History actions") }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Open in new tab") },
+                onClick = {
+                    expanded = false
+                    state.openHistoryInNewTab(entry)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Open in background tab") },
+                onClick = {
+                    expanded = false
+                    state.openHistoryInBackgroundTab(entry)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Open in incognito tab") },
+                onClick = {
+                    expanded = false
+                    state.openHistoryInIncognitoTab(entry)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Copy link") },
+                onClick = {
+                    expanded = false
+                    state.copyHistoryLink(entry)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Share") },
+                onClick = {
+                    expanded = false
+                    state.shareHistoryEntry(entry)
+                },
+            )
+        }
+    }
+}
+
+private fun historySortLabel(sort: HistorySort): String = when (sort) {
+    HistorySort.DATE_NEWEST -> "Newest"
+    HistorySort.DATE_OLDEST -> "Oldest"
+    HistorySort.NAME_A_Z -> "Name A–Z"
+}
+
+private fun historyRangeLabel(range: HistoryRange): String = when (range) {
+    HistoryRange.ALL -> "All"
+    HistoryRange.TODAY -> "Today"
+    HistoryRange.LAST_7_DAYS -> "7 days"
+    HistoryRange.LAST_30_DAYS -> "30 days"
 }
 
 /**
@@ -493,6 +678,8 @@ private fun LibraryRow(
     onOpen: () -> Unit,
     onDelete: () -> Unit,
     onEdit: (() -> Unit)? = null,
+    /** Spec 025 UX-02: extra trailing content (the History row's ⋮ menu). */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = Neo.colors
     val host = hostOf(url) ?: url
@@ -540,5 +727,6 @@ private fun LibraryRow(
             Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onDelete),
             contentAlignment = Alignment.Center,
         ) { Ico(NeoIcon.Trash, size = 18.dp, tint = c.mute, description = "Delete") }
+        trailing?.invoke()
     }
 }

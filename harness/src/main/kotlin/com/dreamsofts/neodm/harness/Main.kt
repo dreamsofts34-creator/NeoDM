@@ -9,8 +9,6 @@ import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.types.int
 import com.github.ajalt.clikt.parameters.types.long
 import com.dreamsofts.neodm.harness.scenarios.ManifestScenarios
-import com.dreamsofts.neodm.harness.scenarios.NiaScenarios
-import com.dreamsofts.neodm.harness.scenarios.RelayScenarios
 import com.dreamsofts.neodm.harness.scenarios.SignedPlaylistScenarios
 import com.dreamsofts.neodm.harness.scenarios.MediaScenarios
 import java.util.concurrent.CountDownLatch
@@ -147,12 +145,6 @@ class HarnessCommand : CliktCommand(name = "neodm-harness") {
                     ManifestScenarios.hlsManifests(),
                     ManifestScenarios.dashManifests(),
                     SignedPlaylistScenarios.signedPlaylist(),
-                    NiaScenarios.weakHost(),
-                    NiaScenarios.fastHost(),
-                    NiaScenarios.killedLink(),
-                    RelayScenarios.dropped(),
-                    RelayScenarios.reset(),
-                    RelayScenarios.slow(),
                 ),
             )
         } catch (e: IllegalStateException) {

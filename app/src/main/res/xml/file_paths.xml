@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Spec 025 H (§15): the camera capture for a page's file input
+     writes its photo into the cache (a short-lived capture, never
+     a download). -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+</paths>

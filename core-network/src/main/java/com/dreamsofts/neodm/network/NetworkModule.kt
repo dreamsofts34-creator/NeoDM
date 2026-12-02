@@ -56,17 +56,6 @@ object NetworkModule {
         OkHttpProbeClient(client)
 
     /**
-     * Phase 6.4 (T042, FR-642): the dead-link health probe client —
-     * `GET Range: bytes=0-0` only, never HEAD. Built on the probe
-     * OkHttp client (followRedirects(false) — the manual redirect
-     * loop enforces the hop cap).
-     */
-    @Provides
-    @Singleton
-    fun provideHealthProbeClient(@ProbeOkHttp client: OkHttpClient): HealthProbeClient =
-        HealthProbeClient(client)
-
-    /**
      * Phase 2.10 (T056/T058, contracts §6.1/§6.3/§6.4): the proxy
      * factory — one instance built from the two base clients. The
      * credential store is absent until Phase 3.6 (Keystore+Tink), so

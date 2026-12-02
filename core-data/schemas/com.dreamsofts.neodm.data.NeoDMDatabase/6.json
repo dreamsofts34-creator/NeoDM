@@ -1,0 +1,1511 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 6,
+    "identityHash": "77a8725484076c577559ec48765fc580",
+    "entities": [
+      {
+        "tableName": "downloads",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `url` TEXT NOT NULL, `finalUrl` TEXT, `referrer` TEXT, `cookieRef` TEXT, `userAgent` TEXT, `fileName` TEXT NOT NULL, `mimeType` TEXT, `totalBytes` INTEGER, `etag` TEXT, `etagWeak` TEXT, `lastModified` TEXT, `transferKind` TEXT NOT NULL, `transport` TEXT NOT NULL, `speedLimitBytesPerSec` INTEGER, `proxyHost` TEXT, `proxyPort` INTEGER, `proxyCredentialRef` TEXT, `ftpCredentialRef` TEXT, `wifiOnly` INTEGER NOT NULL DEFAULT 0, `allowMetered` INTEGER, `liveRecording` INTEGER NOT NULL DEFAULT 0, `uuid` TEXT, `identifier` TEXT, `key` TEXT, `version` INTEGER NOT NULL DEFAULT 1, `nameOrig` TEXT, `nameTitle` TEXT, `rawUri` TEXT, `secureUri` TEXT, `dirIsFolder` INTEGER NOT NULL DEFAULT 0, `jsonPath` TEXT, `scriptId` TEXT, `scriptDownloadId` TEXT, `linkType` TEXT, `specialType` TEXT, `type` TEXT, `flags` INTEGER NOT NULL DEFAULT 0, `expandDetails` INTEGER NOT NULL DEFAULT 0, `refererOriginal` TEXT, `useReferer` INTEGER NOT NULL DEFAULT 1, `additionalHeadersJson` TEXT, `additionalFieldsJson` TEXT, `additionalFileDetailsJson` TEXT, `contentEncoding` TEXT, `authUser` TEXT, `authCredentialRef` TEXT, `forceDownload` INTEGER NOT NULL DEFAULT 0, `systemDownload` INTEGER NOT NULL DEFAULT 0, `systemDownloadId` INTEGER, `lastCompletedBytes` INTEGER NOT NULL DEFAULT 0, `tempLengthBytes` INTEGER NOT NULL DEFAULT 0, `downloadedInSessionBytes` INTEGER NOT NULL DEFAULT 0, `activeTimeMs` INTEGER NOT NULL DEFAULT 0, `lastActiveTimeMs` INTEGER, `completedAtMs` INTEGER, `runtimeSeconds` REAL NOT NULL DEFAULT 0.0, `extraMessage` TEXT, `forceStopped` INTEGER NOT NULL DEFAULT 0, `retryRequested` INTEGER NOT NULL DEFAULT 0, `fromScheduler` INTEGER NOT NULL DEFAULT 0, `scheduled` INTEGER NOT NULL DEFAULT 0, `moveFile` INTEGER NOT NULL DEFAULT 0, `moved` INTEGER NOT NULL DEFAULT 0, `oldPartsType` TEXT, `useUuidForPartsName` INTEGER NOT NULL DEFAULT 0, `splitFileType` TEXT, `conversionNeeded` INTEGER NOT NULL DEFAULT 0, `maxRetries` INTEGER NOT NULL DEFAULT 5, `retriedInSession` INTEGER NOT NULL DEFAULT 0, `threadCount` INTEGER NOT NULL DEFAULT 0, `threadCountUser` INTEGER, `threadnum` INTEGER NOT NULL DEFAULT 0, `totalPartsCount` INTEGER NOT NULL DEFAULT 0, `totalPartsFinished` INTEGER NOT NULL DEFAULT 0, `acceptRanges` INTEGER NOT NULL DEFAULT 0, `advanceDownloadMethod` TEXT, `audioUri` TEXT, `avAudioAcceptRanges` INTEGER NOT NULL DEFAULT 0, `avAudioFinished` INTEGER NOT NULL DEFAULT 0, `avAudioLength` INTEGER, `avVideoAcceptRanges` INTEGER NOT NULL DEFAULT 0, `avVideoFinished` INTEGER NOT NULL DEFAULT 0, `avVideoLength` INTEGER, `hasNoAudio` INTEGER NOT NULL DEFAULT 0, `ffmpegConcatRequired` INTEGER NOT NULL DEFAULT 0, `ffmpegConcatRequiredForAudio` INTEGER NOT NULL DEFAULT 0, `ffmpegConcatRequiredForVideo` INTEGER NOT NULL DEFAULT 0, `useDBResume` INTEGER NOT NULL DEFAULT 1, `hidden` INTEGER NOT NULL DEFAULT 0, `fileMissing` INTEGER NOT NULL DEFAULT 0, `isStream` INTEGER NOT NULL DEFAULT 0, `upLimitBytesPerSec` INTEGER, `downLimitScheduler` INTEGER, `wifiOnlyScheduler` INTEGER NOT NULL DEFAULT 0, `status` TEXT NOT NULL, `priority` INTEGER NOT NULL, `categoryId` INTEGER, `queueId` INTEGER, `incognito` INTEGER NOT NULL DEFAULT 0, `sequential` INTEGER NOT NULL DEFAULT 0, `requiresCharging` INTEGER NOT NULL DEFAULT 0, `minBatteryPct` INTEGER, `requiresVpn` INTEGER NOT NULL DEFAULT 0, `conflictPolicy` TEXT NOT NULL DEFAULT 'RENAME', `destination` TEXT, `partPath` TEXT NOT NULL, `publishedUri` TEXT, `publishState` TEXT NOT NULL, `expectedHash` TEXT, `actualHash` TEXT, `errorReason` TEXT, `retryCount` INTEGER NOT NULL, `queueRetryCount` INTEGER NOT NULL DEFAULT 0, `nextRetryAt` INTEGER, `downloadedBytes` INTEGER NOT NULL, `sourceType` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "url",
+            "columnName": "url",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "finalUrl",
+            "columnName": "finalUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "referrer",
+            "columnName": "referrer",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "cookieRef",
+            "columnName": "cookieRef",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "userAgent",
+            "columnName": "userAgent",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "fileName",
+            "columnName": "fileName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mimeType",
+            "columnName": "mimeType",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "totalBytes",
+            "columnName": "totalBytes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "etag",
+            "columnName": "etag",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "etagWeak",
+            "columnName": "etagWeak",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastModified",
+            "columnName": "lastModified",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "transferKind",
+            "columnName": "transferKind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "transport",
+            "columnName": "transport",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "speedLimitBytesPerSec",
+            "columnName": "speedLimitBytesPerSec",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "proxyHost",
+            "columnName": "proxyHost",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "proxyPort",
+            "columnName": "proxyPort",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "proxyCredentialRef",
+            "columnName": "proxyCredentialRef",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "ftpCredentialRef",
+            "columnName": "ftpCredentialRef",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "wifiOnly",
+            "columnName": "wifiOnly",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "allowMetered",
+            "columnName": "allowMetered",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "liveRecording",
+            "columnName": "liveRecording",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "uuid",
+            "columnName": "uuid",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "identifier",
+            "columnName": "identifier",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "key",
+            "columnName": "key",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "version",
+            "columnName": "version",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "nameOrig",
+            "columnName": "nameOrig",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "nameTitle",
+            "columnName": "nameTitle",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "rawUri",
+            "columnName": "rawUri",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "secureUri",
+            "columnName": "secureUri",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "dirIsFolder",
+            "columnName": "dirIsFolder",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "jsonPath",
+            "columnName": "jsonPath",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "scriptId",
+            "columnName": "scriptId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "scriptDownloadId",
+            "columnName": "scriptDownloadId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "linkType",
+            "columnName": "linkType",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "specialType",
+            "columnName": "specialType",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "flags",
+            "columnName": "flags",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "expandDetails",
+            "columnName": "expandDetails",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "refererOriginal",
+            "columnName": "refererOriginal",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "useReferer",
+            "columnName": "useReferer",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "additionalHeadersJson",
+            "columnName": "additionalHeadersJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "additionalFieldsJson",
+            "columnName": "additionalFieldsJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "additionalFileDetailsJson",
+            "columnName": "additionalFileDetailsJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "contentEncoding",
+            "columnName": "contentEncoding",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "authUser",
+            "columnName": "authUser",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "authCredentialRef",
+            "columnName": "authCredentialRef",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "forceDownload",
+            "columnName": "forceDownload",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "systemDownload",
+            "columnName": "systemDownload",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "systemDownloadId",
+            "columnName": "systemDownloadId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastCompletedBytes",
+            "columnName": "lastCompletedBytes",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "tempLengthBytes",
+            "columnName": "tempLengthBytes",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "downloadedInSessionBytes",
+            "columnName": "downloadedInSessionBytes",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "activeTimeMs",
+            "columnName": "activeTimeMs",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "lastActiveTimeMs",
+            "columnName": "lastActiveTimeMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "completedAtMs",
+            "columnName": "completedAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "runtimeSeconds",
+            "columnName": "runtimeSeconds",
+            "affinity": "REAL",
+            "notNull": true,
+            "defaultValue": "0.0"
+          },
+          {
+            "fieldPath": "extraMessage",
+            "columnName": "extraMessage",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "forceStopped",
+            "columnName": "forceStopped",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "retryRequested",
+            "columnName": "retryRequested",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "fromScheduler",
+            "columnName": "fromScheduler",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "scheduled",
+            "columnName": "scheduled",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "moveFile",
+            "columnName": "moveFile",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "moved",
+            "columnName": "moved",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "oldPartsType",
+            "columnName": "oldPartsType",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "useUuidForPartsName",
+            "columnName": "useUuidForPartsName",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "splitFileType",
+            "columnName": "splitFileType",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "conversionNeeded",
+            "columnName": "conversionNeeded",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "maxRetries",
+            "columnName": "maxRetries",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "5"
+          },
+          {
+            "fieldPath": "retriedInSession",
+            "columnName": "retriedInSession",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "threadCount",
+            "columnName": "threadCount",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "threadCountUser",
+            "columnName": "threadCountUser",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "threadnum",
+            "columnName": "threadnum",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "totalPartsCount",
+            "columnName": "totalPartsCount",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "totalPartsFinished",
+            "columnName": "totalPartsFinished",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "acceptRanges",
+            "columnName": "acceptRanges",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "advanceDownloadMethod",
+            "columnName": "advanceDownloadMethod",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "audioUri",
+            "columnName": "audioUri",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "avAudioAcceptRanges",
+            "columnName": "avAudioAcceptRanges",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "avAudioFinished",
+            "columnName": "avAudioFinished",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "avAudioLength",
+            "columnName": "avAudioLength",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "avVideoAcceptRanges",
+            "columnName": "avVideoAcceptRanges",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "avVideoFinished",
+            "columnName": "avVideoFinished",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "avVideoLength",
+            "columnName": "avVideoLength",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "hasNoAudio",
+            "columnName": "hasNoAudio",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "ffmpegConcatRequired",
+            "columnName": "ffmpegConcatRequired",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "ffmpegConcatRequiredForAudio",
+            "columnName": "ffmpegConcatRequiredForAudio",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "ffmpegConcatRequiredForVideo",
+            "columnName": "ffmpegConcatRequiredForVideo",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "useDBResume",
+            "columnName": "useDBResume",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "hidden",
+            "columnName": "hidden",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "fileMissing",
+            "columnName": "fileMissing",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "isStream",
+            "columnName": "isStream",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "upLimitBytesPerSec",
+            "columnName": "upLimitBytesPerSec",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "downLimitScheduler",
+            "columnName": "downLimitScheduler",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "wifiOnlyScheduler",
+            "columnName": "wifiOnlyScheduler",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "priority",
+            "columnName": "priority",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "categoryId",
+            "columnName": "categoryId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "queueId",
+            "columnName": "queueId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "incognito",
+            "columnName": "incognito",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "sequential",
+            "columnName": "sequential",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "requiresCharging",
+            "columnName": "requiresCharging",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "minBatteryPct",
+            "columnName": "minBatteryPct",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "requiresVpn",
+            "columnName": "requiresVpn",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "conflictPolicy",
+            "columnName": "conflictPolicy",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'RENAME'"
+          },
+          {
+            "fieldPath": "destination",
+            "columnName": "destination",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "partPath",
+            "columnName": "partPath",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "publishedUri",
+            "columnName": "publishedUri",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "publishState",
+            "columnName": "publishState",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expectedHash",
+            "columnName": "expectedHash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "actualHash",
+            "columnName": "actualHash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "errorReason",
+            "columnName": "errorReason",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "retryCount",
+            "columnName": "retryCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "queueRetryCount",
+            "columnName": "queueRetryCount",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "nextRetryAt",
+            "columnName": "nextRetryAt",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "downloadedBytes",
+            "columnName": "downloadedBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceType",
+            "columnName": "sourceType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "createdAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_downloads_status",
+            "unique": false,
+            "columnNames": [
+              "status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_downloads_status` ON `${TABLE_NAME}` (`status`)"
+          },
+          {
+            "name": "index_downloads_createdAt",
+            "unique": false,
+            "columnNames": [
+              "createdAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_downloads_createdAt` ON `${TABLE_NAME}` (`createdAt`)"
+          }
+        ]
+      },
+      {
+        "tableName": "segments",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `downloadId` INTEGER NOT NULL, `segmentIndex` INTEGER NOT NULL, `startByte` INTEGER NOT NULL, `endByte` INTEGER, `downloadedBytes` INTEGER NOT NULL, `state` TEXT NOT NULL, FOREIGN KEY(`downloadId`) REFERENCES `downloads`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "downloadId",
+            "columnName": "downloadId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "segmentIndex",
+            "columnName": "segmentIndex",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startByte",
+            "columnName": "startByte",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "endByte",
+            "columnName": "endByte",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "downloadedBytes",
+            "columnName": "downloadedBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_segments_downloadId",
+            "unique": false,
+            "columnNames": [
+              "downloadId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_segments_downloadId` ON `${TABLE_NAME}` (`downloadId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "downloads",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "downloadId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "heal_log",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `ts` INTEGER NOT NULL, `module` TEXT NOT NULL, `event` TEXT NOT NULL, `action` TEXT, `outcome` TEXT)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ts",
+            "columnName": "ts",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "module",
+            "columnName": "module",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "event",
+            "columnName": "event",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "action",
+            "columnName": "action",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "outcome",
+            "columnName": "outcome",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "host_history",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`host` TEXT NOT NULL, `learnedConnectionLimit` INTEGER NOT NULL, `avgThroughput` REAL NOT NULL, `lastOutcome` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`host`))",
+        "fields": [
+          {
+            "fieldPath": "host",
+            "columnName": "host",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "learnedConnectionLimit",
+            "columnName": "learnedConnectionLimit",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "avgThroughput",
+            "columnName": "avgThroughput",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastOutcome",
+            "columnName": "lastOutcome",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "host"
+          ]
+        }
+      },
+      {
+        "tableName": "playlist_segments",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`downloadId` INTEGER NOT NULL, `segmentIndex` INTEGER NOT NULL, `url` TEXT NOT NULL, `byteRange` TEXT, `keyRef` TEXT, `initSegmentRef` TEXT, `tempFile` TEXT NOT NULL, `state` TEXT NOT NULL, `durationMs` INTEGER, PRIMARY KEY(`downloadId`, `segmentIndex`), FOREIGN KEY(`downloadId`) REFERENCES `downloads`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "downloadId",
+            "columnName": "downloadId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "segmentIndex",
+            "columnName": "segmentIndex",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "url",
+            "columnName": "url",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "byteRange",
+            "columnName": "byteRange",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "keyRef",
+            "columnName": "keyRef",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "initSegmentRef",
+            "columnName": "initSegmentRef",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "tempFile",
+            "columnName": "tempFile",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "durationMs",
+            "columnName": "durationMs",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "downloadId",
+            "segmentIndex"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_playlist_segments_downloadId",
+            "unique": false,
+            "columnNames": [
+              "downloadId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_playlist_segments_downloadId` ON `${TABLE_NAME}` (`downloadId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "downloads",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "downloadId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "site_rules",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`host` TEXT NOT NULL, `captureMode` TEXT NOT NULL, `folderRef` TEXT, `uaProfile` TEXT, `maxConnections` INTEGER, `extraHeadersRef` TEXT, `credentialRef` TEXT, PRIMARY KEY(`host`))",
+        "fields": [
+          {
+            "fieldPath": "host",
+            "columnName": "host",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "captureMode",
+            "columnName": "captureMode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "folderRef",
+            "columnName": "folderRef",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "uaProfile",
+            "columnName": "uaProfile",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "maxConnections",
+            "columnName": "maxConnections",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "extraHeadersRef",
+            "columnName": "extraHeadersRef",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "credentialRef",
+            "columnName": "credentialRef",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "host"
+          ]
+        }
+      },
+      {
+        "tableName": "queues",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `isBuiltIn` INTEGER NOT NULL, `maxConcurrent` INTEGER NOT NULL, `scheduleEnabled` INTEGER NOT NULL, `scheduleStartMinutes` INTEGER, `scheduleStopMinutes` INTEGER, `scheduleDays` INTEGER, `scheduleOnceDate` INTEGER, `capEnabled` INTEGER NOT NULL, `capBytes` INTEGER, `capHours` INTEGER, `capPeriodStartMs` INTEGER, `capBytesUsed` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isBuiltIn",
+            "columnName": "isBuiltIn",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "maxConcurrent",
+            "columnName": "maxConcurrent",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scheduleEnabled",
+            "columnName": "scheduleEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scheduleStartMinutes",
+            "columnName": "scheduleStartMinutes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "scheduleStopMinutes",
+            "columnName": "scheduleStopMinutes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "scheduleDays",
+            "columnName": "scheduleDays",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "scheduleOnceDate",
+            "columnName": "scheduleOnceDate",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "capEnabled",
+            "columnName": "capEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "capBytes",
+            "columnName": "capBytes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "capHours",
+            "columnName": "capHours",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "capPeriodStartMs",
+            "columnName": "capPeriodStartMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "capBytesUsed",
+            "columnName": "capBytesUsed",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "categories",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `extensions` TEXT NOT NULL, `targetFolder` TEXT NOT NULL, `isBuiltIn` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "extensions",
+            "columnName": "extensions",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetFolder",
+            "columnName": "targetFolder",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isBuiltIn",
+            "columnName": "isBuiltIn",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "download_mirrors",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `downloadId` INTEGER NOT NULL, `url` TEXT NOT NULL, `priority` INTEGER NOT NULL, FOREIGN KEY(`downloadId`) REFERENCES `downloads`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "downloadId",
+            "columnName": "downloadId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "url",
+            "columnName": "url",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "priority",
+            "columnName": "priority",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_download_mirrors_downloadId",
+            "unique": false,
+            "columnNames": [
+              "downloadId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_download_mirrors_downloadId` ON `${TABLE_NAME}` (`downloadId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "downloads",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "downloadId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "download_tags",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`downloadId` INTEGER NOT NULL, `tag` TEXT NOT NULL, PRIMARY KEY(`downloadId`, `tag`), FOREIGN KEY(`downloadId`) REFERENCES `downloads`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "downloadId",
+            "columnName": "downloadId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tag",
+            "columnName": "tag",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "downloadId",
+            "tag"
+          ]
+        },
+        "foreignKeys": [
+          {
+            "table": "downloads",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "downloadId"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "downloads_fts",
+        "createSql": "CREATE VIRTUAL TABLE IF NOT EXISTS `${TABLE_NAME}` USING FTS4(`fileName` TEXT NOT NULL, `url` TEXT NOT NULL, content=`downloads`)",
+        "fields": [
+          {
+            "fieldPath": "fileName",
+            "columnName": "fileName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "url",
+            "columnName": "url",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": []
+        },
+        "ftsVersion": "FTS4",
+        "ftsOptions": {
+          "tokenizer": "simple",
+          "tokenizerArgs": [],
+          "contentTable": "downloads",
+          "languageIdColumnName": "",
+          "matchInfo": "FTS4",
+          "notIndexedColumns": [],
+          "prefixSizes": [],
+          "preferredOrder": "ASC"
+        },
+        "contentSyncTriggers": [
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_downloads_fts_BEFORE_UPDATE BEFORE UPDATE ON `downloads` BEGIN DELETE FROM `downloads_fts` WHERE `docid`=OLD.`rowid`; END",
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_downloads_fts_BEFORE_DELETE BEFORE DELETE ON `downloads` BEGIN DELETE FROM `downloads_fts` WHERE `docid`=OLD.`rowid`; END",
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_downloads_fts_AFTER_UPDATE AFTER UPDATE ON `downloads` BEGIN INSERT INTO `downloads_fts`(`docid`, `fileName`, `url`) VALUES (NEW.`rowid`, NEW.`fileName`, NEW.`url`); END",
+          "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_downloads_fts_AFTER_INSERT AFTER INSERT ON `downloads` BEGIN INSERT INTO `downloads_fts`(`docid`, `fileName`, `url`) VALUES (NEW.`rowid`, NEW.`fileName`, NEW.`url`); END"
+        ]
+      },
+      {
+        "tableName": "hash_index",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sha256` TEXT NOT NULL, `downloadId` INTEGER NOT NULL, `sizeBytes` INTEGER NOT NULL, `partialHash` TEXT NOT NULL, PRIMARY KEY(`sha256`))",
+        "fields": [
+          {
+            "fieldPath": "sha256",
+            "columnName": "sha256",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "downloadId",
+            "columnName": "downloadId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sizeBytes",
+            "columnName": "sizeBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "partialHash",
+            "columnName": "partialHash",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "sha256"
+          ]
+        }
+      },
+      {
+        "tableName": "resume_records",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`downloadId` INTEGER NOT NULL, `url` TEXT NOT NULL, `rangesJson` TEXT NOT NULL, `etag` TEXT, `lastModified` TEXT, `tempPathsJson` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`downloadId`))",
+        "fields": [
+          {
+            "fieldPath": "downloadId",
+            "columnName": "downloadId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "url",
+            "columnName": "url",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rangesJson",
+            "columnName": "rangesJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "etag",
+            "columnName": "etag",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastModified",
+            "columnName": "lastModified",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "tempPathsJson",
+            "columnName": "tempPathsJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "downloadId"
+          ]
+        }
+      },
+      {
+        "tableName": "download_schedules",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`downloadId` INTEGER NOT NULL, `enabled` INTEGER NOT NULL, `startMinutes` INTEGER, `stopMinutes` INTEGER, `wifi` INTEGER NOT NULL, `wifiOn` INTEGER NOT NULL, `wifiOff` INTEGER NOT NULL, `speedLimitEnabled` INTEGER NOT NULL, `downLimit` INTEGER, `retryCount` INTEGER NOT NULL, `alarmClock` INTEGER NOT NULL, `sound` INTEGER NOT NULL, `ringtone` TEXT, `vibration` INTEGER NOT NULL, `notificationDisabled` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`downloadId`))",
+        "fields": [
+          {
+            "fieldPath": "downloadId",
+            "columnName": "downloadId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "enabled",
+            "columnName": "enabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startMinutes",
+            "columnName": "startMinutes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "stopMinutes",
+            "columnName": "stopMinutes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "wifi",
+            "columnName": "wifi",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "wifiOn",
+            "columnName": "wifiOn",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "wifiOff",
+            "columnName": "wifiOff",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "speedLimitEnabled",
+            "columnName": "speedLimitEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "downLimit",
+            "columnName": "downLimit",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "retryCount",
+            "columnName": "retryCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmClock",
+            "columnName": "alarmClock",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sound",
+            "columnName": "sound",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ringtone",
+            "columnName": "ringtone",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "vibration",
+            "columnName": "vibration",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "notificationDisabled",
+            "columnName": "notificationDisabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "downloadId"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '77a8725484076c577559ec48765fc580')"
+    ]
+  }
+}

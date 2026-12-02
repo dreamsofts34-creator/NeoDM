@@ -4,10 +4,12 @@ import com.dreamsofts.neodm.data.BranchQueryBuilder
 import com.dreamsofts.neodm.data.DataStoreEngineSettings
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadRepository
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.PromotionSnapshot
 import com.dreamsofts.neodm.data.EngineSettings
+import com.dreamsofts.neodm.data.ResumeRecord
 import com.dreamsofts.neodm.data.SegmentEntity
 import com.dreamsofts.neodm.data.SegmentState
 import com.dreamsofts.neodm.network.ProbeClient
@@ -109,6 +111,26 @@ class FakeEngineSettings(
         chargingOnlyDownloadsState.value = enabled
     }
 
+    // Spec 025 G2 (§11): same defaults as DataStoreEngineSettings
+    // (smart download ON, battery-saver pause OFF, clipboard OFF).
+    private val smartDownloadState = MutableStateFlow(true)
+    override val smartDownload: Flow<Boolean> = smartDownloadState
+    override suspend fun setSmartDownload(enabled: Boolean) {
+        smartDownloadState.value = enabled
+    }
+
+    private val pauseOnBatterySaverState = MutableStateFlow(false)
+    override val pauseOnBatterySaver: Flow<Boolean> = pauseOnBatterySaverState
+    override suspend fun setPauseOnBatterySaver(enabled: Boolean) {
+        pauseOnBatterySaverState.value = enabled
+    }
+
+    private val clipboardCaptureState = MutableStateFlow(false)
+    override val clipboardCapture: Flow<Boolean> = clipboardCaptureState
+    override suspend fun setClipboardCapture(enabled: Boolean) {
+        clipboardCaptureState.value = enabled
+    }
+
     // Phase 2.8 (T079): ids of the last WorkManager chunk, for the boot
     // re-schedule. Same null-means-none rule as DataStoreEngineSettings.
     private val lastChunkDownloadIdsState = MutableStateFlow<String?>(null)
@@ -132,50 +154,6 @@ class FakeEngineSettings(
     override val liteMode: Flow<Boolean> = liteModeState
     override suspend fun setLiteMode(enabled: Boolean) {
         liteModeState.value = enabled
-    }
-
-    private val niaEnabledState = MutableStateFlow(false)
-    override val niaEnabled: Flow<Boolean> = niaEnabledState
-    override suspend fun setNiaEnabled(enabled: Boolean) {
-        niaEnabledState.value = enabled
-    }
-
-    // Phase 6–7 keys (spec 011 T015): same defaults and clamp rule as
-    // DataStoreEngineSettings, so tests observe the same behaviour.
-    private val mcpEnabledState = MutableStateFlow(false)
-    override val mcpEnabled: Flow<Boolean> = mcpEnabledState
-    override suspend fun setMcpEnabled(enabled: Boolean) {
-        mcpEnabledState.value = enabled
-    }
-
-    private val mcpAutoOffMinutesState = MutableStateFlow(30)
-    override val mcpAutoOffMinutes: Flow<Int> = mcpAutoOffMinutesState
-    override suspend fun setMcpAutoOffMinutes(minutes: Int) {
-        mcpAutoOffMinutesState.value = minutes.coerceIn(5, 480)
-    }
-
-    private val aiPermDownloadsState = MutableStateFlow(false)
-    override val aiPermDownloads: Flow<Boolean> = aiPermDownloadsState
-    override suspend fun setAiPermDownloads(enabled: Boolean) {
-        aiPermDownloadsState.value = enabled
-    }
-
-    private val aiPermQueueState = MutableStateFlow(false)
-    override val aiPermQueue: Flow<Boolean> = aiPermQueueState
-    override suspend fun setAiPermQueue(enabled: Boolean) {
-        aiPermQueueState.value = enabled
-    }
-
-    private val aiPermBrowserState = MutableStateFlow(false)
-    override val aiPermBrowser: Flow<Boolean> = aiPermBrowserState
-    override suspend fun setAiPermBrowser(enabled: Boolean) {
-        aiPermBrowserState.value = enabled
-    }
-
-    private val mcpLastPairingAtState = MutableStateFlow<Long?>(null)
-    override val mcpLastPairingAt: Flow<Long?> = mcpLastPairingAtState
-    override suspend fun setMcpLastPairingAt(epochMs: Long?) {
-        mcpLastPairingAtState.value = epochMs
     }
 
     private val analyticsOptInState = MutableStateFlow(false)
@@ -330,6 +308,38 @@ class FakeEngineSettings(
         dntEnabledState.value = enabled
     }
 
+    private val restoreTabsOnStartupState = MutableStateFlow(true)
+    override val restoreTabsOnStartup: Flow<Boolean> = restoreTabsOnStartupState
+    override suspend fun setRestoreTabsOnStartup(enabled: Boolean) {
+        restoreTabsOnStartupState.value = enabled
+    }
+
+    // Spec 025 UX-11: the gesture override — same defaults as
+    // DataStoreEngineSettings (on, 200 dp per edge).
+    private val gestureLeftTopToBottomState = MutableStateFlow(true)
+    override val gestureLeftTopToBottom: Flow<Boolean> = gestureLeftTopToBottomState
+    override suspend fun setGestureLeftTopToBottom(enabled: Boolean) {
+        gestureLeftTopToBottomState.value = enabled
+    }
+
+    private val gestureLeftHeightDpState = MutableStateFlow(200)
+    override val gestureLeftHeightDp: Flow<Int> = gestureLeftHeightDpState
+    override suspend fun setGestureLeftHeightDp(dp: Int) {
+        gestureLeftHeightDpState.value = dp.coerceIn(0, 999)
+    }
+
+    private val gestureRightTopToBottomState = MutableStateFlow(true)
+    override val gestureRightTopToBottom: Flow<Boolean> = gestureRightTopToBottomState
+    override suspend fun setGestureRightTopToBottom(enabled: Boolean) {
+        gestureRightTopToBottomState.value = enabled
+    }
+
+    private val gestureRightHeightDpState = MutableStateFlow(200)
+    override val gestureRightHeightDp: Flow<Int> = gestureRightHeightDpState
+    override suspend fun setGestureRightHeightDp(dp: Int) {
+        gestureRightHeightDpState.value = dp.coerceIn(0, 999)
+    }
+
     private val gpcEnabledState = MutableStateFlow(false)
     override val gpcEnabled: Flow<Boolean> = gpcEnabledState
     override suspend fun setGpcEnabled(enabled: Boolean) {
@@ -362,12 +372,6 @@ class FakeEngineSettings(
 
     // Beta keys (spec 014, Settings lane): same defaults and clamp
     // rules as DataStoreEngineSettings.
-    private val dualEnabledState = MutableStateFlow(true)
-    override val dualEnabled: Flow<Boolean> = dualEnabledState
-    override suspend fun setDualEnabled(enabled: Boolean) {
-        dualEnabledState.value = enabled
-    }
-
     private val warnBeforeDataState = MutableStateFlow(true)
     override val warnBeforeData: Flow<Boolean> = warnBeforeDataState
     override suspend fun setWarnBeforeData(enabled: Boolean) {
@@ -403,6 +407,65 @@ class FakeEngineSettings(
     override val dailyMobileBytesDate: Flow<String?> = dailyMobileBytesDateState
     override suspend fun setDailyMobileBytesDate(date: String?) {
         dailyMobileBytesDateState.value = date
+    }
+
+    // Spec 025 Batch G1 (§9 + UX-10/21/22/27): same defaults as
+    // DataStoreEngineSettings (skip-editor OFF, bottom progress OFF,
+    // floating button OFF, battery prompt not dismissed, no SAF
+    // folder, no saved folders, empty folder history, no token).
+    private val skipDownloadEditorGlobalState = MutableStateFlow(false)
+    override val skipDownloadEditorGlobal: Flow<Boolean> = skipDownloadEditorGlobalState
+    override suspend fun setSkipDownloadEditorGlobal(enabled: Boolean) {
+        skipDownloadEditorGlobalState.value = enabled
+    }
+
+    private val showDownloadProgressAtBottomState = MutableStateFlow(false)
+    override val showDownloadProgressAtBottom: Flow<Boolean> = showDownloadProgressAtBottomState
+    override suspend fun setShowDownloadProgressAtBottom(enabled: Boolean) {
+        showDownloadProgressAtBottomState.value = enabled
+    }
+
+    private val showFloatingDownloadButtonState = MutableStateFlow(false)
+    override val showFloatingDownloadButton: Flow<Boolean> = showFloatingDownloadButtonState
+    override suspend fun setShowFloatingDownloadButton(enabled: Boolean) {
+        showFloatingDownloadButtonState.value = enabled
+    }
+
+    private val batteryPromptDismissedState = MutableStateFlow(false)
+    override val batteryPromptDismissed: Flow<Boolean> = batteryPromptDismissedState
+    override suspend fun setBatteryPromptDismissed(dismissed: Boolean) {
+        batteryPromptDismissedState.value = dismissed
+    }
+
+    private val safDownloadFolderUriState = MutableStateFlow<String?>(null)
+    override val safDownloadFolderUri: Flow<String?> = safDownloadFolderUriState
+    override suspend fun setSafDownloadFolderUri(uri: String?) {
+        safDownloadFolderUriState.value = uri
+    }
+
+    private val downloadFolderPrimaryState = MutableStateFlow<String?>(null)
+    override val downloadFolderPrimary: Flow<String?> = downloadFolderPrimaryState
+    override suspend fun setDownloadFolderPrimary(folder: String?) {
+        downloadFolderPrimaryState.value = folder
+    }
+
+    private val downloadFolderSecondaryState = MutableStateFlow<String?>(null)
+    override val downloadFolderSecondary: Flow<String?> = downloadFolderSecondaryState
+    override suspend fun setDownloadFolderSecondary(folder: String?) {
+        downloadFolderSecondaryState.value = folder
+    }
+
+    private val folderHistoryState = MutableStateFlow<List<String>>(emptyList())
+    override val folderHistory: Flow<List<String>> = folderHistoryState
+    override suspend fun recordFolderUsed(folder: String) {
+        folderHistoryState.value = (listOf(folder) + folderHistoryState.value)
+            .distinct().take(10)
+    }
+
+    private val megaTokenState = MutableStateFlow<String?>(null)
+    override val megaToken: Flow<String?> = megaTokenState
+    override suspend fun setMegaToken(token: String?) {
+        megaTokenState.value = token
     }
 }
 
@@ -627,15 +690,17 @@ class InMemoryRepository(
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+            reversed: Boolean,
     ): Flow<List<DownloadEntity>> =
-        allFlow.map { BranchQueryBuilder.applyInMemory(it, statuses, sort, groupByQueue) }
+        allFlow.map { BranchQueryBuilder.applyInMemory(it, statuses, sort, groupByQueue, reversed) }
 
     override suspend fun getBranch(
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+            reversed: Boolean,
     ): List<DownloadEntity> = synchronized(lock) {
-        BranchQueryBuilder.applyInMemory(downloads.values.toList(), statuses, sort, groupByQueue)
+        BranchQueryBuilder.applyInMemory(downloads.values.toList(), statuses, sort, groupByQueue, reversed)
     }
 
     override suspend fun getByStatus(status: DownloadStatus): List<DownloadEntity> =
@@ -643,6 +708,9 @@ class InMemoryRepository(
 
     override suspend fun getByStatuses(statuses: List<DownloadStatus>): List<DownloadEntity> =
         synchronized(lock) { downloads.values.filter { it.status in statuses } }
+
+    override suspend fun getPartPaths(): Set<String> =
+        synchronized(lock) { downloads.values.map { it.partPath }.toSet() }
 
     // Phase 3.2 (History): same filter as getByStatuses — the fake has
     // no separate history table; the row set IS the history.
@@ -685,6 +753,58 @@ class InMemoryRepository(
             refresh()
         }
     }
+
+    override suspend fun clearRetriedInSession() {
+        synchronized(lock) {
+            for ((id, row) in downloads) {
+                if (row.retriedInSession) downloads[id] = row.copy(retriedInSession = false)
+            }
+            refresh()
+        }
+    }
+
+    // Spec 025 G2 (§26): the in-memory resume record store — same
+    // contract as the Room table (one record per download id).
+    private val resumeRecords = mutableMapOf<Long, ResumeRecord>()
+
+    override suspend fun getResumeRecord(downloadId: Long): ResumeRecord? =
+        synchronized(lock) { resumeRecords[downloadId] }
+
+    override suspend fun getBySystemDownloadId(systemDownloadId: Long): DownloadEntity? =
+        synchronized(lock) { downloads.values.firstOrNull { it.systemDownloadId == systemDownloadId } }
+
+    override suspend fun upsertResumeRecord(record: ResumeRecord) {
+        synchronized(lock) { resumeRecords[record.downloadId] = record }
+    }
+
+    override suspend fun deleteResumeRecord(downloadId: Long) {
+        synchronized(lock) { resumeRecords.remove(downloadId) }
+    }
+
+    // Spec 025 UX-15: the in-memory schedule store — same contract as
+    // the Room table (one row per download id; id 0 = the global
+    // default). The flow replays on every write, like [allFlow].
+    private val schedules = mutableMapOf<Long, DownloadScheduleEntity>()
+    private val schedulesFlow = MutableStateFlow<List<DownloadScheduleEntity>>(emptyList())
+
+    private fun refreshSchedules() {
+        schedulesFlow.value = schedules.values.toList()
+    }
+
+    override suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity? =
+        synchronized(lock) { schedules[downloadId] }
+
+    override suspend fun upsertSchedule(entity: DownloadScheduleEntity) {
+        synchronized(lock) { schedules[entity.downloadId] = entity }
+        refreshSchedules()
+    }
+
+    override suspend fun deleteSchedule(downloadId: Long) {
+        synchronized(lock) { schedules.remove(downloadId) }
+        refreshSchedules()
+    }
+
+    override fun observeSchedules(): Flow<List<DownloadScheduleEntity>> = schedulesFlow
 
     override suspend fun setSpeedLimitBytesPerSec(id: Long, bytesPerSec: Long?, nowMs: Long) {
         synchronized(lock) {
@@ -857,6 +977,8 @@ class InMemoryRepository(
     override suspend fun delete(id: Long) {
         synchronized(lock) {
             downloads.remove(id)
+            // Spec 025 G2 (§26): the resume record dies with its row.
+            resumeRecords.remove(id)
             refresh()
         }
     }

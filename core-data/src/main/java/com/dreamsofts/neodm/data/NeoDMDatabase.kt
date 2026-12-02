@@ -59,8 +59,8 @@ class Converters {
  * migration does not touch it.
  */
 @Database(
-    entities = [DownloadEntity::class, SegmentEntity::class, HealLogEntity::class, HostHistoryEntity::class, PlaylistSegmentEntity::class, SiteRuleEntity::class, QueueEntity::class, CategoryEntity::class, DownloadMirrorEntity::class, DownloadTagEntity::class, DownloadsFtsEntity::class, HashIndexEntity::class, PairedDeviceEntity::class, AuditLogEntity::class],
-    version = 5,
+    entities = [DownloadEntity::class, SegmentEntity::class, HealLogEntity::class, HostHistoryEntity::class, PlaylistSegmentEntity::class, SiteRuleEntity::class, QueueEntity::class, CategoryEntity::class, DownloadMirrorEntity::class, DownloadTagEntity::class, DownloadsFtsEntity::class, HashIndexEntity::class, ResumeRecord::class, DownloadScheduleEntity::class],
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -91,9 +91,9 @@ abstract class NeoDMDatabase : RoomDatabase() {
     /** Phase 6.3 (T009): the whole-file hash index. */
     abstract fun hashIndexDao(): HashIndexDao
 
-    /** Phase 7.5 (T010): the paired devices. */
-    abstract fun pairedDeviceDao(): PairedDeviceDao
+    /** Spec 025 G2 (§26): the persisted `Resume` records. */
+    abstract fun resumeDao(): ResumeDao
 
-    /** Phase 7.8 (T011): the AI-action audit log. */
-    abstract fun auditLogDao(): AuditLogDao
+    /** Spec 025 G2 (§11): the per-download + global schedules. */
+    abstract fun downloadScheduleDao(): DownloadScheduleDao
 }

@@ -85,6 +85,15 @@ class WebPageChromeClient(
 ) : WebChromeClient(),
     WebRtcPermissionsView {
 
+    /**
+     * The password-manager hook for external browsing contexts (spec
+     * 025 Batch C, §8 step a — 1DM's
+     * `PasswordAutofillManager.onExternalBrowsingContextRequested`
+     * call site). The manager itself is Batch K1; the no-op default
+     * keeps the browser working until it lands.
+     */
+    var externalBrowsingContextHook: (WebView) -> Unit = {}
+
     override fun onProgressChanged(view: WebView, newProgress: Int) {
         FulgurisLog.v("onProgressChanged: $newProgress")
 
@@ -268,13 +277,27 @@ class WebPageChromeClient(
 
     override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
         FulgurisLog.d("onCreateWindow")
-        // The host creates the new tab and delivers resultMsg to it;
-        // it returns true only once the tab exists. (Fulguris returned
-        // true unconditionally — surely that can't be right.) The
-        // gesture flag travels with the request so the host can block
-        // unsolicited pop-ups; the opener tab travels too, so the host
-        // knows the pop-up's source domain (spec 021 B-09).
-        return host.onCreateWindow(webPageTab, resultMsg, isUserGesture)
+        // Spec 025 Batch C (§8): the native popup layer, in 1DM's
+        // exact 4-step order.
+        // (a) The password-manager hook FIRST (Batch K1 owns the
+        // manager; the no-op default keeps the browser working until
+        // it lands).
+        externalBrowsingContextHook(view)
+        // (b) The popup token from the JS layer (Batch D installs the
+        // §3.4 script; null until then — the host falls back to the
+        // opener URL for the notice).
+        val popupInfo = webPageTab.takePopupInfo()
+        // (c) The one-shot DISABLE_NEW_WINDOW veto (consumed here —
+        // one-shot, not sticky).
+        val disableNewWindow = webPageTab.disableNewWindow.also { webPageTab.disableNewWindow = false }
+        // (d) The host decides (policy + gesture) and opens the tab
+        // next to the parent; it returns true only once the tab
+        // exists. (Fulguris returned true unconditionally — surely
+        // that can't be right.) The gesture flag travels with the
+        // request so the host can block unsolicited pop-ups; the
+        // opener tab travels too, so the host knows the pop-up's
+        // source domain (spec 021 B-09).
+        return host.onCreateWindow(webPageTab, resultMsg, isUserGesture, popupInfo?.url, disableNewWindow)
     }
 
     override fun onCloseWindow(window: WebView) {

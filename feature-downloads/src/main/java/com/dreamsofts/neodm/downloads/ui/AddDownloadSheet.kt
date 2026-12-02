@@ -72,7 +72,6 @@ fun AddDownloadSheet(
     val urlError by viewModel.urlError.collectAsState()
     val probeState by viewModel.probeState.collectAsState()
     val fileName by viewModel.fileName.collectAsState()
-    val suggestion by viewModel.suggestion.collectAsState()
     val duplicateWarning by viewModel.duplicateWarning.collectAsState()
     val categoryId by viewModel.categoryId.collectAsState()
     val queueId by viewModel.queueId.collectAsState()
@@ -165,7 +164,6 @@ fun AddDownloadSheet(
                         startNow = startNow,
                         onStartNowChange = viewModel::setStartNow,
                         onEdit = viewModel::openFileInfo,
-                        suggestionReason = suggestion?.reason,
                     )
                 }
                 is AddDownloadViewModel.ProbeState.Failed -> {
@@ -229,8 +227,6 @@ private fun ProbeCard(
     startNow: Boolean,
     onStartNowChange: (Boolean) -> Unit,
     onEdit: () -> Unit,
-    /** Phase 6.2 (T026): the suggestion's one-line reason, null when NIA is off. */
-    suggestionReason: String? = null,
 ) {
     Card(
         colors = CardDefaults.cardColors(
@@ -247,15 +243,6 @@ private fun ProbeCard(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(text = fileName, style = MaterialTheme.typography.titleMedium)
-            // Phase 6.2 (T026): every suggestion shows its reason.
-            suggestionReason?.let { reason ->
-                Text(
-                    text = stringResource(R.string.add_suggestion_reason, reason),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("suggestionReason"),
-                )
-            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = displaySize,

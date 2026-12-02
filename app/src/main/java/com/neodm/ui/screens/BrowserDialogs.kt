@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.dreamsofts.neodm.browser.SitePermission
 import com.neodm.ui.components.Ico
 import com.neodm.ui.components.NeoIcon
+import com.neodm.ui.model.FileChooserSource
 import com.neodm.ui.model.JsDialogKind
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.theme.Neo
@@ -134,8 +135,126 @@ fun BrowserPermissionDialog(state: NeoState) {
     )
 }
 
-/** A page's JS dialog (`alert` / `confirm` / `prompt`) — the native dialog, in NeoDM tokens. */
+/**
+ * The tab-creation error (spec 025 H, §12) — tab construction
+ * failed, so there is no tab to show. Non-cancelable (no back /
+ * tap-outside dismiss — the button is the only way out); the
+ * dismiss closes the browser when zero tabs remain.
+ */
 @Composable
+fun TabCreateFailedDialog(state: NeoState) {
+    if (!state.tabCreateFailed) return
+    val c = Neo.colors
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Couldn't open tab", fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "The tab couldn't be created. Try again, or close the browser.",
+                color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { state.dismissTabCreateFailed() }) {
+                Text("Close")
+            }
+        },
+    )
+}
+
+/**
+ * Spec 025 H (§15): the ask-before-open-new-tab confirm — the
+ * site asked to open a new tab and its per-site `askOpenTab` flag
+ * is on. Dismissing is a denial (the held transport is dropped and
+ * the tab never opens).
+ */
+@Composable
+fun OpenTabConfirmDialog(state: NeoState) {
+    val domain = state.openTabConfirm ?: return
+    val c = Neo.colors
+    AlertDialog(
+        onDismissRequest = { state.dismissOpenTabConfirm() },
+        title = { Text("Open new tab?", fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "$domain wants to open a new tab.",
+                color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { state.answerOpenTabConfirm(true) }) {
+                Text("Allow")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { state.answerOpenTabConfirm(false) }) {
+                Text("Block")
+            }
+        },
+    )
+}
+
+/**
+ * Spec 025 H (§15): the file-input source choice — the page's input
+ * accepts images, so the user picks Camera or Files. Dismissing is
+ * a cancel (the file callback is answered with an empty list).
+ */
+@Composable
+fun FileChooserSourceDialog(state: NeoState) {
+    val options = state.fileChooserOptions ?: return
+    val c = Neo.colors
+    AlertDialog(
+        onDismissRequest = { state.cancelFileChooser() },
+        title = { Text("Choose file", fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "Take a photo or pick a file.",
+                color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
+            )
+        },
+        confirmButton = {
+            if (options.offerCamera) {
+                TextButton(onClick = { state.answerFileChooserSource(FileChooserSource.CAMERA) }) {
+                    Text("Camera")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { state.answerFileChooserSource(FileChooserSource.FILES) }) {
+                Text("Files")
+            }
+        },
+    )
+}
+
+/**
+ * Spec 025 UX-12: no file-picker app is available — the page's file
+ * request was already answered empty (it never hangs), and this
+ * dialog tells the user how to fix it: enable or install the system
+ * Files app. Dismissing just closes the dialog.
+ */
+@Composable
+fun FilePickerUnavailableDialog(state: NeoState) {
+    if (!state.filePickerUnavailable) return
+    val c = Neo.colors
+    AlertDialog(
+        onDismissRequest = { state.dismissFilePickerUnavailable() },
+        title = { Text("No file picker found", fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "No app on this device can pick a file. Enable or install the system Files app, then try again.",
+                color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { state.dismissFilePickerUnavailable() }) {
+                Text("OK")
+            }
+        },
+    )
+}
+
+/** A page's JS dialog (`alert` / `confirm` / `prompt`) — the native dialog, in NeoDM tokens. */@Composable
 fun BrowserJsDialog(state: NeoState) {
     val pending = state.jsDialog ?: return
     val c = Neo.colors

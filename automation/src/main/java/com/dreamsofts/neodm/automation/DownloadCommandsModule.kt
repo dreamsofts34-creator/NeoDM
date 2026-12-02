@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.dreamsofts.neodm.data.DownloadRepository
 import com.dreamsofts.neodm.engine.DownloadEngine
+import com.dreamsofts.neodm.engine.PublishedFileOps
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -32,10 +33,12 @@ object DownloadCommandsModule {
     fun provideDownloadCommands(
         engine: DownloadEngine,
         repository: DownloadRepository,
+        publishedFileOps: PublishedFileOps,
         @ApplicationContext context: Context,
     ): DownloadCommands = DefaultDownloadCommands(
         engine = engine,
         repository = repository,
+        publishedFileOps = publishedFileOps,
         deletePublishedFile = { uri ->
             withContext(Dispatchers.IO) {
                 try {

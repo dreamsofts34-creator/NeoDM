@@ -1,6 +1,12 @@
 package com.dreamsofts.neodm.browser
 
+import com.dreamsofts.neodm.fulguris.pipeline.InterceptedResource
+import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
+import com.dreamsofts.neodm.network.ProbeClient
+import com.dreamsofts.neodm.network.ProbeResult
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,5 +115,250 @@ class MediaSnifferTest {
         assertEquals(MediaSource.PLAYLIST, observed?.source)
         val direct = sniffer.observe("tab-a", "https://cdn.example.com/a.mp4", "GET")
         assertEquals(MediaSource.DIRECT, direct?.source)
+    }
+
+    // ---- Spec 025 Batch F (§5/§6): the 3-input sniffer ----
+
+    private fun record(
+        url: String,
+        method: String = "GET",
+        pageUrl: String = "https://example.com/page",
+        hint: ResourceTypeHint = ResourceTypeHint.MEDIA,
+        isSubdocument: Boolean = false,
+        isMainFrame: Boolean = false,
+        blocked: Boolean = false,
+    ) = InterceptedResource(
+        url = url,
+        method = method,
+        pageUrl = pageUrl,
+        typeHint = hint,
+        isSubdocument = isSubdocument,
+        isMainFrame = isMainFrame,
+        blocked = blocked,
+        rule = null,
+        response = null,
+    )
+
+    private fun fakeProbe(
+        mime: String?,
+        totalBytes: Long?,
+        fileName: String,
+        finalUrl: String? = null,
+        isTrap: Boolean = false,
+        failureReason: String? = null,
+    ): ProbeClient = object : ProbeClient {
+        override suspend fun probe(url: String, headers: Map<String, String>): ProbeResult =
+            ProbeResult(
+                finalUrl = finalUrl ?: url,
+                redirectTrail = emptyList(),
+                totalBytes = totalBytes,
+                rangeSupported = totalBytes != null,
+                etag = null,
+                etagWeak = null,
+                lastModified = null,
+                fileName = fileName,
+                mimeType = mime,
+                isTrap = isTrap,
+                failureReason = failureReason,
+            )
+    }
+
+    @Test
+    fun interceptRecordCapturesVideoWithUnknownSize() {
+        val link = sniffer.observeRecord("tab-a", record("https://cdn.example.com/clip.mp4"))
+        assertEquals(MediaKind.VIDEO, link?.kind)
+        assertEquals(CaptureOrigin.INTERCEPT, link?.origin)
+        // The pipeline cannot see a pass-through response's size —
+        // the MIME/size come from the AJAX / Connect inputs.
+        assertNull(link?.sizeBytes)
+        assertEquals(1, sniffer.capturedLinksFor("tab-a").size)
+    }
+
+    @Test
+    fun blockedRecordIsNotCaptured() {
+        assertNull(sniffer.observeRecord("tab-a", record("https://cdn.example.com/clip.mp4", blocked = true)))
+        assertTrue(sniffer.capturedLinksFor("tab-a").isEmpty())
+    }
+
+    @Test
+    fun mainFrameRecordIsNotCaptured() {
+        assertNull(sniffer.observeRecord("tab-a", record("https://example.com/page", hint = ResourceTypeHint.DOCUMENT, isMainFrame = true)))
+        assertTrue(sniffer.capturedLinksFor("tab-a").isEmpty())
+    }
+
+    @Test
+    fun postRecordIsNotCaptured() {
+        assertNull(sniffer.observeRecord("tab-a", record("https://cdn.example.com/clip.mp4", method = "POST")))
+        assertTrue(sniffer.capturedLinksFor("tab-a").isEmpty())
+    }
+
+    @Test
+    fun iframeRecordIsCapturedByDefault() {
+        val link = sniffer.observeRecord(
+            "tab-a",
+            record("https://cdn.example.com/embed.mp4", isSubdocument = true),
+        )
+        assertEquals(MediaKind.VIDEO, link?.kind)
+    }
+
+    @Test
+    fun iframeRecordIsSkippedWhenCacheIFrameUrlsDisabled() {
+        val settings = object : SnifferSiteSettings {
+            override fun cacheIFrameUrlsEnabled(domain: String): Boolean = false
+        }
+        val strict = MediaSniffer(siteSettings = settings)
+        assertNull(
+            strict.observeRecord(
+                "tab-a",
+                record("https://cdn.example.com/embed.mp4", isSubdocument = true),
+            ),
+        )
+    }
+
+    @Test
+    fun captureResourcesOffSkipsInterceptRecords() {
+        val settings = object : SnifferSiteSettings {
+            override fun captureResources(domain: String): Boolean = false
+        }
+        val off = MediaSniffer(siteSettings = settings)
+        assertNull(off.observeRecord("tab-a", record("https://cdn.example.com/clip.mp4")))
+        assertTrue(off.capturedLinksFor("tab-a").isEmpty())
+    }
+
+    @Test
+    fun ajaxPlaylistCaptureCarriesDuration() {
+        val sink = sniffer.captureSink("tab-a")
+        val body = "#EXTM3U\n#EXTINF:10.0,\nseg1.ts\n#EXTINF:5.5,\nseg2.ts\n"
+        sink.onPlaylistFound("https://cdn.example.com/stream.m3u8", body, "application/vnd.apple.mpegurl", "https://example.com/page")
+        val link = sniffer.capturedLinksFor("tab-a").single()
+        assertEquals(MediaKind.PLAYLIST, link.kind)
+        assertEquals(CaptureOrigin.AJAX, link.origin)
+        assertEquals(15_500L, link.durationMs)
+    }
+
+    @Test
+    fun ajaxMediaLinkCarriesMimeAndSize() {
+        val sink = sniffer.captureSink("tab-a")
+        sink.onMediaLinkFound(
+            "https://cdn.example.com/clip.mp4",
+            "clip.mp4",
+            "video/mp4",
+            12_345L,
+            "https://example.com/page",
+        )
+        val link = sniffer.capturedLinksFor("tab-a").single()
+        assertEquals("video/mp4", link.mimeType)
+        assertEquals(12_345L, link.sizeBytes)
+        assertEquals(CaptureOrigin.AJAX, link.origin)
+    }
+
+    @Test
+    fun probeUpgradesInterceptCaptureWithMimeAndSize() = runBlocking {
+        val prober = MediaProber(fakeProbe("video/mp4", 99_999L, "clip.mp4"))
+        val probing = MediaSniffer(prober = prober)
+        probing.observeRecord("tab-a", record("https://cdn.example.com/clip.mp4"))
+        val before = probing.capturedLinksFor("tab-a").single()
+        assertNull(before.sizeBytes)
+        val upgraded = probing.probeAndAdd("tab-a", "https://cdn.example.com/clip.mp4", "https://example.com/page")
+        assertEquals(99_999L, upgraded?.sizeBytes)
+        assertEquals("video/mp4", upgraded?.mimeType)
+        // The upgrade replaces the bare intercept capture — one link, not two.
+        assertEquals(1, probing.capturedLinksFor("tab-a").size)
+        assertEquals(CaptureOrigin.PROBE, probing.capturedLinksFor("tab-a").single().origin)
+    }
+
+    @Test
+    fun probeTrapIsNotCaptured() = runBlocking {
+        val prober = MediaProber(fakeProbe("text/html", null, "page.html", isTrap = true))
+        val probing = MediaSniffer(prober = prober)
+        assertNull(probing.probeAndAdd("tab-a", "https://example.com/page.html", "https://example.com/page"))
+        assertTrue(probing.capturedLinksFor("tab-a").isEmpty())
+    }
+
+    @Test
+    fun fileKindCapturesZip() {
+        assertEquals(MediaKind.FILE, sniffer.classify("https://cdn.example.com/archive.zip", "GET"))
+        assertEquals("application/zip", sniffer.mimeTypeFor("https://cdn.example.com/archive.zip"))
+    }
+
+    @Test
+    fun genericVideoLinkFindsPageVideo() {
+        sniffer.observeRecord(
+            "tab-a",
+            record("https://cdn.example.com/clip.mp4", pageUrl = "https://example.com/watch"),
+        )
+        assertEquals(
+            "https://cdn.example.com/clip.mp4",
+            sniffer.getGenericVideoLink("tab-a", "https://example.com/watch"),
+        )
+        assertNull(sniffer.getGenericVideoLink("tab-a", "https://example.com/other"))
+    }
+
+    @Test
+    fun getExtensionsExtractsExtensions() {
+        assertEquals(listOf("mp4"), sniffer.getExtensions("https://cdn.example.com/clip.mp4?token=1"))
+        assertEquals(listOf("m3u8"), sniffer.getExtensions("https://cdn.example.com/stream.m3u8"))
+        // The host's TLD is not a file extension.
+        assertEquals(listOf("mp4"), sniffer.getExtensions("https://example.com/clip.mp4"))
+        assertEquals(listOf("tar", "gz"), sniffer.getExtensions("https://example.com/archive.tar.gz"))
+    }
+
+    @Test
+    fun getHttpUrlsFromSmallJsonResponseFindsUrls() {
+        val found = sniffer.getHttpUrlsFromSmallJsonResponse(
+            """{"video":"https://cdn.example.com/clip.mp4","other":"https://example.com/page"}""",
+        )
+        assertTrue(found.contains("https://cdn.example.com/clip.mp4"))
+        assertTrue(found.contains("https://example.com/page"))
+    }
+
+    @Test
+    fun prepareServiceWorkerDownloadWithNoBridgeReturnsFalse() {
+        val link = CapturedLink(
+            url = "https://cdn.example.com/clip.mp4",
+            pageUrl = "https://example.com/page",
+            kind = MediaKind.VIDEO,
+            mimeType = "video/mp4",
+            sizeBytes = null,
+            filename = "clip.mp4",
+            origin = CaptureOrigin.INTERCEPT,
+        )
+        // No bridge: the caller falls back to the normal editor flow.
+        assertFalse(sniffer.prepareServiceWorkerDownload(null, link) {})
+    }
+
+    @Test
+    fun playlistDurationSumsExtinf() {
+        assertEquals(15_500L, MediaSniffer.parsePlaylistDurationMs("#EXTM3U\n#EXTINF:10.0,\na\n#EXTINF:5.5,\nb\n"))
+        assertNull(MediaSniffer.parsePlaylistDurationMs(null))
+        assertNull(MediaSniffer.parsePlaylistDurationMs("#EXTM3U\n#EXT-X-VERSION:3\n"))
+    }
+
+    @Test
+    fun executeOnServiceWithoutScopeRunsInline() {
+        // No scope: the task runs inline on the caller, never dropped.
+        var ran = false
+        val job = sniffer.executeOnService { ran = true }
+        assertTrue(ran)
+        assertNull(job)
+    }
+
+    @Test
+    fun executeOnServiceWithScopeRunsOnTheScope() {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val scoped = MediaSniffer(scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default))
+        val job = scoped.executeOnService { latch.countDown() }
+        assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(true, job?.isCompleted)
+    }
+
+    @Test
+    fun executeOnServiceNeverThrowsIntoTheCaller() {
+        // A throwing task is swallowed (capture work never crashes
+        // the page) — the no-scope form runs inline, so the catch
+        // must be inside executeOnService itself.
+        val scoped = MediaSniffer(scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default))
+        val job = scoped.executeOnService { throw RuntimeException("boom") }
+        runBlocking { job?.join() }
     }
 }

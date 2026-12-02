@@ -27,8 +27,8 @@
  *   snackbars, permission requests, app launching) goes through the
  *   host; the core never shows UI itself.
  * - `AbpBlockerManager` (the vendored Yuzu engine) is NOT forked:
- *   the injected [AdBlocker] is NeoDM's own ListAdBlocker, chosen
- *   when `prefs.adBlockEnabled`, else NoOpAdBlocker.
+ *   the injected [NetworkAdBlock] is NeoDM's own three-engine
+ *   AdBlock (spec 025 Batch C), behind the §7 seam.
  * - The network engine (`NetworkEngineManager`) is dropped: requests
  *   the ad-blocker does not answer fall through to the WebView.
  * - Userscript installation / injection is dropped (not a NeoDM
@@ -85,10 +85,13 @@ import com.dreamsofts.neodm.fulguris.FulgurisCorePreferences
 import com.dreamsofts.neodm.fulguris.FulgurisHost
 import com.dreamsofts.neodm.fulguris.NoYesAsk
 import com.dreamsofts.neodm.fulguris.R
-import com.dreamsofts.neodm.fulguris.adblock.AdBlocker
-import com.dreamsofts.neodm.fulguris.adblock.NoOpAdBlocker
+import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
+import com.dreamsofts.neodm.fulguris.adblock.hostOf
 import com.dreamsofts.neodm.fulguris.extensions.ihs
 import com.dreamsofts.neodm.fulguris.js.JsScripts
+import com.dreamsofts.neodm.fulguris.pipeline.MainFrameNavigationHook
+import com.dreamsofts.neodm.fulguris.pipeline.NoOpMainFrameNavigationHook
+import com.dreamsofts.neodm.fulguris.pipeline.RequestPipeline
 import com.dreamsofts.neodm.fulguris.ssl.SslState
 import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
 import com.dreamsofts.neodm.fulguris.utils.htmlColor
@@ -120,14 +123,21 @@ class WebPageClient(
     private val host: FulgurisHost,
     private val prefs: FulgurisCorePreferences,
     private val domainSettings: DomainSettings,
-    private val configuredAdBlocker: AdBlocker
+    /** The §7 ad-block engine (spec 025 Batch C — the real three-engine AdBlock, via the host). */
+    private val networkAdBlock: NetworkAdBlock,
 ) : WebViewClient() {
-
-    private var adBlock: AdBlocker
 
     // Needed this to keep track of all SSL error since it seems onReceivedSslError is not called again after you proceed
     // We use this list to make sure our SSL state is maintained correctly after navigating away and back between various SSL error pages
     private var sslErrorUrls = arrayListOf<String>()
+
+    /**
+     * Spec 025 H (§14): the one-time SSL bypass — URLs the user
+     * chose "Proceed" for, whose cancelled load is being reloaded.
+     * An entry is consumed by the reload's error (then a fresh
+     * navigation prompts again) and never persisted.
+     */
+    private val sslBypassOnce = mutableSetOf<String>()
 
     @Volatile private var isRunning = false
     private var zoomScale = 0.0f
@@ -158,21 +168,81 @@ class WebPageClient(
             host.updateSslState(field)
         }
 
+    /**
+     * The §2 request pipeline for this tab (spec 025 Batch B). One
+     * pipeline per client (one per tab). Batch D reaches the
+     * pipeline's [RequestPipeline.xhrConsumed] tracker through here
+     * to mark AJAX-captured requests.
+     */
+    val pipeline: RequestPipeline
 
     init {
-        adBlock = chooseAdBlocker()
+        // Spec 025 Batch B (§2): the request pipeline is the single
+        // place where a request is decided. Spec 025 Batch C (§7):
+        // the engine is the real three-engine AdBlock, passed in by
+        // the host — the pipeline never changes, and the adapter reads
+        // the facade live, so updatePreferences() needs no pipeline
+        // change.
+        pipeline = RequestPipeline(
+            tabId = webPageTab.id.toString(),
+            resourceList = webPageTab.resourceList,
+            requestContext = webPageTab.requestContext,
+            networkAdBlock = networkAdBlock,
+            blockWebsiteForPage = { pageUrl ->
+                domainSettings.blockWebsite(hostOf(pageUrl) ?: "")
+            },
+            // Spec 025 Batch E (§4): pipeline step 1 — the SW
+            // probe. The lambda reads the tab's bridge live (the
+            // bridge is installed after this client is created, at
+            // the end of `createWebView`), so a null bridge simply
+            // means "no probe" until the install lands.
+            swProbe = { request -> webPageTab.serviceWorkerBridge?.interceptProbe(request) },
+            onMainFrameNavigation = { url -> onPipelineMainFrameNavigation(url) },
+            onBlocked = { url, rule, isMainFrame ->
+                FulgurisLog.w(
+                    "$ihs : Blocked ${if (isMainFrame) "main-frame" else "resource"} " +
+                        "by rule $rule - $url"
+                )
+            },
+        )
+    }
+
+    /**
+     * The password-manager hook for main-frame navigations (spec 025
+     * Batch B, §2.2 — 1DM's
+     * `PasswordAutofillManager.createMainFrameNavigationRequest` call
+     * site). The manager itself is Batch K1; the no-op default keeps
+     * the browser working until it lands.
+     */
+    var mainFrameNavigationHook: MainFrameNavigationHook = NoOpMainFrameNavigationHook
+
+    /**
+     * The pipeline's step 6 callback: a new main-frame navigation.
+     * The old client updated the target URL + load timers here for
+     * every main-frame request; the pipeline fires this only for a
+     * NEW navigation (same-document fragment changes do not re-arm
+     * the load).
+     */
+    private fun onPipelineMainFrameNavigation(url: String) {
+        if (webPageTab.targetUrl.toString() != url) {
+            webPageTab.targetUrl = url.toUri()
+        }
+        // Record page load start time for profiling
+        pageLoadStartTime = System.currentTimeMillis()
+        // Rearm
+        onPageFinishedDone = false
     }
 
 
-    fun updatePreferences() {
-        adBlock = chooseAdBlocker()
-    }
-
-    private fun chooseAdBlocker(): AdBlocker = if (prefs.adBlockEnabled) {
-        configuredAdBlocker
-    } else {
-        NoOpAdBlocker()
-    }
+    /**
+     * Called when the browser preferences change (spec 025 Batch C):
+     * a no-op now — the §7 adapter reads the facade live (the
+     * global toggle and the per-site settings are read per request),
+     * so there is nothing to re-choose. Kept for the call site in
+     * [WebPageTab] (preferences still re-apply the WebView settings
+     * there).
+     */
+    fun updatePreferences() = Unit
 
     /**
      * Should be called once when the root HTML page had been loaded.
@@ -202,43 +272,28 @@ class WebPageClient(
 
     /**
      * Overrides [WebViewClient.shouldInterceptRequest].
-     * Looks like we need to intercept our custom URLs here to implement support for fulguris and about scheme.
-     *   comment Helium314: adBLock.shouldBock always never blocks if url.isSpecialUrl() or url.isAppScheme(), could be moved here
+     *
+     * Spec 025 Batch B (§2): the request is decided by the single
+     * 18-step pipeline — SW probe, page-start callback, static
+     * check, localhost, main-frame clear + block-website, XHR
+     * marker, ad-block engine call, loadurl/skip, resource
+     * recording, blocked handling, cosmetics, referer + header
+     * caching, relay. The pipeline returns null to pass through;
+     * only then does the host's media sniffer get a look (a blocked
+     * request never reaches it, as before).
      */
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         FulgurisLog.v("$ihs : shouldInterceptRequest - ${if (request.isForMainFrame) "Main frame" else "Resource"} - ${request.url}")
 
-        // First, check if ad blocker blocks this request (returns dummy response if blocked, null if not)
-        val response = adBlock.shouldBlock(request, currentUrl)
+        // The pipeline decides (and records the resource for the
+        // sniffer/Grabber). The tab's target URL is the view's URL
+        // as the client knows it — set by loadUrl and by the
+        // pipeline's step 6 callback.
+        pipeline.intercept(request, webPageTab.targetUrl.toString())?.let { return it }
 
-        val url = request.url.toString()
-
-        // Detect if this is a main document request (page navigation) vs subresource
-        // Main document requests have isForMainFrame == true
-        if (request.isForMainFrame) {
-            // Update targetUrl if this is a new navigation (including JavaScript history navigation)
-            // This ensures targetUrl is always accurate for domain preferences and other logic
-            if (webPageTab.targetUrl != request.url) {
-                FulgurisLog.i("$ihs : Main frame navigation detected, updating targetUrl: $url")
-                webPageTab.targetUrl = request.url
-            }
-
-            // This resource request is the main frame
-            // Record page load start time for profiling
-            pageLoadStartTime = System.currentTimeMillis()
-            // Rearm
-            onPageFinishedDone = false
-        }
-
-        // If ad blocker blocked this request, return the block response immediately
-        // Don't waste bandwidth downloading blocked content, and never let a
-        // blocked request reach the media sniffer.
-        if (response != null) {
-            return response
-        }
-
-        // Ad blocker did not block this request: give the host's media
-        // sniffer a look (it may answer the request itself; usually null).
+        // The pipeline passed the request through: give the host's
+        // media sniffer a look (it may answer the request itself;
+        // usually null).
         host.onPageResource(request, currentUrl)?.let { return it }
 
         // Let WebView handle the request normally
@@ -384,9 +439,10 @@ class WebPageClient(
         val uri = url.toUri()
         currentDomain = uri.host ?: ""
         // Now assuming our root HTML document has been loaded
-        applyDesktopModeIfNeeded(view)
-
         webPageTab.apply {
+            // The mode fields first (bypass-gated): everything
+            // below — the applier and the desktop viewport hack —
+            // reads the fresh values, not the previous page's.
             // Only apply domain settings dark mode if no bypass
             if (!darkModeBypassDomainSettings) {
                 darkMode = domainSettings.darkMode(currentDomain)
@@ -397,29 +453,19 @@ class WebPageClient(
                 desktopMode = domainSettings.desktopMode(currentDomain)
             }
 
-            // Spec 021 A-16: per-site text size applies on every
-            // navigation (like desktop mode) — WebView re-lays out,
-            // no reload needed. The default is the global size, so
-            // a domain without an override is unaffected.
-            view.settings.textZoom = domainSettings.textZoom(currentDomain)
-
-            // JavaScript
-            if (domainSettings.javaScriptEnabled(currentDomain)) {
-                webView?.settings?.javaScriptEnabled = true
-                webView?.settings?.javaScriptCanOpenWindowsAutomatically = true
-            } else {
-                webView?.settings?.javaScriptEnabled = false
-                webView?.settings?.javaScriptCanOpenWindowsAutomatically = false
-            }
+            // Spec 025 Batch A: the applier re-applies the per-site
+            // settings for the new URL (UA switch, then the 20
+            // steps — text zoom, JavaScript, third-party cookies,
+            // images, headers). This replaces the inline
+            // textZoom/JS/cookies application that lived here.
+            applyPerSiteSettingsForNavigation(url)
         }
 
-        // Third-party cookies — spec 023 (B-03): Chrome allows them
-        // by default in normal tabs and blocks them in Incognito.
-        // The per-site default is allow; incognito always blocks.
-        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(
-            view,
-            if (webPageTab.isIncognito) false else domainSettings.thirdPartyCookiesEnabled(currentDomain),
-        )
+        // The desktop viewport hack runs last, so it stays the
+        // final writer for useWideViewPort (false on normal pages,
+        // true on desktop+width) — the applier's step 18 sets the
+        // overview pref first, as in 1DM.
+        applyDesktopModeIfNeeded(view)
 
         // Only set the SSL state if there isn't an error for the current URL.
         sslState = if (sslErrorUrls.contains(url)) {
@@ -529,6 +575,31 @@ class WebPageClient(
         FulgurisLog.e("WebView URL: ${webView.url}")
         FulgurisLog.e("SSL error URL: ${error.url}")
 
+        // Spec 023 (B-02): the message names the host the error is
+        // ABOUT — the error URL's host, never the page we came from.
+        val domain = runCatching { android.net.Uri.parse(error.url).host }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: currentDomain
+
+        // Spec 025 H (§14): a remembered per-site "always ignore"
+        // proceeds without asking — checked first, before any cancel.
+        if (domainSettings.ignoreSslErrors(domain)) {
+            handler.proceed()
+            return
+        }
+        // Spec 025 H (§14): the one-time bypass — the dialog's
+        // Proceed cancelled this load and reloaded it; the reload's
+        // error proceeds once, then the entry is spent (a fresh
+        // navigation prompts again).
+        if (sslBypassOnce.remove(error.url)) {
+            handler.proceed()
+            return
+        }
+        // Spec 025 H (§14): cancel-first — the load stops BEFORE
+        // any dialog is built (1DM's order). The dialog's Proceed
+        // reloads with the one-time bypass above; Stay leaves the
+        // cancelled load dead.
+        handler.cancel()
+
         if (!sslErrorUrls.contains(error.url)) {
             sslErrorUrls.add(error.url)
         }
@@ -543,25 +614,21 @@ class WebPageClient(
         // persisted (Chrome refuses to remember an SSL bypass) — the
         // old per-domain sslError override is no longer consulted
         // or saved.
+        //
+        // Spec 025 H (§14): the error details are joined with
+        // " - " separators (1DM's shape) — no "❌ " prefix, no blank
+        // lines between them.
         val errorCodeMessageCodes = getAllSslErrorMessageCodes(error)
+        val details = joinSslErrorDetails(errorCodeMessageCodes.map { webPageTab.context.getString(it) })
 
-        val stringBuilder = StringBuilder()
-        for (messageCode in errorCodeMessageCodes) {
-            stringBuilder.append("❌ ").append(webPageTab.context.getString(messageCode)).append("\n\n")
-        }
-
-        // Spec 023 (B-02): the message names the host the error is
-        // ABOUT — the error URL's host, never the page we came from.
-        // Before this fix it used currentDomain (the previous page),
-        // so the interstitial said "SSL error on movies4u.vet" for a
-        // rushloiters.qpon certificate while its title named the
-        // right host. The title and the message must agree.
-        val domain = runCatching { android.net.Uri.parse(error.url).host }
-            .getOrNull()?.takeIf { it.isNotBlank() } ?: currentDomain
-        val alertMessage = webPageTab.context.getString(R.string.message_ssl_error, domain, stringBuilder.toString().trim() + "\n").trim()
+        val alertMessage = webPageTab.context.getString(R.string.message_ssl_error, domain, details + "\n").trim()
 
         host.showSslErrorDialog(domain, sslErrorCode(error.primaryError), alertMessage, error.url) { proceed ->
-            if (proceed) handler.proceed() else handler.cancel()
+            if (proceed) {
+                sslBypassOnce.add(error.url)
+                webPageTab.loadUrl(error.url)
+            }
+            // Stay: nothing — the load was already cancelled above.
         }
     }
 
@@ -600,10 +667,25 @@ class WebPageClient(
         val uri = Uri.parse(url)
         val headers = webPageTab.requestHeaders
 
+        // Spec 025 Batch C (§7.5): the block page's own actions.
+        // The page links to `neodm://adblock/allow-once?u=…` /
+        // `neodm://adblock/whitelist?host=…`; they are app actions,
+        // never a navigation — the engine performs the action (and
+        // reloads the page) and the load is swallowed here.
+        if (uri.scheme == "neodm" && uri.host == "adblock") {
+            when (uri.path) {
+                "/allow-once" -> uri.getQueryParameter("u")?.takeIf { it.isNotBlank() }
+                    ?.let { networkAdBlock.allowOnce(it) }
+                "/whitelist" -> uri.getQueryParameter("host")?.takeIf { it.isNotBlank() }
+                    ?.let { networkAdBlock.whitelistSite(it) }
+            }
+            return true
+        }
+
         // If this is an about page, immediately load, we don't need to leave the app
         // If we are in incognito, immediately load, we don't want the url to leave the app
         if (webPageTab.isIncognito || url.isSpecialUrl() || android.webkit.URLUtil.isAboutUrl(url)) {
-            return shouldStopUrlLoading(view, url, headers)
+            return finishOverrideUrlLoading(view, request, url, headers)
         }
 
         // Regardless of app launch we do not cancel URL loading
@@ -641,7 +723,36 @@ class WebPageClient(
         // Continue with loading the url
         // Don't show error page if we have an intent to launch an app
         // Still show error page if no intent to signal unsupported scheme
-        return shouldStopUrlLoading(view, url, headers, intent != null)
+        return finishOverrideUrlLoading(view, request, url, headers, intent != null)
+    }
+
+    /**
+     * The last step of [shouldOverrideUrlLoading] (spec 025 Batch B,
+     * §2.2): decide whether to stop loading, and — when the
+     * navigation proceeds in this WebView — tell the password-manager
+     * hook (Batch K1), exactly as 1DM calls
+     * `PasswordAutofillManager.createMainFrameNavigationRequest` for
+     * a main-frame navigation on the current WebView. The
+     * server-redirect flag is feature-gated like 1DM's
+     * `isServerRedirectRequest` (an old WebView may throw).
+     */
+    private fun finishOverrideUrlLoading(
+        view: WebView,
+        request: WebResourceRequest,
+        url: String,
+        headers: Map<String, String>,
+        skipErrorPage: Boolean = true,
+    ): Boolean {
+        val stop = shouldStopUrlLoading(view, url, headers, skipErrorPage)
+        if (!stop && request.isForMainFrame) {
+            val isServerRedirect = try {
+                request.isRedirect
+            } catch (_: UnsupportedOperationException) {
+                false
+            }
+            mainFrameNavigationHook.onMainFrameNavigation(url, isServerRedirect)
+        }
+        return stop
     }
 
     /**
@@ -653,6 +764,16 @@ class WebPageClient(
     private fun launchAppIfNeeded(view: WebView, intent: Intent): Boolean {
 
         FulgurisLog.d("$ihs : launchAppIfNeeded: $intent")
+
+        // Spec 025 H (§15): the per-site allowOpenExternalApp flag
+        // is the outer gate — when it is off for this site, no app
+        // is offered and no dialog is shown; the link stays in the
+        // browser. The launchApp YES/NO/ASK override below still
+        // governs when the flag is on.
+        if (!domainSettings.allowOpenExternalApp(currentDomain)) {
+            FulgurisLog.d("$ihs : Launch app - per-site flag off")
+            return false
+        }
 
         when (domainSettings.launchApp(currentDomain)) {
             NoYesAsk.YES -> {
@@ -898,3 +1019,11 @@ fun sslErrorCode(primaryError: Int): String = when (primaryError) {
     SslError.SSL_INVALID -> "NET::ERR_CERT_INVALID"
     else -> "NET::ERR_CERT_INVALID"
 }
+
+/**
+ * Spec 025 H (§14): the SSL error details are joined with " - "
+ * separators (1DM's shape) — no "❌ " prefix, no blank lines
+ * between them. Pure, so the shape is testable without a WebView.
+ */
+fun joinSslErrorDetails(details: List<String>): String =
+    details.joinToString(" - ")

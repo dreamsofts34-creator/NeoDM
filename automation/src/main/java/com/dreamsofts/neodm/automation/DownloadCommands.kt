@@ -2,14 +2,20 @@ package com.dreamsofts.neodm.automation
 
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadRepository
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
+import com.dreamsofts.neodm.engine.PostDownloadFileOps
 import com.dreamsofts.neodm.engine.ProxyOverride
+import com.dreamsofts.neodm.engine.PublishedFileOps
 import com.dreamsofts.neodm.network.ProbeResult
 import com.dreamsofts.neodm.runtime.CredentialRef
+import java.net.URLConnection
+import javax.crypto.BadPaddingException
+import javax.crypto.IllegalBlockSizeException
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -52,6 +58,8 @@ interface DownloadCommands {
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+        /** Spec 025 UX-13: reverse the sort's default order. */
+        reversed: Boolean = false,
     ): Flow<List<DownloadEntity>>
 
     /** Probes a URL without creating a row (the add sheet's probe card). */
@@ -85,6 +93,141 @@ interface DownloadCommands {
 
     /** Stops a queue: pauses its active rows. */
     suspend fun stopQueue(queueId: Long?)
+
+    /**
+     * Spec 025 UX-15: the per-download scheduler — the row menu's
+     * "Schedule…" dialog reads/writes one row per download (the
+     * runner evaluates it against the clock + network). A disabled
+     * row is kept (not deleted) so the user's window survives a
+     * toggle; [clearSchedule] removes it entirely. [observeSchedules]
+     * feeds the list's "Scheduled" indicator.
+     */
+    fun observeSchedules(): Flow<List<DownloadScheduleEntity>>
+    suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity?
+    suspend fun setSchedule(entity: DownloadScheduleEntity)
+    suspend fun clearSchedule(downloadId: Long)
+
+    /**
+     * Spec 025 UX-16: decrypts a finished download's published file
+     * (AES/CBC, base64 key + IV from the dialog) into
+     * `<name>.decrypted` in the same folder. The original is kept.
+     */
+    suspend fun decryptFile(id: Long, keyB64: String, ivB64: String): FileOpResult
+
+    /**
+     * Spec 025 UX-16: merges a finished download's split files
+     * (`<base>.001`, `.002`, …) into `<base>` in the same folder.
+     * Without [force] the run must be contiguous from 001 (a gap
+     * returns [FileOpResult.IncompleteParts]); [force] merges
+     * everything that exists and warns about the missing numbers.
+     * The parts are kept.
+     */
+    suspend fun mergeSplitFiles(id: Long, force: Boolean = false): FileOpResult
+
+    /**
+     * Spec 025 UX-13: removes every terminal row (COMPLETED /
+     * FAILED / CANCELLED / ERROR) from the list. Files are kept
+     * (the row is removed, not the download — `remove(id, true)` is
+     * the file-deleting path).
+     */
+    suspend fun removeFinished()
+
+    /**
+     * Spec 025 UX-13: deletes orphaned `.part` files (no row
+     * references them) and returns how many were removed.
+     */
+    suspend fun removeLeftoverParts(): Int
+
+    /**
+     * Spec 025 UX-13: swaps two rows' priorities (the move up /
+     * down in the list). The caller passes the row and its neighbour
+     * in the current MANUAL order; the promotion query orders by
+     * priority, so the swap is the reorder. Unknown ids are a no-op.
+     */
+    suspend fun swapPriority(a: Long, b: Long)
+
+    /** Spec 025 UX-14: starts a download now, bypassing the queue cap. */
+    suspend fun forceStart(id: Long)
+
+    /**
+     * Spec 025 UX-14: re-verifies a finished download's published
+     * file — the bytes are re-read and the size is compared to the
+     * row's `totalBytes`, and when the row carries an `expectedHash`
+     * the hash is recomputed and compared too. A mismatch is a
+     * [FileOpResult.Failed] with the reason (the file is corrupt or
+     * changed); a match is [FileOpResult.Done]. Non-finished rows
+     * cannot be rechecked.
+     */
+    suspend fun recheck(id: Long): FileOpResult
+
+    /**
+     * Spec 025 UX-14: renames a finished download's published file
+     * (the MediaStore DISPLAY_NAME) and the row's file name. The
+     * name must be a plain file name (no `/`); an empty name fails.
+     */
+    suspend fun renameFile(id: Long, newName: String): FileOpResult
+
+    /**
+     * Spec 025 UX-14: copies a finished download's published file
+     * into the same folder under a collision-resolved name. The row
+     * keeps pointing at the original — the copy is a new file, not
+     * a new download.
+     */
+    suspend fun copyFile(id: Long): FileOpResult
+
+    /**
+     * Spec 025 UX-14: moves a finished download's published file
+     * into [destinationFolder] (a MediaStore relative path, e.g.
+     * `Download/Video/`) and re-points the row at the new file.
+     * The original is deleted after the copy.
+     */
+    suspend fun moveFile(id: Long, destinationFolder: String): FileOpResult
+
+    /**
+     * Spec 025 UX-18: the export rows for [ids] — (file name, URL)
+     * pairs, in the given order. The VM builds the `name|url` text
+     * (1DM's export format) from these. Unknown ids are skipped.
+     */
+    suspend fun exportLinks(ids: List<Long>): List<Pair<String, String>>
+
+    /**
+     * Spec 025 §10: the expired-link refresh's confirm — replaces
+     * the URL on the SAME row (old folder + filename kept, the new
+     * URL + a fresh probe) and resumes it. Returns false when the
+     * row is gone. The engine re-probes the new URL and validates
+     * name + size + ETag against the stored row (match → resume at
+     * the same offset, mismatch → restart with
+     * `REFRESHED_FILE_CHANGED`).
+     */
+    suspend fun replaceUrlAndResume(
+        id: Long,
+        newUrl: String,
+        fileName: String,
+        folder: String?,
+    ): Boolean
+
+    /**
+     * Spec 025 Batch G1 (§10): the stored row for the manual refresh
+     * (the referer tab opens with the row's DownloadInfo attached).
+     * Null when the row is gone — the refresh has nothing to open.
+     */
+    suspend fun get(id: Long): DownloadEntity?
+}
+
+/** The outcome of a post-download file op (spec 025 UX-16) — the UI shows the reason, never a stack trace. */
+sealed interface FileOpResult {
+    /** The op wrote a new published file ([warning] = a force-merge gap note, else null). */
+    data class Done(val fileName: String, val uri: String, val warning: String? = null) : FileOpResult
+    /** No row, or the row has no published file (nothing to operate on). */
+    data object NotFound : FileOpResult
+    /** No MediaStore access in this build (the ops seam is null). */
+    data object Unavailable : FileOpResult
+    /** No split parts were found for this file. */
+    data object NoSplitParts : FileOpResult
+    /** Parts exist but the run is not contiguous — merge with force, or fetch the [missing] parts first. */
+    data class IncompleteParts(val missing: List<Int>) : FileOpResult
+    /** The op failed — human-readable reason (bad key, corrupt file, IO error). */
+    data class Failed(val reason: String) : FileOpResult
 }
 
 class DefaultDownloadCommands(
@@ -92,6 +235,10 @@ class DefaultDownloadCommands(
     private val repository: DownloadRepository,
     /** Deletes a published file by MediaStore URI (injected by :app). Null = unavailable. */
     private val deletePublishedFile: (suspend (String) -> Unit)? = null,
+    /** The MediaStore file ops (injected by :app via EngineModule). Null = unavailable. */
+    private val publishedFileOps: PublishedFileOps? = null,
+    /** Renames a published file by MediaStore URI (injected by :app). Null = unavailable. */
+    private val renamePublishedFile: ((String, String) -> Boolean)? = null,
 ) : DownloadCommands {
 
     override fun list(): Flow<List<DownloadSummary>> = engine.observeAll()
@@ -100,7 +247,8 @@ class DefaultDownloadCommands(
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
-    ): Flow<List<DownloadEntity>> = repository.observeBranch(statuses, sort, groupByQueue)
+        reversed: Boolean,
+    ): Flow<List<DownloadEntity>> = repository.observeBranch(statuses, sort, groupByQueue, reversed)
 
     override suspend fun probe(
         url: String,
@@ -158,4 +306,275 @@ class DefaultDownloadCommands(
             engine.pause(row.id)
         }
     }
+
+    override fun observeSchedules(): Flow<List<DownloadScheduleEntity>> =
+        repository.observeSchedules()
+
+    override suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity? =
+        repository.getSchedule(downloadId)
+
+    override suspend fun setSchedule(entity: DownloadScheduleEntity) {
+        repository.upsertSchedule(entity.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    override suspend fun clearSchedule(downloadId: Long) {
+        repository.deleteSchedule(downloadId)
+    }
+
+    override suspend fun decryptFile(id: Long, keyB64: String, ivB64: String): FileOpResult {
+        val ops = publishedFileOps ?: return FileOpResult.Unavailable
+        val row = repository.get(id) ?: return FileOpResult.NotFound
+        val uri = row.publishedUri ?: return FileOpResult.NotFound
+        val key = PostDownloadFileOps.decodeAesKeyOrIv(keyB64, isKey = true)
+            ?: return FileOpResult.Failed("Invalid key — enter the base64 AES key (16, 24 or 32 bytes)")
+        val iv = PostDownloadFileOps.decodeAesKeyOrIv(ivB64, isKey = false)
+            ?: return FileOpResult.Failed("Invalid IV — enter the base64 IV (16 bytes)")
+        val info = ops.queryPublished(uri) ?: return FileOpResult.NotFound
+        val outName = ops.resolveCollision("${info.displayName}.decrypted", info.relativePath)
+        val input = ops.openInput(uri) ?: return FileOpResult.Failed("Could not open the file")
+        return try {
+            val outUri = ops.insertStream(info.relativePath, outName, "application/octet-stream") { out ->
+                PostDownloadFileOps.decryptAesCbc(input, out, key, iv)
+            } ?: return FileOpResult.Failed("Could not save the decrypted file")
+            FileOpResult.Done(outName, outUri)
+        } catch (e: Exception) {
+            when (e) {
+                is BadPaddingException, is IllegalBlockSizeException ->
+                    FileOpResult.Failed("Decryption failed — the key or IV is wrong, or the file is corrupt")
+                else -> FileOpResult.Failed("Could not decrypt the file")
+            }
+        } finally {
+            runCatching { input.close() }
+        }
+    }
+
+    override suspend fun mergeSplitFiles(id: Long, force: Boolean): FileOpResult {
+        val ops = publishedFileOps ?: return FileOpResult.Unavailable
+        val row = repository.get(id) ?: return FileOpResult.NotFound
+        val uri = row.publishedUri ?: return FileOpResult.NotFound
+        val info = ops.queryPublished(uri) ?: return FileOpResult.NotFound
+        val base = PostDownloadFileOps.splitBaseName(info.displayName)
+        val siblings = ops.listPublished(info.relativePath)
+        val names = siblings.map { it.displayName }
+        val missing = PostDownloadFileOps.missingSplitParts(base, names)
+        val parts = if (force) {
+            PostDownloadFileOps.findAllSplitParts(base, names)
+        } else {
+            PostDownloadFileOps.findSplitParts(base, names)
+        }
+        if (parts.isEmpty()) return FileOpResult.NoSplitParts
+        if (!force && missing.isNotEmpty()) return FileOpResult.IncompleteParts(missing)
+        if (!force && parts.size < 2) return FileOpResult.NoSplitParts
+        val byName = siblings.associateBy { it.displayName }
+        val inputs = parts.mapNotNull { name -> byName[name]?.let { ops.openInput(it.uri) } }
+        if (inputs.size != parts.size) {
+            inputs.forEach { runCatching { it.close() } }
+            return FileOpResult.Failed("Could not open all split parts")
+        }
+        val outName = ops.resolveCollision(base, info.relativePath)
+        val warning = if (force && missing.isNotEmpty()) {
+            "Merged without part ${missing.joinToString(", ")}"
+        } else {
+            null
+        }
+        return try {
+            val mime = URLConnection.guessContentTypeFromName(base) ?: "application/octet-stream"
+            val outUri = ops.insertStream(info.relativePath, outName, mime) { out ->
+                PostDownloadFileOps.mergeStreams(inputs, out)
+            } ?: return FileOpResult.Failed("Could not save the merged file")
+            FileOpResult.Done(outName, outUri, warning)
+        } catch (_: Exception) {
+            FileOpResult.Failed("Could not merge the split files")
+        } finally {
+            inputs.forEach { runCatching { it.close() } }
+        }
+    }
+
+    override suspend fun removeFinished() {
+        val terminal = repository.getByStatuses(
+            listOf(
+                DownloadStatus.COMPLETED,
+                DownloadStatus.FAILED,
+                DownloadStatus.CANCELLED,
+                DownloadStatus.ERROR,
+            ),
+        )
+        for (row in terminal) {
+            remove(row.id, deleteFiles = false)
+        }
+    }
+
+    override suspend fun removeLeftoverParts(): Int = engine.removeLeftoverParts()
+
+    override suspend fun swapPriority(a: Long, b: Long) {
+        if (a == b) return
+        val rowA = repository.get(a) ?: return
+        val rowB = repository.get(b) ?: return
+        val now = System.currentTimeMillis()
+        repository.setPriority(a, rowB.priority, now)
+        repository.setPriority(b, rowA.priority, now)
+    }
+
+    override suspend fun forceStart(id: Long) {
+        engine.forceStart(id)
+    }
+
+    override suspend fun recheck(id: Long): FileOpResult {
+        val ops = publishedFileOps ?: return FileOpResult.Unavailable
+        val row = repository.get(id) ?: return FileOpResult.NotFound
+        if (row.status != DownloadStatus.COMPLETED) {
+            return FileOpResult.Failed("Only a finished download can be rechecked")
+        }
+        val uri = row.publishedUri ?: return FileOpResult.NotFound
+        val input = ops.openInput(uri) ?: return FileOpResult.NotFound
+        // One pass: count the bytes and hash them (the stored hash
+        // is MD5 / SHA-1 / SHA-256 by length — DownloadValidation
+        // names the algorithm; an unknown format skips the hash
+        // check and the size check still applies).
+        val algorithm = row.expectedHash?.let { com.dreamsofts.neodm.data.DownloadValidation.algorithmFor(it) }
+        val digest = algorithm?.let { runCatching { java.security.MessageDigest.getInstance(it) }.getOrNull() }
+        var bytes = 0L
+        val buffer = ByteArray(64 * 1024)
+        try {
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest?.update(buffer, 0, read)
+                bytes += read
+            }
+        } catch (_: Exception) {
+            return FileOpResult.Failed("Could not read the file")
+        } finally {
+            runCatching { input.close() }
+        }
+        if (row.totalBytes != null && bytes != row.totalBytes) {
+            return FileOpResult.Failed(
+                "Size mismatch — expected ${row.totalBytes} bytes, found $bytes",
+            )
+        }
+        val expected = row.expectedHash
+        if (expected != null && digest != null) {
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            if (actual != expected.lowercase()) {
+                return FileOpResult.Failed("Hash mismatch — the file is corrupt or changed")
+            }
+        }
+        return FileOpResult.Done(row.fileName, uri)
+    }
+
+    override suspend fun renameFile(id: Long, newName: String): FileOpResult {
+        val row = repository.get(id) ?: return FileOpResult.NotFound
+        if (row.status != DownloadStatus.COMPLETED) {
+            return FileOpResult.Failed("Only a finished download can be renamed")
+        }
+        val uri = row.publishedUri ?: return FileOpResult.NotFound
+        val rename = renamePublishedFile ?: return FileOpResult.Unavailable
+        val clean = newName.trim()
+        if (clean.isEmpty() || clean.contains('/')) {
+            return FileOpResult.Failed("Invalid name — enter a plain file name")
+        }
+        if (clean == row.fileName) return FileOpResult.Done(clean, uri)
+        if (!runCatching { rename(uri, clean) }.getOrDefault(false)) {
+            return FileOpResult.Failed("Could not rename the file")
+        }
+        repository.update(row.copy(fileName = clean, updatedAt = System.currentTimeMillis()))
+        return FileOpResult.Done(clean, uri)
+    }
+
+    override suspend fun copyFile(id: Long): FileOpResult {
+        val ops = publishedFileOps ?: return FileOpResult.Unavailable
+        val row = repository.get(id) ?: return FileOpResult.NotFound
+        if (row.status != DownloadStatus.COMPLETED) {
+            return FileOpResult.Failed("Only a finished download can be copied")
+        }
+        val uri = row.publishedUri ?: return FileOpResult.NotFound
+        val info = ops.queryPublished(uri) ?: return FileOpResult.NotFound
+        val outName = ops.resolveCollision(info.displayName, info.relativePath)
+        val input = ops.openInput(uri) ?: return FileOpResult.Failed("Could not open the file")
+        return try {
+            val mime = URLConnection.guessContentTypeFromName(info.displayName) ?: "application/octet-stream"
+            val outUri = ops.insertStream(info.relativePath, outName, mime) { out ->
+                input.copyTo(out)
+            } ?: return FileOpResult.Failed("Could not save the copy")
+            FileOpResult.Done(outName, outUri)
+        } catch (_: Exception) {
+            FileOpResult.Failed("Could not copy the file")
+        } finally {
+            runCatching { input.close() }
+        }
+    }
+
+    override suspend fun moveFile(id: Long, destinationFolder: String): FileOpResult {
+        val ops = publishedFileOps ?: return FileOpResult.Unavailable
+        val row = repository.get(id) ?: return FileOpResult.NotFound
+        if (row.status != DownloadStatus.COMPLETED) {
+            return FileOpResult.Failed("Only a finished download can be moved")
+        }
+        val uri = row.publishedUri ?: return FileOpResult.NotFound
+        val info = ops.queryPublished(uri) ?: return FileOpResult.NotFound
+        val folder = destinationFolder.trim()
+        if (folder.isEmpty()) return FileOpResult.Failed("Pick a destination folder")
+        if (folder == info.relativePath) return FileOpResult.Done(info.displayName, uri)
+        val outName = ops.resolveCollision(info.displayName, folder)
+        val input = ops.openInput(uri) ?: return FileOpResult.Failed("Could not open the file")
+        return try {
+            val mime = URLConnection.guessContentTypeFromName(info.displayName) ?: "application/octet-stream"
+            val outUri = ops.insertStream(folder, outName, mime) { out ->
+                input.copyTo(out)
+            } ?: return FileOpResult.Failed("Could not save the file in the destination folder")
+            runCatching { deletePublishedFile?.invoke(uri) }
+            repository.update(
+                row.copy(
+                    publishedUri = outUri,
+                    destination = folder,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+            FileOpResult.Done(outName, outUri)
+        } catch (_: Exception) {
+            FileOpResult.Failed("Could not move the file")
+        } finally {
+            runCatching { input.close() }
+        }
+    }
+
+    override suspend fun exportLinks(ids: List<Long>): List<Pair<String, String>> =
+        ids.mapNotNull { id ->
+            repository.get(id)?.let { row -> row.fileName to row.url }
+        }
+
+    override suspend fun replaceUrlAndResume(
+        id: Long,
+        newUrl: String,
+        fileName: String,
+        folder: String?,
+    ): Boolean {
+        val row = repository.get(id) ?: return false
+        val cleanUrl = newUrl.trim()
+        if (cleanUrl.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        // The new URL replaces the old one on the SAME row (the old
+        // folder + filename are kept); the probe evidence belongs to
+        // the old URL, so it is cleared — the engine re-probes the
+        // new URL and validates name + size + ETag against the stored
+        // row (match → resume at the same offset, mismatch → restart
+        // with REFRESHED_FILE_CHANGED).
+        repository.update(
+            row.copy(
+                url = cleanUrl,
+                fileName = fileName.trim().ifBlank { row.fileName },
+                destination = folder?.trim()?.takeIf { it.isNotBlank() } ?: row.destination,
+                finalUrl = null,
+                etag = null,
+                etagWeak = null,
+                lastModified = null,
+                updatedAt = now,
+            ),
+        )
+        repository.setStatus(id, DownloadStatus.QUEUED, now)
+        engine.resume(id)
+        return true
+    }
+
+    override suspend fun get(id: Long): DownloadEntity? = repository.get(id)
 }

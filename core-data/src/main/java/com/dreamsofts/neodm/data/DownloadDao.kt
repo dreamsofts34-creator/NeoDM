@@ -18,11 +18,29 @@ interface DownloadDao {
     @Update
     suspend fun update(entity: DownloadEntity)
 
+    /**
+     * Spec 025 G2 (§26): a new session retries fresh — the
+     * `retriedInSession` flag resets for every row at engine start
+     * (called once from the startup path, never per download).
+     */
+    @Query("UPDATE downloads SET retriedInSession = 0 WHERE retriedInSession != 0")
+    suspend fun clearRetriedInSession()
+
+    @Query("SELECT partPath FROM downloads")
+    suspend fun getPartPaths(): List<String>
+
     @Query("SELECT * FROM downloads WHERE id = :id")
     fun observe(id: Long): Flow<DownloadEntity?>
 
     @Query("SELECT * FROM downloads WHERE id = :id")
     suspend fun get(id: Long): DownloadEntity?
+
+    /**
+     * Spec 025 G2 (§11): the `SystemDownloadCompleteReceiver` lookup —
+     * the row handed to the Android DownloadManager, by its system id.
+     */
+    @Query("SELECT * FROM downloads WHERE systemDownloadId = :systemDownloadId LIMIT 1")
+    suspend fun getBySystemDownloadId(systemDownloadId: Long): DownloadEntity?
 
     @Query("SELECT * FROM downloads ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<DownloadEntity>>

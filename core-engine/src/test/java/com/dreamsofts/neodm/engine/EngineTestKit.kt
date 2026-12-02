@@ -6,6 +6,8 @@ import com.dreamsofts.neodm.data.DownloadRepository
 import com.dreamsofts.neodm.data.EngineSettings
 import com.dreamsofts.neodm.data.HostHistoryDao
 import com.dreamsofts.neodm.data.HostHistoryEntity
+import com.dreamsofts.neodm.data.HlsAesKey
+import com.dreamsofts.neodm.data.HlsAesKeyStore
 import com.dreamsofts.neodm.data.PlaylistSegmentDao
 import com.dreamsofts.neodm.data.PlaylistSegmentEntity
 import com.dreamsofts.neodm.data.SegmentEntity
@@ -157,6 +159,13 @@ class EngineTestKit(
      */
     var playlistSegmentDao: PlaylistSegmentDao = InMemoryPlaylistSegmentDao(),
     /**
+     * Spec 025 Batch F (UX-28): the HLS AES key store for playlist
+     * tests (null = no stored keys — the engine falls through to
+     * the network fetch). Tests pass a fake store to prove the
+     * stored key wins over the network.
+     */
+    var hlsAesKeyStore: HlsAesKeyStore? = null,
+    /**
      * Phase 2.13 test seams: the read-buffer pool (null = the kit
      * builds one from the device profile, exactly like production)
      * and the device signals (null = no reactions, as before 2.13).
@@ -282,6 +291,9 @@ class EngineTestKit(
         queueMaxConcurrent = queueMaxConcurrent,
         // Phase 5.3 (T112/T113): the playlist segment DAO.
         playlistSegmentDao = playlistSegmentDao,
+        // Spec 025 Batch F (UX-28): the HLS AES key store (null = no
+        // stored keys — the engine falls through to the network fetch).
+        hlsAesKeyStore = hlsAesKeyStore,
     )
 
     /** Engine wired with a recording writer (durability-ordering tests). */
@@ -325,6 +337,9 @@ class EngineTestKit(
         queueMaxConcurrent = queueMaxConcurrent,
         // Phase 5.3 (T112/T113): the playlist segment DAO.
         playlistSegmentDao = playlistSegmentDao,
+        // Spec 025 Batch F (UX-28): the HLS AES key store (null = no
+        // stored keys — the engine falls through to the network fetch).
+        hlsAesKeyStore = hlsAesKeyStore,
     )
 
     override fun close() {

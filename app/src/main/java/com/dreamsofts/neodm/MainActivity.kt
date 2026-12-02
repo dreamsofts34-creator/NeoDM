@@ -1,9 +1,12 @@
 package com.dreamsofts.neodm
 
-import android.content.BroadcastReceiver
+import android.Manifest
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.speech.RecognizerIntent
@@ -11,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.launch
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,11 +57,16 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.dreamsofts.neodm.automation.DownloadCommands
 import com.dreamsofts.neodm.browser.BrowserActivity
+import com.dreamsofts.neodm.browser.DownloadRefresh
+import com.dreamsofts.neodm.browser.MegaTokenStore
+import com.dreamsofts.neodm.neo.BrowserRefreshCoordinator
 import com.dreamsofts.neodm.data.CategoryRepository
 import com.dreamsofts.neodm.data.DownloadRepository
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.EngineSettings
 import com.dreamsofts.neodm.data.HealLogDao
+import com.dreamsofts.neodm.data.HlsAesKeyStore
+import com.dreamsofts.neodm.network.ProbeClient
 import com.dreamsofts.neodm.data.QueueRepository
 import com.dreamsofts.neodm.debug.DebugDownloadScreen
 import com.dreamsofts.neodm.debug.HealthScreen
@@ -91,11 +100,6 @@ import com.dreamsofts.neodm.downloads.ui.StorageScreen
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DuplicateCheck
 import com.dreamsofts.neodm.execution.ExactAlarmGuide
-import com.dreamsofts.neodm.data.AuditLogDao
-import com.dreamsofts.neodm.mcp.McpServer
-import com.dreamsofts.neodm.mcp.PairingManager
-import com.dreamsofts.neodm.mcp.RoomAuditLogger
-import com.dreamsofts.neodm.neo.AiSync
 import com.dreamsofts.neodm.neo.BookmarkStore
 import com.dreamsofts.neodm.neo.HistoryStore
 import com.dreamsofts.neodm.neo.FulgurisBrowserHost
@@ -109,7 +113,9 @@ import com.dreamsofts.neodm.neo.ShortcutStore
 import com.dreamsofts.neodm.neo.collectNeoSettingsSync
 import com.neodm.ui.NeoDmApp
 import com.neodm.ui.model.FeedMedia
+import com.neodm.ui.model.FileChooserSource
 import com.neodm.ui.model.NeoState
+import com.neodm.ui.model.shouldOfferCamera
 import com.dreamsofts.neodm.onboarding.OnboardingHost
 import com.dreamsofts.neodm.privacy.AppLock
 import com.dreamsofts.neodm.privacy.AppLockScreen
@@ -126,8 +132,6 @@ import com.dreamsofts.neodm.runtime.ModuleRegistry
 import com.dreamsofts.neodm.runtime.SafeMode
 import com.dreamsofts.neodm.service.DownloadService
 import com.dreamsofts.neodm.service.LinkExpiredNotifier
-import com.dreamsofts.neodm.ui.settings.AuditLogScreen
-import com.dreamsofts.neodm.ui.settings.MuseConnectScreen
 import com.dreamsofts.neodm.ui.theme.NeoDMTheme
 import com.dreamsofts.neodm.ui.theme.Pri
 import com.dreamsofts.neodm.ui.theme.ThemeMode
@@ -149,8 +153,8 @@ import java.io.File
  * bottom nav (Browser / Downloads / Settings, preview design) over a
  * NavHost whose routes come from [NeoDMDestination]. NeoDmApp is the
  * NavHost start destination; the feature routes (Detail, Add,
- * Categories, Extractor, AuditLog, MuseConnect, Queues, Scheduler,
- * Storage, Help, Diagnostics) push on top of it. The old
+ * Categories, Extractor, Queues, Scheduler, Storage, Help,
+ * Diagnostics) push on top of it. The old
  * TokenBottomNav and the old Downloads/Settings screens are
  * superseded — they are no longer hosted (kept in the tree for their
  * logic/tests, not deleted yet). The Downloads tab opens on the real
@@ -179,6 +183,21 @@ class MainActivity : FragmentActivity() {
     @Inject
     lateinit var engineSettings: EngineSettings
 
+    /**
+     * Spec 025 Batch F (§5): the Connect prober the sniffer uses
+     * for MIME/size resolution (provided by
+     * [com.dreamsofts.neodm.network.NetworkModule]), and the HLS
+     * AES key store (provided by
+     * [com.dreamsofts.neodm.data.DataModule]). Both are passed to
+     * the browser host; both are optional on the host (null when a
+     * test host is built without them).
+     */
+    @Inject
+    lateinit var probeClient: ProbeClient
+
+    @Inject
+    lateinit var hlsAesKeyStore: HlsAesKeyStore
+
     @Inject
     lateinit var healthBus: HealthBus
 
@@ -198,6 +217,14 @@ class MainActivity : FragmentActivity() {
     lateinit var downloadCommands: DownloadCommands
 
     /**
+     * Spec 025 Batch G1 (§10): the browser refresh coordinator (the
+     * production `LinkRefresher` for BROWSER rows + the manual
+     * "Refresh link" opener). Passed to the host and the ViewModel.
+     */
+    @Inject
+    lateinit var refreshCoordinator: BrowserRefreshCoordinator
+
+    /**
      * Phase 6.4 (T044): the dead-link health verdicts — the worker
      * writes, the downloads list reads. Provided by
      * [com.dreamsofts.neodm.runtime.RuntimeModule].
@@ -211,27 +238,6 @@ class MainActivity : FragmentActivity() {
      */
     @Inject
     lateinit var duplicateCheck: DuplicateCheck
-
-    /**
-     * Phase 7.5 (T065, Lane 7B): pairing for the "Connect to Muse"
-     * screen, and the MCP server whose status carries the LAN URL
-     * the pairing link is built on (null while the server is down).
-     */
-    @Inject
-    lateinit var pairingManager: PairingManager
-
-    @Inject
-    lateinit var mcpServer: McpServer
-
-    /**
-     * Phase 7.8 (T074, Lane 7B): the audit-log DAO and the logger
-     * whose write-failure counter the audit-log screen shows.
-     */
-    @Inject
-    lateinit var auditLogDao: AuditLogDao
-
-    @Inject
-    lateinit var roomAuditLogger: RoomAuditLogger
 
     /**
      * Phase 5.3 (T117): the extractor behind the media-flow entry —
@@ -268,11 +274,43 @@ class MainActivity : FragmentActivity() {
     private val clipboardDismissStore by lazy { ClipboardDismissStore(this) }
 
     /**
+     * Spec 025 G2 (§11): the foreground clipboard listener (1DM's
+     * `onPrimaryClipChanged`). Registered in `onResume`, unregistered
+     * in `onPause`, so it can only ever fire while the app is
+     * foregrounded — Android 10+ forbids background reads, and the
+     * listener is the foreground-only equivalent of 1DM's listener.
+     * Gated by the `clipboardCapture` pref (default OFF). It re-runs
+     * the same read + [ClipboardPromptDecider] as the onResume read.
+     */
+    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+        lifecycleScope.launch {
+            if (!engineSettings.clipboardCapture.first()) return@launch
+            val dismissed = clipboardDismissStore.dismissedUrls.first()
+            val text = ClipboardReader(this@MainActivity).readForeground()
+            clipboardOffer = ClipboardPromptDecider.shouldPrompt(
+                clipboardText = text,
+                isForeground = true,
+                dismissedUrls = dismissed,
+            )
+        }
+    }
+
+    /**
      * Spec 015 (§4): the URL a home-screen shortcut (Add to Home
      * screen) handed in — the browser opens at it (the same pattern
      * as `pendingShareUrl`, consumed in setContent).
      */
     private var pendingBrowserUrl by mutableStateOf<String?>(null)
+
+    /**
+     * Spec 025 Batch G1 (§10): the download row being refreshed when
+     * [pendingBrowserUrl] is a referrer page (the expired-link
+     * notification tap / the manual "Refresh link"). The browser tab
+     * opens with the row's DownloadInfo attached, so the hand-off
+     * opens the editor pre-filled when the fresh link is tapped.
+     * Null = a plain browser URL (a shortcut / an external link).
+     */
+    private var pendingRefreshDownloadId by mutableStateOf<Long?>(null)
 
     /**
      * Spec 015 (§4): the voice search recognizer (the omnibox mic).
@@ -308,6 +346,86 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         fileChooserResult?.invoke(uris.map { it.toString() })
+    }
+
+    /**
+     * Spec 025 H (§15): the camera capture for a page's file input
+     * that accepts images. The photo goes to a cache file
+     * (FileProvider URI — the camera app cannot write to our
+     * private files directly); a cancel answers the file callback
+     * with an empty list, like the picker cancel.
+     */
+    private var cameraPhotoUri: Uri? = null
+
+    private val takePictureLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = cameraPhotoUri
+        cameraPhotoUri = null
+        fileChooserResult?.invoke(
+            if (success && uri != null) listOf(uri.toString()) else emptyList(),
+        )
+    }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) launchCameraCapture() else fileChooserResult?.invoke(emptyList())
+    }
+
+    private fun createCameraPhotoUri(): Uri? {
+        return runCatching {
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            val file = File(dir, "capture-${java.util.UUID.randomUUID()}.jpg")
+            androidx.core.content.FileProvider.getUriForFile(
+                this,
+                "${applicationContext.packageName}.fileprovider",
+                file,
+            )
+        }.getOrNull()
+    }
+
+    private fun launchCameraCapture() {
+        val uri = createCameraPhotoUri()
+        if (uri == null) {
+            fileChooserResult?.invoke(emptyList())
+            return
+        }
+        cameraPhotoUri = uri
+        takePictureLauncher.launch(uri)
+    }
+
+    /**
+     * Spec 021 A-10: the page's accept types travel with the
+     * request — an image-accepting input gets an image picker, not
+     * a generic one.
+     */
+    private fun launchFilePicker(multiple: Boolean, acceptTypes: Array<String>) {
+        val types = acceptTypes.ifEmpty { arrayOf("*/*") }
+        // Spec 025 UX-12: no app on the device can pick this type —
+        // guide the user instead of leaving the page's file request
+        // hanging (answer it empty, then show the guidance dialog).
+        if (!isFilePickerAvailable(types.first())) {
+            fileChooserResult?.invoke(emptyList())
+            neoStateRef?.filePickerUnavailable = true
+            return
+        }
+        if (multiple) {
+            fileChooserMultipleLauncher.launch(types)
+        } else {
+            fileChooserLauncher.launch(types.first())
+        }
+    }
+
+    /**
+     * Spec 025 UX-12: true when some app on the device can pick a
+     * file of [mimeType] (an ACTION_GET_CONTENT handler exists).
+     */
+    private fun isFilePickerAvailable(mimeType: String): Boolean {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply { type = mimeType }
+        return packageManager
+            .queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            .isNotEmpty()
     }
 
     /** The file-chooser result consumer (set in setContent — the NeoState hook). */
@@ -349,13 +467,6 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * UI v2 (2026-11-30): the screen-off receiver for the MCP
-     * auto-off ("Screen off") — registered once in onCreate via
-     * [AiSync.registerScreenOffReceiver], unregistered in onDestroy.
-     */
-    private var screenOffReceiver: BroadcastReceiver? = null
-
-    /**
      * Phase 3.13 (T092): the app-lock state — set when the app goes
      * to the background with the lock on, cleared only by a
      * successful biometric / device-credential unlock.
@@ -378,23 +489,24 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    override fun onDestroy() {
-        // UI v2 (2026-11-30): the MCP screen-off receiver registered
-        // in onCreate — unregister it here so it never outlives us.
-        screenOffReceiver?.let { unregisterReceiver(it) }
-        screenOffReceiver = null
-        super.onDestroy()
-    }
-
     override fun onResume() {
         super.onResume()
         // Spec 021 (B-04): the default browser can change in system
         // settings while NeoDM is backgrounded — re-read on return.
         refreshDefaultBrowser()
+        // Spec 025 G2 (§11): the foreground clipboard listener is
+        // registered here and unregistered in onPause — it can only
+        // fire while the app is foregrounded. A copy made while the
+        // app is open offers the URL without leaving and returning.
+        (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+            ?.addPrimaryClipChangedListener(clipboardListener)
         // Phase 3.12 (T081): the foreground-only clipboard read —
         // onResume IS foreground, so this is the one place the
         // clipboard is ever read (ClipboardReader.readForeground).
+        // Spec 025 G2 (§11): gated by the clipboardCapture pref
+        // (default OFF) — the prompt is opt-in, like 1DM's.
         lifecycleScope.launch {
+            if (!engineSettings.clipboardCapture.first()) return@launch
             val dismissed = clipboardDismissStore.dismissedUrls.first()
             val text = ClipboardReader(this@MainActivity).readForeground()
             clipboardOffer = ClipboardPromptDecider.shouldPrompt(
@@ -403,6 +515,15 @@ class MainActivity : FragmentActivity() {
                 dismissedUrls = dismissed,
             )
         }
+    }
+
+    override fun onPause() {
+        // Spec 025 G2 (§11): the clipboard listener is unregistered
+        // here — Android 10+ forbids background clipboard reads, so
+        // the listener must never outlive the foreground.
+        (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+            ?.removePrimaryClipChangedListener(clipboardListener)
+        super.onPause()
     }
 
     /**
@@ -465,16 +586,21 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * Expired-link notification tap (Phase 4.4, T052; FR-423). The 2.4
-     * `LinkExpiredNotifier` posts the notification on the
-     * `neodm_link_expired` channel with `ACTION_LINK_EXPIRED` +
-     * `EXTRA_REFERRER_URL` + `EXTRA_DOWNLOAD_ID`; the tap (with
-     * `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP`) lands here —
-     * cold via [onCreate], warm via [onNewIntent]. The tap opens the
-     * stored referrer page in the browser (`BrowserActivity`, the
-     * `:browser`-process host). The refresh SESSION itself starts when
-     * the engine calls `LinkRefresher.refresh()` on the parked row and
-     * awaits the next forwarded listener event (`BrowserLinkRefresher`);
+     * Expired-link notification tap (Phase 4.4, T052; FR-423; spec
+     * 025 Batch G1 §10). The 2.4 `LinkExpiredNotifier` posts the
+     * notification on the `neodm_link_expired` channel with
+     * `ACTION_LINK_EXPIRED` + `EXTRA_REFERRER_URL` +
+     * `EXTRA_DOWNLOAD_ID`; the tap (with `FLAG_ACTIVITY_NEW_TASK |
+     * FLAG_ACTIVITY_CLEAR_TOP`) lands here — cold via [onCreate],
+     * warm via [onNewIntent]. The tap opens the stored referrer
+     * page in the BROWSER tab (the real browser — the old code
+     * started the `:browser`-process placeholder activity, whose
+     * content is just "The full browser UI lands in Phase 4.6") with
+     * the row's DownloadInfo attached, so the hand-off opens the
+     * editor pre-filled when the fresh link is tapped. The refresh
+     * SESSION itself starts when the engine calls
+     * `LinkRefresher.refresh()` on the parked row and awaits the
+     * next capture from the referrer tab (`BrowserRefreshCoordinator`);
      * the tap's only job is opening the referrer page — no second
      * notification is posted here, and nothing starts silently.
      * A missing/blank referrer opens nothing.
@@ -483,10 +609,9 @@ class MainActivity : FragmentActivity() {
         if (intent?.action != LinkExpiredNotifier.ACTION_LINK_EXPIRED) return
         val referrer = intent.getStringExtra(LinkExpiredNotifier.EXTRA_REFERRER_URL)
         if (referrer.isNullOrBlank()) return
-        startActivity(
-            Intent(this, BrowserActivity::class.java)
-                .putExtra(BrowserActivity.EXTRA_URL, referrer),
-        )
+        pendingRefreshDownloadId = intent.getLongExtra(LinkExpiredNotifier.EXTRA_DOWNLOAD_ID, -1L)
+            .takeIf { it >= 0 }
+        pendingBrowserUrl = referrer
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -506,9 +631,6 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         handleExpiredLinkIntent(intent)
         handleQuickAccessIntent(intent)
-        // UI v2 (2026-11-30): the MCP screen-off auto-off receiver
-        // (FR-724) — registered once, unregistered in onDestroy.
-        screenOffReceiver = AiSync.registerScreenOffReceiver(this, mcpServer)
         setContent {
             // Phase 3.13 (T086): the Settings theme choice applies
             // without a restart — NeoDMTheme recomposes on the setting.
@@ -535,7 +657,7 @@ class MainActivity : FragmentActivity() {
                 // the real engine, never demo mode (NeoState is built
                 // with the engine, so no sample downloads ever appear).
                 val neoViewModel: NeoViewModel = viewModel(
-                    factory = NeoViewModelFactory(downloadCommands),
+                    factory = NeoViewModelFactory(downloadCommands, refreshCoordinator),
                 )
                 val neoState = neoViewModel.ui
                 neoStateRef = neoState
@@ -556,9 +678,9 @@ class MainActivity : FragmentActivity() {
                 }
                 // Beta: the real network — Wi-Fi / cellular availability,
                 // the active transport and roaming — into NeoState, so the
-                // Dual rule and the warn / roaming / cap gates read the
-                // real network (see NetworkAvailabilitySource). The Dual
-                // effective state is re-derived on every change.
+                // warn / roaming / cap gates read the real network (see
+                // NetworkAvailabilitySource). The network change is
+                // logged once per real change (spec 017 §2).
                 val networkAvailability = remember { NetworkAvailabilitySource(this@MainActivity) }
                 DisposableEffect(networkAvailability) {
                     onDispose { networkAvailability.close() }
@@ -569,50 +691,12 @@ class MainActivity : FragmentActivity() {
                         neoState.cellularAvailable = availability.cellularAvailable
                         neoState.activeIsWifi = availability.activeIsWifi
                         neoState.isRoaming = availability.isRoaming
-                        neoState.updateDualEffective()
+                        neoState.noteNetworkChange()
                     }
                 }
-                // UI v2: the AI sync — real pairing / server status /
-                // audit activity into NeoState.
+                // UI v2: the NeoState hooks — the extractor and share
+                // actions go to the real backend.
                 LaunchedEffect(Unit) {
-                    AiSync.collectAiState(
-                        scope = lifecycleScope,
-                        settings = engineSettings,
-                        server = mcpServer,
-                        pairingManager = pairingManager,
-                        auditLogDao = auditLogDao,
-                        state = neoState,
-                    )
-                }
-                // UI v2: the NeoState hooks — every AI action goes to
-                // the real backend (suspend calls launched in uiScope).
-                LaunchedEffect(Unit) {
-                    neoState.onAiToggle = { enabled ->
-                        uiScope.launch {
-                            AiSync.setAiEnabled(engineSettings, mcpServer, enabled, neoState)
-                        }
-                    }
-                    neoState.onAiAutoOffChange = { label ->
-                        uiScope.launch {
-                            AiSync.setAutoOff(engineSettings, label, neoState)
-                        }
-                    }
-                    neoState.onAiPermChange = { category, enabled ->
-                        uiScope.launch {
-                            AiSync.setAiPerm(engineSettings, category, enabled)
-                        }
-                    }
-                    neoState.onGeneratePairing = {
-                        uiScope.launch {
-                            AiSync.generatePairing(pairingManager, neoState)
-                        }
-                    }
-                    neoState.onDisconnectDevice = { id ->
-                        uiScope.launch { pairingManager.disconnect(id) }
-                    }
-                    neoState.onOpenMuseConnect = {
-                        navController.navigate(NeoDMDestination.MuseConnect.route)
-                    }
                     neoState.onOpenExtractor = { url ->
                         navController.navigate(NeoDMDestination.Extractor.createRoute(url))
                     }
@@ -635,10 +719,41 @@ class MainActivity : FragmentActivity() {
                 // core (TabsManager + WebPageTab + WebViewEx) with the
                 // app's ad blocker and media sniffer (see
                 // FulgurisBrowserHost). Spec 019: the old System
-                // WebView engine is gone.
-                val browserHost = remember { FulgurisBrowserHost(this@MainActivity, neoState) }
+                // WebView engine is gone. Spec 025 Batch F: the
+                // host also gets the Connect prober (the sniffer's
+                // MIME/size resolution) and the HLS AES key store.
+                val browserHost = remember {
+                    // Spec 025 Batch G1 (UX-27): the MEGA token store
+                    // — the EngineSettings `megaToken` key (a
+                    // credential: never logged, never in a row).
+                    val megaTokenStore = object : MegaTokenStore {
+                        override suspend fun token(): String? =
+                            engineSettings.megaToken.first()
+
+                        override suspend fun setToken(token: String?) {
+                            engineSettings.setMegaToken(token)
+                        }
+                    }
+                    FulgurisBrowserHost(
+                        this@MainActivity,
+                        neoState,
+                        probeClient = probeClient,
+                        hlsAesKeyStore = hlsAesKeyStore,
+                        refreshCoordinator = refreshCoordinator,
+                        megaTokenStore = megaTokenStore,
+                    )
+                }
                 LaunchedEffect(browserHost) {
                     neoState.browserBridge = browserHost
+                    // Spec 025 Batch G1 (§10): the coordinator opens
+                    // the referer tab through the host (position 0,
+                    // with the DownloadInfo attached) and returns the
+                    // engine tab id. A row with no referer opens
+                    // nothing — the coordinator reports that honestly.
+                    refreshCoordinator.openReferrerPage = { download, info ->
+                        val referer = DownloadRefresh.refererFor(download)
+                        if (referer == null) null else browserHost.openRefreshTab(referer, info)
+                    }
                 }
                 // Spec 015 (§4): the browser's Activity-owned pieces —
                 // the voice recognizer (omnibox mic), the file picker
@@ -690,14 +805,30 @@ class MainActivity : FragmentActivity() {
                         fileChooserResult = { uris ->
                             (neoState.browserBridge as? FulgurisBrowserHost)?.answerFileChooser(uris)
                         }
-                        // Spec 021 A-10: the page's accept types travel
-                        // with the request — an image/* input gets an
-                        // image picker, not a generic one.
-                        val types = acceptTypes.ifEmpty { arrayOf("*/*") }
-                        if (multiple) {
-                            fileChooserMultipleLauncher.launch(types)
+                        // Spec 025 H (§15): an image-accepting input
+                        // offers a camera capture first (a source
+                        // choice); any other input goes straight to
+                        // the picker with no extra tap.
+                        if (shouldOfferCamera(acceptTypes)) {
+                            neoState.showFileChooserOptions(multiple, acceptTypes)
                         } else {
-                            fileChooserLauncher.launch(types.first())
+                            launchFilePicker(multiple, acceptTypes)
+                        }
+                    }
+                    neoState.onFileChooserSource = { source, multiple, acceptTypes ->
+                        when (source) {
+                            FileChooserSource.FILES -> launchFilePicker(multiple, acceptTypes)
+                            FileChooserSource.CAMERA -> {
+                                if (ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.CAMERA,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    launchCameraCapture()
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
                         }
                     }
                     neoState.onAndroidPermissionRequest = { permissions, onResult ->
@@ -710,7 +841,7 @@ class MainActivity : FragmentActivity() {
                 }
                 // Spec 013 (Phase A): custom browser shortcuts — loaded
                 // once at startup from the DataStore, saved on every
-                // change (the same hook pattern as the AiSync hooks
+                // change (the same hook pattern as the other hooks
                 // above). A corrupt stored value loads as an empty list.
                 val shortcutStore = remember { ShortcutStore(this@MainActivity) }
                 LaunchedEffect(shortcutStore) {
@@ -737,9 +868,15 @@ class MainActivity : FragmentActivity() {
                 }
                 val historyStore = remember { HistoryStore(this@MainActivity) }
                 LaunchedEffect(historyStore) {
+                    // Spec 025 UX-02: the user's history cap loads
+                    // before the list, so the load prunes to it.
+                    neoState.loadHistoryLimitEntries(historyStore.loadLimit())
                     neoState.setHistory(historyStore.load())
                     neoState.onHistoryChange = { list ->
                         uiScope.launch { historyStore.save(list) }
+                    }
+                    neoState.onHistoryLimitChange = { limit ->
+                        uiScope.launch { historyStore.saveLimit(limit) }
                     }
                 }
                 // Spec 019 (§4): the NTP shortcuts + Discover feed
@@ -794,14 +931,31 @@ class MainActivity : FragmentActivity() {
                 }
                 // Spec 015 (§4): a home-screen shortcut — go to the
                 // Browser tab and open its URL (a new tab when the URL
-                // is not already open).
+                // is not already open). Spec 025 Batch G1 (§10): an
+                // expired-link tap carries the download id — the tab
+                // opens with the row's DownloadInfo attached, so the
+                // hand-off opens the editor pre-filled when the fresh
+                // link is tapped.
                 LaunchedEffect(pendingBrowserUrl) {
                     val url = pendingBrowserUrl ?: return@LaunchedEffect
                     if (navController.currentDestination?.route != NeoDMDestination.Browser.route) {
                         navController.navigateToBottomTab(NeoDMDestination.Browser)
                     }
-                    neoState.openUrl(url)
+                    val refreshId = pendingRefreshDownloadId
+                    if (refreshId != null) {
+                        uiScope.launch {
+                            val row = runCatching { downloadCommands.get(refreshId) }.getOrNull()
+                            if (row != null) {
+                                refreshCoordinator.openRefreshTabManually(row)
+                            } else {
+                                neoState.openUrl(url)
+                            }
+                        }
+                    } else {
+                        neoState.openUrl(url)
+                    }
                     pendingBrowserUrl = null
+                    pendingRefreshDownloadId = null
                 }
                 // Phase 3.12 (T084): the widget trigger — the engine's
                 // own list flow drives it (event-driven); the updater
@@ -914,6 +1068,7 @@ class MainActivity : FragmentActivity() {
                                     Box(modifier = Modifier.weight(1f)) {
                                         NeoDmApp(
                                             state = neoState,
+                                            browserHost = browserHost,
                                             onItemClick = { name ->
                                                 handleNeoItemClick(name, navController, neoState)
                                             },
@@ -946,6 +1101,9 @@ class MainActivity : FragmentActivity() {
                                                 }
                                             },
                                             healthSummary = settingsSyncState.healthSummary,
+                                            onStorage = {
+                                                navController.navigate(NeoDMDestination.Storage.route)
+                                            },
                                         )
                                         if (neoState.mediaPanelOpen) {
                                             NeoMediaSheet(neoState)
@@ -1024,8 +1182,7 @@ class MainActivity : FragmentActivity() {
                                         downloadCommands,
                                         categoryRepository,
                                         queueRepository,
-                                        niaEnabled = engineSettings.niaEnabled,
-                                        duplicateCheck = duplicateCheck,
+                                                            duplicateCheck = duplicateCheck,
                                     ),
                                 )
                                 AddDownloadSheet(
@@ -1196,6 +1353,8 @@ class MainActivity : FragmentActivity() {
                                 StorageScreen(
                                     items = storageItems,
                                     totalBytes = totalBytes,
+                                    safFolderUri = neoState.safDownloadFolderUri,
+                                    onSafFolderChange = { uri -> neoState.safDownloadFolderUri = uri },
                                     onAutoDelete = { candidates, choice ->
                                         storageScope.launch {
                                             for (item in candidates) {
@@ -1246,28 +1405,6 @@ class MainActivity : FragmentActivity() {
                                             healthBus = healthBus,
                                         )
                                     },
-                                )
-                            }
-                            composable(NeoDMDestination.AuditLog.route) {
-                                // Phase 7.8 (T074): the audit log —
-                                // every AI action, newest first.
-                                AuditLogScreen(
-                                    auditLogDao = auditLogDao,
-                                    failedWrites = roomAuditLogger.failedWrites,
-                                    onBack = { navController.navigateUp() },
-                                )
-                            }
-                            composable(NeoDMDestination.MuseConnect.route) {
-                                // Phase 7.5 (T065): baseUrl is the
-                                // LAN URL from the server status —
-                                // null while the server is down, and
-                                // the screen disables pairing then.
-                                val serverStatus by mcpServer.status.collectAsState()
-                                MuseConnectScreen(
-                                    pairingManager = pairingManager,
-                                    lastPairingAt = engineSettings.mcpLastPairingAt,
-                                    baseUrl = serverStatus.url,
-                                    onBack = { navController.navigateUp() },
                                 )
                             }
                             if (BuildConfig.DEBUG) {

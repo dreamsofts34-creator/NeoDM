@@ -28,6 +28,13 @@ dependencies {
     implementation(project(":core-data"))
     implementation(project(":core-network"))
     implementation(project(":core-runtime"))
+    // Spec 025 Batch F (§5/§6): the sniffer reads the pipeline's
+    // intercept records (TabResourceList / InterceptedResource), the
+    // document-start classifier + capture sink (MediaUrlClassifier /
+    // MediaCaptureSink), and the service-worker bridge
+    // (ServiceWorkerDownloadBridge). No cycle: :fulguris-core does
+    // not depend on :feature-browser.
+    implementation(project(":fulguris-core"))
     implementation(libs.room.runtime)
     // Spec 015 (native WebView engine): androidx.webkit for the
     // multi-profile incognito (ProfileStore) and page darkening
@@ -38,6 +45,10 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.archunit.junit4)
+    // Spec 025 Batch F (§5): Robolectric for the sniffer's
+    // `handleBannerClick` (org.json is an Android-framework class,
+    // stubbed in plain JVM tests) — same 4.18.1 as :fulguris-core.
+    testImplementation(libs.robolectric)
     // T064: raw bundled SQLite for the 50k-row history query-plan proof (JVM).
     testImplementation(libs.sqlite.bundled)
 }

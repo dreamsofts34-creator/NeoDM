@@ -37,9 +37,174 @@ interface DomainSettings {
     /** What to do when a page has an SSL error. */
     fun sslError(domain: String): NoYesAsk
 
+    /**
+     * Spec 025 H (§14): ignore SSL errors for this site (the
+     * remembered "always ignore" choice — checked at the top of
+     * `onReceivedSslError`, so the site proceeds without asking).
+     */
+    fun ignoreSslErrors(domain: String): Boolean
+
+    /**
+     * Spec 025 H (§14): upgrade this site to HTTPS (1DM's
+     * `httpsEverywhere`). The accessor is the per-site read; the
+     * upgrade step itself lives in the request pipeline (Batch B).
+     */
+    fun httpsEverywhere(domain: String): Boolean
+
+    /** Spec 025 H (§15): block WebRTC IP leaks for this site. */
+    fun blockWebRTCLeak(domain: String): Boolean
+
+    /** Spec 025 H (§15): this site may open external apps. */
+    fun allowOpenExternalApp(domain: String): Boolean
+
+    /** Spec 025 H (§15): ask before this site opens a new tab. */
+    fun askOpenTab(domain: String): Boolean
+
     /** Text zoom for this domain (percent, 100 = normal). Falls back
      * to the global text size when the domain has no override. */
     fun textZoom(domain: String): Int
+
+    /** Images blocked for this domain (spec 025 Batch A, §1 step 15). */
+    fun blockImages(domain: String): Boolean
+
+    /**
+     * Ad-blocking enabled for this domain (spec 025 Batch B, §2
+     * step 8 — 1DM's `mAdBlock.isBlockAd(pageUrl)`): the global
+     * toggle AND not per-site off.
+     */
+    fun adBlockEnabled(domain: String): Boolean
+
+    /**
+     * Spec 025 Batch D (§3): the AJAX/fetch override mode for this
+     * domain (1DM's `getAjaxOverrideMode()`): 0 = off (leave XHR and
+     * fetch alone), 1 = capture/log (record every request and its
+     * response in the tab's resource list, and ask the ad-blocker
+     * whether the connection may proceed — the default, because the
+     * media sniffer needs capture ON to see anything), 2 = block
+     * (neuter every XHR/fetch call). The install of the AJAX script
+     * is gated by this mode, not by the Batch F `captureResources`
+     * listing flag (that flag decides whether the Grabber SHOWS the
+     * resources, not whether they are recorded).
+     */
+    fun getAjaxOverrideMode(domain: String): Int = 1
+
+    /**
+     * Spec 025 Batch D (§3): the popup override mode for this
+     * domain (1DM's `getPopupOverrideMode()`): 0 = off (let
+     * `window.open` through natively), 1 = capture (record the call
+     * through `prepareWindowOpen` so the native side can match it
+     * to a token), 2 = block-and-log (record and refuse it in JS).
+     * Default 1: the native side vetoes a popup the JS side
+     * recorded (the one-shot `DISABLE_NEW_WINDOW` flag) unless the
+     * site explicitly allows popups, in which case the host returns
+     * 0 here (see [isPopupAllowed]).
+     */
+    fun getPopupOverrideMode(domain: String): Int = 1
+
+    /**
+     * Spec 025 Batch D (§3): the text-selection mode for this
+     * domain (1DM's `getTextSelectionMode()`): 0 = off (leave text
+     * selection alone), 1 = force-enable (the script overrides the
+     * page's `user-select: none` and context-menu suppression so
+     * the user can select text). Default 0 — forcing selection
+     * everywhere can break pages; it is an opt-in per-site
+     * override (Batch J / K3).
+     */
+    fun getTextSelectionMode(domain: String): Int = 0
+
+    /**
+     * Spec 025 Batch D (§3): the viewport mode for this domain
+     * (1DM's `getViewportMode()`): 0 = off (leave the viewport
+     * meta tag alone), 1 = desktop viewport (the script rewrites
+     * the viewport meta so a desktop page renders at full width).
+     * Default 0 — the desktop-mode viewport is already handled by
+     * the core's own `SetMetaViewport` script; installing both
+     * would conflict.
+     */
+    fun getViewportMode(domain: String): Int = 0
+
+    /**
+     * Spec 025 Batch D (§3): whether the WebSocket override is
+     * enabled for this domain (1DM's `getWebSocketOverrideMode()`
+     * != 0 — a boolean read; the mode itself is off/on only):
+     * when true, the script records every WebSocket connection
+     * (URL, protocol, origin) in the tab's resource list. Default
+     * false — WebSocket capture is opt-in (Batch F wires it into
+     * the sniffer).
+     */
+    fun isWebSocketOverrideEnabled(domain: String): Boolean = false
+
+    /**
+     * Spec 025 Batch D (§3): whether the resource-type-hints
+     * script is enabled for this domain (1DM's
+     * `getResourceTypeHintsMode()`): when true, the script reports
+     * every resource URL it sees (scripts, styles, images, media)
+     * to the bridge. Default true — the reporting is gated at
+     * runtime by the user-script generation (Batch K2), which is
+     * -1 until then, so the script installs but stays dormant.
+     */
+    fun isResourceTypeHintsEnabled(domain: String): Boolean = true
+
+    /**
+     * Spec 025 Batch D (§8): whether this site may open popups
+     * (the 1DM popup policy, read at the JS layer): true = popups
+     * open natively (the JS override is off for the site), false =
+     * the JS records the call and the native side vetoes it unless
+     * the user allows it. Default false — the safe BLOCK default
+     * (Batch C's `PopupPolicy` default is BLOCK; the host returns
+     * the per-site policy here).
+     */
+    fun isPopupAllowed(domain: String): Boolean = false
+
+    /**
+     * The site itself is blocked for this domain (spec 025 Batch B,
+     * §2 step 6 — 1DM's `getBlockWebsite() == 1`): a navigation to
+     * it is answered with the block page.
+     */
+    fun blockWebsite(domain: String): Boolean
+
+    /**
+     * Per-site user-agent mode for this domain (spec 025 Batch A,
+     * §21): 0 = follow the tab's desktop mode, 2 = force the desktop
+     * UA, 4 = auto-detect from the UA string (see
+     * `WebViewSettingsApplier.USER_AGENT_MODE_*`).
+     */
+    fun userAgentMode(domain: String): Int
+
+    /**
+     * Spec 025 Batch F (§5 rows 22–24): the media sniffer's per-site
+     * settings. The host backs these with NeoDM's per-site store
+     * (the `SiteSettings` fields); the defaults are 1DM's.
+     * `captureResources` defaults TRUE — 1DM's `m9076(pageUrl, true,
+     * null)` (DECOMPILE.md:258) — so the Grabber is never
+     * permanently empty for a site with no override.
+     */
+    fun getCaptureResources(domain: String): Boolean = true
+
+    /** Spec 025 Batch F (§5): iframe/subdocument resources are cached for the Grabber. */
+    fun getCacheIFrameUrlsEnabled(domain: String): Boolean = true
+
+    /** Spec 025 Batch F (§5): additional content types the sniffer treats as downloadable. */
+    fun getAdditionalContentTypesInSniffer(domain: String): Set<String> = emptySet()
+
+    /** Spec 025 Batch F (§5): additional file extensions the sniffer treats as downloadable. */
+    fun getAdditionalFileExtensionsInSniffer(domain: String): Set<String> = emptySet()
+
+    /**
+     * Spec 025 Batch F (§5): the combined file-type-and-content-type
+     * string for this site (the stored `additionalFileTypeAndContentType`
+     * field, as-is).
+     */
+    fun getAdditionalFileTypeAndContentTypeInSnifferStr(domain: String): String = ""
+
+    /** Spec 025 Batch F (§5): additional resource sniffing for this site. */
+    fun getAdditionalResourceSniffing(domain: String): Boolean = false
+
+    /** Spec 025 Batch F (§5): additional resource content types for this site. */
+    fun getAdditionalResourceContentTypes(domain: String): Set<String> = emptySet()
+
+    /** Spec 025 Batch F (§5): additional resource extensions for this site. */
+    fun getAdditionalResourceExtensions(domain: String): Set<String> = emptySet()
 
     /** Record a per-domain override. `null` values clear the override
      *  (the domain falls back to the global default). */
@@ -52,7 +217,9 @@ interface DomainSettings {
         domStorageEnabled: Boolean? = null,
         locationEnabled: Boolean? = null,
         launchApp: NoYesAsk? = null,
-        sslError: NoYesAsk? = null
+        sslError: NoYesAsk? = null,
+        blockImages: Boolean? = null,
+        useragent: Int? = null,
     )
 }
 
@@ -65,3 +232,13 @@ enum class NoYesAsk {
     NO,
     ASK
 }
+
+/**
+ * Spec 025 H (§15): whether the WebRTC leak guard applies for a
+ * site — the per-site `blockWebRTCLeak` flag AND WebRTC enabled
+ * globally. The guard itself is injected by the document-start
+ * script (Batch D); this is the decision it consults. Pure, so the
+ * gate is testable without a settings store.
+ */
+fun shouldApplyWebRtcLeakGuard(blockWebRTCLeak: Boolean, webRtcEnabled: Boolean): Boolean =
+    blockWebRTCLeak && webRtcEnabled

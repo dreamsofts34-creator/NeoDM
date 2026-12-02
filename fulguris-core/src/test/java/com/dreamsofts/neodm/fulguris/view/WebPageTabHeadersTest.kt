@@ -15,7 +15,9 @@ class WebPageTabHeadersTest {
     @Test
     fun `all three headers when all three settings are on`() {
         assertEquals(
-            mapOf("DNT" to "1", "Sec-GPC" to "1", "Save-Data" to "on"),
+            // Spec 025 Batch A: Save-Data is "1" (1DM's value), not
+            // NeoDM's old "on".
+            mapOf("DNT" to "1", "Sec-GPC" to "1", "Save-Data" to "1"),
             WebPageTab.fallbackPrivacyHeaders(dnt = true, gpc = true, saveData = true),
         )
     }
@@ -24,7 +26,7 @@ class WebPageTabHeadersTest {
     fun `each setting controls only its own header`() {
         assertEquals(mapOf("DNT" to "1"), WebPageTab.fallbackPrivacyHeaders(true, false, false))
         assertEquals(mapOf("Sec-GPC" to "1"), WebPageTab.fallbackPrivacyHeaders(false, true, false))
-        assertEquals(mapOf("Save-Data" to "on"), WebPageTab.fallbackPrivacyHeaders(false, false, true))
+        assertEquals(mapOf("Save-Data" to "1"), WebPageTab.fallbackPrivacyHeaders(false, false, true))
     }
 
     @Test

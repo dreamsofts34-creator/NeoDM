@@ -2,6 +2,9 @@ package com.dreamsofts.neodm.downloads
 
 import android.app.NotificationManager
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -9,25 +12,33 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.dreamsofts.neodm.automation.DownloadCommands
+import com.dreamsofts.neodm.automation.FileOpResult
 import com.dreamsofts.neodm.data.BranchQueryBuilder
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadRepository
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.NeoDMDatabase
 import com.dreamsofts.neodm.data.PromotionSnapshot
 import com.dreamsofts.neodm.data.QueueRepository
+import com.dreamsofts.neodm.data.ResumeRecord
 import com.dreamsofts.neodm.downloads.di.ListBranch
 import com.dreamsofts.neodm.downloads.di.ListFilter
 import com.dreamsofts.neodm.downloads.di.ListPreferences
 import com.dreamsofts.neodm.downloads.di.ListSort
+import com.dreamsofts.neodm.downloads.ui.BatchAddScreen
 import com.dreamsofts.neodm.downloads.ui.DownloadsListScreen
 import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModel
+import com.dreamsofts.neodm.downloads.ui.fileOpMessageFor
+import com.dreamsofts.neodm.downloads.ui.formatMinutes
+import com.dreamsofts.neodm.downloads.ui.parseTimeOfDay
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.ProxyOverride
@@ -49,6 +60,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.rules.RuleChain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -238,6 +250,224 @@ class DownloadsListTest {
         assertEquals(before, after)
     }
 
+    // ---- Spec 025 UX-15: the per-download scheduler (row menu) ----
+
+    @Test
+    fun scheduleDialogOpensWithTheExistingSchedule() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.QUEUED))
+        val commands = FakeListCommands(repo.observeAll())
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        val target = vm.rows.first { it.size == 1 }[0]
+        commands.setSchedule(
+            DownloadScheduleEntity(downloadId = target.id, enabled = true, startMinutes = 60, stopMinutes = 120, wifi = true),
+        )
+        vm.openScheduleDialog(target)
+        val dialog = vm.scheduleDialog.first { it != null }!!
+        assertEquals(target.id, dialog.downloadId)
+        assertEquals("a.mp4", dialog.fileName)
+        assertEquals(60, dialog.schedule?.startMinutes)
+        assertEquals(120, dialog.schedule?.stopMinutes)
+        assertTrue(dialog.schedule?.wifi == true)
+    }
+
+    @Test
+    fun savingAScheduleMarksTheRowScheduledAndRemovingClearsIt() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.QUEUED))
+        val commands = FakeListCommands(repo.observeAll())
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        val target = vm.rows.first { it.size == 1 }[0]
+        assertEquals(false, target.scheduled)
+        vm.saveSchedule(
+            DownloadScheduleEntity(downloadId = target.id, enabled = true, startMinutes = 0, stopMinutes = 60),
+        )
+        assertEquals(true, vm.rows.first { it[0].scheduled }[0].scheduled)
+        vm.removeSchedule(target.id)
+        assertEquals(false, vm.rows.first { !it[0].scheduled }[0].scheduled)
+    }
+
+    // ---- Spec 025 UX-16: the file ops (row menu) ----
+
+    @Test
+    fun decryptAndMergeReportTheirOutcomeAsAMessage() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.COMPLETED))
+        val commands = FakeListCommands(repo.observeAll())
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        val target = vm.rows.first { it.size == 1 }[0]
+        commands.fileOpResult = FileOpResult.Done("a.mp4.decrypted", "content://out")
+        vm.decryptFile(target.id, "a2V5", "aXY=")
+        assertEquals("Saved a.mp4.decrypted", vm.fileOpMessage.first { it != null })
+        assertEquals(listOf(Triple(target.id, "a2V5", "aXY=")), commands.decryptCalls)
+        commands.fileOpResult = FileOpResult.Failed("Decryption failed — the key or IV is wrong, or the file is corrupt")
+        vm.mergeSplitFiles(target.id, force = true)
+        assertEquals(
+            "Decryption failed — the key or IV is wrong, or the file is corrupt",
+            vm.fileOpMessage.first { it?.startsWith("Decryption failed") == true },
+        )
+        assertEquals(listOf(target.id to true), commands.mergeCalls)
+    }
+
+    @Test
+    fun fileOpMessagesCoverEveryOutcome() {
+        assertEquals("Saved out.bin", fileOpMessageFor(FileOpResult.Done("out.bin", "content://out")))
+        assertEquals(
+            "Saved out.bin — Merged without part 3",
+            fileOpMessageFor(FileOpResult.Done("out.bin", "content://out", "Merged without part 3")),
+        )
+        assertEquals("No file to operate on", fileOpMessageFor(FileOpResult.NotFound))
+        assertEquals("File operations are unavailable", fileOpMessageFor(FileOpResult.Unavailable))
+        assertEquals("No split parts found for this file", fileOpMessageFor(FileOpResult.NoSplitParts))
+        assertEquals(
+            "Parts incomplete — missing part 3",
+            fileOpMessageFor(FileOpResult.IncompleteParts(listOf(3))),
+        )
+        assertEquals("boom", fileOpMessageFor(FileOpResult.Failed("boom")))
+    }
+
+    @Test
+    fun timeOfDayParsesAndFormats() {
+        assertEquals(0, parseTimeOfDay("00:00"))
+        assertEquals(570, parseTimeOfDay("09:30"))
+        assertEquals(1439, parseTimeOfDay("23:59"))
+        assertNull(parseTimeOfDay("24:00"))
+        assertNull(parseTimeOfDay("09:60"))
+        assertNull(parseTimeOfDay("9:30"))
+        assertNull(parseTimeOfDay("09-30"))
+        assertNull(parseTimeOfDay(""))
+        assertEquals("09:30", formatMinutes(570))
+        assertEquals("00:00", formatMinutes(0))
+        assertEquals("23:59", formatMinutes(1439))
+    }
+
+    // ---- Spec 025 Batch G1 (UX-13/UX-14/UX-18): the bulk actions,
+    // the row actions, the sort direction, and the export ----
+
+    @Test
+    fun removeFinishedCallsCommands() = runTest {
+        val commands = FakeListCommands()
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        vm.removeFinished()
+        assertEquals(1, commands.removeFinishedCalls)
+    }
+
+    @Test
+    fun removeLeftoverPartsReportsCount() = runTest {
+        val commands = FakeListCommands()
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        commands.removeLeftoverPartsResult = 3
+        vm.removeLeftoverParts()
+        assertEquals("Removed 3 leftover files", vm.fileOpMessage.first { it != null })
+        commands.removeLeftoverPartsResult = 0
+        vm.removeLeftoverParts()
+        assertEquals("No leftover files found", vm.fileOpMessage.first { it == "No leftover files found" })
+    }
+
+    @Test
+    fun moveUpAndDownSwapWithTheNeighbour() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.QUEUED, createdAt = 1000))
+        repo.addRow(row("b.mp4", DownloadStatus.QUEUED, createdAt = 2000))
+        repo.addRow(row("c.mp4", DownloadStatus.QUEUED, createdAt = 3000))
+        val commands = FakeListCommands(repo.observeAll())
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        // DATE sort, newest first: [c, b, a].
+        val rows = vm.rows.first { it.size == 3 }
+        assertEquals(listOf("c.mp4", "b.mp4", "a.mp4"), rows.map { it.fileName })
+        val bId = rows[1].id
+        vm.moveUp(bId)
+        assertEquals(listOf(bId to rows[0].id), commands.swapPriorityCalls)
+        vm.moveDown(bId)
+        assertEquals(listOf(bId to rows[0].id, bId to rows[2].id), commands.swapPriorityCalls)
+        // The top row has nowhere to go; the bottom row neither.
+        vm.moveUp(rows[0].id)
+        vm.moveDown(rows[2].id)
+        assertEquals(2, commands.swapPriorityCalls.size)
+    }
+
+    @Test
+    fun sortReversedFlipsDateOrder() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.QUEUED, createdAt = 1000))
+        repo.addRow(row("b.mp4", DownloadStatus.QUEUED, createdAt = 2000))
+        repo.addRow(row("c.mp4", DownloadStatus.QUEUED, createdAt = 3000))
+        val vm = viewModel(FakeListCommands(repo.observeAll()), AddDownloadTest.FakeQueueRepository())
+        // Reset first (the prefs file is shared across tests): the
+        // default order is newest first.
+        vm.setSortReversed(false)
+        assertEquals(
+            listOf("c.mp4", "b.mp4", "a.mp4"),
+            vm.rows.first { it.map { row -> row.fileName } == listOf("c.mp4", "b.mp4", "a.mp4") }.map { it.fileName },
+        )
+        vm.setSortReversed(true)
+        assertEquals(
+            listOf("a.mp4", "b.mp4", "c.mp4"),
+            vm.rows.first { it.map { row -> row.fileName } == listOf("a.mp4", "b.mp4", "c.mp4") }.map { it.fileName },
+        )
+        assertEquals(true, vm.sortReversed.first { it })
+    }
+
+    @Test
+    fun exportLinksBuildsNameUrlLines() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.COMPLETED))
+        repo.addRow(row("b.mp4", DownloadStatus.COMPLETED))
+        val commands = FakeListCommands(repo.observeAll())
+        commands.exportLinksResult = listOf(
+            "a.mp4" to "https://example.com/a.mp4",
+            "b.mp4" to "https://example.com/b.mp4",
+        )
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        vm.rows.first { it.size == 2 }
+        vm.exportLinks()
+        assertEquals(
+            "a.mp4|https://example.com/a.mp4\nb.mp4|https://example.com/b.mp4",
+            vm.exportText.first { it != null },
+        )
+    }
+
+    @Test
+    fun linkExpiredRowCarriesErrorReason() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("old.zip", DownloadStatus.FAILED, createdAt = 1000))
+        repo.addRow(row("bad.zip", DownloadStatus.FAILED, createdAt = 2000))
+        val commands = FakeListCommands(repo.observeAll())
+        commands.summaries.value = listOf(
+            DownloadSummary(
+                id = 1, fileName = "old.zip", status = DownloadStatus.FAILED,
+                downloadedBytes = 0, totalBytes = null, errorReason = "LINK_EXPIRED",
+            ),
+            DownloadSummary(
+                id = 2, fileName = "bad.zip", status = DownloadStatus.FAILED,
+                downloadedBytes = 0, totalBytes = null, errorReason = "NETWORK_ERROR",
+            ),
+        )
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        val rows = vm.rows.first { it.size == 2 }
+        val expired = rows.first { it.fileName == "old.zip" }
+        assertEquals("LINK_EXPIRED", expired.errorReason)
+        assertEquals(true, expired.linkExpired)
+        assertEquals("https://example.com/old.zip", expired.url)
+        val other = rows.first { it.fileName == "bad.zip" }
+        assertEquals("NETWORK_ERROR", other.errorReason)
+        assertEquals(false, other.linkExpired)
+    }
+
+    @Test
+    fun forceStartAndRecheckCallCommands() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.COMPLETED))
+        val commands = FakeListCommands(repo.observeAll())
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        val target = vm.rows.first { it.size == 1 }[0]
+        vm.forceStart(target.id)
+        assertEquals(listOf(target.id), commands.forceStartCalls)
+        vm.recheck(target.id)
+        assertEquals(listOf(target.id), commands.recheckCalls)
+        assertEquals("Saved out.bin", vm.fileOpMessage.first { it != null })
+    }
+
     // ---- Phase 3.3.3 (T030/T032, FR-3.3-07/08, SC-3.3.3): the
     // notification decision flag + the first-download reason row ----
 
@@ -366,6 +596,37 @@ class DownloadsListTest {
         assertTrue(commands.addCalls.isEmpty())
     }
 
+    @Test
+    fun batchAddPatternExpandsIntoTheLinkList() {
+        var linksText by mutableStateOf("")
+        composeRule.setContent {
+            BatchAddScreen(
+                linksText = linksText,
+                onLinksTextChange = { linksText = it },
+                results = emptyList(),
+                probed = 0,
+                total = 0,
+                isProbing = false,
+                queueCap = 8,
+                runningCount = 0,
+                onProbe = {},
+                onAdd = {},
+                onClear = {},
+            )
+        }
+        composeRule.onNodeWithText("URL pattern").performTextInput(
+            "https://example.com/part[1-3].zip",
+        )
+        composeRule.onNodeWithText("Expand").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            linksText.contains("https://example.com/part3.zip")
+        }
+        assertTrue(linksText.contains("https://example.com/part1.zip"))
+        assertTrue(linksText.contains("https://example.com/part2.zip"))
+        assertTrue(linksText.contains("https://example.com/part3.zip"))
+        composeRule.onNodeWithText("Expanded to 3 links").assertIsDisplayed()
+    }
+
     // ---- Phase 6.4 (T044, FR-647): the link-health indicator ----
 
     @Test
@@ -483,22 +744,26 @@ class DownloadsListTest {
             statuses: Set<DownloadStatus>?,
             sort: DownloadSort,
             groupByQueue: Boolean,
+            reversed: Boolean,
         ): Flow<List<DownloadEntity>> = rowsFlow.map {
-            BranchQueryBuilder.applyInMemory(it, statuses, sort, groupByQueue)
+            BranchQueryBuilder.applyInMemory(it, statuses, sort, groupByQueue, reversed)
         }
 
         override suspend fun getBranch(
             statuses: Set<DownloadStatus>?,
             sort: DownloadSort,
             groupByQueue: Boolean,
+            reversed: Boolean,
         ): List<DownloadEntity> =
-            BranchQueryBuilder.applyInMemory(rowsFlow.value, statuses, sort, groupByQueue)
+            BranchQueryBuilder.applyInMemory(rowsFlow.value, statuses, sort, groupByQueue, reversed)
 
         override suspend fun getByStatus(status: DownloadStatus): List<DownloadEntity> =
             rowsFlow.value.filter { it.status == status }
 
         override suspend fun getByStatuses(statuses: List<DownloadStatus>): List<DownloadEntity> =
             rowsFlow.value.filter { it.status in statuses }
+        override suspend fun getPartPaths(): Set<String> =
+            rowsFlow.value.map { it.partPath }.toSet()
 
         override suspend fun getHistoryByStatuses(
             statuses: List<DownloadStatus>,
@@ -528,6 +793,20 @@ class DownloadsListTest {
         override suspend fun update(download: DownloadEntity) {
             rowsFlow.value = rowsFlow.value.map { if (it.id == download.id) download else it }
         }
+
+        // Spec 025 G2 (§26): UI-level fake — resume records are an
+        // engine concern; the list screen never reads them.
+        override suspend fun clearRetriedInSession() {}
+        override suspend fun getResumeRecord(downloadId: Long): ResumeRecord? = null
+        override suspend fun getBySystemDownloadId(systemDownloadId: Long): DownloadEntity? = null
+        override suspend fun upsertResumeRecord(record: ResumeRecord) {}
+        override suspend fun deleteResumeRecord(downloadId: Long) {}
+        // Spec 025 UX-15: the list tests build their own schedule
+        // fakes where needed; this repository never holds schedules.
+        override suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity? = null
+        override suspend fun upsertSchedule(entity: DownloadScheduleEntity) {}
+        override suspend fun deleteSchedule(downloadId: Long) {}
+        override fun observeSchedules(): Flow<List<DownloadScheduleEntity>> = emptyFlow()
 
         override suspend fun setSpeedLimitBytesPerSec(id: Long, bytesPerSec: Long?, nowMs: Long) = Unit
         override suspend fun setStatus(id: Long, status: DownloadStatus, nowMs: Long) = Unit
@@ -564,8 +843,9 @@ class DownloadsListTest {
             statuses: Set<DownloadStatus>?,
             sort: DownloadSort,
             groupByQueue: Boolean,
+            reversed: Boolean,
         ): Flow<List<DownloadEntity>> = rows.map {
-            BranchQueryBuilder.applyInMemory(it, statuses, sort, groupByQueue)
+            BranchQueryBuilder.applyInMemory(it, statuses, sort, groupByQueue, reversed)
         }
         override suspend fun probe(
             url: String,
@@ -585,5 +865,63 @@ class DownloadsListTest {
         override suspend fun remove(id: Long, deleteFiles: Boolean) = Unit
         override suspend fun startQueue(queueId: Long?) = Unit
         override suspend fun stopQueue(queueId: Long?) = Unit
+
+        // Spec 025 UX-15: the in-memory schedule store — the list
+        // ViewModel's "Scheduled" indicator reads this flow.
+        private val schedules = mutableMapOf<Long, DownloadScheduleEntity>()
+        private val schedulesFlow = MutableStateFlow<List<DownloadScheduleEntity>>(emptyList())
+
+        override fun observeSchedules(): Flow<List<DownloadScheduleEntity>> = schedulesFlow
+        override suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity? =
+            schedules[downloadId]
+        override suspend fun setSchedule(entity: DownloadScheduleEntity) {
+            schedules[entity.downloadId] = entity
+            schedulesFlow.value = schedules.values.toList()
+        }
+        override suspend fun clearSchedule(downloadId: Long) {
+            schedules.remove(downloadId)
+            schedulesFlow.value = schedules.values.toList()
+        }
+
+        // Spec 025 UX-16: the file ops are recorded, with a settable
+        // result — the list ViewModel's message reads the result.
+        val decryptCalls = mutableListOf<Triple<Long, String, String>>()
+        val mergeCalls = mutableListOf<Pair<Long, Boolean>>()
+        var fileOpResult: FileOpResult = FileOpResult.Done("out.bin", "content://out")
+        override suspend fun decryptFile(id: Long, keyB64: String, ivB64: String): FileOpResult {
+            decryptCalls += Triple(id, keyB64, ivB64)
+            return fileOpResult
+        }
+        override suspend fun mergeSplitFiles(id: Long, force: Boolean): FileOpResult {
+            mergeCalls += id to force
+            return fileOpResult
+        }
+        var removeFinishedCalls = 0
+        var removeLeftoverPartsResult = 0
+        val swapPriorityCalls = mutableListOf<Pair<Long, Long>>()
+        val forceStartCalls = mutableListOf<Long>()
+        val recheckCalls = mutableListOf<Long>()
+        override suspend fun removeFinished() {
+            removeFinishedCalls++
+        }
+        override suspend fun removeLeftoverParts(): Int = removeLeftoverPartsResult
+        override suspend fun swapPriority(a: Long, b: Long) {
+            swapPriorityCalls += a to b
+        }
+        override suspend fun forceStart(id: Long) {
+            forceStartCalls += id
+        }
+        override suspend fun recheck(id: Long): FileOpResult {
+            recheckCalls += id
+            return fileOpResult
+        }
+        override suspend fun renameFile(id: Long, newName: String): FileOpResult = fileOpResult
+        override suspend fun copyFile(id: Long): FileOpResult = fileOpResult
+        override suspend fun moveFile(id: Long, destinationFolder: String): FileOpResult = fileOpResult
+        override suspend fun exportLinks(ids: List<Long>): List<Pair<String, String>> = exportLinksResult
+        var exportLinksResult: List<Pair<String, String>> = emptyList()
+        override suspend fun replaceUrlAndResume(id: Long, newUrl: String, fileName: String, folder: String?): Boolean = false
+
+        override suspend fun get(id: Long): com.dreamsofts.neodm.data.DownloadEntity? = null
     }
 }

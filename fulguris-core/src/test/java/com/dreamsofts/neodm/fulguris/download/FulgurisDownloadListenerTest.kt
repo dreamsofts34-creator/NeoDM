@@ -17,7 +17,9 @@ import com.dreamsofts.neodm.fulguris.DomainSettings
 import com.dreamsofts.neodm.fulguris.FulgurisCorePreferences
 import com.dreamsofts.neodm.fulguris.FulgurisHost
 import com.dreamsofts.neodm.fulguris.NoYesAsk
-import com.dreamsofts.neodm.fulguris.adblock.NoOpAdBlocker
+import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
+import com.dreamsofts.neodm.fulguris.adblock.NetworkDecision
+import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
 import com.dreamsofts.neodm.fulguris.favicon.FaviconModel
 import com.dreamsofts.neodm.fulguris.ssl.SslState
 import com.dreamsofts.neodm.fulguris.view.HomePageInitializer
@@ -76,7 +78,7 @@ class FulgurisDownloadListenerTest {
             host,
             FakePrefs(),
             FakeDomainSettings(),
-            NoOpAdBlocker(),
+            AllowAllNetworkAdBlock(),
             FaviconModel(app),
             WebRtcPermissionsModel(),
             newTabTitle = "New tab"
@@ -243,11 +245,31 @@ class FulgurisDownloadListenerTest {
         override fun showFileChooser(filePathCallback: ValueCallback<Array<Uri>>, acceptTypes: Array<String>, multiple: Boolean) = Unit
         override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback, requestedOrientation: Int) = Unit
         override fun onHideCustomView() = Unit
-        override fun onCreateWindow(tab: WebPageTab, resultMsg: Message, isUserGesture: Boolean): Boolean = false
+        override fun onCreateWindow(
+            tab: WebPageTab, resultMsg: Message, isUserGesture: Boolean,
+            popupUrl: String?, disableNewWindow: Boolean,
+        ): Boolean = false
         override fun onCloseWindow(tab: WebPageTab) = Unit
         override fun onDownloadRequested(request: BrowserDownloadRequest) { downloadRequests += request }
         override fun onBlobDownloadSaved(filename: String, uri: Uri) = Unit
         override fun showBlobDownloadConfirm(filename: String, fileType: String, size: String, onConfirm: (Boolean) -> Unit) = Unit
+    }
+
+    /** A §7 engine that allows everything (spec 025 Batch C: the tab takes a [NetworkAdBlock], not a hostname list). */
+    private class AllowAllNetworkAdBlock : NetworkAdBlock {
+        override fun isBlockAd(pageUrl: String): Boolean = true
+        override fun getResourceTypeHint(url: String): ResourceTypeHint = ResourceTypeHint.fromUrl(url)
+        override fun getNetworkResponse(
+            request: WebResourceRequest,
+            pageUrl: String,
+            isMainFrame: Boolean,
+            isSubdocument: Boolean,
+            xhrConsumed: Boolean,
+            resourceTypeHint: ResourceTypeHint?,
+        ): NetworkDecision = NetworkDecision(blocked = false, response = null, rule = null)
+
+        override fun getUrlSkipTarget(tabId: String, url: String, blocked: Boolean): String? = null
+        override fun cacheCosmeticFiltersInfo(pageUrl: String) = Unit
     }
 
     private class FakePrefs : FulgurisCorePreferences {
@@ -295,7 +317,16 @@ class FulgurisDownloadListenerTest {
         override fun locationEnabled(domain: String): Boolean = false
         override fun launchApp(domain: String): NoYesAsk = NoYesAsk.ASK
         override fun sslError(domain: String): NoYesAsk = NoYesAsk.ASK
+        override fun ignoreSslErrors(domain: String): Boolean = false
+        override fun httpsEverywhere(domain: String): Boolean = false
+        override fun blockWebRTCLeak(domain: String): Boolean = false
+        override fun allowOpenExternalApp(domain: String): Boolean = true
+        override fun askOpenTab(domain: String): Boolean = false
         override fun textZoom(domain: String): Int = 100
+        override fun blockImages(domain: String): Boolean = false
+        override fun userAgentMode(domain: String): Int = 0
+        override fun adBlockEnabled(domain: String): Boolean = true
+        override fun blockWebsite(domain: String): Boolean = false
         override fun setDomainOverride(
             domain: String,
             desktopMode: Boolean?,
@@ -305,7 +336,9 @@ class FulgurisDownloadListenerTest {
             domStorageEnabled: Boolean?,
             locationEnabled: Boolean?,
             launchApp: NoYesAsk?,
-            sslError: NoYesAsk?
+            sslError: NoYesAsk?,
+            blockImages: Boolean?,
+            useragent: Int?,
         ) = Unit
     }
 }

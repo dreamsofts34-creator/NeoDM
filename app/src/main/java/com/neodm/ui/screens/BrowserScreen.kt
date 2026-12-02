@@ -1,5 +1,8 @@
 package com.neodm.ui.screens
 
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,7 +13,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,8 +42,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.neodm.ui.components.*
+import com.neodm.ui.model.CloudflareIssueInfo
 import com.neodm.ui.model.Download
+import com.neodm.ui.model.HideElementConfirmInfo
 import com.neodm.ui.model.NavTab
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.model.SubPage
@@ -141,6 +149,8 @@ fun BrowserScreen(
                     CrashedTabCard(
                         crashed = crashed,
                         onReload = { state.reloadCrashedTab() },
+                        onCloseTab = { state.closeCrashedTab() },
+                        onCloseBrowser = { state.closeBrowser() },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -152,6 +162,7 @@ fun BrowserScreen(
                         info = info,
                         onBackToSafety = { state.answerSslError(false) },
                         onProceed = { state.answerSslError(true) },
+                        onAlwaysIgnore = { state.answerSslErrorAlwaysIgnore() },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -171,21 +182,53 @@ fun BrowserScreen(
                             .padding(top = 10.dp, end = 10.dp),
                     )
                 }
+                // The hide-element picker (spec 025 Batch D, §19):
+                // a banner over the page while the user taps an
+                // element to hide it — Cancel stops the picker.
+                if (state.hideElementPickerActive) {
+                    HideElementPickerBanner(
+                        onCancel = { state.stopHideElementPicker() },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                            .padding(top = 10.dp),
+                    )
+                }
             } else {
                 BrowserHomeContent(state, incognitoNtp)
             }
         }
     }
+
+    // The Cloudflare-issue dialog (spec 025 Batch D, UX-34): a
+    // challenge page was detected — a live preview of the page
+    // (so the user can complete the check) + Reload page.
+    state.cloudflareIssue?.let { issue ->
+        CloudflareIssueDialog(
+            info = issue,
+            onDismiss = { state.dismissCloudflareIssue() },
+            onReloadPage = {
+                state.dismissCloudflareIssue()
+                state.reloadPage()
+            },
+        )
+    }
+
+    // The hide-element confirm dialog (spec 025 Batch D, §19):
+    // the picker reported a selector — confirm adds the
+    // `domain##selector` manual rule.
+    state.hideElementConfirm?.let { confirm ->
+        HideElementConfirmDialog(
+            info = confirm,
+            onHide = { state.confirmHideElement() },
+            onDismiss = { state.dismissHideElementConfirm() },
+        )
+    }
 }
 
 /**
  * The NTP top row (spec 018 §1.1 — Chrome's new-tab top row, no
- * omnibox here): Home, the profile avatar ("N" — opens the Neo AI
- * panel), the tab count (a rounded square with the number only), the
- * overflow menu. The avatar keeps the old toolbar "N" button's
- * function but in Chrome's position, so the toolbar no longer
- * carries a second "N" next to the omnibox. On the incognito NTP
- * (spec 021 A-08) the row is dark with light icons.
+ * omnibox here): Home, the profile avatar ("N"), the tab count (a
+ * rounded square with the number only), the overflow menu. On the
+ * incognito NTP (spec 021 A-08) the row is dark with light icons.
  */
 @Composable
 private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
@@ -199,8 +242,7 @@ private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
         IconBtn(NeoIcon.Home, "Home", onClick = { state.goHome() }, tint = iconTint)
         Spacer(Modifier.weight(1f))
         Box(
-            Modifier.size(36.dp).background(Neo.colors.pri, CircleShape)
-                .clickable { state.subPage = SubPage.Ai },
+            Modifier.size(36.dp).background(Neo.colors.pri, CircleShape),
             contentAlignment = Alignment.Center,
         ) { Text("N", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
         Spacer(Modifier.width(12.dp))
@@ -213,9 +255,8 @@ private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
 /**
  * The one toolbar, page state only (spec 016, §3): Home + Back /
  * Forward (only when the current tab can move) + the omnibox + the
- * tab count + Menu. The "N" is NOT here — on a page it is the menu's
- * "Neo AI" row; the toolbar is too narrow for Home + Back + Forward
- * + omnibox + N + Tabs + Menu at once.
+ * tab count + Menu. The "N" is NOT here — the toolbar is too narrow
+ * for Home + Back + Forward + omnibox + N + Tabs + Menu at once.
  */
 @Composable
 private fun BrowserToolbar(state: NeoState, isPage: Boolean) {
@@ -298,10 +339,10 @@ private fun TabCountButton(state: NeoState) {
 
 /**
  * The home content (spec 018 §1 — Chrome's NTP in the NeoDM theme):
- * a modest logo, ONE hero omnibox, the "AI Mode" + "Incognito"
- * pills, shortcuts with real favicons, and the Discover feed (recent
- * history). No "Page grabber" pill — Chrome has none; the grabber
- * stays in the overflow menu and in the media-capture flow.
+ * a modest logo, ONE hero omnibox, the "Incognito" pill, shortcuts
+ * with real favicons, and the Discover feed (recent history). No
+ * "Page grabber" pill — Chrome has none; the grabber stays in the
+ * overflow menu and in the media-capture flow.
  */
 @Composable
 private fun BrowserHomeContent(state: NeoState, incognito: Boolean = false) {
@@ -358,9 +399,6 @@ private fun BrowserHomeContent(state: NeoState, incognito: Boolean = false) {
                 Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Pill("AI Mode", NeoIcon.Search, Modifier.weight(1f)) {
-                    state.subPage = SubPage.Ai
-                }
                 Pill("Incognito", NeoIcon.Ghost, Modifier.weight(1f)) { state.openIncognitoTab() }
             }
             ShortcutRow(state)
@@ -655,6 +693,7 @@ private fun SslErrorInterstitial(
     info: com.neodm.ui.model.SslErrorInfo,
     onBackToSafety: () -> Unit,
     onProceed: () -> Unit,
+    onAlwaysIgnore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Neo.colors
@@ -695,6 +734,9 @@ private fun SslErrorInterstitial(
                 modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
             )
             TextButton(onClick = onProceed) { Text("Proceed anyway (unsafe)") }
+            // Spec 025 H (§14): the third outcome — remember the
+            // ignore for this site (only after this explicit tap).
+            TextButton(onClick = onAlwaysIgnore) { Text("Always ignore for this site") }
         }
     }
 }
@@ -767,6 +809,8 @@ private fun PageErrorCard(
 private fun CrashedTabCard(
     crashed: com.neodm.ui.model.TabCrashedInfo,
     onReload: () -> Unit,
+    onCloseTab: () -> Unit,
+    onCloseBrowser: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = Neo.colors
@@ -793,6 +837,149 @@ private fun CrashedTabCard(
                 modifier = Modifier.padding(bottom = 12.dp),
             )
         }
-        PrimaryButton("Reload", NeoIcon.Refresh, onClick = onReload)
+        // Spec 025 H (§13): at the retry threshold the card offers
+        // no Reload — only Close — so a crash-loop URL cannot loop
+        // forever. Close tab and Close browser are always offered.
+        if (crashed.canRetry) {
+            PrimaryButton("Reload", NeoIcon.Refresh, onClick = onReload)
+        }
+        Row(
+            modifier = Modifier.padding(top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TextButton(onClick = onCloseTab) { Text("Close tab") }
+            TextButton(onClick = onCloseBrowser) { Text("Close browser") }
+        }
     }
+}
+
+/**
+ * The Cloudflare-issue dialog (spec 025 Batch D, UX-34): a
+ * challenge page was detected. A live preview of the page — a
+ * small WebView (it shares the CookieManager, so completing the
+ * check here sets the clearance cookie for the main tab, and
+ * JavaScript is on because challenge pages need it) — with a
+ * progress bar, plus Dismiss / Reload page. The preview is keyed
+ * by URL so a new challenge reloads it.
+ */
+@Composable
+private fun CloudflareIssueDialog(
+    info: CloudflareIssueInfo,
+    onDismiss: () -> Unit,
+    onReloadPage: () -> Unit,
+) {
+    val c = Neo.colors
+    var progress by remember { mutableStateOf(0) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Cloudflare check", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "This page is showing a Cloudflare security check. Complete it in the preview below, then reload the page.",
+                    color = c.mute, fontSize = 13.sp,
+                )
+                if (info.title.isNotBlank()) {
+                    Text(
+                        info.title, color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                key(info.url) {
+                    AndroidView(
+                        factory = { context ->
+                            WebView(context).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                webViewClient = WebViewClient()
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView, newProgress: Int) {
+                                        progress = newProgress
+                                    }
+                                }
+                                loadUrl(info.url)
+                            }
+                        },
+                        onRelease = { it.destroy() },
+                        modifier = Modifier.fillMaxWidth().height(220.dp)
+                            .clip(RoundedCornerShape(12.dp)).background(c.tone),
+                    )
+                }
+                if (progress < 100) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onReloadPage) { Text("Reload page") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Dismiss") }
+        },
+    )
+}
+
+/**
+ * The hide-element picker banner (spec 025 Batch D, §19): shown
+ * over the page while the picker runs — Cancel stops it.
+ */
+@Composable
+private fun HideElementPickerBanner(
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = Neo.colors
+    Row(
+        modifier = modifier.clip(RoundedCornerShape(24.dp)).background(c.panel)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            "Tap an element to hide it",
+            color = c.onPanel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+        )
+        TextButton(onClick = onCancel) { Text("Cancel") }
+    }
+}
+
+/**
+ * The hide-element confirm dialog (spec 025 Batch D, §19): the
+ * picker reported a selector — confirm adds the
+ * `domain##selector` manual rule (Batch C's composer).
+ */
+@Composable
+private fun HideElementConfirmDialog(
+    info: HideElementConfirmInfo,
+    onHide: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = Neo.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Hide this element?", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "This element will be hidden on ${info.domain}.",
+                    color = c.mute, fontSize = 13.sp,
+                )
+                Text(
+                    info.selector, color = c.ink, fontSize = 13.sp,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .background(c.tone).padding(10.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onHide) { Text("Hide") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }

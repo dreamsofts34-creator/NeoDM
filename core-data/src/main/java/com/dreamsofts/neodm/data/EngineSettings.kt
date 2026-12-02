@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -89,6 +90,35 @@ interface EngineSettings {
     suspend fun setChargingOnlyDownloads(enabled: Boolean)
 
     /**
+     * Spec 025 G2 (§11): "smart download" — resume interrupted
+     * downloads after a boot/kill (1DM's `idm_pref_smart_download`).
+     * Default true: the boot receiver re-queues interrupted rows and
+     * the service reconciles on start. Off = boot never touches the
+     * queue (the rows rest PAUSED until the user resumes them).
+     */
+    val smartDownload: Flow<Boolean>
+
+    suspend fun setSmartDownload(enabled: Boolean)
+
+    /**
+     * Spec 025 G2 (§11): pause running downloads when the battery
+     * saver turns on. Default false — off unless the user opts in.
+     */
+    val pauseOnBatterySaver: Flow<Boolean>
+
+    suspend fun setPauseOnBatterySaver(enabled: Boolean)
+
+    /**
+     * Spec 025 G2 (§11): clipboard capture — offer a download when
+     * a URL is copied (foreground only; Android 10+ forbids
+     * background clipboard reads, so the listener only ever fires
+     * while the app is foregrounded). Default false.
+     */
+    val clipboardCapture: Flow<Boolean>
+
+    suspend fun setClipboardCapture(enabled: Boolean)
+
+    /**
      * Ids of the last WorkManager chunk (Phase 2.8, FR-806/T079),
      * comma-separated. The boot receiver re-schedules exactly this
      * chunk — work the user previously scheduled — and nothing else;
@@ -114,54 +144,6 @@ interface EngineSettings {
     val liteMode: Flow<Boolean>
 
     suspend fun setLiteMode(enabled: Boolean)
-
-    /**
-     * NIA (3.9, FR-3.9-03): the Neo Intelligence Algorithm offer,
-     * default OFF. The automation reads it; the offer is never forced.
-     */
-    val niaEnabled: Flow<Boolean>
-
-    suspend fun setNiaEnabled(enabled: Boolean)
-
-    /**
-     * MCP server master switch (7.3, FR-724, D7-13). Default false;
-     * missing key reads as OFF. The same switch as the automation gate:
-     * gate OFF = server OFF.
-     */
-    val mcpEnabled: Flow<Boolean>
-
-    suspend fun setMcpEnabled(enabled: Boolean)
-
-    /**
-     * MCP auto-off timer in minutes (7.3, FR-724/FR-712). Default 30;
-     * range 5–480, out-of-range values clamp on write.
-     */
-    val mcpAutoOffMinutes: Flow<Int>
-
-    suspend fun setMcpAutoOffMinutes(minutes: Int)
-
-    /** AI-access permission category: Downloads (7.7, FR-761). Default false. */
-    val aiPermDownloads: Flow<Boolean>
-
-    suspend fun setAiPermDownloads(enabled: Boolean)
-
-    /** AI-access permission category: Queue (7.7, FR-761). Default false. */
-    val aiPermQueue: Flow<Boolean>
-
-    suspend fun setAiPermQueue(enabled: Boolean)
-
-    /** AI-access permission category: Browser (7.7, FR-761). Default false. */
-    val aiPermBrowser: Flow<Boolean>
-
-    suspend fun setAiPermBrowser(enabled: Boolean)
-
-    /**
-     * Epoch ms of the last successful pairing (7.5). Null = never paired.
-     * Informational only, never a security input.
-     */
-    val mcpLastPairingAt: Flow<Long?>
-
-    suspend fun setMcpLastPairingAt(epochMs: Long?)
 
     /** Analytics opt-in (3.9/3.13). Default false; no SDK is added. */
     val analyticsOptIn: Flow<Boolean>
@@ -284,6 +266,34 @@ interface EngineSettings {
 
     suspend fun setDntEnabled(enabled: Boolean)
 
+    /** Restore open tabs on startup (spec 025 H §12 — 1DM's `restoreLostTabs`). Default true. */
+    val restoreTabsOnStartup: Flow<Boolean>
+
+    suspend fun setRestoreTabsOnStartup(enabled: Boolean)
+
+    /**
+     * Spec 025 UX-11: the navigation-gesture override, per
+     * edge — whether a top-to-bottom swipe from that edge goes back
+     * (left) / forward (right), and the gesture height in dp (0 =
+     * off for that edge). Defaults: on, 200 dp (1DM's dialog
+     * defaults: the switch checked, height hint 200).
+     */
+    val gestureLeftTopToBottom: Flow<Boolean>
+
+    suspend fun setGestureLeftTopToBottom(enabled: Boolean)
+
+    val gestureLeftHeightDp: Flow<Int>
+
+    suspend fun setGestureLeftHeightDp(dp: Int)
+
+    val gestureRightTopToBottom: Flow<Boolean>
+
+    suspend fun setGestureRightTopToBottom(enabled: Boolean)
+
+    val gestureRightHeightDp: Flow<Int>
+
+    suspend fun setGestureRightHeightDp(dp: Int)
+
     /** Global Privacy Control header (spec 021 B-06). Default false. */
     val gpcEnabled: Flow<Boolean>
 
@@ -323,20 +333,6 @@ interface EngineSettings {
     // the v2 UI defaults so existing installs keep their behaviour.
 
     /**
-     * Dual-connection preference (Beta, Bug 2 Phase A). Default true:
-     * the user wants dual. The EFFECTIVE dual state is preference
-     * AND Wi-Fi available AND cellular available — the UI shows the
-     * effective state, never the raw preference. The engine effect:
-     * dual ON permits mobile data for downloads (wifiOnlyGlobal is
-     * cleared); dual OFF restricts downloads to Wi-Fi only. There is
-     * no per-transport dual engine yet; this is the preference + the
-     * mobile-data permission, not a multipath switch.
-     */
-    val dualEnabled: Flow<Boolean>
-
-    suspend fun setDualEnabled(enabled: Boolean)
-
-    /**
      * Warn before using mobile data (Beta). Default true: starting a
      * download while the active transport is cellular shows a
      * confirmation first. Enforced in NeoState.startDownload.
@@ -359,12 +355,90 @@ interface EngineSettings {
     /**
      * Ask before removing a download (Beta). Default true: removing
      * a download from the UI asks first. Enforced in the UI remove
-     * flow (NeoState.requestRemove + confirmation dialog). The MCP
-     * remove_downloads tool does not yet read this key (follow-up).
+     * flow (NeoState.requestRemove + confirmation dialog).
      */
     val askBeforeRemove: Flow<Boolean>
 
     suspend fun setAskBeforeRemove(enabled: Boolean)
+
+    /**
+     * Spec 025 Batch G1 (§9): the global skip-editor preference —
+     * when true, a browser download starts directly without the
+     * editor (unless the per-site flag says show, or the download
+     * is a blob / data-URI / service-worker one, which always show
+     * the dialog). Default false: the editor shows.
+     */
+    val skipDownloadEditorGlobal: Flow<Boolean>
+
+    suspend fun setSkipDownloadEditorGlobal(enabled: Boolean)
+
+    /**
+     * Spec 025 Batch G1 (UX-10): show the aggregate download
+     * progress at the bottom of the Downloads list. Default false.
+     */
+    val showDownloadProgressAtBottom: Flow<Boolean>
+
+    suspend fun setShowDownloadProgressAtBottom(enabled: Boolean)
+
+    /**
+     * Spec 025 Batch G1 (UX-10): show the floating download button
+     * on the Downloads list (opens the batch-add screen). Default
+     * false.
+     */
+    val showFloatingDownloadButton: Flow<Boolean>
+
+    suspend fun setShowFloatingDownloadButton(enabled: Boolean)
+
+    /**
+     * Spec 025 Batch G1 (UX-21): the battery-optimization prompt
+     * was dismissed with "Don't show again" — the prompt never
+     * shows again. Default false (the prompt shows once).
+     */
+    val batteryPromptDismissed: Flow<Boolean>
+
+    suspend fun setBatteryPromptDismissed(dismissed: Boolean)
+
+    /**
+     * Spec 025 Batch G1 (UX-22): the SAF download folder's tree
+     * URI (the user picked it with the folder picker and granted
+     * persistable access). Null = no SAF folder granted.
+     */
+    val safDownloadFolderUri: Flow<String?>
+
+    suspend fun setSafDownloadFolderUri(uri: String?)
+
+    /**
+     * Spec 025 Batch G1 (§9 editor): the two saved download
+     * folders the editor's folder toggle switches between (MediaStore
+     * relative paths, e.g. `Download/` and `Download/Video/`).
+     * Null = not set yet (the editor's default folder applies).
+     */
+    val downloadFolderPrimary: Flow<String?>
+
+    suspend fun setDownloadFolderPrimary(folder: String?)
+
+    val downloadFolderSecondary: Flow<String?>
+
+    suspend fun setDownloadFolderSecondary(folder: String?)
+
+    /**
+     * Spec 025 Batch G1 (§9 editor): the folder history — the last
+     * 10 folders the editor saved a download into, most recent
+     * first (the editor's folder dropdown). Empty = no history.
+     */
+    val folderHistory: Flow<List<String>>
+
+    suspend fun recordFolderUsed(folder: String)
+
+    /**
+     * Spec 025 Batch G1 (UX-27): the MEGA login token the user
+     * entered (for the future MEGA API client). A bearer token —
+     * never logged, never put in a row, never sent anywhere except
+     * the MEGA API. Null = no token entered.
+     */
+    val megaToken: Flow<String?>
+
+    suspend fun setMegaToken(token: String?)
 
     /**
      * Daily mobile-data cap, bytes (Beta). Null = no cap. Enforced
@@ -493,6 +567,27 @@ class DataStoreEngineSettings(
         dataStore.edit { preferences -> preferences[CHARGING_ONLY_DOWNLOADS_KEY] = enabled }
     }
 
+    override val smartDownload: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[SMART_DOWNLOAD_KEY] ?: true }
+
+    override suspend fun setSmartDownload(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[SMART_DOWNLOAD_KEY] = enabled }
+    }
+
+    override val pauseOnBatterySaver: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[PAUSE_ON_BATTERY_SAVER_KEY] ?: false }
+
+    override suspend fun setPauseOnBatterySaver(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[PAUSE_ON_BATTERY_SAVER_KEY] = enabled }
+    }
+
+    override val clipboardCapture: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[CLIPBOARD_CAPTURE_KEY] ?: false }
+
+    override suspend fun setClipboardCapture(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[CLIPBOARD_CAPTURE_KEY] = enabled }
+    }
+
     override val lastChunkDownloadIds: Flow<String?> =
         dataStore.data.map { preferences -> preferences[LAST_CHUNK_DOWNLOAD_IDS_KEY] }
 
@@ -523,59 +618,6 @@ class DataStoreEngineSettings(
 
     override suspend fun setLiteMode(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[LITE_MODE_KEY] = enabled }
-    }
-
-    override val niaEnabled: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[NIA_ENABLED_KEY] ?: false }
-
-    override suspend fun setNiaEnabled(enabled: Boolean) {
-        dataStore.edit { preferences -> preferences[NIA_ENABLED_KEY] = enabled }
-    }
-
-    override val mcpEnabled: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[MCP_ENABLED_KEY] ?: false }
-
-    override suspend fun setMcpEnabled(enabled: Boolean) {
-        dataStore.edit { preferences -> preferences[MCP_ENABLED_KEY] = enabled }
-    }
-
-    override val mcpAutoOffMinutes: Flow<Int> =
-        dataStore.data.map { preferences -> preferences[MCP_AUTO_OFF_MINUTES_KEY] ?: 30 }
-
-    override suspend fun setMcpAutoOffMinutes(minutes: Int) {
-        val clamped = minutes.coerceIn(5, 480)
-        dataStore.edit { preferences -> preferences[MCP_AUTO_OFF_MINUTES_KEY] = clamped }
-    }
-
-    override val aiPermDownloads: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[AI_PERM_DOWNLOADS_KEY] ?: false }
-
-    override suspend fun setAiPermDownloads(enabled: Boolean) {
-        dataStore.edit { preferences -> preferences[AI_PERM_DOWNLOADS_KEY] = enabled }
-    }
-
-    override val aiPermQueue: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[AI_PERM_QUEUE_KEY] ?: false }
-
-    override suspend fun setAiPermQueue(enabled: Boolean) {
-        dataStore.edit { preferences -> preferences[AI_PERM_QUEUE_KEY] = enabled }
-    }
-
-    override val aiPermBrowser: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[AI_PERM_BROWSER_KEY] ?: false }
-
-    override suspend fun setAiPermBrowser(enabled: Boolean) {
-        dataStore.edit { preferences -> preferences[AI_PERM_BROWSER_KEY] = enabled }
-    }
-
-    override val mcpLastPairingAt: Flow<Long?> =
-        dataStore.data.map { preferences -> preferences[MCP_LAST_PAIRING_AT_KEY] }
-
-    override suspend fun setMcpLastPairingAt(epochMs: Long?) {
-        dataStore.edit { preferences ->
-            if (epochMs == null) preferences.remove(MCP_LAST_PAIRING_AT_KEY)
-            else preferences[MCP_LAST_PAIRING_AT_KEY] = epochMs
-        }
     }
 
     override val analyticsOptIn: Flow<Boolean> =
@@ -753,6 +795,41 @@ class DataStoreEngineSettings(
         dataStore.edit { preferences -> preferences[DNT_ENABLED_KEY] = enabled }
     }
 
+    override val restoreTabsOnStartup: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[RESTORE_TABS_ON_STARTUP_KEY] ?: true }
+
+    override suspend fun setRestoreTabsOnStartup(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[RESTORE_TABS_ON_STARTUP_KEY] = enabled }
+    }
+
+    override val gestureLeftTopToBottom: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[GESTURE_LEFT_TOP_TO_BOTTOM_KEY] ?: true }
+
+    override suspend fun setGestureLeftTopToBottom(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[GESTURE_LEFT_TOP_TO_BOTTOM_KEY] = enabled }
+    }
+
+    override val gestureLeftHeightDp: Flow<Int> =
+        dataStore.data.map { preferences -> preferences[GESTURE_LEFT_HEIGHT_DP_KEY] ?: 200 }
+
+    override suspend fun setGestureLeftHeightDp(dp: Int) {
+        dataStore.edit { preferences -> preferences[GESTURE_LEFT_HEIGHT_DP_KEY] = dp.coerceIn(0, 999) }
+    }
+
+    override val gestureRightTopToBottom: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[GESTURE_RIGHT_TOP_TO_BOTTOM_KEY] ?: true }
+
+    override suspend fun setGestureRightTopToBottom(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[GESTURE_RIGHT_TOP_TO_BOTTOM_KEY] = enabled }
+    }
+
+    override val gestureRightHeightDp: Flow<Int> =
+        dataStore.data.map { preferences -> preferences[GESTURE_RIGHT_HEIGHT_DP_KEY] ?: 200 }
+
+    override suspend fun setGestureRightHeightDp(dp: Int) {
+        dataStore.edit { preferences -> preferences[GESTURE_RIGHT_HEIGHT_DP_KEY] = dp.coerceIn(0, 999) }
+    }
+
     override val gpcEnabled: Flow<Boolean> =
         dataStore.data.map { preferences -> preferences[GPC_ENABLED_KEY] ?: false }
 
@@ -799,13 +876,6 @@ class DataStoreEngineSettings(
 
     // ---- Beta keys (spec 014, Settings lane) ----
 
-    override val dualEnabled: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[DUAL_ENABLED_KEY] ?: true }
-
-    override suspend fun setDualEnabled(enabled: Boolean) {
-        dataStore.edit { preferences -> preferences[DUAL_ENABLED_KEY] = enabled }
-    }
-
     override val warnBeforeData: Flow<Boolean> =
         dataStore.data.map { preferences -> preferences[WARN_BEFORE_DATA_KEY] ?: true }
 
@@ -825,6 +895,90 @@ class DataStoreEngineSettings(
 
     override suspend fun setAskBeforeRemove(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[ASK_BEFORE_REMOVE_KEY] = enabled }
+    }
+
+    override val skipDownloadEditorGlobal: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[SKIP_DOWNLOAD_EDITOR_GLOBAL_KEY] ?: false }
+
+    override suspend fun setSkipDownloadEditorGlobal(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[SKIP_DOWNLOAD_EDITOR_GLOBAL_KEY] = enabled }
+    }
+
+    override val showDownloadProgressAtBottom: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[SHOW_DOWNLOAD_PROGRESS_AT_BOTTOM_KEY] ?: false }
+
+    override suspend fun setShowDownloadProgressAtBottom(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[SHOW_DOWNLOAD_PROGRESS_AT_BOTTOM_KEY] = enabled }
+    }
+
+    override val showFloatingDownloadButton: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[SHOW_FLOATING_DOWNLOAD_BUTTON_KEY] ?: false }
+
+    override suspend fun setShowFloatingDownloadButton(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[SHOW_FLOATING_DOWNLOAD_BUTTON_KEY] = enabled }
+    }
+
+    override val batteryPromptDismissed: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[BATTERY_PROMPT_DISMISSED_KEY] ?: false }
+
+    override suspend fun setBatteryPromptDismissed(dismissed: Boolean) {
+        dataStore.edit { preferences -> preferences[BATTERY_PROMPT_DISMISSED_KEY] = dismissed }
+    }
+
+    override val safDownloadFolderUri: Flow<String?> =
+        dataStore.data.map { preferences -> preferences[SAF_DOWNLOAD_FOLDER_URI_KEY] }
+
+    override suspend fun setSafDownloadFolderUri(uri: String?) {
+        dataStore.edit { preferences ->
+            if (uri == null) preferences.remove(SAF_DOWNLOAD_FOLDER_URI_KEY)
+            else preferences[SAF_DOWNLOAD_FOLDER_URI_KEY] = uri
+        }
+    }
+
+    override val downloadFolderPrimary: Flow<String?> =
+        dataStore.data.map { preferences -> preferences[DOWNLOAD_FOLDER_PRIMARY_KEY] }
+
+    override suspend fun setDownloadFolderPrimary(folder: String?) {
+        dataStore.edit { preferences ->
+            if (folder == null) preferences.remove(DOWNLOAD_FOLDER_PRIMARY_KEY)
+            else preferences[DOWNLOAD_FOLDER_PRIMARY_KEY] = folder
+        }
+    }
+
+    override val downloadFolderSecondary: Flow<String?> =
+        dataStore.data.map { preferences -> preferences[DOWNLOAD_FOLDER_SECONDARY_KEY] }
+
+    override suspend fun setDownloadFolderSecondary(folder: String?) {
+        dataStore.edit { preferences ->
+            if (folder == null) preferences.remove(DOWNLOAD_FOLDER_SECONDARY_KEY)
+            else preferences[DOWNLOAD_FOLDER_SECONDARY_KEY] = folder
+        }
+    }
+
+    override val folderHistory: Flow<List<String>> =
+        dataStore.data.map { preferences ->
+            preferences[FOLDER_HISTORY_KEY]?.toList().orEmpty()
+        }
+
+    override suspend fun recordFolderUsed(folder: String) {
+        val clean = folder.trim()
+        if (clean.isEmpty()) return
+        dataStore.edit { preferences ->
+            val history = preferences[FOLDER_HISTORY_KEY]?.toList().orEmpty()
+            val updated = (listOf(clean) + history.filter { it != clean }).take(10)
+            preferences[FOLDER_HISTORY_KEY] = updated.toSet()
+        }
+    }
+
+    override val megaToken: Flow<String?> =
+        dataStore.data.map { preferences -> preferences[MEGA_TOKEN_KEY] }
+
+    override suspend fun setMegaToken(token: String?) {
+        dataStore.edit { preferences ->
+            val clean = token?.trim()?.takeIf { it.isNotEmpty() }
+            if (clean == null) preferences.remove(MEGA_TOKEN_KEY)
+            else preferences[MEGA_TOKEN_KEY] = clean
+        }
     }
 
     override val dailyMobileDataCapBytes: Flow<Long?> =
@@ -870,16 +1024,12 @@ class DataStoreEngineSettings(
         val WIFI_ONLY_GLOBAL_KEY = booleanPreferencesKey("wifi_only_global")
         val ALLOW_METERED_GLOBAL_KEY = booleanPreferencesKey("allow_metered_global")
         val CHARGING_ONLY_DOWNLOADS_KEY = booleanPreferencesKey("charging_only_downloads")
+        val SMART_DOWNLOAD_KEY = booleanPreferencesKey("smart_download")
+        val PAUSE_ON_BATTERY_SAVER_KEY = booleanPreferencesKey("pause_on_battery_saver")
+        val CLIPBOARD_CAPTURE_KEY = booleanPreferencesKey("clipboard_capture")
         val LAST_CHUNK_DOWNLOAD_IDS_KEY = stringPreferencesKey("last_chunk_download_ids")
         val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
         val LITE_MODE_KEY = booleanPreferencesKey("lite_mode")
-        val NIA_ENABLED_KEY = booleanPreferencesKey("nia_enabled")
-        val MCP_ENABLED_KEY = booleanPreferencesKey("mcp_enabled")
-        val MCP_AUTO_OFF_MINUTES_KEY = intPreferencesKey("mcp_auto_off_minutes")
-        val AI_PERM_DOWNLOADS_KEY = booleanPreferencesKey("ai_perm_downloads")
-        val AI_PERM_QUEUE_KEY = booleanPreferencesKey("ai_perm_queue")
-        val AI_PERM_BROWSER_KEY = booleanPreferencesKey("ai_perm_browser")
-        val MCP_LAST_PAIRING_AT_KEY = longPreferencesKey("mcp_last_pairing_at")
         val ANALYTICS_OPT_IN_KEY = booleanPreferencesKey("analytics_opt_in")
         val CRASH_REPORTING_OPT_IN_KEY = booleanPreferencesKey("crash_reporting_opt_in")
         val APP_LOCK_ENABLED_KEY = booleanPreferencesKey("app_lock_enabled")
@@ -902,16 +1052,30 @@ class DataStoreEngineSettings(
         val HTTPS_ONLY_MODE_KEY = booleanPreferencesKey("https_only_mode")
         val DATA_SAVER_ENABLED_KEY = booleanPreferencesKey("data_saver_enabled")
         val DNT_ENABLED_KEY = booleanPreferencesKey("dnt_enabled")
+        val RESTORE_TABS_ON_STARTUP_KEY = booleanPreferencesKey("restore_tabs_on_startup")
+        val GESTURE_LEFT_TOP_TO_BOTTOM_KEY = booleanPreferencesKey("gesture_left_top_to_bottom")
+        val GESTURE_LEFT_HEIGHT_DP_KEY = intPreferencesKey("gesture_left_height_dp")
+        val GESTURE_RIGHT_TOP_TO_BOTTOM_KEY = booleanPreferencesKey("gesture_right_top_to_bottom")
+        val GESTURE_RIGHT_HEIGHT_DP_KEY = intPreferencesKey("gesture_right_height_dp")
         val GPC_ENABLED_KEY = booleanPreferencesKey("gpc_enabled")
         val SAFE_BROWSING_ENABLED_KEY = booleanPreferencesKey("safe_browsing_enabled")
         val BROWSER_TEXT_SIZE_KEY = intPreferencesKey("browser_text_size")
         val HOMEPAGE_URL_KEY = stringPreferencesKey("homepage_url")
         val DEFAULT_UA_PROFILE_KEY = stringPreferencesKey("default_ua_profile")
         // Beta keys (spec 014, Settings lane).
-        val DUAL_ENABLED_KEY = booleanPreferencesKey("dual_enabled")
         val WARN_BEFORE_DATA_KEY = booleanPreferencesKey("warn_before_data")
         val STOP_ON_ROAMING_KEY = booleanPreferencesKey("stop_on_roaming")
         val ASK_BEFORE_REMOVE_KEY = booleanPreferencesKey("ask_before_remove")
+        // Spec 025 Batch G1 keys.
+        val SKIP_DOWNLOAD_EDITOR_GLOBAL_KEY = booleanPreferencesKey("skip_download_editor_global")
+        val SHOW_DOWNLOAD_PROGRESS_AT_BOTTOM_KEY = booleanPreferencesKey("show_download_progress_at_bottom")
+        val SHOW_FLOATING_DOWNLOAD_BUTTON_KEY = booleanPreferencesKey("show_floating_download_button")
+        val BATTERY_PROMPT_DISMISSED_KEY = booleanPreferencesKey("battery_prompt_dismissed")
+        val SAF_DOWNLOAD_FOLDER_URI_KEY = stringPreferencesKey("saf_download_folder_uri")
+        val DOWNLOAD_FOLDER_PRIMARY_KEY = stringPreferencesKey("download_folder_primary")
+        val DOWNLOAD_FOLDER_SECONDARY_KEY = stringPreferencesKey("download_folder_secondary")
+        val FOLDER_HISTORY_KEY = stringSetPreferencesKey("folder_history")
+        val MEGA_TOKEN_KEY = stringPreferencesKey("mega_token")
         val DAILY_MOBILE_DATA_CAP_BYTES_KEY = longPreferencesKey("daily_mobile_data_cap_bytes")
         val DAILY_MOBILE_BYTES_USED_KEY = longPreferencesKey("daily_mobile_bytes_used")
         val DAILY_MOBILE_BYTES_DATE_KEY = stringPreferencesKey("daily_mobile_bytes_date")

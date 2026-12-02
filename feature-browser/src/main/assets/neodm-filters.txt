@@ -1,0 +1,76 @@
+! NeoDM filter list (spec 025 Batch C, §7)
+!
+! Our OWN list, written by us for this engine — the 1DM-filters
+! equivalent. It is NOT EasyList, NOT uBlock, NOT AdGuard: no rule,
+! pattern, or text was copied from any of them. The hostnames are our
+! own curated facts (the same 45 hosts as neodm-blocklist.txt, in
+! `||host^` form); the URL patterns and cosmetic selectors are generic
+! ad/tracker shapes written here.
+!
+! Format: Adblock Plus syntax (see FilterRuleParser). Lines starting
+! with '!' are comments.
+
+! ---- Ad serving (hosts) ----
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||adservice.google.com^
+||ads.yahoo.com^
+||adnxs.com^
+||adsystem.com^
+||amazon-adsystem.com^
+||adsrvr.org^
+||criteo.com^
+||criteo.net^
+||rubiconproject.com^
+||pubmatic.com^
+||openx.net^
+||moatads.com^
+||scorecardresearch.com^
+||advertising.com^
+||adsafeprotected.com^
+||smartadserver.com^
+||taboola.com^
+||outbrain.com^
+
+! ---- Analytics / tracking (hosts) ----
+||google-analytics.com^
+||analytics.google.com^
+||googletagmanager.com^
+||facebook.net^
+||connect.facebook.net^
+||hotjar.com^
+||mixpanel.com^
+||segment.io^
+||segment.com^
+||amplitude.com^
+||matomo.org^
+||clarity.ms^
+||fullstory.com^
+||crazyegg.com^
+||mouseflow.com^
+||statcounter.com^
+
+! ---- Trackers bundled in ad SDKs (hosts) ----
+||app-measurement.com^
+||firebase-settings.crashlytics.com^
+||adjust.com^
+||appsflyer.com^
+||branch.io^
+||kochava.com^
+
+! ---- Generic ad/tracker URL shapes (third-party only) ----
+*advertisement*$image,third-party
+*sponsored-content*$image,third-party
+*/ads/banner*$image,third-party
+*/popunder*$popup
+*/tracking/pixel*$image,third-party
+||pagead2.googlesyndication.com^$script,third-party
+
+! ---- Generic cosmetic hiding ----
+##.ad-container
+##.advertisement
+##[id*="google_ads"]
+##.adsbygoogle
+##.ad-banner
+##.sponsored

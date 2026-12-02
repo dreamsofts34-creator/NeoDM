@@ -215,6 +215,12 @@ fun NeoMediaSheet(state: NeoState, modifier: Modifier = Modifier) {
             else state.toast("Extractor is not available")
         },
         onDismiss = { state.mediaPanelOpen = false },
+        // Spec 025 Batch F (§5): the Grabber (the full list with
+        // multi-select / sort / search / filters / export).
+        onOpenGrabber = {
+            state.mediaPanelOpen = false
+            state.openGrabber()
+        },
         modifier = modifier,
     )
 }

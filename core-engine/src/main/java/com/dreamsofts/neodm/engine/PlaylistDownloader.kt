@@ -376,11 +376,14 @@ class PlaylistDownloader(
                 -> return outcome
                 is SegmentRunOutcome.Retryable -> {
                     attempts++
-                    if (attempts > ErrorClassifier.MAX_ATTEMPTS_PER_EPISODE) {
+                    // Spec 025 G2 (§26): the episode cap is the row's
+                    // `maxRetries` (default 5 = the old constant).
+                    if (attempts > row.maxRetries) {
                         return SegmentRunOutcome.EpisodeExhausted(outcome.reason)
                     }
                     val delay = ErrorClassifier.retryDelayMs(
                         outcome.status, outcome.retryAfterHeader, attempts - 1, nowMs(), random,
+                        maxAttempts = row.maxRetries,
                     ) ?: return SegmentRunOutcome.EpisodeExhausted(outcome.reason)
                     try {
                         delayMs(delay)
@@ -545,10 +548,16 @@ class PlaylistDownloader(
         if (keyUri == null) return conn.body
         val key = source.fetchKey(keyUri, row) ?: return null
         if (key.size != 16) return null
-        val ivHex = keyIvHex ?: return null
+        // The manifest IV wins; when the manifest states none, the
+        // stored IV from the HLS key list (UX-28) is the fallback —
+        // without an IV the segment cannot decrypt at all.
+        val iv: ByteArray? = keyIvHex?.let { hex ->
+            runCatching {
+                hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            }.getOrNull()?.takeIf { it.size == 16 }
+        } ?: source.fetchKeyIv(keyUri, row)
+        if (iv == null) return null
         return try {
-            val iv = ivHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-            if (iv.size != 16) return null
             val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
             cipher.init(
                 Cipher.DECRYPT_MODE,

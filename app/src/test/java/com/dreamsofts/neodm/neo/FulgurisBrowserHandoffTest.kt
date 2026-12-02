@@ -570,6 +570,12 @@ class FulgurisBrowserHandoffTest {
         // Proceeding works for this one load.
         client.onReceivedSslError(view, handler, error)
         state.answerSslError(true)
+        // Spec 025 H (§14): Proceed does not call handler.proceed()
+        // itself — it reloads with a one-time bypass, and the
+        // RELOAD's error proceeds via that bypass. Simulate the
+        // reload's error here (the test's handler stands in for the
+        // reload's handler).
+        client.onReceivedSslError(view, handler, error)
         assertTrue(handler.proceeded)
     }
 

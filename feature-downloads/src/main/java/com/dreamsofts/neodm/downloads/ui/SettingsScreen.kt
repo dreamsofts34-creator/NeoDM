@@ -61,14 +61,6 @@ import androidx.compose.ui.platform.LocalContext
 fun SettingsScreen(
     settings: EngineSettings,
     modifier: Modifier = Modifier,
-    // Phase 7.5 (T065): "Connect to Muse" row — this screen cannot
-    // see :mcp (module direction), so MainActivity passes the
-    // connected state down and the row navigates up.
-    museConnected: Boolean = false,
-    museClientName: String? = null,
-    onMuseConnectClick: () -> Unit = {},
-    // Phase 7.8 (T074): the audit-log screen.
-    onAuditLogClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -339,86 +331,13 @@ fun SettingsScreen(
                 )
             }
         }
-        item {
-            // Phase 6.0 (T019): the NIA toggle — its own section file
-            // (NiaSettings.kt) so Lane 7B's T072 appends the AI-access
-            // section to the same file.
-            NiaSettingsSection(settings = settings)
-        }
-        item {
-            // Phase 7.7 (T072): the AI-access toggles.
-            AiAccessSettingsSection(settings = settings)
-        }
-        item {
-            // Phase 7.5 (T065): "Connect to Muse" — pairing lives on
-            // its own screen (MuseConnectScreen in :app); this row is
-            // the entry point and shows the connected client, if any.
-            SettingsGroup(title = stringResource(R.string.settings_muse_connect)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable { onMuseConnectClick() }
-                        .semantics { contentDescription = context.getString(R.string.settings_muse_connect) },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.settings_muse_connect),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Text(
-                            text = if (museConnected && museClientName != null) {
-                                context.getString(R.string.settings_muse_connected_name, museClientName)
-                            } else {
-                                stringResource(R.string.settings_muse_not_connected)
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                    )
-                }
-            }
-        }
-        item {
-            // Phase 7.8 (T074): the audit log — every AI action,
-            // newest first; the screen carries the privacy note.
-            SettingsGroup(title = stringResource(R.string.settings_audit_log)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable { onAuditLogClick() }
-                        .semantics { contentDescription = context.getString(R.string.settings_audit_log) },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.settings_audit_log),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_audit_log_note),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                    )
-                }
-            }
-        }
     }
 }
 
 /**
- * Shared by the sections in this package (NiaSettings.kt): widened
- * from private in Phase 6.0 (T019) so the NIA section file can use
- * the same group/row as the rest of Settings.
+ * Shared by the sections in this package: widened from private in
+ * Phase 6.0 (T019) so the section files can use the same group/row
+ * as the rest of Settings.
  */
 @Composable
 internal fun SettingsGroup(

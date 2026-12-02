@@ -84,11 +84,19 @@ class ChunkRunnerTest {
 
         override suspend fun cancel(id: Long) = Unit
 
+        override suspend fun forceStart(id: Long) {
+            resumeCalls.add(id)
+        }
+
+        override suspend fun removeLeftoverParts(): Int = 0
+
         override suspend fun setDownloadSpeedLimit(id: Long, bytesPerSec: Long?) = Unit
 
         override suspend fun resumeIfSpaceAvailable() = Unit
 
         override suspend fun restartModule() = Unit
+
+        override suspend fun awaitReady() = Unit
 
         override fun observe(id: Long): Flow<DownloadEvent> = emptyFlow()
 

@@ -4,7 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.dreamsofts.neodm.automation.DownloadCommands
+import com.dreamsofts.neodm.automation.FileOpResult
 import com.dreamsofts.neodm.data.DownloadEntity
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.QueueRepository
@@ -64,15 +66,34 @@ class DownloadsListViewModel(
         val bytesPerSecond: Long,
         val categoryId: Long?,
         val queueId: Long?,
+        /** The download's URL (the row menu's copy / redownload actions). */
+        val url: String = "",
         /** The last health-check verdict for this link (null = never checked). */
         val health: LinkHealth? = null,
-    )
+        /** Spec 025 UX-15: true when this download has a scheduler row (enabled or not). */
+        val scheduled: Boolean = false,
+        /**
+         * Spec 025 Batch G1 (Batch E partial #1): the engine's failure
+         * / wait reason, verbatim (`LINK_EXPIRED`, `ROAMING`, …).
+         * The list shows it instead of guessing a stage — a row with
+         * `errorReason == "LINK_EXPIRED"` and status FAILED is the
+         * "Link expired" state, with the Refresh action.
+         */
+        val errorReason: String? = null,
+    ) {
+        /** True when this row is the "Link expired" state (§10). */
+        val linkExpired: Boolean get() = errorReason == "LINK_EXPIRED" && status == DownloadStatus.FAILED
+    }
 
     private val _branch = MutableStateFlow(ListBranch.ALL)
     val branch: StateFlow<ListBranch> = _branch.asStateFlow()
 
     private val _sort = MutableStateFlow(ListSort.DATE)
     val sort: StateFlow<ListSort> = _sort.asStateFlow()
+
+    /** Spec 025 UX-13: whether the branch's sort runs reversed. */
+    private val _sortReversed = MutableStateFlow(false)
+    val sortReversed: StateFlow<Boolean> = _sortReversed.asStateFlow()
 
     private val _filter = MutableStateFlow(ListFilter.ALL)
     val filter: StateFlow<ListFilter> = _filter.asStateFlow()
@@ -110,16 +131,37 @@ class DownloadsListViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     private val branchRows: Flow<List<DownloadEntity>> =
-        combine(_branch, _sort, _filter) { b, s, f -> Triple(b, s, f) }
-            .flatMapLatest { (b, s, f) ->
+        combine(_branch, _sort, _filter, _sortReversed) { b, s, f, r -> BranchSort(b, s, f, r) }
+            .flatMapLatest { (b, s, f, r) ->
                 commands.observeBranch(
                     statuses = branchStatuses(b, f),
                     sort = mapSort(s),
                     groupByQueue = b == ListBranch.QUEUES,
+                    reversed = r,
                 )
             }
 
-    val rows: StateFlow<List<RowUi>> = combine(branchRows, commands.list(), linkHealthStore.observeAll()) { entities, summaries, healthById ->
+    /** The branch + sort + filter + direction, as one combine key. */
+    private data class BranchSort(
+        val branch: ListBranch,
+        val sort: ListSort,
+        val filter: ListFilter,
+        val reversed: Boolean,
+    )
+
+    /**
+     * Spec 025 UX-15: the ids that have a scheduler row (the row
+     * menu's "Schedule…" dialog writes them). A row exists whether
+     * the schedule is enabled or not — the indicator shows the user
+     * a schedule is set; the runner only acts on enabled rows.
+     * Declared before [rows]: the rows flow combines it, and
+     * property initializers run in declaration order.
+     */
+    private val scheduledIds: StateFlow<Set<Long>> = commands.observeSchedules()
+        .map { list -> list.map { it.downloadId }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    val rows: StateFlow<List<RowUi>> = combine(branchRows, commands.list(), linkHealthStore.observeAll(), scheduledIds) { entities, summaries, healthById, scheduled ->
         val byId = summaries.associateBy { it.id }
         entities.map { entity ->
             val summary = byId[entity.id]
@@ -133,14 +175,87 @@ class DownloadsListViewModel(
                 bytesPerSecond = summary?.bytesPerSecond ?: 0L,
                 categoryId = entity.categoryId,
                 queueId = entity.queueId,
+                url = entity.url,
                 health = healthById[entity.id],
+                scheduled = entity.id in scheduled,
+                errorReason = summary?.errorReason,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** Spec 025 UX-15: the schedule dialog's target + its current row (null = no row yet). */
+    data class ScheduleDialogState(
+        val downloadId: Long,
+        val fileName: String,
+        val schedule: DownloadScheduleEntity?,
+    )
+
+    private val _scheduleDialog = MutableStateFlow<ScheduleDialogState?>(null)
+    val scheduleDialog: StateFlow<ScheduleDialogState?> = _scheduleDialog.asStateFlow()
+
+    /** Opens the schedule dialog for a row, loading its current row first. */
+    fun openScheduleDialog(row: RowUi) {
+        viewModelScope.launch {
+            _scheduleDialog.value = ScheduleDialogState(
+                downloadId = row.id,
+                fileName = row.fileName,
+                schedule = commands.getSchedule(row.id),
+            )
+        }
+    }
+
+    fun closeScheduleDialog() {
+        _scheduleDialog.value = null
+    }
+
+    /** Saves the dialog's schedule (enabled or not) and closes the dialog. */
+    fun saveSchedule(schedule: DownloadScheduleEntity) {
+        viewModelScope.launch {
+            commands.setSchedule(schedule)
+            _scheduleDialog.value = null
+        }
+    }
+
+    /** Removes the download's schedule entirely and closes the dialog. */
+    fun removeSchedule(downloadId: Long) {
+        viewModelScope.launch {
+            commands.clearSchedule(downloadId)
+            _scheduleDialog.value = null
+        }
+    }
+
+    /**
+     * Spec 025 UX-16: the last file-op outcome, shown by the list
+     * screen (a snackbar/toast); null = none. The message is the
+     * user-facing text from [fileOpMessageFor].
+     */
+    private val _fileOpMessage = MutableStateFlow<String?>(null)
+    val fileOpMessage: StateFlow<String?> = _fileOpMessage.asStateFlow()
+
+    fun clearFileOpMessage() {
+        _fileOpMessage.value = null
+    }
+
+    /** Spec 025 UX-16: decrypts a finished row's file (key/IV from the dialog). */
+    fun decryptFile(id: Long, keyB64: String, ivB64: String) {
+        viewModelScope.launch {
+            _fileOpMessage.value = fileOpMessageFor(commands.decryptFile(id, keyB64, ivB64))
+        }
+    }
+
+    /** Spec 025 UX-16: merges a finished row's split files (force = merge with gaps). */
+    fun mergeSplitFiles(id: Long, force: Boolean = false) {
+        viewModelScope.launch {
+            _fileOpMessage.value = fileOpMessageFor(commands.mergeSplitFiles(id, force))
+        }
+    }
+
     init {
         viewModelScope.launch {
             _branch.flatMapLatest { listPreferences.sort(it) }.collect { _sort.value = it }
+        }
+        viewModelScope.launch {
+            _branch.flatMapLatest { listPreferences.sortReversed(it) }.collect { _sortReversed.value = it }
         }
         viewModelScope.launch {
             _branch.flatMapLatest { listPreferences.filter(it) }.collect { _filter.value = it }
@@ -158,6 +273,11 @@ class DownloadsListViewModel(
 
     fun setSort(sort: ListSort) {
         viewModelScope.launch { listPreferences.setSort(_branch.value, sort) }
+    }
+
+    /** Spec 025 UX-13: flips the branch's sort direction (persisted per branch). */
+    fun setSortReversed(reversed: Boolean) {
+        viewModelScope.launch { listPreferences.setSortReversed(_branch.value, reversed) }
     }
 
     fun setFilter(filter: ListFilter) {
@@ -192,6 +312,131 @@ class DownloadsListViewModel(
     fun removeAll(deleteFiles: Boolean) {
         viewModelScope.launch {
             rows.value.forEach { commands.remove(it.id, deleteFiles) }
+        }
+    }
+
+    /**
+     * Spec 025 UX-13: removes every terminal row (COMPLETED /
+     * FAILED / CANCELLED / ERROR) from the list. Files are kept.
+     */
+    fun removeFinished() {
+        viewModelScope.launch {
+            commands.removeFinished()
+        }
+    }
+
+    /**
+     * Spec 025 UX-13: deletes orphaned `.part` files (no row
+     * references them) and reports how many were removed.
+     */
+    fun removeLeftoverParts() {
+        viewModelScope.launch {
+            val removed = commands.removeLeftoverParts()
+            _fileOpMessage.value = if (removed == 0) {
+                "No leftover files found"
+            } else {
+                "Removed $removed leftover file${if (removed == 1) "" else "s"}"
+            }
+        }
+    }
+
+    /**
+     * Spec 025 UX-13: moves a row one step up in the MANUAL order
+     * (swaps its priority with the row above it). A no-op at the
+     * top of the list. Visible only under the MANUAL sort — the
+     * other sorts re-order the list by their own key.
+     */
+    fun moveUp(id: Long) {
+        viewModelScope.launch {
+            val current = rows.value
+            val index = current.indexOfFirst { it.id == id }
+            if (index <= 0) return@launch
+            commands.swapPriority(id, current[index - 1].id)
+        }
+    }
+
+    /** Spec 025 UX-13: moves a row one step down in the MANUAL order. A no-op at the bottom. */
+    fun moveDown(id: Long) {
+        viewModelScope.launch {
+            val current = rows.value
+            val index = current.indexOfFirst { it.id == id }
+            if (index < 0 || index >= current.lastIndex) return@launch
+            commands.swapPriority(id, current[index + 1].id)
+        }
+    }
+
+    /** Spec 025 UX-14: starts a download now, bypassing the queue cap. */
+    fun forceStart(id: Long) {
+        viewModelScope.launch { commands.forceStart(id) }
+    }
+
+    /** Spec 025 UX-14: re-verifies a finished row's file (size + hash). */
+    fun recheck(id: Long) {
+        viewModelScope.launch {
+            _fileOpMessage.value = fileOpMessageFor(commands.recheck(id))
+        }
+    }
+
+    /** Spec 025 UX-14: renames a finished row's file. */
+    fun renameFile(id: Long, newName: String) {
+        viewModelScope.launch {
+            _fileOpMessage.value = fileOpMessageFor(commands.renameFile(id, newName))
+        }
+    }
+
+    /** Spec 025 UX-14: copies a finished row's file into the same folder. */
+    fun copyFile(id: Long) {
+        viewModelScope.launch {
+            _fileOpMessage.value = fileOpMessageFor(commands.copyFile(id))
+        }
+    }
+
+    /** Spec 025 UX-14: moves a finished row's file into [destinationFolder]. */
+    fun moveFile(id: Long, destinationFolder: String) {
+        viewModelScope.launch {
+            _fileOpMessage.value = fileOpMessageFor(commands.moveFile(id, destinationFolder))
+        }
+    }
+
+    /**
+     * Spec 025 UX-18: the export text for the currently listed rows
+     * (one `name|url` line per download). The screen shares / saves
+     * it; [_exportText] is cleared after the screen consumes it.
+     */
+    private val _exportText = MutableStateFlow<String?>(null)
+    val exportText: StateFlow<String?> = _exportText.asStateFlow()
+
+    fun exportLinks() {
+        viewModelScope.launch {
+            val pairs = commands.exportLinks(rows.value.map { it.id })
+            _exportText.value = com.dreamsofts.neodm.downloads.DownloadLinkExporter.build(
+                pairs.map { (name, url) ->
+                    com.dreamsofts.neodm.downloads.DownloadLinkExporter.ExportedLink(name, url)
+                },
+            )
+        }
+    }
+
+    fun clearExportText() {
+        _exportText.value = null
+    }
+
+    /**
+     * Spec 025 UX-14: downloads the same URL again as a fresh row
+     * (a plain redownload — same URL, same name, defaults). The
+     * "with options" variant opens the add sheet pre-filled instead
+     * (the screen navigates there).
+     */
+    fun redownload(id: Long) {
+        viewModelScope.launch {
+            val row = rows.value.firstOrNull { it.id == id } ?: return@launch
+            if (row.url.isBlank()) return@launch
+            commands.add(
+                com.dreamsofts.neodm.engine.EnqueueRequest(
+                    url = row.url,
+                    fileNameOverride = row.fileName,
+                ),
+            )
         }
     }
 
@@ -249,8 +494,27 @@ class DownloadsListViewModel(
             ListSort.SIZE -> DownloadSort.SIZE
             ListSort.DATE -> DownloadSort.DATE
             ListSort.STATUS -> DownloadSort.STATUS
+            ListSort.MANUAL -> DownloadSort.MANUAL
         }
     }
+}
+
+/**
+ * Spec 025 UX-16: the user-facing message for a file-op outcome —
+ * the result's reason, never a stack trace. Pure, unit-tested.
+ */
+fun fileOpMessageFor(result: FileOpResult): String = when (result) {
+    is FileOpResult.Done -> if (result.warning != null) {
+        "Saved ${result.fileName} — ${result.warning}"
+    } else {
+        "Saved ${result.fileName}"
+    }
+    FileOpResult.NotFound -> "No file to operate on"
+    FileOpResult.Unavailable -> "File operations are unavailable"
+    FileOpResult.NoSplitParts -> "No split parts found for this file"
+    is FileOpResult.IncompleteParts ->
+        "Parts incomplete — missing part ${result.missing.joinToString(", ")}"
+    is FileOpResult.Failed -> result.reason
 }
 
 /** MainActivity builds the list's ViewModel through this factory. */

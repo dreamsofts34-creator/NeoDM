@@ -268,6 +268,147 @@ val MIGRATION_4_5: Migration = object : Migration(4, 5) {
 }
 
 /**
+ * Spec 025 G2 (§26 + §11): the 1DM engine-model columns on
+ * `downloads` (identity / network / progress-state / segmented /
+ * A/V-split / retry / flags groups) + two new tables —
+ * `resume_records` (the persisted `Resume` object) and
+ * `download_schedules` (the per-download + global scheduler).
+ *
+ * Every `ALTER TABLE` default matches the entity's
+ * `@ColumnInfo(defaultValue)` exactly — Room validates the migrated
+ * schema against the fresh-create schema, defaults included. New
+ * string columns are nullable (no default); new boolean/long/int
+ * columns carry their entity default. Existing rows get the "no
+ * feature" value (null / 0 / false / the 1DM default), so the
+ * migration is a pure `ALTER TABLE` set + two `CREATE TABLE`s.
+ * The `CREATE TABLE` SQL is copied from Room's fresh-create
+ * (`NeoDMDatabase_Impl.createAllTables`) — never hand-write it
+ * differently; if Room regenerates it, copy the new text here.
+ */
+val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // ---- §26 identity group ----
+        db.execSQL("ALTER TABLE downloads ADD COLUMN uuid TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN identifier TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN `key` TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN nameOrig TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN nameTitle TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN rawUri TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN secureUri TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN dirIsFolder INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN jsonPath TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN scriptId TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN scriptDownloadId TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN linkType TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN specialType TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN type TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN flags INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN expandDetails INTEGER NOT NULL DEFAULT 0")
+        // ---- §26 network group ----
+        db.execSQL("ALTER TABLE downloads ADD COLUMN refererOriginal TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN useReferer INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN additionalHeadersJson TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN additionalFieldsJson TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN additionalFileDetailsJson TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN contentEncoding TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN authUser TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN authCredentialRef TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN forceDownload INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN systemDownload INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN systemDownloadId INTEGER")
+        // ---- §26 progress/state group ----
+        db.execSQL("ALTER TABLE downloads ADD COLUMN lastCompletedBytes INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN tempLengthBytes INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN downloadedInSessionBytes INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN activeTimeMs INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN lastActiveTimeMs INTEGER")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN completedAtMs INTEGER")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN runtimeSeconds REAL NOT NULL DEFAULT 0.0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN extraMessage TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN forceStopped INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN retryRequested INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN fromScheduler INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN scheduled INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN moveFile INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN moved INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN oldPartsType TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN useUuidForPartsName INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN splitFileType TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN conversionNeeded INTEGER NOT NULL DEFAULT 0")
+        // ---- §11/§26 retry model ----
+        db.execSQL("ALTER TABLE downloads ADD COLUMN maxRetries INTEGER NOT NULL DEFAULT 5")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN retriedInSession INTEGER NOT NULL DEFAULT 0")
+        // ---- §26 segmented group ----
+        db.execSQL("ALTER TABLE downloads ADD COLUMN threadCount INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN threadCountUser INTEGER")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN threadnum INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN totalPartsCount INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN totalPartsFinished INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN acceptRanges INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN advanceDownloadMethod TEXT")
+        // ---- §26 A/V split group ----
+        db.execSQL("ALTER TABLE downloads ADD COLUMN audioUri TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avAudioAcceptRanges INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avAudioFinished INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avAudioLength INTEGER")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avVideoAcceptRanges INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avVideoFinished INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avVideoLength INTEGER")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN hasNoAudio INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN ffmpegConcatRequired INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN ffmpegConcatRequiredForAudio INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN ffmpegConcatRequiredForVideo INTEGER NOT NULL DEFAULT 0")
+        // ---- §26 resume + flags + speed limits ----
+        db.execSQL("ALTER TABLE downloads ADD COLUMN useDBResume INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN fileMissing INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN isStream INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN upLimitBytesPerSec INTEGER")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN downLimitScheduler INTEGER")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN wifiOnlyScheduler INTEGER NOT NULL DEFAULT 0")
+        // ---- New tables ----
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `resume_records` (" +
+                "`downloadId` INTEGER NOT NULL, " +
+                "`url` TEXT NOT NULL, " +
+                "`rangesJson` TEXT NOT NULL, " +
+                "`etag` TEXT, " +
+                "`lastModified` TEXT, " +
+                "`tempPathsJson` TEXT NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`downloadId`))",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `download_schedules` (" +
+                "`downloadId` INTEGER NOT NULL, " +
+                "`enabled` INTEGER NOT NULL, " +
+                "`startMinutes` INTEGER, " +
+                "`stopMinutes` INTEGER, " +
+                "`wifi` INTEGER NOT NULL, " +
+                "`wifiOn` INTEGER NOT NULL, " +
+                "`wifiOff` INTEGER NOT NULL, " +
+                "`speedLimitEnabled` INTEGER NOT NULL, " +
+                "`downLimit` INTEGER, " +
+                "`retryCount` INTEGER NOT NULL, " +
+                "`alarmClock` INTEGER NOT NULL, " +
+                "`sound` INTEGER NOT NULL, " +
+                "`ringtone` TEXT, " +
+                "`vibration` INTEGER NOT NULL, " +
+                "`notificationDisabled` INTEGER NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`downloadId`))",
+        )
+        // ---- Strip (spec 025): the MCP tables are gone in v6 — the
+        // fresh-create schema has no paired_devices / audit_log, so
+        // the migration drops them (their rows were AI pairing +
+        // audit records; nothing else reads them).
+        db.execSQL("DROP TABLE IF EXISTS `paired_devices`")
+        db.execSQL("DROP TABLE IF EXISTS `audit_log`")
+    }
+}
+
+/**
  * Phase 3 reference-data seeds (T009): the two built-in queues and the
  * six built-in categories (data-model.md §1.1). Main is inserted first,
  * so the migration's backfill resolves it by name, never by a hardcoded

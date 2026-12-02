@@ -1,0 +1,193 @@
+package com.dreamsofts.neodm.browser
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Hand-off decision tests (spec 025 Batch G1, §9): the pure
+ * decision tree — entry classification, the skip-editor decision,
+ * blob metadata helpers, data-URI MIME, magnet display, the
+ * refresh referer fallback. Pure JVM.
+ */
+class DownloadHandoffTest {
+
+    @Test
+    fun entryKindClassifiesBlobDataMagnetNormal() {
+        assertEquals(DownloadHandoff.EntryKind.BLOB, DownloadHandoff.entryKindOf("blob:https://example.com/abc"))
+        assertEquals(DownloadHandoff.EntryKind.DATA_URI, DownloadHandoff.entryKindOf("data:text/plain;base64,aGVsbG8="))
+        assertEquals(DownloadHandoff.EntryKind.MAGNET, DownloadHandoff.entryKindOf("magnet:?xt=urn:btih:abc"))
+        assertEquals(DownloadHandoff.EntryKind.NORMAL, DownloadHandoff.entryKindOf("https://example.com/file.zip"))
+    }
+
+    @Test
+    fun skipDecisionBlobDataUriAndServiceWorkerAlwaysShowEditor() {
+        // Even with the global pref set to skip, the special kinds
+        // always show the dialog — the editor is the only place
+        // their bytes are read / decoded / streamed.
+        assertEquals(
+            DownloadHandoff.SkipDecision.ShowEditor,
+            DownloadHandoff.decideSkipEditor(isBlob = true, isDataUri = false, isServiceWorker = false, perSiteSkip = true, globalSkipEditor = true),
+        )
+        assertEquals(
+            DownloadHandoff.SkipDecision.ShowEditor,
+            DownloadHandoff.decideSkipEditor(isBlob = false, isDataUri = true, isServiceWorker = false, perSiteSkip = true, globalSkipEditor = true),
+        )
+        assertEquals(
+            DownloadHandoff.SkipDecision.ShowEditor,
+            DownloadHandoff.decideSkipEditor(isBlob = false, isDataUri = false, isServiceWorker = true, perSiteSkip = true, globalSkipEditor = true),
+        )
+    }
+
+    @Test
+    fun skipDecisionPerSiteWinsOverGlobal() {
+        // Per-site skip (1) → direct start even when the global
+        // pref says show.
+        assertEquals(
+            DownloadHandoff.SkipDecision.DirectStart,
+            DownloadHandoff.decideSkipEditor(false, false, false, perSiteSkip = true, globalSkipEditor = false),
+        )
+        // Per-site show (0) → editor even when the global pref
+        // says skip.
+        assertEquals(
+            DownloadHandoff.SkipDecision.ShowEditor,
+            DownloadHandoff.decideSkipEditor(false, false, false, perSiteSkip = false, globalSkipEditor = true),
+        )
+    }
+
+    @Test
+    fun skipDecisionUnsetFallsBackToGlobal() {
+        assertEquals(
+            DownloadHandoff.SkipDecision.DirectStart,
+            DownloadHandoff.decideSkipEditor(false, false, false, perSiteSkip = null, globalSkipEditor = true),
+        )
+        assertEquals(
+            DownloadHandoff.SkipDecision.ShowEditor,
+            DownloadHandoff.decideSkipEditor(false, false, false, perSiteSkip = null, globalSkipEditor = false),
+        )
+    }
+
+    @Test
+    fun dataUriMimeTypeParsed() {
+        assertEquals("text/plain", DownloadHandoff.getDataUriMimeType("data:text/plain;base64,aGVsbG8="))
+        assertEquals("image/png", DownloadHandoff.getDataUriMimeType("data:image/png;base64,iVBORw0="))
+        assertNull(DownloadHandoff.getDataUriMimeType("data:;base64,aGVsbG8="))
+        assertNull(DownloadHandoff.getDataUriMimeType("https://example.com/file.txt"))
+    }
+
+    @Test
+    fun magnetDisplayNameDecodesDn() {
+        assertEquals(
+            "Big Buck Bunny",
+            DownloadHandoff.magnetDisplayName("magnet:?xt=urn:btih:abc&dn=Big+Buck+Bunny"),
+        )
+        assertNull(DownloadHandoff.magnetDisplayName("magnet:?xt=urn:btih:abc"))
+        assertNull(DownloadHandoff.magnetDisplayName("https://example.com/file.torrent"))
+    }
+
+    @Test
+    fun blobMetadataParsesRegistryJson() {
+        val json = """{"fileName":"clip.mp4","extension":"mp4","mimeType":"video/mp4","size":12345,"isFile":true}"""
+        val metadata = DownloadHandoff.parseBlobMetadataResult(json)
+        assertEquals("clip.mp4", metadata?.fileName)
+        assertEquals("mp4", metadata?.extension)
+        assertEquals("video/mp4", metadata?.mimeType)
+        assertEquals(12345L, metadata?.size)
+        assertEquals(true, metadata?.isFile)
+    }
+
+    @Test
+    fun blobMetadataNullWhenRegistryHasNoEntry() {
+        assertNull(DownloadHandoff.parseBlobMetadataResult(null))
+        assertNull(DownloadHandoff.parseBlobMetadataResult("null"))
+        assertNull(DownloadHandoff.parseBlobMetadataResult(""))
+        assertNull(DownloadHandoff.parseBlobMetadataResult("not json"))
+    }
+
+    @Test
+    fun blobContentLengthAndMimePreferMetadata() {
+        val metadata = DownloadHandoff.BlobMetadata("clip.mp4", "mp4", "video/mp4", 12345L, true)
+        assertEquals(12345L, DownloadHandoff.resolveBlobContentLength(metadata, -1L))
+        assertEquals("video/mp4", DownloadHandoff.resolveBlobMimeType(metadata, "application/octet-stream"))
+        assertEquals("clip.mp4", DownloadHandoff.resolveBlobFileName(metadata, "download"))
+        assertEquals(-1L, DownloadHandoff.resolveBlobContentLength(null, -1L))
+        assertEquals("fallback", DownloadHandoff.resolveBlobMimeType(null, "fallback"))
+    }
+
+    @Test
+    fun blobMetadataScriptJsonEncodesUrl() {
+        val script = DownloadHandoff.buildBlobMetadataScript("blob:https://example.com/a\"b")
+        assertTrue(script.contains("window.__ndm_blobs"))
+        assertTrue(script.contains("getMetadata"))
+        // The quote inside the URL is escaped, never raw.
+        assertFalse(script.contains("a\"b"))
+        assertTrue(script.contains("a\\\"b"))
+    }
+
+    @Test
+    fun blobRetainAndReleaseScripts() {
+        val retain = DownloadHandoff.buildBlobRetainScript("blob:https://example.com/x", "editor-1")
+        assertTrue(retain.contains("retain"))
+        assertTrue(retain.contains("editor-1"))
+        val release = DownloadHandoff.buildBlobReleaseScript("blob:https://example.com/x", "editor-1", true)
+        assertTrue(release.contains("release"))
+        assertTrue(release.contains("true"))
+    }
+
+    @Test
+    fun unsafeBlobExtensionsBlocked() {
+        assertFalse(DownloadHandoff.isSafeBlobExtension("exe"))
+        assertFalse(DownloadHandoff.isSafeBlobExtension("apk"))
+        assertFalse(DownloadHandoff.isSafeBlobExtension("js"))
+        assertTrue(DownloadHandoff.isSafeBlobExtension("mp4"))
+        assertTrue(DownloadHandoff.isSafeBlobExtension("pdf"))
+        assertTrue(DownloadHandoff.isSafeBlobExtension(""))
+    }
+
+    @Test
+    fun linkTypeDerivedFromMimeThenExtension() {
+        assertEquals("video", DownloadHandoff.deriveLinkType("https://example.com/x", "video/mp4"))
+        assertEquals("audio", DownloadHandoff.deriveLinkType("https://example.com/x.mp3", "application/octet-stream"))
+        assertEquals("image", DownloadHandoff.deriveLinkType("https://example.com/x.png", null))
+        assertEquals("file", DownloadHandoff.deriveLinkType("https://example.com/x", null))
+    }
+
+    @Test
+    fun refererAnyForRefreshPrefersReferrer() {
+        assertEquals("https://a.example/", DownloadHandoff.refererAnyForRefresh("https://a.example/", "https://b.example/"))
+        assertEquals("https://b.example/", DownloadHandoff.refererAnyForRefresh(null, "https://b.example/"))
+        assertEquals("https://b.example/", DownloadHandoff.refererAnyForRefresh("", "https://b.example/"))
+        assertNull(DownloadHandoff.refererAnyForRefresh(null, null))
+    }
+
+    @Test
+    fun builderDerivesNameAndType() {
+        val info = DownloadInfoBuilder()
+            .setUri("https://example.com/files/report.pdf")
+            .setContentType("application/pdf")
+            .setLength(1024L)
+            .setUserAgent("NeoDM/1.0")
+            .setReferer("https://example.com/")
+            .setRefererOriginal("https://example.com/")
+            .build()
+        assertEquals("report.pdf", info.fileName)
+        assertEquals("document", info.linkType)
+        assertEquals(1024L, info.contentLength)
+        assertEquals("NeoDM/1.0", info.userAgent)
+        assertEquals("https://example.com/", info.refererOriginal)
+        assertFalse(info.isBlob)
+        assertFalse(info.isServiceWorker)
+    }
+
+    @Test
+    fun builderContentDispositionWinsForName() {
+        val info = DownloadInfoBuilder()
+            .setUri("https://example.com/download?id=7")
+            .setContentDisposition("attachment; filename=\"invoice.pdf\"")
+            .setContentType("application/pdf")
+            .build()
+        assertEquals("invoice.pdf", info.fileName)
+    }
+}

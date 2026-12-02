@@ -15,6 +15,14 @@ enum class DownloadSort {
     SIZE,
     DATE,
     STATUS,
+    /**
+     * Spec 025 UX-13: the manual queue order — the promotion
+     * order (`priority DESC, createdAt ASC`), so a row moved up /
+     * down in the list stays where the user put it. The promotion
+     * query already orders this way; the list shows it only under
+     * this sort (the other sorts are the SQL's own ORDER BY).
+     */
+    MANUAL,
 }
 
 object BranchQueryBuilder {
@@ -31,6 +39,11 @@ object BranchQueryBuilder {
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+        /** Spec 025 UX-13: reverse the sort's default order
+         *  (NAME → Z–A, SIZE → smallest first, DATE → oldest first,
+         *  STATUS → status name descending, MANUAL → lowest priority
+         *  first). Default false = the long-standing order. */
+        reversed: Boolean = false,
     ): SimpleSQLiteQuery {
         val ordered = statuses?.sortedBy { it.name }.orEmpty()
         val sql = StringBuilder("SELECT * FROM downloads")
@@ -42,10 +55,11 @@ object BranchQueryBuilder {
         sql.append(" ORDER BY ")
         if (groupByQueue) sql.append("queueId ASC, ")
         when (sort) {
-            DownloadSort.NAME -> sql.append("fileName COLLATE NOCASE ASC")
-            DownloadSort.SIZE -> sql.append("COALESCE(totalBytes, -1) DESC")
-            DownloadSort.DATE -> sql.append("createdAt DESC")
-            DownloadSort.STATUS -> sql.append("status ASC, createdAt DESC")
+            DownloadSort.NAME -> sql.append(if (reversed) "fileName COLLATE NOCASE DESC" else "fileName COLLATE NOCASE ASC")
+            DownloadSort.SIZE -> sql.append(if (reversed) "COALESCE(totalBytes, -1) ASC" else "COALESCE(totalBytes, -1) DESC")
+            DownloadSort.DATE -> sql.append(if (reversed) "createdAt ASC" else "createdAt DESC")
+            DownloadSort.STATUS -> sql.append(if (reversed) "status DESC, createdAt ASC" else "status ASC, createdAt DESC")
+            DownloadSort.MANUAL -> sql.append(if (reversed) "priority ASC, createdAt ASC" else "priority DESC, createdAt ASC")
         }
         val args = ordered.map { it.name }.toTypedArray<Any?>()
         return SimpleSQLiteQuery(sql.toString(), args)
@@ -64,15 +78,18 @@ object BranchQueryBuilder {
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+        reversed: Boolean = false,
     ): List<DownloadEntity> {
         val filtered = if (statuses.isNullOrEmpty()) rows
         else rows.filter { it.status in statuses }
         val comparator: Comparator<DownloadEntity> = when (sort) {
-            DownloadSort.NAME -> compareBy { it.fileName.lowercase() }
-            DownloadSort.SIZE -> compareByDescending { it.totalBytes ?: -1L }
-            DownloadSort.DATE -> compareByDescending { it.createdAt }
-            DownloadSort.STATUS -> compareBy<DownloadEntity> { it.status.name }
-                .thenByDescending { it.createdAt }
+            DownloadSort.NAME -> if (reversed) compareByDescending { it.fileName.lowercase() } else compareBy { it.fileName.lowercase() }
+            DownloadSort.SIZE -> if (reversed) compareBy { it.totalBytes ?: -1L } else compareByDescending { it.totalBytes ?: -1L }
+            DownloadSort.DATE -> if (reversed) compareBy { it.createdAt } else compareByDescending { it.createdAt }
+            DownloadSort.STATUS -> if (reversed) compareByDescending<DownloadEntity> { it.status.name }.thenBy { it.createdAt }
+                else compareBy<DownloadEntity> { it.status.name }.thenByDescending { it.createdAt }
+            DownloadSort.MANUAL -> if (reversed) compareBy<DownloadEntity> { it.priority }.thenBy { it.createdAt }
+                else compareByDescending<DownloadEntity> { it.priority }.thenBy { it.createdAt }
         }
         val sorted = filtered.sortedWith(comparator)
         if (!groupByQueue) return sorted

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -31,12 +33,14 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,12 +96,23 @@ fun DownloadsListScreen(
     val queueNames by viewModel.queueNames.collectAsState()
     val aggregateBytesPerSecond by viewModel.aggregateBytesPerSecond.collectAsState()
     val runningCount by viewModel.runningCount.collectAsState()
+    // Spec 025 UX-15/16: the row menu's dialogs + the file-op outcome.
+    val scheduleDialog by viewModel.scheduleDialog.collectAsState()
+    val fileOpMessage by viewModel.fileOpMessage.collectAsState()
+    var decryptTarget by remember { mutableStateOf<DownloadsListViewModel.RowUi?>(null) }
+    val context = LocalContext.current
+    // The file-op outcome is transient: one Toast, then clear it so
+    // a recomposition never re-shows it.
+    LaunchedEffect(fileOpMessage) {
+        val message = fileOpMessage ?: return@LaunchedEffect
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        viewModel.clearFileOpMessage()
+    }
 
     // Phase 3.3.3 (T030/T032, FR-3.3-07/08): notifications state.
     // Read fresh on every composition: the value changes when the
     // user answers the system dialog or returns from settings, and
     // row updates recompose this screen while downloads run.
-    val context = LocalContext.current
     val notificationAsked by viewModel.notificationPermissionAsked.collectAsState()
     val notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
     val activity = context as? Activity
@@ -232,6 +247,9 @@ fun DownloadsListScreen(
                                 row = item.row,
                                 onClick = { onDownloadClick(item.row.id) },
                                 onRefresh = { viewModel.refresh(item.row.id) },
+                                onSchedule = { viewModel.openScheduleDialog(item.row) },
+                                onDecrypt = { decryptTarget = item.row },
+                                onMerge = { force -> viewModel.mergeSplitFiles(item.row.id, force) },
                             )
                         }
                     }
@@ -247,6 +265,26 @@ fun DownloadsListScreen(
             Icon(
                 imageVector = Icons.Filled.Add,
                 contentDescription = "Add download",
+            )
+        }
+        // Spec 025 UX-15: the per-download schedule dialog.
+        scheduleDialog?.let { dialogState ->
+            ScheduleDialog(
+                state = dialogState,
+                onSave = viewModel::saveSchedule,
+                onRemove = viewModel::removeSchedule,
+                onDismiss = viewModel::closeScheduleDialog,
+            )
+        }
+        // Spec 025 UX-16: the decrypt dialog for a finished row.
+        decryptTarget?.let { target ->
+            DecryptDialog(
+                fileName = target.fileName,
+                onDecrypt = { key, iv ->
+                    viewModel.decryptFile(target.id, key, iv)
+                    decryptTarget = null
+                },
+                onDismiss = { decryptTarget = null },
             )
         }
     }
@@ -315,6 +353,7 @@ private fun sortLabel(sort: ListSort): String = when (sort) {
     ListSort.SIZE -> "Size"
     ListSort.DATE -> "Date"
     ListSort.STATUS -> "Status"
+    ListSort.MANUAL -> "Manual"
 }
 
 @Composable
@@ -378,7 +417,14 @@ private fun DownloadRow(
     row: DownloadsListViewModel.RowUi,
     onClick: () -> Unit,
     onRefresh: () -> Unit,
+    /** Spec 025 UX-15: the row menu's "Schedule…" (every row). */
+    onSchedule: () -> Unit,
+    /** Spec 025 UX-16: the row menu's "Decrypt file…" (finished rows). */
+    onDecrypt: () -> Unit,
+    /** Spec 025 UX-16: the row menu's merge actions (finished rows; force = merge with gaps). */
+    onMerge: (Boolean) -> Unit,
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     val fraction = row.totalBytes
         ?.takeIf { it > 0 }
         ?.let { row.downloadedBytes.toDouble() / it }
@@ -425,6 +471,16 @@ private fun DownloadRow(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
+                // Spec 025 UX-15: the "Scheduled" indicator — the row
+                // has a scheduler row (enabled or not).
+                if (row.scheduled) {
+                    Text(
+                        text = "Scheduled",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("scheduled-indicator"),
+                    )
+                }
                 // Phase 6.4 (T044, FR-647): the link-health indicator.
                 // HEALTHY shows nothing (no noise for a live link);
                 // DEAD warns in the error colour with a Refresh action
@@ -462,6 +518,49 @@ private fun DownloadRow(
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = FontFamily.Monospace,
             )
+            // Spec 025 UX-15/16: the per-row menu — Schedule… on
+            // every row; the file ops on finished rows only (they
+            // need a published file to operate on).
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "Row actions",
+                    )
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Schedule…") },
+                        onClick = {
+                            menuExpanded = false
+                            onSchedule()
+                        },
+                    )
+                    if (row.status == DownloadStatus.COMPLETED) {
+                        DropdownMenuItem(
+                            text = { Text("Decrypt file…") },
+                            onClick = {
+                                menuExpanded = false
+                                onDecrypt()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Merge split files") },
+                            onClick = {
+                                menuExpanded = false
+                                onMerge(false)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Force-merge") },
+                            onClick = {
+                                menuExpanded = false
+                                onMerge(true)
+                            },
+                        )
+                    }
+                }
+            }
         }
         Row(
             modifier = Modifier

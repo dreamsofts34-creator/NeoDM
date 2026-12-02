@@ -28,9 +28,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dreamsofts.neodm.BuildConfig
+import com.dreamsofts.neodm.neo.GestureEdge
 import com.dreamsofts.neodm.neo.downloadFolderPath
 import com.dreamsofts.neodm.neo.formatSpeedLimitBps
+import com.dreamsofts.neodm.neo.isValidGestureHeightInput
 import com.dreamsofts.neodm.neo.isValidSpeedLimitInput
+import com.dreamsofts.neodm.neo.parseGestureHeightDp
 import com.dreamsofts.neodm.neo.parseSpeedLimitKiBps
 import com.neodm.ui.components.*
 import com.neodm.ui.model.NeoState
@@ -73,6 +76,8 @@ fun SettingsScreen(
     var showSearchEngineDialog by remember { mutableStateOf(false) }
     var showHomepageDialog by remember { mutableStateOf(false) }
     var showTextSizeDialog by remember { mutableStateOf(false) }
+    // Spec 025 UX-11: the gesture-height dialog — which edge it edits (null = closed).
+    var gestureHeightEdge by remember { mutableStateOf<GestureEdge?>(null) }
     // The real publish folder (MediaStore Downloads, relative path
     // "Download/"): the public Downloads directory.
     val folderPath = remember { downloadFolderPath() }
@@ -84,31 +89,14 @@ fun SettingsScreen(
         ScreenTitle("Settings", Modifier.padding(top = 2.dp, bottom = 20.dp))
 
         ExclusiveCard(
-            title = "Dual connection",
-            body = "Download over Wi‑Fi and mobile data at the same time for one faster transfer.",
-            // The footer shows the real effective state (Beta, Bug 2
-            // Phase A): ON only when both transports are available.
-            // It never claims a cap — the daily cap lives on the Dual
-            // screen, with its real value.
-            footer = dualCardFooter(state),
-            onClick = { state.subPage = SubPage.Dual },
+            title = "Mobile data",
+            body = "Daily cap, warnings and roaming rules for downloads on mobile data.",
+            footer = if (state.pauseOnMobile) "Wi‑Fi only" else "Mobile data allowed",
+            onClick = { state.subPage = SubPage.MobileData },
         ) {
             NeoSwitch(
-                state.dualEnabled,
-                Modifier.clip(CircleShape).clickable { state.applyDualPreference(!state.dualPreference) },
-            )
-        }
-        ExclusiveCard(
-            title = "AI control",
-            body = "Let Claude Code, Cursor or any MCP client manage your queue from your own network.",
-            footer = "7 tools · local network only",
-            onClick = { state.subPage = SubPage.Ai },
-        ) {
-            Text(
-                if (state.aiEnabled) "ON" else "OFF",
-                style = mono(11f, if (state.aiEnabled) c.bg else c.mute, FontWeight.Bold),
-                modifier = Modifier.background(if (state.aiEnabled) c.ink else c.line, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                !state.pauseOnMobile,
+                Modifier.clip(CircleShape).clickable { state.applyPauseOnMobile(!state.pauseOnMobile) },
             )
         }
 
@@ -128,12 +116,21 @@ fun SettingsScreen(
             ) {
                 ValueChevron(if (!speedLimitKnown) "—" else formatSpeedLimitBps(speedLimitBps))
             }
-            // pauseOnMobile IS the Wi-Fi-only rule, and Dual is the
-            // same rule's other view: Dual ON = mobile data allowed,
-            // so flipping one flips the other (applyPauseOnMobile keeps
-            // them consistent; the sync persists both).
+            // pauseOnMobile IS the Wi-Fi-only rule (the sync persists
+            // it to EngineSettings.wifiOnlyGlobal).
             ToggleRow("Pause on mobile data", state.pauseOnMobile, NeoIcon.Wifi, "Downloads wait on mobile data") {
                 state.applyPauseOnMobile(it)
+            }
+            // Spec 025 G2 (§11): the smart-download resume, the
+            // clipboard capture, and the battery-saver pause.
+            ToggleRow("Resume after reboot", state.smartDownload, NeoIcon.Refresh, "Interrupted downloads resume automatically") {
+                state.applySmartDownload(it)
+            }
+            ToggleRow("Clipboard capture", state.clipboardCapture, NeoIcon.Clip, "Offer a download when you copy a link") {
+                state.applyClipboardCapture(it)
+            }
+            ToggleRow("Pause on battery saver", state.pauseOnBatterySaver, NeoIcon.Battery, "Downloads pause when power saving turns on") {
+                state.applyPauseOnBatterySaver(it)
             }
             LinkRow("Queues & schedule", NeoIcon.Clock, onItemClick = onItemClick)
             LinkRow(
@@ -172,6 +169,13 @@ fun SettingsScreen(
                 )
             }
             ToggleRow("Ad & tracker blocker", state.adBlock, NeoIcon.Shield) { state.applyAdBlock(it) }
+            // Spec 025 Batch C (§7): the ad-blocker screen — lists,
+            // manual rules/hosts, whitelist, bad filters, maintenance
+            // (UX-32 tracker list editor, UX-33 maintenance actions).
+            SettingRow(
+                "Ad-blocker", NeoIcon.Shield,
+                onClick = { state.subPage = SubPage.AdBlocker },
+            ) { ValueChevron(null) }
             ToggleRow("HTTPS-only mode", state.httpsOnly, NeoIcon.Lock) { state.httpsOnly = it }
             // Spec 021 (B-06): the missing Browser rows, each wired.
             // Homepage — the Home button's page (the New Tab page, or
@@ -194,6 +198,8 @@ fun SettingsScreen(
             ToggleRow("Do Not Track", state.dntEnabled, NeoIcon.Eye) { state.applyDnt(it) }
             ToggleRow("Global Privacy Control", state.gpcEnabled, NeoIcon.Shield) { state.applyGpc(it) }
             ToggleRow("Safe Browsing", state.safeBrowsing, NeoIcon.Lock) { state.applySafeBrowsing(it) }
+            // Spec 025 H (§12): restore open tabs on startup (1DM's restoreLostTabs) — default ON.
+            ToggleRow("Restore tabs", state.restoreTabsOnStartup, NeoIcon.Refresh) { state.applyRestoreTabsOnStartup(it) }
             // Spec 022 (B-06): search suggestions — OFF by default, so
             // a keystroke never leaves the device unless opted in.
             ToggleRow("Search suggestions", state.searchSuggestEnabled, NeoIcon.Search) { state.applySearchSuggest(it) }
@@ -217,18 +223,6 @@ fun SettingsScreen(
             }
         }
 
-        SectionTitle("INTELLIGENCE")
-        Group {
-            // Beta: the NIA toggle used to live only in onboarding.
-            // It is a real setting (EngineSettings.niaEnabled); OFF =
-            // safe fixed defaults, ON = adaptive intelligence.
-            ToggleRow(
-                "Neo Intelligence Algorithm", state.niaEnabled, NeoIcon.Star,
-                "Adaptive downloads, tuned to your network and battery",
-                divider = false,
-            ) { state.niaEnabled = it }
-        }
-
         SectionTitle("RELIABILITY")
         Group {
             LinkRow("Keep downloads running", NeoIcon.Battery, onItemClick = onItemClick)
@@ -249,6 +243,40 @@ fun SettingsScreen(
             // for debugging (copy / save / clear + level and tag filters).
             SettingRow("Debug logs", NeoIcon.Terminal, divider = false, onClick = { state.subPage = SubPage.DebugLogs }) {
                 ValueChevron(null)
+            }
+        }
+
+        SectionTitle("ADVANCED")
+        Group {
+            // Spec 025 UX-11: the navigation-gesture override (1DM's
+            // per-edge dialog, as Settings rows). A top-to-bottom
+            // swipe from the left edge goes back, from the right edge
+            // goes forward; the height is the gesture's top-anchored
+            // strip in dp (0 = off for that edge). The note is 1DM's
+            // own caveat, restated: the override depends on the
+            // device, so it may not work as expected.
+            Text(
+                "Override system navigation gesture — it depends on your device, so it may not work as expected.",
+                color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            ToggleRow("Left edge swipe", state.gestureLeftTopToBottom, NeoIcon.Back, "Top to bottom goes back") {
+                state.applyGestureLeft(it, state.gestureLeftHeightDp)
+            }
+            SettingRow(
+                "Left edge height", NeoIcon.Sliders,
+                onClick = { gestureHeightEdge = GestureEdge.LEFT },
+            ) {
+                ValueChevron("${state.gestureLeftHeightDp} dp")
+            }
+            ToggleRow("Right edge swipe", state.gestureRightTopToBottom, NeoIcon.Forward, "Top to bottom goes forward") {
+                state.applyGestureRight(it, state.gestureRightHeightDp)
+            }
+            SettingRow(
+                "Right edge height", NeoIcon.Sliders, divider = false,
+                onClick = { gestureHeightEdge = GestureEdge.RIGHT },
+            ) {
+                ValueChevron("${state.gestureRightHeightDp} dp")
             }
         }
 
@@ -292,6 +320,18 @@ fun SettingsScreen(
                 onDismiss = { showTextSizeDialog = false },
             )
         }
+        // Spec 025 UX-11: the gesture-height editor for one edge.
+        gestureHeightEdge?.let { edge ->
+            GestureHeightDialog(
+                edge = edge,
+                currentDp = if (edge == GestureEdge.LEFT) state.gestureLeftHeightDp else state.gestureRightHeightDp,
+                onSave = { dp ->
+                    if (edge == GestureEdge.LEFT) state.applyGestureLeft(state.gestureLeftTopToBottom, dp)
+                    else state.applyGestureRight(state.gestureRightTopToBottom, dp)
+                },
+                onDismiss = { gestureHeightEdge = null },
+            )
+        }
 
         Text(
             "NeoDM ${BuildConfig.VERSION_NAME}\nSave only content you have the right to download.",
@@ -299,20 +339,6 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
         )
     }
-}
-
-/**
- * The Dual card footer — the real effective state (Beta, Bug 2 Phase
- * A). ON only when both transports are available; otherwise it says
- * which transport is missing (or that the preference is off), never
- * a guessed network generation ("4G" was a preview invention).
- */
-private fun dualCardFooter(state: NeoState): String = when {
-    state.dualEnabled -> "Wi‑Fi + mobile"
-    !state.wifiAvailable && !state.cellularAvailable -> "Off · no network"
-    !state.wifiAvailable -> "Off · mobile only"
-    !state.cellularAvailable -> "Off · Wi‑Fi only"
-    else -> "Off · Wi‑Fi only" // preference off
 }
 
 @Composable
@@ -465,6 +491,45 @@ private fun SpeedLimitDialog(
                     onDismiss()
                 },
                 enabled = valid && onSpeedLimitChange != null,
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** The gesture-height editor (spec 025 UX-11): 0–999 dp, 0 = off for that edge. */
+@Composable
+private fun GestureHeightDialog(
+    edge: GestureEdge,
+    currentDp: Int,
+    onSave: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(edge, currentDp) { mutableStateOf(currentDp.toString()) }
+    val valid = isValidGestureHeightInput(text)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (edge == GestureEdge.LEFT) "Left edge height" else "Right edge height", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Height (dp) — 0 means off") },
+                    singleLine = true,
+                    isError = !valid,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!valid) Text("Enter a whole number from 0 to 999.", color = Neo.colors.pri, fontSize = 12.5.sp)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    parseGestureHeightDp(text)?.let { onSave(it) }
+                    onDismiss()
+                },
+                enabled = valid,
             ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

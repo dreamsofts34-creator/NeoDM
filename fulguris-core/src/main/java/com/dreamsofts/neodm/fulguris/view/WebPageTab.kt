@@ -90,13 +90,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.View.OnTouchListener
 import android.view.ViewConfiguration
+import android.view.autofill.AutofillManager
 import android.view.GestureDetector.SimpleOnGestureListener
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebSettings
-import android.webkit.WebSettings.LOAD_DEFAULT
-import android.webkit.WebSettings.LOAD_NO_CACHE
-import android.webkit.WebSettings.LayoutAlgorithm
 import android.webkit.WebView
 import androidx.collection.ArrayMap
 import androidx.webkit.CustomHeader
@@ -104,21 +102,30 @@ import androidx.webkit.Profile
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.dreamsofts.neodm.fulguris.Capabilities
 import com.dreamsofts.neodm.fulguris.DomainSettings
 import com.dreamsofts.neodm.fulguris.FulgurisCorePreferences
 import com.dreamsofts.neodm.fulguris.FulgurisHost
-import com.dreamsofts.neodm.fulguris.adblock.AdBlocker
+import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
 import com.dreamsofts.neodm.fulguris.browser.TabModel
+import com.dreamsofts.neodm.fulguris.documentstart.DocumentStartScripts
+import com.dreamsofts.neodm.fulguris.documentstart.HideElementPickerBridge
+import com.dreamsofts.neodm.fulguris.documentstart.HideElementPickerScript
+import com.dreamsofts.neodm.fulguris.documentstart.JsBridge
+import com.dreamsofts.neodm.fulguris.documentstart.JsBridgeDeps
+import com.dreamsofts.neodm.fulguris.documentstart.MediaCaptureSink
 import com.dreamsofts.neodm.fulguris.constant.Hosts
 import com.dreamsofts.neodm.fulguris.constant.Schemes
 import com.dreamsofts.neodm.fulguris.constant.Uris
 import com.dreamsofts.neodm.fulguris.constant.WINDOWS_DESKTOP_USER_AGENT_PREFIX
 import com.dreamsofts.neodm.fulguris.download.FulgurisDownloadListener
 import com.dreamsofts.neodm.fulguris.extensions.ihs
+import com.dreamsofts.neodm.fulguris.sw.ServiceWorkerDownloadBridge
 import com.dreamsofts.neodm.fulguris.extensions.removeFromParent
 import com.dreamsofts.neodm.fulguris.favicon.FaviconModel
 import com.dreamsofts.neodm.fulguris.isSupported
+import com.dreamsofts.neodm.fulguris.pipeline.InMemoryRequestContextStore
+import com.dreamsofts.neodm.fulguris.pipeline.RequestContextStore
+import com.dreamsofts.neodm.fulguris.pipeline.TabResourceList
 import com.dreamsofts.neodm.fulguris.ssl.SslState
 import com.dreamsofts.neodm.fulguris.utils.FileUtils
 import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
@@ -142,7 +149,8 @@ class WebPageTab(
     val host: FulgurisHost,
     private val prefs: FulgurisCorePreferences,
     private val domainSettings: DomainSettings,
-    private val adBlocker: AdBlocker,
+    /** The §7 ad-block engine (spec 025 Batch C — the real three-engine AdBlock, via the host). */
+    private val networkAdBlock: NetworkAdBlock,
     private val faviconModel: FaviconModel,
     private val webRtcPermissionsModel: WebRtcPermissionsModel,
     /**
@@ -168,6 +176,24 @@ class WebPageTab(
      * Will be executed once and then cleared automatically.
      */
     internal var onLoadCompleteCallback: (() -> Unit)? = null
+
+    /**
+     * Spec 025 H (§13): true when the tab's renderer DIED by
+     * crashing (`RenderProcessGoneDetail.didCrash()`), false when the
+     * system killed it (e.g. for memory). Set in
+     * [onRenderProcessGone]; the host's didCrash() branch reads it
+     * (killed + blank URL → silent remove; crashed → card).
+     */
+    var renderProcessCrashed: Boolean = false
+
+    /**
+     * Spec 025 H (§13): crash-loop protection — set when the user
+     * retries a crashed tab (Reload from the crash card). The next
+     * session save omits this tab, so a kill during the retried load
+     * does not restore the crash-loop URL. Cleared when the tab's
+     * next page finishes loading (the tab is healthy again).
+     */
+    var excludeFromSession: Boolean = false
 
     /**
      * A tab initializer that should be run when the view is first attached.
@@ -204,6 +230,164 @@ class WebPageTab(
      */
     var downloadListener: FulgurisDownloadListener? = null
         private set
+
+    /**
+     * The popup token recorded by the §3.4 POPUP_OVERRIDE
+     * document-start script (spec 025 Batch C, §8; installed by
+     * Batch D): the script calls
+     * `prepareWindowOpen(pageUrl, url, features, isTop)` and the
+     * token correlates the JS call with the native
+     * `onCreateWindow`. [takePopupInfo] consumes it: one token per
+     * `window.open`.
+     */
+    var popupInfo: PopupInfo? = null
+        private set
+
+    /** Records a popup token (called by the JS bridge, Batch D). */
+    fun recordPopupInfo(info: PopupInfo) {
+        popupInfo = info
+    }
+
+    /** Takes (consumes) the pending popup token, or null when there is none. */
+    fun takePopupInfo(): PopupInfo? = popupInfo.also { popupInfo = null }
+
+    /**
+     * Clears the recorded popup token, but only when [token]
+     * matches the recorded one (Batch D, §3.4 — the script calls
+     * `clearWindowOpen(token)` in a finally after the original
+     * `open` returns; the native side has usually already
+     * consumed it via [takePopupInfo], so this is a cleanup for
+     * the case where no native window was created).
+     */
+    fun clearPopupInfo(token: String) {
+        if (popupInfo?.token == token) popupInfo = null
+    }
+
+    /**
+     * The one-shot DISABLE_NEW_WINDOW veto (§8 step c): when true, the
+     * next `onCreateWindow` is refused regardless of gesture or
+     * policy. Set by the JS layer (Batch D) when the script detects a
+     * policy-blocked `window.open`; consumed by the chrome client.
+     * One-shot, not sticky.
+     */
+    @Volatile
+    var disableNewWindow: Boolean = false
+
+    /**
+     * The JS-to-native bridge for this tab (spec 025 Batch D, §3):
+     * the document-start scripts call it as `window._ndmBridge`.
+     * Created in [createWebView] (after the client, so the
+     * pipeline's [xhrConsumedTracker][com.dreamsofts.neodm.fulguris.pipeline.XhrConsumedTracker]
+     * exists) and re-created with the WebView. Null before the
+     * WebView exists.
+     */
+    var jsBridge: JsBridge? = null
+        private set
+
+    /**
+     * The service-worker download bridge for this tab (spec 025
+     * Batch E, §4): the page-side script fetches through the
+     * worker and streams the body back in 32 KiB chunks. Created
+     * in [createWebView] (after the client — the pipeline's step
+     * 1 reads it live through
+     * [com.dreamsofts.neodm.fulguris.view.WebPageClient]'s
+     * `swProbe` lambda) and re-created with the WebView. Null
+     * before the WebView exists, and null when the device's
+     * System WebView lacks a required feature flag (then the
+     * bridge simply does not exist — downloads fall back to the
+     * normal path, and Debug logs record the missing bridge).
+     */
+    var serviceWorkerBridge: ServiceWorkerDownloadBridge? = null
+        private set
+
+    /**
+     * The media-capture sink the bridge forwards `handleM3u8Url`
+     * decisions to. NO_OP until Batch F wires the real sniffer.
+     * Setting it swaps the bridge's sink live (no re-install
+     * needed) — Batch F calls `tab.mediaCaptureSink = sink`.
+     */
+    @Volatile
+    var mediaCaptureSink: MediaCaptureSink = MediaCaptureSink.NO_OP
+        set(value) {
+            field = value
+            jsBridge?.mediaCaptureSink = value
+        }
+
+    /**
+     * The last element the long-press script reported (§19), with
+     * the time it was reported. [longClickPage] prefers this when
+     * fresh (5 seconds), falling back to the `HitTestResult`.
+     */
+    data class LongPressElement(
+        val href: String,
+        val src: String,
+        val text: String,
+        val reportedAtMs: Long,
+    )
+
+    /** The last long-press element the script reported, or null. */
+    @Volatile
+    var lastLongPressElement: LongPressElement? = null
+        private set
+
+    /** Record a long-press element reported by the script (§19). */
+    fun recordLongPressElement(href: String, src: String, text: String) {
+        lastLongPressElement = LongPressElement(href, src, text, System.currentTimeMillis())
+    }
+
+    /**
+     * The hide-element picker's bridge (spec 025 Batch D, §19):
+     * `window._ndmPickerBridge`. Created on demand by
+     * [startHideElementPicker]; the interface cannot be removed
+     * from the WebView, so its [HideElementPickerBridge.active]
+     * flag is the guard after the picker stops.
+     */
+    var hideElementPickerBridge: HideElementPickerBridge? = null
+        private set
+
+    /** True while the hide-element picker is running on this tab's page. */
+    val isHideElementPickerActive: Boolean
+        get() = hideElementPickerBridge?.active == true
+
+    /**
+     * Start the hide-element picker on this tab's page (§19): the
+     * bridge is added (once) and the picker script is injected
+     * into the live page. [onPicked] receives the picked element's
+     * unique CSS selector; [onCancelled] fires on Escape. The
+     * caller (the host) shows the confirm dialog that turns the
+     * selector into a `domain##selector` manual rule.
+     */
+    fun startHideElementPicker(onPicked: (selector: String) -> Unit, onCancelled: () -> Unit = {}) {
+        val view = webView ?: return
+        val bridge = hideElementPickerBridge ?: HideElementPickerBridge(
+            onPicked = { selector ->
+                stopHideElementPicker()
+                onPicked(selector)
+            },
+            onCancelled = {
+                stopHideElementPicker()
+                onCancelled()
+            },
+        ).also { hideElementPickerBridge = it }
+        bridge.active = true
+        // addJavascriptInterface is idempotent for the same name in
+        // practice, but only add once — re-adding replaces the
+        // object and drops the callbacks.
+        if (!pickerBridgeAdded) {
+            view.addJavascriptInterface(bridge, "_ndmPickerBridge")
+            pickerBridgeAdded = true
+        }
+        view.evaluateJavascript(HideElementPickerScript.PICKER_SCRIPT, null)
+    }
+
+    /** Stop the hide-element picker (removes the script from the page). */
+    fun stopHideElementPicker() {
+        hideElementPickerBridge?.active = false
+        webView?.evaluateJavascript(HideElementPickerScript.CLEANUP_SCRIPT, null)
+    }
+
+    /** True once the picker bridge has been added to this tab's WebView. */
+    private var pickerBridgeAdded: Boolean = false
 
     /**
      * The URL we tried to load
@@ -329,6 +513,32 @@ class WebPageTab(
      */
     internal val requestHeaders = ArrayMap<String, String>()
 
+    /**
+     * The per-tab intercepted-resource list (spec 025 Batch B, §2
+     * step 14 — 1DM's `LightningView.resourceList`): every
+     * non-localhost response the pipeline sees is recorded here.
+     * Batch F's sniffer/Grabber reads this list; its shape is
+     * stable ([InterceptedResource]).
+     */
+    val resourceList = TabResourceList()
+
+    /**
+     * The per-tab referer + GET-header cache (spec 025 Batch B, §2
+     * steps 16–17 — 1DM's `LightningView.referers` /
+     * `urlHeadersCache`): the §9 download hand-off reuses the page's
+     * headers/cookies from here.
+     */
+    val requestContext: RequestContextStore = InMemoryRequestContextStore()
+
+    /**
+     * 1DM's WebView settings, applied by [WebViewSettingsApplier]
+     * (spec 025 Batch A). One applier per tab; [settingsTarget] is
+     * the live adapter over this tab's WebView (see
+     * [RealWebSettingsTarget]).
+     */
+    private val settingsApplier = WebViewSettingsApplier(prefs, domainSettings, isIncognito)
+    private val settingsTarget = RealWebSettingsTarget()
+
     private val maxFling: Float
 
     private val application: Application
@@ -446,6 +656,16 @@ class WebPageTab(
         iTargetUrl = Uri.parse(tabInitializer.url())
 
         if (tabInitializer !is FreezableBundleInitializer) {
+            // Set the tab's mode fields BEFORE the WebView is
+            // created: createWebView runs initializePreferences (the
+            // applier), whose step 7 (colour mode) and step 11
+            // (client hints) read these fields. With the old order
+            // they saw the defaults (light / mobile) on the first
+            // page and the UA/hints were stale until the next
+            // navigation. The setters no-op without a WebView
+            // (webView is still null here), so this is safe.
+            desktopMode = domainSettings.desktopMode("")
+            darkMode = domainSettings.darkMode("")
             // Create our WebView now
             //TODO: it looks like our special URLs don't get frozen for some reason
             createWebView()
@@ -461,8 +681,6 @@ class WebPageTab(
             } else {
                 initializeContent(tabInitializer)
             }
-            desktopMode = domainSettings.desktopMode("")
-            darkMode = domainSettings.darkMode("")
         } else {
             // Our WebView will only be created whenever our tab goes to the foreground
             latentTabInitializer = tabInitializer
@@ -480,7 +698,7 @@ class WebPageTab(
      */
     private fun createWebView() {
 
-        webPageClient = WebPageClient(this, host, prefs, domainSettings, adBlocker)
+        webPageClient = WebPageClient(this, host, prefs, domainSettings, networkAdBlock)
         // The WebView is built programmatically (the fork has no layouts).
         // Scrollbar colours are set in code below.
         webView = WebViewEx(context)
@@ -522,11 +740,132 @@ class WebPageTab(
 
         initializePreferences()
 
+        // Spec 025 Batch D (§3): the JS-to-native bridge + the
+        // document-start scripts (installed once per WebView; they
+        // persist across renderer crashes — the ScriptHandler is
+        // tied to the WebView, not the renderer — so
+        // reinitWebViewOnCrash needs no re-install).
+        installDocumentStartScripts()
+
+        // Spec 025 Batch E (§4): the service-worker download
+        // bridge (installed once per WebView, next to the Batch D
+        // scripts — its page script is itself a document-start
+        // script, and its probe is the pipeline's step 1).
+        installServiceWorkerBridge()
+
+        // Spec 025 Batch F (§5): the WebView is ready — the host
+        // wires the tab's media-capture sink (the sniffer) now, so
+        // the bridge's `handleM3u8Url` decisions reach it from the
+        // first navigation. The tab's sink setter propagates to a
+        // live JsBridge, so this is safe even though the bridge was
+        // constructed above with the (still NO_OP) field value.
+        host.onTabWebViewCreated(this)
+
         // If search was active enable it again
         if (searchActive) {
             find(searchQuery)
         }
     }
+
+    /**
+     * Install the Batch D document-start engine on this tab's
+     * WebView (§3): the [JsBridge] as `window._ndmBridge`, the
+     * combined script (all 7 bits — the per-site variation happens
+     * inside each script's runtime mode check), and the long-press
+     * capture script. When the device's System WebView does not
+     * support `DOCUMENT_START_SCRIPT`, nothing is installed and
+     * the features that depend on the scripts degrade to
+     * intercept-only (logged — the host surfaces it in Debug logs
+     * via [FulgurisHost.onDocumentStartUnsupported]).
+     */
+    private fun installDocumentStartScripts() {
+        val view = webView ?: return
+        val bridge = JsBridge(
+            JsBridgeDeps(
+                domainSettings = domainSettings,
+                tabId = id.toString(),
+                topUrlProvider = { url },
+                xhrConsumedTracker = webPageClient.pipeline.xhrConsumed,
+                networkAdBlock = networkAdBlock,
+                mediaCaptureSink = mediaCaptureSink,
+                // Spec 025 Batch F (§5): the per-site capture gate
+                // (1DM's m9076, default true) and the Grabber's
+                // providers, all routed through the host (the app
+                // host delegates them to the sniffer).
+                mediaCaptureEnabled = { pageUrl ->
+                    val pageHost = runCatching { Uri.parse(pageUrl).host }.getOrNull()
+                        ?: pageUrl
+                    domainSettings.getCaptureResources(pageHost)
+                },
+                grabDownloadLinkProvider = { urls, flags -> host.grabDownloadLink(urls, flags) },
+                genericVideoLinkProvider = { url -> host.getGenericVideoLink(url) },
+                isUrlCapturedProvider = { url -> host.isUrlCaptured(url) },
+                onBannerClick = { bannerJson -> host.onBannerClick(bannerJson) },
+                onCloudflareChallenge = { challengeUrl, title ->
+                    host.onCloudflareChallengeDetected(challengeUrl, title)
+                },
+                onPopupPrepared = { info ->
+                    recordPopupInfo(info)
+                    // §8 step c: the one-shot veto — set when the
+                    // site may not open popups (the chrome client
+                    // consumes it on the next onCreateWindow).
+                    val pageHost = runCatching { Uri.parse(info.pageUrl).host }.getOrNull()
+                        ?: info.pageUrl
+                    if (!domainSettings.isPopupAllowed(pageHost)) {
+                        disableNewWindow = true
+                    }
+                },
+                onPopupCleared = { token -> clearPopupInfo(token) },
+                onLongPressElement = { href, src, text ->
+                    recordLongPressElement(href, src, text)
+                },
+            ),
+        )
+        jsBridge = bridge
+        view.addJavascriptInterface(bridge, "_ndmBridge")
+        val handler = DocumentStartScripts.installStaticDocumentStartScripts(view)
+        if (handler == null) {
+            host.onDocumentStartUnsupported()
+        } else {
+            documentStartHandler = handler
+        }
+        val longPressHandler = DocumentStartScripts.installLongPressCaptureScript(
+            view,
+            java.util.UUID.randomUUID().toString(),
+        )
+        if (longPressHandler == null) {
+            host.onDocumentStartUnsupported()
+        } else {
+            longPressHandlerRef = longPressHandler
+        }
+    }
+
+    /**
+     * Install the Batch E service-worker download bridge on this
+     * tab's WebView (§4): the bridge's page script fetches through
+     * the worker and streams the body back in 32 KiB chunks, and
+     * its probe is the pipeline's step 1 (the client reads this
+     * field live). When the device's System WebView lacks a
+     * required feature flag, nothing is installed and the field
+     * stays null — downloads fall back to the normal path (the
+     * host records the missing bridge in Debug logs, so an
+     * "SW site doesn't download" report is diagnosable).
+     */
+    private fun installServiceWorkerBridge() {
+        val view = webView ?: return
+        val bridge = ServiceWorkerDownloadBridge()
+        if (bridge.install(view)) {
+            serviceWorkerBridge = bridge
+        } else {
+            host.onServiceWorkerBridgeUnsupported()
+        }
+    }
+
+    /** The installed combined-script handler (remove it if the WebView is ever destroyed). */
+    private var documentStartHandler: androidx.webkit.ScriptHandler? = null
+
+    /** The installed long-press-script handler. */
+    private var longPressHandlerRef: androidx.webkit.ScriptHandler? = null
 
     /**
      *
@@ -613,74 +952,47 @@ class WebPageTab(
      */
     @SuppressLint("NewApi", "SetJavaScriptEnabled")
     fun initializePreferences() {
-        val settings = webView?.settings ?: return
+        webView?.settings ?: return
 
         webPageClient.updatePreferences()
 
-        reapplyRequestHeaders()
+        // The 20-step 1DM order (spec 025 Batch A): the applier
+        // applies the headers, UA, JavaScript, images, text zoom,
+        // third-party cookies and the rest for the tab's current
+        // URL. Safe Browsing is a NeoDM extra outside the 20 steps
+        // and stays here, as does the layer type.
+        settingsApplier.applyPreferences(settingsTarget, url, reload = false)
         reapplySafeBrowsing()
-        val modifiesHeaders = requestHeaders.isNotEmpty()
-
-        settings.defaultTextEncodingName = prefs.textEncoding
         layerType = prefs.layerType
-        setColorMode(prefs.renderingMode)
+    }
 
-        if (!isIncognito) {
-            settings.setGeolocationEnabled(domainSettings.locationEnabled(""))
-        } else {
-            settings.setGeolocationEnabled(false)
-        }
+    /**
+     * Re-applies the per-site settings for [url] (navigation /
+     * back-forward / crash re-init): the per-site UA switch first
+     * (step 11's hints are computed from the final UA), then the
+     * 20 steps for the URL (reload=false). No-op without a WebView.
+     */
+    fun applyPerSiteSettingsForNavigation(url: String) {
+        if (webView == null) return
+        settingsApplier.applyUserAgentForUrl(settingsTarget, url)
+        settingsApplier.applyPreferences(settingsTarget, url, reload = false)
+    }
 
-        // Since this runs when the activity resumes we need to also take desktop mode into account
-        // Set the user agent properly taking desktop mode into account
-        desktopMode = desktopMode
-        // Don't just do the following as that's not taking desktop mode into account
-        //setUserAgentForPreference()
-
-        settings.saveFormData = prefs.savePasswordsEnabled && !isIncognito
-
-        if (domainSettings.javaScriptEnabled("")) {
-            settings.javaScriptEnabled = true
-            settings.javaScriptCanOpenWindowsAutomatically = true
-        } else {
-            settings.javaScriptEnabled = false
-            settings.javaScriptCanOpenWindowsAutomatically = false
-        }
-
-        if (prefs.textReflowEnabled) {
-            settings.layoutAlgorithm = LayoutAlgorithm.NARROW_COLUMNS
-            try {
-                settings.layoutAlgorithm = LayoutAlgorithm.TEXT_AUTOSIZING
-            } catch (e: Exception) {
-                // This shouldn't be necessary, but there are a number
-                // of KitKat devices that crash trying to set this
-                FulgurisLog.e(e, "Problem setting LayoutAlgorithm to TEXT_AUTOSIZING")
-            }
-        } else {
-            settings.layoutAlgorithm = LayoutAlgorithm.NORMAL
-        }
-
-        settings.blockNetworkImage = !prefs.loadImages
-        // Modifying the loadUrl request headers used to cause SEGFAULTS, so multi
-        // window (popups) was disabled while the map was in use. Profile-level
-        // custom headers don't go through that path, so on supported WebViews
-        // modifiesHeaders is false and popups are unaffected.
-        settings.setSupportMultipleWindows(prefs.popupsEnabled && !modifiesHeaders)
-
-        settings.loadWithOverviewMode = prefs.overviewModeEnabled
-
-        settings.textZoom = prefs.browserTextSize + MIN_BROWSER_TEXT_SIZE
-
-        // Apply default settings for third-party cookies — spec 023
-        // (B-03): Chrome allows them in normal tabs, blocks them in
-        // Incognito. The per-site default is allow.
-        CookieManager.getInstance().setAcceptThirdPartyCookies(
-            webView,
-            if (isIncognito) false else domainSettings.thirdPartyCookiesEnabled(""),
-        )
-
-
-        applyDarkMode()
+    /**
+     * Crash recovery (1DM's `reinitWebViewOnCrash`, spec 025 Batch
+     * A): re-runs the settings init for [url] on the live WebView
+     * and reloads it. The clients / download listener / JSInterface
+     * are already attached — only the settings + URL are
+     * re-applied. A frozen tab (no WebView) is a no-op: its thaw
+     * recreates the WebView from the frozen initializer, which runs
+     * the same init. The host calls this from Reload when the crash
+     * card is showing for a live WebView.
+     */
+    fun reinitWebViewOnCrash(url: String) {
+        if (webView == null) return
+        settingsApplier.applyBaseSettings(settingsTarget)
+        applyPerSiteSettingsForNavigation(url)
+        loadUrl(url)
     }
 
     /**
@@ -688,51 +1000,15 @@ class WebPageTab(
      * (spec 021 B-06) — the host calls this when Data saver, DNT or
      * GPC changes, so the toggle takes effect without recreating the
      * tab. The headers only reach the page on the next navigation, so
-     * the host reloads the tab after calling this.
+     * the host reloads the tab after calling this. The map is the
+     * applier's (spec 025 Batch A, steps 3–5 + GPC + step-11 hints);
+     * the target applies it the NeoDM way (profile custom headers
+     * when the WebView supports them, the navigation map otherwise).
      */
-    // Spec 022 (L-10): RequiresFeature is a false positive — the
-    // profile calls below run only inside the isFeatureSupported
-    // guard (CUSTOM_REQUEST_HEADERS + MULTI_PROFILE); lint cannot see
-    // through the guard.
-    @Suppress("RequiresFeature")
     fun reapplyRequestHeaders() {
-        val view = webView ?: return
-        // Outgoing request headers are set at the profile level (DNT, Save-Data and
-        // X-Requested-With alike) so they cover every request in the profile —
-        // navigations, XHR/fetch, subresources, popups — and, crucially, so the
-        // requestHeaders map below stays EMPTY: re-issuing loadUrl(url, headers) for
-        // a navigation in flight (WebPageClient.shouldStopUrlLoading) is what broke
-        // the page history (#414 / #743). The map is only used as a fallback on
-        // WebViews that lack the profile custom-header feature.
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS) &&
-            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            val profile = WebViewCompat.getProfile(view)
-            setProfileHeader(profile, HEADER_DNT, "1", prefs.doNotTrackEnabled)
-            setProfileHeader(profile, HEADER_SAVEDATA, "on", prefs.saveDataEnabled)
-            setProfileHeader(profile, HEADER_GPC, "1", prefs.gpcEnabled)
-            // The WebView deliberately adds "X-Requested-With: <package name>" to
-            // every request (AwProxyingURLLoaderFactory::SetRequestedWithHeader) and
-            // there is no API to remove the header — the old
-            // REQUESTED_WITH_HEADER_ALLOW_LIST is a dead no-op since the XRW origin
-            // trial ended. An empty-valued custom header preempts the package-name
-            // injection (which skips the header if already present), so every
-            // request in the profile goes out with an empty value instead of the
-            // package name.
-            setProfileHeader(profile, HEADER_REQUESTED_WITH, "", prefs.removeIdentifyingHeadersEnabled)
-        } else {
-            // Fallback for WebViews without the custom-header feature: navigation-
-            // only headers via the loadUrl map. XRW is intentionally NOT set here —
-            // the map path is what broke page history and the feature is
-            // unsupported on these WebViews anyway.
-            requestHeaders.clear()
-            requestHeaders.putAll(
-                fallbackPrivacyHeaders(
-                    dnt = prefs.doNotTrackEnabled,
-                    gpc = prefs.gpcEnabled,
-                    saveData = prefs.saveDataEnabled,
-                ),
-            )
-        }
+        settingsTarget.syncHeaders(
+            settingsApplier.computeRequestHeaders(userAgent, desktopMode),
+        )
     }
 
     /**
@@ -854,45 +1130,18 @@ class WebPageTab(
     /**
      * Initialize the settings of the WebView that are intrinsic to Lightning and cannot be altered
      * by the user. Distinguish between Incognito and Regular tabs here.
+     * The table is the applier's (spec 025 Batch A, 1DM's
+     * `initializeSettings`); the only NeoDM extra is
+     * `setNeedInitialFocus(false)` (Fulguris #82: CTRL+TAB must not
+     * scroll to top), which is not part of 1DM's table.
      */
     @SuppressLint("NewApi")
     private fun WebView.initializeSettings() {
-        settings.apply {
-            // That needs to be false for WebRTC to work at all, don't ask me why
-            mediaPlaybackRequiresUserGesture = false
-
-            if (!isIncognito) {
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            } else {
-                // We're in Incognito mode, reject
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            }
-
-            if (!isIncognito || Capabilities.FULL_INCOGNITO.isSupported) {
-                domStorageEnabled = true
-                cacheMode = LOAD_DEFAULT
-                databaseEnabled = true
-                cacheMode = WebSettings.LOAD_DEFAULT
-            } else {
-                domStorageEnabled = false
-                // TODO: Is this really needed for incognito mode?
-                cacheMode = LOAD_NO_CACHE
-                databaseEnabled = false
-                cacheMode = WebSettings.LOAD_NO_CACHE
-            }
-
-            setSupportZoom(true)
-            builtInZoomControls = true
-            displayZoomControls = false
-            allowContentAccess = true
-            allowFileAccess = true
-            allowFileAccessFromFileURLs = false
-            allowUniversalAccessFromFileURLs = false
-            // Needed to prevent CTRL+TAB to scroll back to top of the page
-            // See: https://github.com/Slion/Fulguris/issues/82
-            setNeedInitialFocus(false)
-        }
-
+        settingsApplier.applyBaseSettings(settingsTarget)
+        // Needed to prevent CTRL+TAB to scroll back to top of the page
+        // See: https://github.com/Slion/Fulguris/issues/82
+        // (WebSettings, not WebView — the method lives on the settings.)
+        settings.setNeedInitialFocus(false)
     }
 
     /**
@@ -1134,6 +1383,10 @@ class WebPageTab(
      */
     fun reload(aForce: Boolean = false) {
         webView?.let { wv ->
+            // A reload re-runs the 20-step preferences (step 10
+            // fires: the UA is re-set from the per-site resolution)
+            // before the page is re-requested.
+            settingsApplier.applyPreferences(settingsTarget, url, reload = true)
 
             if (!aForce) {
                 loadUrl(url)
@@ -1235,6 +1488,8 @@ class WebPageTab(
      */
     private fun destroyWebView() {
         destroyDownloadListener()
+        serviceWorkerBridge?.destroy()
+        serviceWorkerBridge = null
         // No need to do anything for the touch listeners they are owned by the WebView anyway
         webView?.autoDestruction()
         webView = null
@@ -1248,7 +1503,11 @@ class WebPageTab(
         // History navigation may not fire onPageStarted (notably YouTube.com), so mark
         // loading here to show the stop button right away.
         isLoading = true
-        webView?.goBack()
+        webView?.let { wv ->
+            val list = wv.copyBackForwardList()
+            applySettingsForHistoryIndex(list.currentIndex - 1)
+            wv.goBack()
+        }
     }
 
     /**
@@ -1259,7 +1518,27 @@ class WebPageTab(
         // History navigation may not fire onPageStarted (notably YouTube.com), so mark
         // loading here to show the stop button right away.
         isLoading = true
-        webView?.goForward()
+        webView?.let { wv ->
+            val list = wv.copyBackForwardList()
+            applySettingsForHistoryIndex(list.currentIndex + 1)
+            wv.goForward()
+        }
+    }
+
+    /**
+     * Re-applies the per-site settings for the history entry at
+     * [targetIndex] (1DM's `setBackPressed` / `setForwardPressed`
+     * → `setWebViewSettingsOnBackOrForwardPress` with the
+     * previous/next URL). Runs before the navigation because
+     * history navigation may not fire onPageStarted; when it does
+     * fire, the applier runs again (idempotent). Out-of-range
+     * indices are a no-op.
+     */
+    private fun applySettingsForHistoryIndex(targetIndex: Int) {
+        val list = webView?.copyBackForwardList() ?: return
+        if (targetIndex < 0 || targetIndex >= list.size) return
+        val targetUrl = list.getItemAtIndex(targetIndex)?.url ?: return
+        applyPerSiteSettingsForNavigation(targetUrl)
     }
 
     /**
@@ -1272,7 +1551,11 @@ class WebPageTab(
         // History navigation may not fire onPageStarted (notably YouTube.com), so mark
         // loading here to show the stop button right away.
         isLoading = true
-        webView?.goBackOrForward(steps)
+        webView?.let { wv ->
+            val list = wv.copyBackForwardList()
+            applySettingsForHistoryIndex(list.currentIndex + steps)
+            wv.goBackOrForward(steps)
+        }
     }
 
     /**
@@ -1287,6 +1570,26 @@ class WebPageTab(
      * @param src Source from the target Image
      */
     private fun longClickPage(url: String?, text: String?, src: String?) {
+        // Spec 025 Batch D (§19): the long-press script reports
+        // the target element's (href, src, text) — prefer it when
+        // fresh (5 s), because it knows the element the finger was
+        // on, while the hit test only knows the WebView's node.
+        val fresh = lastLongPressElement?.takeIf {
+            System.currentTimeMillis() - it.reportedAtMs <= LONG_PRESS_ELEMENT_FRESH_MS
+        }
+        if (fresh != null && (fresh.href.isNotBlank() || fresh.src.isNotBlank())) {
+            if (fresh.src.isNotBlank()) {
+                host.showLongPressMenu(
+                    fresh.href.ifBlank { null },
+                    fresh.src,
+                    fresh.text.ifBlank { text },
+                )
+            } else {
+                host.showLongPressMenu(fresh.href, null, fresh.text.ifBlank { text })
+            }
+            return
+        }
+
         // The touch that triggered the long press (a real finger, or the cursor controller's
         // synthetic touch) is what populates the hit-test state; it is still current when
         // this runs.
@@ -1374,10 +1677,20 @@ class WebPageTab(
 
         // Defensive
         if (view != webView) {
+            // Spec 025 H (§13): a stale renderer (not the tab's live
+            // WebView — e.g. a previous incarnation's view whose
+            // renderer died after a rebuild) is destroyed silently;
+            // there is nothing to refreeze and no card to show.
             FulgurisLog.w("onRenderProcessGone: Not our WebView")
+            runCatching { view.destroy() }
             // Still don't want to crash the app
             return true
         }
+
+        // Spec 025 H (§13): the host's didCrash() branch reads this
+        // — true when the renderer crashed, false when the system
+        // killed it (e.g. for memory).
+        renderProcessCrashed = detail.didCrash()
 
         // Refreeze our tab before destroying it's WebView
         // Tested that against Bookmarks page and it worked fine too
@@ -1515,25 +1828,240 @@ class WebPageTab(
         }
     }
 
+    /**
+     * The live [WebSettingsTarget] for this tab (spec 025 Batch A).
+     * Every call reads the tab's current WebView, so a thawed /
+     * recreated WebView is picked up; a null WebView no-ops (the
+     * applier's callers guard on it, and the header sync returns
+     * early). The desktop UA is the same dynamic string the
+     * `desktopMode` setter builds, so the two paths never disagree.
+     *
+     * Header sync: outgoing request headers are set at the profile
+     * level (DNT, Save-Data and X-Requested-With alike) so they
+     * cover every request in the profile — navigations, XHR/fetch,
+     * subresources, popups — and, crucially, so the requestHeaders
+     * map stays EMPTY: re-issuing loadUrl(url, headers) for a
+     * navigation in flight (WebPageClient.shouldStopUrlLoading) is
+     * what broke the page history (#414 / #743). The map is only
+     * used as a fallback on WebViews that lack the profile
+     * custom-header feature. XRW is intentionally NOT in the
+     * fallback map — the map path is what broke page history and
+     * the feature is unsupported on those WebViews anyway.
+     *
+     * The WebView deliberately adds "X-Requested-With: <package
+     * name>" to every request and there is no API to remove the
+     * header — the old REQUESTED_WITH_HEADER_ALLOW_LIST is a dead
+     * no-op since the XRW origin trial ended. An empty-valued
+     * custom header preempts the package-name injection (which
+     * skips the header if already present), so every request in
+     * the profile goes out with an empty value instead of the
+     * package name.
+     */
+    // Spec 022 (L-10): RequiresFeature is a false positive — the
+    // profile calls below run only inside the isFeatureSupported
+    // guard (CUSTOM_REQUEST_HEADERS + MULTI_PROFILE); lint cannot see
+    // through the guard.
+    @Suppress("RequiresFeature")
+    private inner class RealWebSettingsTarget : WebSettingsTarget {
+        private val settings: WebSettings? get() = webView?.settings
+
+        override fun setMediaPlaybackRequiresUserGesture(value: Boolean) {
+            settings?.mediaPlaybackRequiresUserGesture = value
+        }
+
+        override fun setMixedContentMode(mode: Int) {
+            settings?.mixedContentMode = mode
+        }
+
+        override fun setDomStorageEnabled(value: Boolean) {
+            settings?.domStorageEnabled = value
+        }
+
+        override fun setDatabaseEnabled(value: Boolean) {
+            settings?.databaseEnabled = value
+        }
+
+        override fun setCacheMode(mode: Int) {
+            settings?.cacheMode = mode
+        }
+
+        override fun setSupportZoom(value: Boolean) {
+            settings?.setSupportZoom(value)
+        }
+
+        override fun setBuiltInZoomControls(value: Boolean) {
+            settings?.builtInZoomControls = value
+        }
+
+        override fun setDisplayZoomControls(value: Boolean) {
+            settings?.displayZoomControls = value
+        }
+
+        override fun setAllowContentAccess(value: Boolean) {
+            settings?.allowContentAccess = value
+        }
+
+        override fun setAllowFileAccess(value: Boolean) {
+            settings?.allowFileAccess = value
+        }
+
+        override fun setAllowFileAccessFromFileURLs(value: Boolean) {
+            settings?.allowFileAccessFromFileURLs = value
+        }
+
+        override fun setAllowUniversalAccessFromFileURLs(value: Boolean) {
+            settings?.allowUniversalAccessFromFileURLs = value
+        }
+
+        override fun setSystemAutofillEnabled(value: Boolean) {
+            // 1DM's EWebView.setSystemAutofillEnabled (step 2):
+            // the flag is the view's autofill importance (AUTO when
+            // on, NO + exclude-descendants when off); turning it off
+            // also cancels any in-flight autofill session.
+            val view = webView ?: return
+            view.importantForAutofill =
+                if (value) View.IMPORTANT_FOR_AUTOFILL_AUTO
+                else View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            if (!value) {
+                view.context.getSystemService(AutofillManager::class.java)?.cancel()
+            }
+        }
+
+        override fun setDefaultTextEncodingName(value: String) {
+            settings?.defaultTextEncodingName = value
+        }
+
+        override fun applyColorMode() {
+            // The old initializePreferences order: the rendering
+            // mode first, then dark mode (whose fallback may
+            // override the rendering mode).
+            setColorMode(prefs.renderingMode)
+            applyDarkMode()
+        }
+
+        override fun setGeolocationEnabled(value: Boolean) {
+            settings?.setGeolocationEnabled(value)
+        }
+
+        override fun setSaveFormData(value: Boolean) {
+            settings?.saveFormData = value
+        }
+
+        override fun setJavaScriptEnabled(value: Boolean) {
+            settings?.javaScriptEnabled = value
+        }
+
+        override fun setJavaScriptCanOpenWindowsAutomatically(value: Boolean) {
+            settings?.javaScriptCanOpenWindowsAutomatically = value
+        }
+
+        override fun setLayoutAlgorithm(algorithm: WebSettings.LayoutAlgorithm) {
+            settings?.layoutAlgorithm = algorithm
+        }
+
+        override fun setLoadsImagesAutomatically(value: Boolean) {
+            settings?.loadsImagesAutomatically = value
+        }
+
+        override fun setSupportMultipleWindows(value: Boolean) {
+            settings?.setSupportMultipleWindows(value)
+        }
+
+        override fun setUseWideViewPort(value: Boolean) {
+            settings?.useWideViewPort = value
+        }
+
+        override fun setLoadWithOverviewMode(value: Boolean) {
+            settings?.loadWithOverviewMode = value
+        }
+
+        override fun setTextZoom(value: Int) {
+            settings?.textZoom = value
+        }
+
+        override fun setAcceptThirdPartyCookies(value: Boolean) {
+            webView?.let { CookieManager.getInstance().setAcceptThirdPartyCookies(it, value) }
+        }
+
+        override val currentUserAgent: String get() = userAgent
+
+        override val mobileUserAgent: String get() = prefs.userAgent
+
+        override val desktopUserAgent: String
+            get() = WINDOWS_DESKTOP_USER_AGENT_PREFIX + webViewEngineVersionDesktop(application)
+
+        override fun setUserAgentString(value: String) {
+            settings?.userAgentString = value
+        }
+
+        override fun applyUserAgentMetadata() {
+            // Best-effort (1DM's applyUserAgentMetadata is
+            // try/catch): the metadata call can throw on an old
+            // WebView, and must never kill the tab.
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    settings?.setReducedClientHints()
+                }
+            }.onFailure { FulgurisLog.w(it, "applyUserAgentMetadata: reduced client hints failed") }
+        }
+
+        override val isDesktopMode: Boolean get() = desktopMode
+
+        override val currentUrl: String get() = url
+
+        override val modifiesHeaders: Boolean get() = requestHeaders.isNotEmpty()
+
+        override fun syncHeaders(headers: Map<String, String>) {
+            val view = webView ?: return
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS) &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+            ) {
+                val profile = WebViewCompat.getProfile(view)
+                for ((name, value) in headers) setProfileHeader(profile, name, value, true)
+                for (name in WebViewSettingsApplier.MANAGED_REQUEST_HEADERS - headers.keys) {
+                    setProfileHeader(profile, name, "", false)
+                }
+                requestHeaders.clear()
+            } else {
+                // Fallback for WebViews without the custom-header
+                // feature: navigation-only headers via the loadUrl
+                // map. XRW is intentionally NOT set here.
+                requestHeaders.clear()
+                requestHeaders.putAll(headers.filterKeys { it != HEADER_REQUESTED_WITH })
+            }
+        }
+    }
+
     companion object {
 
         const val HEADER_REQUESTED_WITH = "X-Requested-With"
-        private const val HEADER_DNT = "DNT"
-        private const val HEADER_SAVEDATA = "Save-Data"
-        private const val HEADER_GPC = "Sec-GPC"
+
+        /** How fresh a script-reported long-press element must be to win over the hit test (5 s, Batch D §19). */
+        const val LONG_PRESS_ELEMENT_FRESH_MS = 5_000L
 
         /**
          * The navigation-only fallback headers for WebViews without
          * the profile custom-header feature (spec 021 B-06). Pure so
-         * it is unit-testable; the profile path sends the same three
-         * headers via [WebPageTab.reapplyRequestHeaders].
+         * it is unit-testable; the profile-header path sends the same
+         * headers (plus XRW and the Sec-CH-UA hints) via the
+         * applier's [WebViewSettingsApplier.computeRequestHeaders].
+         * This delegates there for the DNT/GPC/Save-Data subset
+         * (no XRW management, no UA → no hints).
+         *
+         * Spec 025 Batch A: the Save-Data value is `1` (1DM's
+         * value), not NeoDM's old `on`.
          */
         fun fallbackPrivacyHeaders(dnt: Boolean, gpc: Boolean, saveData: Boolean): Map<String, String> =
-            buildMap {
-                if (dnt) put(HEADER_DNT, "1")
-                if (gpc) put(HEADER_GPC, "1")
-                if (saveData) put(HEADER_SAVEDATA, "on")
-            }
+            WebViewSettingsApplier.computeRequestHeaders(
+                dnt = dnt,
+                saveData = saveData,
+                gpc = gpc,
+                removeIdentifying = false,
+                configuredIdentity = null,
+                userAgent = "",
+                defaultUserAgent = "",
+                isDesktop = false,
+            )
 
         /**
          * Spec 021 A-03: whether a long-press is intercepted for the
@@ -1551,7 +2079,7 @@ class WebPageTab(
             else -> false
         }
 
-        /** Default text size offset: textZoom = browserTextSize + 50. */
+        /** Default text size offset: textZoom = browserTextSize + 50 (kept for callers). */
         const val MIN_BROWSER_TEXT_SIZE = 50
 
         private val negativeColorArray = floatArrayOf(
@@ -1568,3 +2096,28 @@ class WebPageTab(
         )
     }
 }
+
+/**
+ * The popup token (spec 025 Batch C, §8): what the §3.4
+ * POPUP_OVERRIDE document-start script records for one `window.open`
+ * call (`JSInterface.prepareWindowOpen(pageUrl, url, features,
+ * isTop)`). The native `onCreateWindow` takes it from the tab and
+ * the notice shows [url] (the popup's URL) when it is known.
+ */
+data class PopupInfo(
+    /** The page that opened the popup. */
+    val pageUrl: String,
+    /** The popup's URL (null when the script did not know it). */
+    val url: String?,
+    /** The `window.open` features string. */
+    val features: String?,
+    /** True when the popup opens in the top frame. */
+    val isTop: Boolean,
+    /**
+     * The `prepareWindowOpen` token (spec 025 Batch D, §3.4/§8):
+     * correlates the JS call with the native `onCreateWindow`.
+     * Null for infos recorded without a token (the pre-Batch-D
+     * fallback path).
+     */
+    val token: String? = null,
+)

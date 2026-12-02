@@ -191,6 +191,122 @@ class RemuxStep(
         }
     }
 
+    /**
+     * Spec 025 G2 (§26): remuxes a split video + audio pair (the A/V
+     * split — the video leg in [videoFile], the audio leg in
+     * [audioFile]) into one MP4, in place over the video file. Same
+     * safety rules as [remux]: the output goes to a temp file beside
+     * the video part and moves over it only on success; a refusal or
+     * a failure keeps both legs untouched (the caller marks
+     * `conversionNeeded` and publishes the video leg as-is — the
+     * audio leg stays at `<part>.audio` for the FFmpeg pass). On the
+     * JVM the framework is a stub — `setDataSource` throws — and the
+     * step degrades to the honest fallback, never a crash.
+     *
+     * The audio leg is deleted by the caller after a successful
+     * remux (its samples are inside the MP4 now), never here — this
+     * function only ever touches the video file + the temp.
+     */
+    fun remuxPair(videoFile: File, audioFile: File): RemuxResult {
+        if (!videoFile.exists() || videoFile.length() == 0L) {
+            return RemuxResult.KeptOriginal("REMUX_INPUT_MISSING")
+        }
+        if (!audioFile.exists() || audioFile.length() == 0L) {
+            return RemuxResult.KeptOriginal("REMUX_AUDIO_MISSING")
+        }
+        val dir = videoFile.parentFile ?: return RemuxResult.KeptOriginal("REMUX_INPUT_MISSING")
+        if (availableBytes(dir) < videoFile.length() + audioFile.length()) {
+            return RemuxResult.NeedsSpace
+        }
+        val tempFile = File(dir, "${videoFile.name}.remux")
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        try {
+            try {
+                videoExtractor.setDataSource(videoFile.absolutePath)
+            } catch (e: Exception) {
+                return RemuxResult.KeptOriginal(
+                    "UNSUPPORTED_CONTAINER: ${e.message ?: e.javaClass.simpleName}",
+                )
+            }
+            try {
+                audioExtractor.setDataSource(audioFile.absolutePath)
+            } catch (e: Exception) {
+                return RemuxResult.KeptOriginal(
+                    "UNSUPPORTED_CONTAINER: ${e.message ?: e.javaClass.simpleName}",
+                )
+            }
+            // One candidate list, video first then audio — a MIME binds
+            // to its own leg (video/* and audio/* never overlap), so
+            // the planner's order (video first, then audio) is also
+            // the muxer order.
+            val candidates = mutableListOf<TrackBinding>()
+            for ((extractor, isVideoFile) in listOf(videoExtractor to true, audioExtractor to false)) {
+                for (index in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(index)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (!mime.startsWith("video/") && !mime.startsWith("audio/")) continue
+                    candidates += TrackBinding(extractor, index, format, RemuxTrack(mime, mime.startsWith("video/")))
+                }
+            }
+            val plan = RemuxPlanner.plan(candidates.map { it.track })
+            if (plan is RemuxPlan.KeepOriginal) {
+                return RemuxResult.KeptOriginal(plan.reason)
+            }
+            val selected = (plan as RemuxPlan.Remux).selected
+            val ordered = selected.mapNotNull { track ->
+                val found = candidates.indexOfFirst { it.track == track }
+                if (found == -1) null else candidates.removeAt(found)
+            }
+            if (ordered.size != selected.size) {
+                return RemuxResult.KeptOriginal("REMUX_TRACK_MISMATCH")
+            }
+            val muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            try {
+                val muxerIndices = ordered.map { (_, _, format, _) -> muxer.addTrack(format) }
+                muxer.start()
+                ordered.forEachIndexed { i, (extractor, extractorIndex, format, _) ->
+                    copyTrack(
+                        extractor = extractor,
+                        extractorIndex = extractorIndex,
+                        format = format,
+                        muxer = muxer,
+                        muxerIndex = muxerIndices[i],
+                    )
+                }
+                muxer.stop()
+            } finally {
+                runCatching { muxer.release() }
+            }
+            // Atomic move (same directory, same filesystem): the video
+            // part becomes the remuxed file only on success.
+            if (!tempFile.renameTo(videoFile)) {
+                tempFile.copyTo(videoFile, overwrite = true)
+                tempFile.delete()
+            }
+            return RemuxResult.Remuxed
+        } catch (e: Exception) {
+            // A remux failure keeps both legs untouched, never an
+            // empty or corrupt file (FR-530). The temp is deleted;
+            // the video part was never touched.
+            runCatching { tempFile.delete() }
+            return RemuxResult.KeptOriginal(
+                "REMUX_FAILED: ${e.message ?: e.javaClass.simpleName}",
+            )
+        } finally {
+            runCatching { videoExtractor.release() }
+            runCatching { audioExtractor.release() }
+        }
+    }
+
+    /** One candidate track, bound to its extractor + format. */
+    private data class TrackBinding(
+        val extractor: MediaExtractor,
+        val index: Int,
+        val format: MediaFormat,
+        val track: RemuxTrack,
+    )
+
     /** Copies one track's samples from the extractor to the muxer. */
     private fun copyTrack(
         extractor: MediaExtractor,

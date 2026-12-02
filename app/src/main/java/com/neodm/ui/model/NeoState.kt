@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import com.dreamsofts.neodm.browser.adblock.AdBlockController
 import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.fulguris.AppLaunchOption
@@ -21,8 +22,10 @@ import kotlin.random.Random
 
 enum class DlStatus { Running, Paused, Waiting, Done }
 enum class DlFilter { All, Active, Done }
+/** Spec 025 Batch G1 (UX-13): the v2 list's sort (a presentation sort — the canonical branch sort lives in the VM's SQL ORDER BY; MANUAL = the engine's own order). */
+enum class DownloadListSort { DATE, NAME, SIZE, STATUS, MANUAL }
 enum class NavTab { Browser, Downloads, Settings }
-enum class SubPage { Dual, Ai, About, DebugLogs }
+enum class SubPage { MobileData, About, DebugLogs, AdBlocker }
 
 /**
  * The transport actually carrying traffic (Bug 2 Phase A, spec 016
@@ -39,15 +42,18 @@ data class Download(
     val sizeMb: Float,
     val progress: Float,          // 0..100
     val status: DlStatus,
-    val speed: Float = 0f,        // MB/s, Wi-Fi
-    val byAi: Boolean = false,
-    val mobileSpeed: Float = 0f,  // MB/s, mobile data (real engine only)
+    val speed: Float = 0f,        // MB/s
     /** Bytes downloaded so far (engine-reported; 0 when unknown). */
     val downloadedBytes: Long = 0L,
     /** The engine's failure / wait reason (ROAMING, WIFI_ONLY, ...); null when none. */
     val errorReason: String? = null,
     /** True when the engine failed this row (ERROR / FAILED) — shown as a failure, never as a plain pause. */
     val isFailed: Boolean = false,
+    /**
+     * Spec 025 Batch G1 (UX-14): the download's URL (the row menu's
+     * copy / redownload / refresh actions). Empty in demo mode.
+     */
+    val url: String = "",
     /**
      * Spec 022 (S-4 / A-02): started from an incognito tab. The list
      * hides such rows once no incognito tab is open (see
@@ -163,22 +169,48 @@ data class DownloadEditorTarget(
     /** The corrected filename when the server's MIME type disagrees
      *  with the extension (the dialog offers it as "Download as"). */
     val correctedFileName: String? = null,
-)
-
-/** One real AI action, from the audit log. */
-data class AiActivity(
-    val tool: String,
-    val callerId: String,
-    /** "OK", "REFUSED:..." or "ERROR:..." — stored verbatim from the audit row. */
-    val outcome: String,
-    val atMs: Long,
-)
-
-/** One paired AI client, from PairingManager. */
-data class PairedDeviceInfo(
-    val id: String,
-    val displayName: String,
-    val transport: String,
+    /**
+     * Spec 025 UX-23: the separate audio leg for a split A/V media
+     * pair (DASH/HLS video + audio). Null = a single-leg download.
+     * [url] is the video leg; the editor shows both links and the
+     * confirm passes the audio leg as the request's `audioUri`, so
+     * the engine's A/V split (§26) can fetch + mux both legs.
+     */
+    val audioUrl: String? = null,
+    /**
+     * Spec 025 Batch G1 (§9): the hand-off's fields — the referer
+     * the browser captured, the Content-Disposition the server sent,
+     * the request headers, the session cookies, and the link type.
+     * All travel to the engine's row (referrer / headers / cookies
+     * are the session identity the page saw).
+     */
+    val referer: String? = null,
+    val contentDisposition: String? = null,
+    val additionalHeaders: Map<String, String> = emptyMap(),
+    val cookies: String? = null,
+    val linkType: String? = null,
+    /** True when the source is the service-worker bridge stream. */
+    val isServiceWorker: Boolean = false,
+    /** True when the URL is a `magnet:` URI (torrent — not available yet, the editor says so). */
+    val isMagnet: Boolean = false,
+    /** The SW Prepared's id (the stream the download drains) — null unless [isServiceWorker]. */
+    val preparedId: String? = null,
+    /**
+     * Spec 025 Batch G1 (§10): the download row being refreshed —
+     * the confirm replaces this row's URL instead of enqueuing.
+     * Null = a fresh download.
+     */
+    val refreshDownloadId: Long? = null,
+    /** The system-downloader checkbox (eligible direct files only, default OFF). */
+    val systemDownload: Boolean = false,
+    /** The hidden toggle — the row's `hidden`. */
+    val hidden: Boolean = false,
+    /**
+     * Spec 025 Batch G1 (§10): the OLD folder for a refresh (the
+     * editor pre-fills it) — null = the editor's default (Auto).
+     * Only a refresh attachment sets it.
+     */
+    val folder: String? = null,
 )
 
 /** A page's permission request (camera / mic / location) — the Chrome-style prompt's content. */
@@ -216,6 +248,12 @@ data class ClosedTabUndo(val tab: BrowserTab)
 data class TabCrashedInfo(
     /** The crashed page's URL, or null when the tab never committed one. */
     val url: String?,
+    /**
+     * Spec 025 H (§13): false once the tab has crashed three times
+     * since its last successful load — the card then offers no
+     * Reload, only Close.
+     */
+    val canRetry: Boolean = true,
 )
 
 /** A page's SSL error — the interstitial's content (Chrome's shape). */
@@ -246,8 +284,21 @@ data class BlobConfirmInfo(
     val size: String,
 )
 
-/** AI-access permission categories (EngineSettings aiPerm*). */
-enum class AiPermCategory { Downloads, Queue, Browser }
+/** A detected Cloudflare challenge page — the UX-34 dialog's content (spec 025 Batch D). */
+data class CloudflareIssueInfo(
+    /** The challenge page's URL (the live preview loads it). */
+    val url: String,
+    /** The page title, when known. */
+    val title: String,
+)
+
+/** A picked element awaiting confirm — the hide-element dialog's content (spec 025 Batch D, §19). */
+data class HideElementConfirmInfo(
+    /** The site the rule applies to. */
+    val domain: String,
+    /** The picked element's unique CSS selector. */
+    val selector: String,
+)
 
 /**
  * Bridge from the v2 UI state to the real browser host
@@ -261,6 +312,27 @@ interface BrowserHostBridge {
     /** Opens a tab (optionally at [url]) and returns the UI tab that mirrors it. */
     fun openTab(url: String?, incognito: Boolean): BrowserTab
 
+    /**
+     * Spec 025 UX-02: opens a tab at [url] WITHOUT switching to it
+     * (the History screen's "open in background tab") — the current
+     * page stays put; the tab list gains the new tab after the
+     * current one. Returns the UI tab that mirrors it.
+     */
+    fun openTabInBackground(url: String, incognito: Boolean): BrowserTab
+
+    /**
+     * Spec 025 UX-02: shares an arbitrary URL (the History screen's
+     * per-row "share") — the system share sheet, with [title] as the
+     * subject when set. No-op when the URL is blank.
+     */
+    fun shareUrl(url: String, title: String?)
+
+    /**
+     * Spec 025 UX-02: copies an arbitrary URL to the clipboard (the
+     * History screen's per-row "copy link"). No-op when blank.
+     */
+    fun copyLink(url: String)
+
     /** Closes the engine tab; returns false when unknown. */
     fun closeEngineTab(engineTabId: String): Boolean
 
@@ -269,6 +341,25 @@ interface BrowserHostBridge {
 
     /** Loads [url] in the current tab, opening one when there is none. */
     fun openOrLoadUrl(url: String)
+
+    /**
+     * Spec 025 H (§12): the user dismissed the tab-creation error
+     * dialog — the host closes the browser when zero tabs remain.
+     */
+    fun onTabCreateFailedDismissed()
+
+    /** Spec 025 H (§13): closes the browser from the crash card. */
+    fun closeBrowser()
+
+    /**
+     * Spec 025 H (§14): the user chose "always ignore for this
+     * site" on the SSL interstitial — the host persists the
+     * per-site `ignoreSSLErrors` flag for [domain] and proceeds.
+     */
+    fun answerSslErrorAlwaysIgnore(domain: String)
+
+    /** An ask-before-open-new-tab confirm was answered (true = open the tab). */
+    fun answerOpenTabConfirm(allow: Boolean)
 
     /**
      * Groups the current tab into a new group; returns the grouped
@@ -325,6 +416,32 @@ interface BrowserHostBridge {
 
     /** Drops the held blocked pop-up (the snackbar's auto-dismiss). */
     fun dismissBlockedPopup()
+
+    /**
+     * Spec 025 Batch G1 (§9.1): opens the editor for a download the
+     * ad-blocker blocked, bypassing the check (the snackbar's
+     * "Allow" — the user's explicit override for this one download).
+     */
+    fun allowBlockedDownload(url: String)
+
+    /**
+     * Starts the hide-element picker on the current tab's page
+     * (spec 025 Batch D, §19): the user taps an element to hide
+     * it; the picked selector arrives as a confirm dialog.
+     */
+    fun startHideElementPicker()
+
+    /** Stops the hide-element picker (the banner's Cancel). */
+    fun stopHideElementPicker()
+
+    /**
+     * The user confirmed hiding an element: add the
+     * `domain##selector` manual rule (Batch C's composer).
+     */
+    fun confirmHideElement(domain: String, selector: String)
+
+    /** The user dismissed the hide-element confirm dialog. */
+    fun dismissHideElementConfirm()
 
     /** Closes every tab (each goes to Recently closed). */
     fun closeAllTabs()
@@ -481,12 +598,57 @@ interface NeoEngine {
     fun startCapture(request: EnqueueRequest) {
         start(request.url)
     }
+
+    /**
+     * Spec 025 Batch G1 (§10): the expired-link refresh's confirm —
+     * replaces the URL on the SAME row and resumes it. The default
+     * is false (no row replaced), so existing implementors keep
+     * working.
+     */
+    suspend fun replaceUrlAndResume(
+        id: Long,
+        newUrl: String,
+        fileName: String,
+        folder: String?,
+    ): Boolean = false
+
+    /**
+     * Spec 025 Batch G1 (UX-13/UX-14): the download-list bulk +
+     * row actions (the v2 DownloadsScreen's menus). Defaults are
+     * no-ops / empty, so existing implementors keep working; the
+     * real engine delegates to [DownloadCommands] and toasts the
+     * outcome (a file-op result is shown, never a stack trace).
+     */
+    fun removeFinished() {}
+    fun removeLeftoverParts() {}
+    fun swapPriority(a: Long, b: Long) {}
+    fun forceStart(id: Long) {}
+    fun recheck(id: Long) {}
+    fun renameFile(id: Long, newName: String) {}
+    fun copyFile(id: Long) {}
+    fun moveFile(id: Long, destinationFolder: String) {}
+    fun exportLinks(ids: List<Long>) {}
+    fun redownload(id: Long) {}
+    /** The manual "Refresh link" (§10): opens the referer tab with the row's DownloadInfo attached. */
+    fun refreshLinkManually(id: Long) {}
+    fun pauseAll() {}
+    fun resumeAll() {}
+    /**
+     * Spec 025 Batch G1 (§9 editor): the check-URL probe — a HEAD
+     * probe of the URL without creating a row. True when the probe
+     * succeeds (the link answers); false when it fails or the probe
+     * is unavailable. The default is false.
+     */
+    suspend fun probeUrl(url: String): Boolean = false
 }
 
 const val SAMPLE_URL = "https://files.example.com/Hunza_Trip_4K.mp4"
 
-/** DEMO: mobile data ki speed, Wi-Fi speed ka itna hissa. */
-private const val DEMO_MOBILE_SHARE = .38f
+/** DEMO preview only: the mobile line shows this share of a running
+ *  row's rate so both legend lines animate in the preview. It is a
+ *  preview visualization, NOT dual-connection — production data is
+ *  never split (see [aggregateSpeed]). */
+const val DEMO_MOBILE_SHARE: Float = 0.38f
 
 /** Spec 013 (omnibox): session-history cap — newest 100 pages only. */
 const val MAX_VISITED_PAGES: Int = 100
@@ -498,6 +660,9 @@ const val MAX_VISITED_PAGES: Int = 100
  * source) stays at 100 so the omnibox never scans a huge list.
  */
 const val MAX_HISTORY_ENTRIES: Int = 1000
+
+/** The smallest history cap the limit dialog offers (spec 025 UX-02). */
+const val HISTORY_LIMIT_MIN: Int = 100
 
 /** History older than this is dropped (spec 021 B-01 — Chrome keeps ~90 days). */
 const val HISTORY_RETENTION_MS: Long = 90L * 24 * 60 * 60 * 1000
@@ -533,10 +698,10 @@ data class TabGroup(
  * @param engine null ho to DEMO mode (sample downloads, fake progress).
  *               Engine dein to list khali shuru hoti hai aur actions engine ko jate hain.
  *
- * Browser/AI wiring: [browserBridge] is the real browser host (set by
- * the coordinator); the `on*` callbacks are the real MCP/pairing hooks
- * (set by the coordinator from AiSync). When a bridge/callback is null
- * the UI degrades to an honest message instead of a fake value.
+ * Browser wiring: [browserBridge] is the real browser host (set by
+ * the coordinator); the `on*` callbacks are the real hooks (set by
+ * the coordinator). When a bridge/callback is null the UI degrades
+ * to an honest message instead of a fake value.
  */
 @Stable
 class NeoState(private val engine: NeoEngine? = null) {
@@ -549,7 +714,7 @@ class NeoState(private val engine: NeoEngine? = null) {
     private fun sampleDownloads() = listOf(
         Download(1, "Hunza_Trip_4K.mp4", "MP4", 842f, 62f, DlStatus.Running, 5.6f),
         Download(2, "ubuntu-24.04-desktop.iso", "ISO", 5800f, 31f, DlStatus.Running, 6.8f),
-        Download(3, "Dataset_Part1.zip", "ZIP", 320f, 18f, DlStatus.Running, 3.1f, byAi = true),
+        Download(3, "Dataset_Part1.zip", "ZIP", 320f, 18f, DlStatus.Running, 3.1f),
         Download(4, "Lecture_Notes_Week5.pdf", "PDF", 14f, 45f, DlStatus.Paused),
         Download(5, "Podcast_Episode_42.mp3", "MP3", 68f, 12f, DlStatus.Waiting),
         Download(6, "Project_Assets.zip", "ZIP", 210f, 100f, DlStatus.Done),
@@ -566,20 +731,6 @@ class NeoState(private val engine: NeoEngine? = null) {
     var navTab by mutableStateOf(NavTab.Downloads)
         private set
     var filter by mutableStateOf(DlFilter.All)
-    /**
-     * Dual-connection EFFECTIVE state (Beta, Bug 2 Phase A). Read by
-     * the Dual panel and the Dual toggle. True only when the user's
-     * preference ([dualPreference]) is ON AND Wi-Fi AND cellular are
-     * both available — the owner's rule, exact. Never set this
-     * directly; use [applyDualPreference] and let the network update
-     * it via [updateDualEffective]. Persisted preference lives in
-     * EngineSettings.dualEnabled.
-     */
-    var dualEnabled by mutableStateOf(true)
-        private set
-    /** The user's Dual choice (persisted in EngineSettings.dualEnabled). */
-    var dualPreference by mutableStateOf(true)
-        private set
     /** Wi-Fi transport is available (from NetworkAvailabilitySource). */
     var wifiAvailable by mutableStateOf(false)
     /** Cellular transport is available (from NetworkAvailabilitySource). */
@@ -598,20 +749,37 @@ class NeoState(private val engine: NeoEngine? = null) {
      */
     val activeTransport: ActiveTransport
         get() = resolveActiveTransport(activeIsWifi, cellularAvailable)
-    var aiEnabled by mutableStateOf(false)
     var themeMode by mutableStateOf(ThemeMode.Auto)
     var liteMode by mutableStateOf(false)
-    /** NIA (Neo Intelligence Algorithm) — persisted in EngineSettings.niaEnabled. */
-    var niaEnabled by mutableStateOf(false)
-
     // Settings (persisted in EngineSettings via NeoSettingsSync).
     var pauseOnMobile by mutableStateOf(true)
     var adBlock by mutableStateOf(true)
+    /**
+     * The §7 ad-block engine's controller (spec 025 Batch C): the
+     * Settings → Ad-blocker screen drives the engine through this
+     * (lists, manual rules, whitelist, maintenance actions). Set by
+     * the browser host at startup; null until the host exists.
+     */
+    var adBlockController: AdBlockController? = null
+    /** Blocked resources on the current tab's page (§7.5 counter, refreshed by the host). */
+    var currentPageBlockedCount by mutableStateOf(0)
     var httpsOnly by mutableStateOf(true)
     /** Data saver (spec 021 B-06) — persisted in EngineSettings.dataSaverEnabled. */
     var dataSaver by mutableStateOf(false)
     /** Do-Not-Track header (spec 021 B-06) — persisted in EngineSettings.dntEnabled. */
     var dntEnabled by mutableStateOf(false)
+    /** Restore open tabs on startup (spec 025 H §12) — persisted in EngineSettings.restoreTabsOnStartup. */
+    var restoreTabsOnStartup by mutableStateOf(true)
+    /**
+     * Spec 025 UX-11: the navigation-gesture override, per edge —
+     * whether a top-to-bottom swipe from that edge goes back (left)
+     * / forward (right), and the gesture height in dp (0 = off for
+     * that edge). Defaults: on, 200 dp. Persisted in EngineSettings.
+     */
+    var gestureLeftTopToBottom by mutableStateOf(true)
+    var gestureLeftHeightDp by mutableStateOf(200)
+    var gestureRightTopToBottom by mutableStateOf(true)
+    var gestureRightHeightDp by mutableStateOf(200)
     /** Global Privacy Control header (spec 021 B-06) — persisted in EngineSettings.gpcEnabled. */
     var gpcEnabled by mutableStateOf(false)
     /** Safe Browsing (spec 021 B-06) — persisted in EngineSettings.safeBrowsingEnabled. */
@@ -624,6 +792,24 @@ class NeoState(private val engine: NeoEngine? = null) {
      * leaves the device while it is off.
      */
     var searchSuggestEnabled by mutableStateOf(true)
+    /**
+     * Smart download (spec 025 G2 §11): resume the downloads killed
+     * mid-flight when the device reboots / the engine restarts.
+     * Persisted in EngineSettings.smartDownload (default ON).
+     */
+    var smartDownload by mutableStateOf(true)
+    /**
+     * Clipboard capture (spec 025 G2 §11): offer a download when a
+     * URL is copied while the app is in the foreground.
+     * Persisted in EngineSettings.clipboardCapture (default OFF).
+     */
+    var clipboardCapture by mutableStateOf(false)
+    /**
+     * Pause on battery saver (spec 025 G2 §11): pause running
+     * downloads when the system power-save mode turns on.
+     * Persisted in EngineSettings.pauseOnBatterySaver (default OFF).
+     */
+    var pauseOnBatterySaver by mutableStateOf(false)
     /**
      * Search-suggest fetcher override (tests only) — null = the real
      * network fetch (`SearchSuggest.fetch` in the omnibox). Follows
@@ -649,13 +835,29 @@ class NeoState(private val engine: NeoEngine? = null) {
     var warnBeforeData by mutableStateOf(true)
     /** Stop downloads on roaming (Beta, real). */
     var stopOnRoaming by mutableStateOf(true)
-    var aiAutoOff by mutableStateOf("30 min")
-    /** Auto-off minutes behind [aiAutoOff] ("30 min" -> 30, "Never" -> 480, the setting's max). */
-    var aiAutoOffMinutes by mutableStateOf(30)
-    /** "Screen off" choice: the server stops on screen-off (AiSync screen-off receiver). */
-    var aiAutoOffScreenOff by mutableStateOf(false)
     /** Ask before removing a download (Beta, real). */
     var askBeforeRemove by mutableStateOf(true)
+    /** Spec 025 Batch G1 (§9): the global skip-editor preference — a browser download starts directly without the editor. */
+    var skipDownloadEditorGlobal by mutableStateOf(false)
+    /** Spec 025 Batch G1 (UX-10): show the aggregate progress at the bottom of the Downloads list. */
+    var showDownloadProgressAtBottom by mutableStateOf(false)
+    /** Spec 025 Batch G1 (UX-10): show the floating download button on the Downloads list. */
+    var showFloatingDownloadButton by mutableStateOf(false)
+    /** Spec 025 Batch G1 (UX-21): the battery-optimization prompt was dismissed with "Don't show again". */
+    var batteryPromptDismissed by mutableStateOf(false)
+    /** Spec 025 Batch G1 (UX-22): the SAF download folder's tree URI (null = none granted). */
+    var safDownloadFolderUri by mutableStateOf<String?>(null)
+    /** Spec 025 Batch G1 (§9 editor): the two saved folders the editor's toggle switches between. */
+    var downloadFolderPrimary by mutableStateOf<String?>(null)
+    var downloadFolderSecondary by mutableStateOf<String?>(null)
+    /** Spec 025 Batch G1 (§9 editor): the folder history (most recent first, at most 10). */
+    var folderHistory by mutableStateOf<List<String>>(emptyList())
+    /** Records a folder the editor saved a download into (the history's source). */
+    fun recordFolderUsed(folder: String) {
+        val clean = folder.trim()
+        if (clean.isEmpty()) return
+        folderHistory = (listOf(clean) + folderHistory.filter { it != clean }).take(10)
+    }
     /** Daily mobile-data cap, bytes. Null = no cap (Beta, real). */
     var dailyCapBytes by mutableStateOf<Long?>(null)
     /** Mobile-data bytes used today (Beta, real; sampled while the UI is alive). */
@@ -699,49 +901,37 @@ class NeoState(private val engine: NeoEngine? = null) {
     var onRemoveConfirmed: ((Long) -> Unit)? = null
 
     /**
-     * User flips the Dual switch: stores the preference, then
-     * re-derives the effective state. Dual and "pause on mobile
-     * data" are two views of one rule (dual ON = mobile data
-     * allowed), so the pause toggle follows immediately; the sync
-     * persists both (dualEnabled + wifiOnlyGlobal).
-     */
-    fun applyDualPreference(enabled: Boolean) {
-        dualPreference = enabled
-        pauseOnMobile = !enabled
-        updateDualEffective()
-    }
-
-    /**
      * User flips "Pause on mobile data": the Wi-Fi-only rule. The
-     * Dual preference is the inverse of the same rule, so it follows
-     * immediately; the sync persists both.
+     * sync persists it to EngineSettings.wifiOnlyGlobal.
      */
     fun applyPauseOnMobile(enabled: Boolean) {
         pauseOnMobile = enabled
-        dualPreference = !enabled
-        updateDualEffective()
     }
 
-    /**
-     * Recompute [dualEnabled] from [dualPreference] + the real
-     * network (Bug 2 Phase A). Called after every preference or
-     * network change; never sets dual ON unless both transports are
-     * available.
-     */
-    fun updateDualEffective() {
-        dualEnabled = dualEnabledEffective(dualPreference, wifiAvailable, cellularAvailable)
-        noteNetworkChange()
+    /** User flips "Resume after reboot" (spec 025 G2 §11). */
+    fun applySmartDownload(enabled: Boolean) {
+        smartDownload = enabled
+    }
+
+    /** User flips "Clipboard capture" (spec 025 G2 §11). */
+    fun applyClipboardCapture(enabled: Boolean) {
+        clipboardCapture = enabled
+    }
+
+    /** User flips "Pause on battery saver" (spec 025 G2 §11). */
+    fun applyPauseOnBatterySaver(enabled: Boolean) {
+        pauseOnBatterySaver = enabled
     }
 
     /**
      * Spec 017 (§2): one debug-log line per real network change.
-     * [updateDualEffective] runs after every preference or network
-     * change, so the last-logged tuple deduplicates it — a
-     * preference flip with no network change logs nothing.
+     * Called after every network change; the last-logged tuple
+     * deduplicates it — a change with no new state logs nothing.
      */
     private var lastLoggedNetwork: String? = null
 
-    private fun noteNetworkChange() {
+    /** Logs one line per real network change (see above). */
+    fun noteNetworkChange() {
         val summary = "wifi=$wifiAvailable cellular=$cellularAvailable " +
             "active=$activeTransport roaming=$isRoaming"
         if (summary == lastLoggedNetwork) return
@@ -885,34 +1075,7 @@ class NeoState(private val engine: NeoEngine? = null) {
         browserUserAgent = userAgent
     }
 
-    // ---- AI / pairing state (written by AiSync.collectAiState, read by AiScreen) ----
-    /** Pending pairing offer (link + key + expiry), from PairingManager.pendingOffer. Null = none. */
-    var pairingOffer by mutableStateOf<PairingOfferInfo?>(null)
-    /** MCP server URL (McpServer.status.url). Null while the server is down. */
-    var pairingEndpoint by mutableStateOf<String?>(null)
-    var pairingServerRunning by mutableStateOf(false)
-    /** Server status reason (e.g. "No trusted network…") when not running; null otherwise. */
-    var pairingStatusNote by mutableStateOf<String?>(null)
-    val pairedDevices = mutableStateListOf<PairedDeviceInfo>()
-    /** Newest-first AI actions from AuditLogDao.observeRecent. Empty = "No AI activity yet". */
-    val recentActivity = mutableStateListOf<AiActivity>()
-    var aiPermDownloads by mutableStateOf(false)
-    var aiPermQueue by mutableStateOf(false)
-    var aiPermBrowser by mutableStateOf(false)
-
     // ---- Coordinator hooks (real backends; null = honest fallback, never a fake value) ----
-    /** AI toggle: writes EngineSettings.mcpEnabled and starts/stops McpServer (AiSync.setAiEnabled). */
-    var onAiToggle: ((Boolean) -> Unit)? = null
-    /** Auto-off choice: persists mcpAutoOffMinutes / screen-off (AiSync.setAutoOff). */
-    var onAiAutoOffChange: ((String) -> Unit)? = null
-    /** AI permission category toggle: writes the matching EngineSettings aiPerm* key. */
-    var onAiPermChange: ((AiPermCategory, Boolean) -> Unit)? = null
-    /** Generate a pairing offer: PairingManager.startPairing(server URL) (AiSync.generatePairing). */
-    var onGeneratePairing: (() -> Unit)? = null
-    /** Disconnect one paired device: PairingManager.disconnect(id). */
-    var onDisconnectDevice: ((String) -> Unit)? = null
-    /** Open the full pairing screen (MuseConnectScreen route). */
-    var onOpenMuseConnect: (() -> Unit)? = null
     /** Open the extractor quality picker for a playlist/page URL (Extractor route). */
     var onOpenExtractor: ((String) -> Unit)? = null
     /** Share the feed media (ACTION_SEND); null = sharing unavailable. */
@@ -960,7 +1123,7 @@ class NeoState(private val engine: NeoEngine? = null) {
         history.removeAll { it.url == clean }
         history.add(0, com.dreamsofts.neodm.neo.HistoryEntry(clean, label, now))
         history.removeAll { now - it.visitedAt > HISTORY_RETENTION_MS }
-        while (history.size > MAX_HISTORY_ENTRIES) history.removeAt(history.lastIndex)
+        while (history.size > historyLimitEntries) history.removeAt(history.lastIndex)
         onHistoryChange?.invoke(history.toList())
     }
 
@@ -1217,6 +1380,37 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** True while the History screen overlay is open. */
     var historyOpen by mutableStateOf(false)
 
+    /**
+     * Spec 025 Batch F (§6): true while the Grabber screen overlay
+     * is open (the media the sniffer found on the current page,
+     * with multi-select / sort / search / filters / export /
+     * per-item Download).
+     */
+    var grabberOpen by mutableStateOf(false)
+
+    /** Spec 025 Batch F (§6): true while the PageResourceList overlay is open (all captured resources). */
+    var pageResourcesOpen by mutableStateOf(false)
+
+    /** Opens the Grabber for the current page (the host refreshes its snapshot first). */
+    fun openGrabber() {
+        grabberOpen = true
+    }
+
+    /** Closes the Grabber. */
+    fun closeGrabber() {
+        grabberOpen = false
+    }
+
+    /** Opens the PageResourceList for the current page. */
+    fun openPageResources() {
+        pageResourcesOpen = true
+    }
+
+    /** Closes the PageResourceList. */
+    fun closePageResources() {
+        pageResourcesOpen = false
+    }
+
     /** Persists the history list through the coordinator hook (no-op when unset). */
     var onHistoryChange: ((List<com.dreamsofts.neodm.neo.HistoryEntry>) -> Unit)? = null
 
@@ -1228,7 +1422,7 @@ class NeoState(private val engine: NeoEngine? = null) {
     fun setHistory(list: List<com.dreamsofts.neodm.neo.HistoryEntry>) {
         val now = System.currentTimeMillis()
         val pruned = list.filter { now - it.visitedAt <= HISTORY_RETENTION_MS }
-            .take(MAX_HISTORY_ENTRIES)
+            .take(historyLimitEntries)
         history.clear()
         history.addAll(pruned)
         historyLoaded = true
@@ -1250,6 +1444,108 @@ class NeoState(private val engine: NeoEngine? = null) {
             history.clear()
             onHistoryChange?.invoke(emptyList())
         }
+    }
+
+    /** Spec 025 UX-02: the History screen's sort (default = newest first). */
+    var historySort by mutableStateOf(HistorySort.DATE_NEWEST)
+        private set
+
+    fun applyHistorySort(sort: HistorySort) {
+        historySort = sort
+    }
+
+    /** Spec 025 UX-02: the History screen's date-range filter (default = all). */
+    var historyRange by mutableStateOf(HistoryRange.ALL)
+        private set
+
+    fun applyHistoryRange(range: HistoryRange) {
+        historyRange = range
+    }
+
+    /** Spec 025 UX-02: the persisted history entry cap (default = the archive cap). */
+    var historyLimitEntries by mutableStateOf(MAX_HISTORY_ENTRIES)
+        private set
+
+    /** Persists the history cap through the coordinator hook (no-op when unset). */
+    var onHistoryLimitChange: ((Int) -> Unit)? = null
+
+    /**
+     * Spec 025 UX-02: sets the history entry cap (clamped to the
+     * dialog's options) and prunes the list to it. The coordinator
+     * persists the cap via [onHistoryLimitChange] and the pruned
+     * list via [onHistoryChange].
+     */
+    fun applyHistoryLimitEntries(limit: Int) {
+        val clamped = limit.coerceIn(HISTORY_LIMIT_MIN, MAX_HISTORY_ENTRIES)
+        historyLimitEntries = clamped
+        if (history.size > clamped) {
+            history.removeRange(clamped, history.size)
+            onHistoryChange?.invoke(history.toList())
+        }
+        onHistoryLimitChange?.invoke(clamped)
+    }
+
+    /** Loads the persisted cap at startup (no persist, no re-prune beyond the cap). */
+    fun loadHistoryLimitEntries(limit: Int) {
+        historyLimitEntries = limit.coerceIn(HISTORY_LIMIT_MIN, MAX_HISTORY_ENTRIES)
+    }
+
+    /** Spec 025 UX-02: opens a history entry in a new tab (and switches to it). */
+    fun openHistoryInNewTab(entry: com.dreamsofts.neodm.neo.HistoryEntry) {
+        historyOpen = false
+        val bridge = browserBridge
+        if (bridge != null) {
+            bridge.openTab(entry.url, incognito = false)
+            return
+        }
+        tabs.add(BrowserTab(nextId++, hostOf(entry.url) ?: entry.url, url = entry.url))
+        pageUrl = entry.url
+    }
+
+    /** Spec 025 UX-02: opens a history entry in a background tab (the current page stays put). */
+    fun openHistoryInBackgroundTab(entry: com.dreamsofts.neodm.neo.HistoryEntry) {
+        historyOpen = false
+        val bridge = browserBridge
+        if (bridge != null) {
+            bridge.openTabInBackground(entry.url, incognito = false)
+            return
+        }
+        tabs.add(BrowserTab(nextId++, hostOf(entry.url) ?: entry.url, url = entry.url))
+    }
+
+    /** Spec 025 UX-02: opens a history entry in a new incognito tab. */
+    fun openHistoryInIncognitoTab(entry: com.dreamsofts.neodm.neo.HistoryEntry) {
+        historyOpen = false
+        val bridge = browserBridge
+        if (bridge == null) {
+            toast("Incognito needs the browser engine")
+            return
+        }
+        if (!bridge.isIncognitoAvailable()) {
+            toast(bridge.incognitoUnsupportedReason())
+            return
+        }
+        bridge.openTab(entry.url, incognito = true)
+    }
+
+    /** Spec 025 UX-02: copies a history entry's link to the clipboard. */
+    fun copyHistoryLink(entry: com.dreamsofts.neodm.neo.HistoryEntry) {
+        val bridge = browserBridge
+        if (bridge == null) {
+            toast("Could not copy the link")
+            return
+        }
+        bridge.copyLink(entry.url)
+    }
+
+    /** Spec 025 UX-02: shares a history entry (the system share sheet). */
+    fun shareHistoryEntry(entry: com.dreamsofts.neodm.neo.HistoryEntry) {
+        val bridge = browserBridge
+        if (bridge == null) {
+            toast("Could not share the link")
+            return
+        }
+        bridge.shareUrl(entry.url, entry.title)
     }
 
     // ---- Tab groups (spec 013, A5) ----
@@ -1542,6 +1838,14 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** True when the site's connection is secure (https). */
     var siteInfoIsSecure by mutableStateOf(false)
 
+    /**
+     * Spec 025 H (§14): true when the current tab's certificate is
+     * invalid (the user proceeded past an SSL error) — the omnibox
+     * must not show the lock for it even though the URL is https.
+     * The host mirrors the tab's [SslState] here on every change.
+     */
+    var pageSslInvalid by mutableStateOf(false)
+
     /** The site's settings (loaded by the host from the store). */
     var siteInfoSettings by mutableStateOf<com.dreamsofts.neodm.browser.SiteSettings?>(null)
 
@@ -1556,7 +1860,7 @@ class NeoState(private val engine: NeoEngine? = null) {
             return
         }
         siteInfoHost = hostOf(url)
-        siteInfoIsSecure = url.startsWith("https://", ignoreCase = true)
+        siteInfoIsSecure = url.startsWith("https://", ignoreCase = true) && !pageSslInvalid
         siteInfoOpen = true
         onSiteInfoOpened?.invoke(siteInfoHost.orEmpty())
     }
@@ -1697,6 +2001,18 @@ class NeoState(private val engine: NeoEngine? = null) {
         browserBridge?.answerSslError(proceed)
     }
 
+    /**
+     * Spec 025 H (§14): the interstitial's third outcome — "always
+     * ignore for this site". Only after the user's explicit tap: the
+     * host persists the per-site `ignoreSSLErrors` flag and proceeds
+     * with this load.
+     */
+    fun answerSslErrorAlwaysIgnore() {
+        val request = sslErrorRequest ?: return
+        sslErrorRequest = null
+        browserBridge?.answerSslErrorAlwaysIgnore(request.domain)
+    }
+
     // ---- App launch (spec 019 — a link wants another app) ----
     /** The apps that can handle a link (null = no picker showing). */
     var appLaunchOptions by mutableStateOf<List<AppLaunchOption>?>(null)
@@ -1779,6 +2095,51 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** The host launches the system file picker (set by the coordinator — MainActivity's launcher). */
     var onFileChooserRequest: ((multiple: Boolean, acceptTypes: Array<String>) -> Unit)? = null
 
+    /**
+     * Spec 025 H (§15): the source the user picked for a file input
+     * — the coordinator (MainActivity) launches the picker or the
+     * camera for it.
+     */
+    var onFileChooserSource: ((source: FileChooserSource, multiple: Boolean, acceptTypes: Array<String>) -> Unit)? = null
+
+    /**
+     * Spec 025 H (§15): the file-input source choice — shown only
+     * when the input accepts images (see [shouldOfferCamera]); other
+     * inputs go straight to the picker with no extra tap.
+     */
+    var fileChooserOptions by mutableStateOf<FileChooserOptions?>(null)
+        private set
+
+    /** The host's file-input request offers a camera capture — shows the source choice. */
+    fun showFileChooserOptions(multiple: Boolean, acceptTypes: Array<String>) {
+        fileChooserOptions = FileChooserOptions(multiple, acceptTypes, shouldOfferCamera(acceptTypes))
+    }
+
+    /** The user picked a source — the choice goes to the coordinator, the dialog closes. */
+    fun answerFileChooserSource(source: FileChooserSource) {
+        val options = fileChooserOptions ?: return
+        fileChooserOptions = null
+        onFileChooserSource?.invoke(source, options.multiple, options.acceptTypes)
+    }
+
+    /** The source choice was dismissed — the file callback is answered with an empty list (a cancel). */
+    fun cancelFileChooser() {
+        fileChooserOptions = null
+        browserBridge?.answerFileChooser(emptyList())
+    }
+
+    /**
+     * Spec 025 UX-12: no app on the device can pick files — the
+     * coordinator set this after answering the page's file request
+     * empty, and the guidance dialog shows until dismissed.
+     */
+    var filePickerUnavailable by mutableStateOf(false)
+
+    /** The file-picker guidance dialog was dismissed. */
+    fun dismissFilePickerUnavailable() {
+        filePickerUnavailable = false
+    }
+
     // ---- Android runtime permission (spec 015, §4 — the site-permission flow) ----
     /**
      * The host requests Android runtime permissions (CAMERA / RECORD_AUDIO /
@@ -1837,6 +2198,13 @@ class NeoState(private val engine: NeoEngine? = null) {
      */
     var onBrowserSettingsChanged: ((reload: Boolean) -> Unit)? = null
 
+    /**
+     * Spec 025 UX-11: the gesture override changed — the coordinator
+     * re-applies the host's exclusion rects + swipe detector (no
+     * reload: the override is a view-level setting).
+     */
+    var onGestureOverrideChanged: (() -> Unit)? = null
+
     /** Data saver on/off (spec 021 B-06) — persists + re-applies the Save-Data header (reload). */
     fun applyDataSaver(enabled: Boolean) {
         if (dataSaver == enabled) return
@@ -1851,6 +2219,37 @@ class NeoState(private val engine: NeoEngine? = null) {
         onBrowserSettingsChanged?.invoke(true)
     }
 
+    /** Restore-tabs on/off (spec 025 H §12) — persists; applies on the next startup (the session is restored at launch). */
+    fun applyRestoreTabsOnStartup(enabled: Boolean) {
+        if (restoreTabsOnStartup == enabled) return
+        restoreTabsOnStartup = enabled
+    }
+
+    /**
+     * Spec 025 UX-11: the left-edge gesture override — persists and
+     * tells the host to re-apply the exclusion rects + detector.
+     * The height clamps to the dialog's 0–999 dp range.
+     */
+    fun applyGestureLeft(topToBottom: Boolean, heightDp: Int) {
+        val clamped = heightDp.coerceIn(0, 999)
+        if (gestureLeftTopToBottom == topToBottom && gestureLeftHeightDp == clamped) return
+        gestureLeftTopToBottom = topToBottom
+        gestureLeftHeightDp = clamped
+        onGestureOverrideChanged?.invoke()
+    }
+
+    /**
+     * Spec 025 UX-11: the right-edge gesture override — the mirror
+     * of [applyGestureLeft] (right-edge swipe goes forward).
+     */
+    fun applyGestureRight(topToBottom: Boolean, heightDp: Int) {
+        val clamped = heightDp.coerceIn(0, 999)
+        if (gestureRightTopToBottom == topToBottom && gestureRightHeightDp == clamped) return
+        gestureRightTopToBottom = topToBottom
+        gestureRightHeightDp = clamped
+        onGestureOverrideChanged?.invoke()
+    }
+
     /** Global Privacy Control on/off (spec 021 B-06) — persists + re-applies the Sec-GPC header (reload). */
     fun applyGpc(enabled: Boolean) {
         if (gpcEnabled == enabled) return
@@ -1858,7 +2257,7 @@ class NeoState(private val engine: NeoEngine? = null) {
         onBrowserSettingsChanged?.invoke(true)
     }
 
-    /** Ad & tracker blocker on/off (spec 021 B-13) — persists + reloads the current tab: the blocker reads the flag per request (ListAdBlocker.enabled), so already-loaded ads only leave — and blocked resources only come back — on a reload. */
+    /** Ad & tracker blocker on/off (spec 021 B-13) — persists + reloads the current tab: the engine reads the flag per request (the facade's global gate), so already-loaded ads only leave — and blocked resources only come back — on a reload. */
     fun applyAdBlock(enabled: Boolean) {
         if (adBlock == enabled) return
         adBlock = enabled
@@ -1951,35 +2350,128 @@ class NeoState(private val engine: NeoEngine? = null) {
         tabClosedUndo = null
     }
 
-    // ---- Blocked pop-up (spec 021 B-09) ----
+    // ---- Blocked pop-up (spec 021 B-09, spec 025 Batch C §8) ----
     /** The site whose pop-up was blocked (null = no snackbar). */
     var blockedPopupDomain by mutableStateOf<String?>(null)
+        private set
+    /** The blocked pop-up's URL for the notice (the §3.4 token's URL when known, else the opener's URL). */
+    var blockedPopupUrl by mutableStateOf<String?>(null)
         private set
     var blockedPopupKey by mutableStateOf(0)
         private set
 
     /** The host blocked a pop-up — offers it back in the snackbar. */
-    fun showBlockedPopup(domain: String) {
+    fun showBlockedPopup(domain: String, popupUrl: String? = null) {
         blockedPopupDomain = domain
+        blockedPopupUrl = popupUrl
         blockedPopupKey++
     }
 
     /** The snackbar's "Show" — opens the held pop-up once. */
     fun showBlockedPopupOnce() {
         blockedPopupDomain = null
+        blockedPopupUrl = null
         browserBridge?.showBlockedPopup()
     }
 
     /** The snackbar's "Always allow" — a per-site exception, then the pop-up opens. */
     fun allowBlockedPopupForSite() {
         blockedPopupDomain = null
+        blockedPopupUrl = null
         browserBridge?.allowPopupsForSite()
     }
 
     /** Clears the snackbar (its auto-dismiss) and drops the held pop-up. */
     fun dismissBlockedPopup() {
         blockedPopupDomain = null
+        blockedPopupUrl = null
         browserBridge?.dismissBlockedPopup()
+    }
+
+    // ---- Blocked download (spec 025 Batch G1, §9.1) ----
+    /** The URL the ad-blocker blocked from downloading (null = no snackbar). */
+    var blockedDownloadUrl by mutableStateOf<String?>(null)
+        private set
+    /** The filter rule that blocked it (shown in the snackbar). */
+    var blockedDownloadRule by mutableStateOf<String?>(null)
+        private set
+    var blockedDownloadKey by mutableStateOf(0)
+        private set
+
+    /** The ad-blocker blocked a download — the 3000 ms SnackBar with action. */
+    fun showBlockedDownload(url: String, rule: String?) {
+        blockedDownloadUrl = url
+        blockedDownloadRule = rule
+        blockedDownloadKey++
+    }
+
+    /** The snackbar's "Allow" — opens the editor for the blocked URL anyway (the user's explicit override). */
+    fun allowBlockedDownloadOnce() {
+        val url = blockedDownloadUrl ?: return
+        blockedDownloadUrl = null
+        blockedDownloadRule = null
+        browserBridge?.allowBlockedDownload(url)
+    }
+
+    /** Clears the snackbar (its auto-dismiss) and drops the held download. */
+    fun dismissBlockedDownload() {
+        blockedDownloadUrl = null
+        blockedDownloadRule = null
+    }
+
+    // ---- Cloudflare issue (spec 025 Batch D, UX-34) ----
+    /** A detected Cloudflare challenge page (null = no dialog). */
+    var cloudflareIssue by mutableStateOf<CloudflareIssueInfo?>(null)
+        private set
+    /** Bumps when a new challenge is shown (re-shows the dialog for a new URL). */
+    var cloudflareIssueKey by mutableStateOf(0)
+        private set
+
+    /** The DDOS script detected a challenge page — show the dialog with a live preview. */
+    fun showCloudflareIssue(url: String, title: String) {
+        cloudflareIssue = CloudflareIssueInfo(url = url, title = title)
+        cloudflareIssueKey++
+    }
+
+    /** Dismiss the Cloudflare-issue dialog. */
+    fun dismissCloudflareIssue() {
+        cloudflareIssue = null
+    }
+
+    // ---- Hide-element picker (spec 025 Batch D, §19) ----
+    /** True while the hide-element picker is running on the current tab's page. */
+    var hideElementPickerActive by mutableStateOf(false)
+    /** The picked element, awaiting confirm (null = no dialog). */
+    var hideElementConfirm by mutableStateOf<HideElementConfirmInfo?>(null)
+        private set
+
+    /** Start the picker on the current tab (the ad-blocker settings' "Pick on page"). */
+    fun startHideElementPicker() {
+        browserBridge?.startHideElementPicker()
+    }
+
+    /** Stop the picker (the banner's Cancel). */
+    fun stopHideElementPicker() {
+        hideElementPickerActive = false
+        browserBridge?.stopHideElementPicker()
+    }
+
+    /** The picker reported a selector — show the confirm dialog. */
+    fun showHideElementConfirm(domain: String, selector: String) {
+        hideElementConfirm = HideElementConfirmInfo(domain = domain, selector = selector)
+    }
+
+    /** The confirm dialog's Hide — add the `domain##selector` rule. */
+    fun confirmHideElement() {
+        val confirm = hideElementConfirm ?: return
+        hideElementConfirm = null
+        browserBridge?.confirmHideElement(confirm.domain, confirm.selector)
+    }
+
+    /** Dismiss the hide-element confirm dialog. */
+    fun dismissHideElementConfirm() {
+        hideElementConfirm = null
+        browserBridge?.dismissHideElementConfirm()
     }
 
     fun go(tab: NavTab) {
@@ -2247,38 +2739,6 @@ class NeoState(private val engine: NeoEngine? = null) {
         if (share != null) share(media) else toast("Sharing is not available")
     }
 
-    /** AI toggle: real MCP start/stop through the coordinator hook; local flip only as preview fallback. */
-    fun applyAiEnabled(enabled: Boolean) {
-        val handler = onAiToggle
-        if (handler != null) handler(enabled) else aiEnabled = enabled
-    }
-
-    /** Auto-off choice: persists through the coordinator hook; local mapping always applies. */
-    fun applyAiAutoOff(label: String) {
-        aiAutoOff = label
-        aiAutoOffMinutes = autoOffMinutesFor(label)
-        aiAutoOffScreenOff = label == "Screen off"
-        onAiAutoOffChange?.invoke(label)
-    }
-
-    fun setAiPerm(category: AiPermCategory, enabled: Boolean) {
-        when (category) {
-            AiPermCategory.Downloads -> aiPermDownloads = enabled
-            AiPermCategory.Queue -> aiPermQueue = enabled
-            AiPermCategory.Browser -> aiPermBrowser = enabled
-        }
-        onAiPermChange?.invoke(category, enabled)
-    }
-
-    fun generatePairing() {
-        val handler = onGeneratePairing
-        if (handler != null) handler() else toast("Pairing needs the MCP server")
-    }
-
-    fun disconnectDevice(id: String) {
-        onDisconnectDevice?.invoke(id)
-    }
-
     /** Refreshes the current page's detected media (from the host sniffer) and the feed card. */
     fun updateDetectedMedia(media: List<DetectedMedia>, feedCandidate: FeedMedia?) {
         // New media re-shows the capture notification (spec 016, §6)
@@ -2532,11 +2992,43 @@ class NeoState(private val engine: NeoEngine? = null) {
         )
     }
 
+    /**
+     * Spec 025 UX-23: opens the editor for a split A/V media pair
+     * (the Grabber's media sheet, Batch F — video + audio as
+     * separate links). [url] is the video leg; the editor shows both
+     * links and the confirm enqueues them as one download with the
+     * audio leg attached, so the engine can fetch + mux both.
+     */
+    fun openDownloadEditorForAv(
+        videoUrl: String,
+        audioUrl: String?,
+        fileName: String? = null,
+        mimeType: String? = null,
+        sizeBytes: Long? = null,
+    ) {
+        downloadEditorTarget = DownloadEditorTarget(
+            url = videoUrl.trim(),
+            fileName = fileName ?: fileNameOf(videoUrl.trim()),
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            audioUrl = audioUrl?.trim()?.takeIf { it.isNotBlank() },
+        )
+    }
+
     /** Closes the editor without starting anything. */
     fun closeDownloadEditor() {
         downloadEditorTarget = null
         downloadEditorBlobRequest = null
+        onDownloadEditorClosed?.invoke()
     }
+
+    /**
+     * Spec 025 Batch G1 (§9): called when the editor closes (confirm
+     * or cancel) — the host sets it to release the blob the editor
+     * retained while open (a blob must not be evicted while the user
+     * is still deciding). Null = no blob was retained.
+     */
+    var onDownloadEditorClosed: (() -> Unit)? = null
 
     /** The blob request behind a blob editor target (null = a normal download). */
     var downloadEditorBlobRequest by mutableStateOf<BrowserDownloadRequest?>(null)
@@ -2568,29 +3060,154 @@ class NeoState(private val engine: NeoEngine? = null) {
      * engine 403s, rather than a cookie value leaking into the row).
      * The same start gates as [startDownload] apply (roaming / cap /
      * warn). A blob target does NOT enqueue — the host hands it to the
-     * core, which reads the bytes out of the page.
+     * core, which reads the bytes out of the page. A refresh target
+     * does NOT enqueue either — the dialog calls
+     * [confirmRefreshDownloadEditor] instead (same row, new URL).
      */
-    fun confirmDownloadEditor(name: String, parts: Int?, folder: String?) {
+    fun confirmDownloadEditor(
+        name: String,
+        parts: Int?,
+        folder: String?,
+        /** Spec 025 UX-23: the (possibly edited) video link — null = the target's URL. */
+        videoUrl: String? = null,
+        /** Spec 025 UX-23: the (possibly edited) audio link — null = the target's audio leg. */
+        audioUrl: String? = null,
+        /** Spec 025 Batch G1 (§9): the hidden toggle — the row's `hidden`. */
+        hidden: Boolean = false,
+        /** Spec 025 Batch G1 (§9): the system-downloader checkbox — the row's `systemDownload`. */
+        systemDownload: Boolean = false,
+    ) {
         val target = downloadEditorTarget ?: return
-        downloadEditorTarget = null
+        val blobRequest = downloadEditorBlobRequest
+        // The editor closes on confirm (the callback releases the
+        // blob the host retained while the editor was open).
+        closeDownloadEditor()
         val cleanName = name.trim().ifBlank { fileNameOf(target.url) }
         if (target.isBlob) {
-            val blobRequest = downloadEditorBlobRequest
-            downloadEditorBlobRequest = null
             if (blobRequest != null) onConfirmBlobDownload?.invoke(blobRequest, cleanName)
             return
         }
+        if (target.refreshDownloadId != null) {
+            // A refresh target must go through the replace path, never
+            // enqueue — the dialog calls confirmRefreshDownloadEditor
+            // instead; reaching here is a caller bug, so do nothing
+            // rather than enqueueing a duplicate row.
+            downloadEditorTarget = target
+            return
+        }
+        val cleanFolder = folder?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanFolder != null) recordFolderUsed(cleanFolder)
         val request = EnqueueRequest(
-            url = target.url,
+            url = videoUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.url,
             fileNameOverride = cleanName,
             requestedConnections = parts,
-            destination = folder,
-            referrer = pageUrl?.takeIf { it.isNotBlank() && it != "about:blank" },
+            destination = cleanFolder,
+            // Spec 025 UX-23: the separate audio leg (null = a
+            // single-leg download); the engine's A/V split (§26)
+            // fetches it as the second leg and muxes both.
+            audioUri = audioUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.audioUrl,
+            referrer = target.referer?.takeIf { it.isNotBlank() }
+                ?: pageUrl?.takeIf { it.isNotBlank() && it != "about:blank" },
             userAgent = browserUserAgent,
-            sourceType = SourceType.BROWSER,
+            sourceType = if (target.isServiceWorker) SourceType.SERVICE_WORKER else SourceType.BROWSER,
             // Spec 022 (S-4 / A-02): a download started from an
             // incognito tab is tagged so it never enters history.
             incognito = currentBrowserTab?.isIncognito == true,
+            // Spec 025 Batch G1 (§9): the editor's hidden toggle +
+            // system-downloader checkbox.
+            hidden = hidden || target.hidden,
+            systemDownload = systemDownload || target.systemDownload,
+        )
+        startCapture(request)
+    }
+
+    /**
+     * Spec 025 Batch G1 (§10): the refresh editor's confirm — the
+     * same row, new URL. Returns false when the row is gone (the
+     * dialog toasts and closes). The engine re-probes the new URL
+     * and validates name + size + ETag (match → resume at the same
+     * offset, mismatch → restart with `REFRESHED_FILE_CHANGED`).
+     */
+    suspend fun confirmRefreshDownloadEditor(
+        name: String,
+        folder: String?,
+        videoUrl: String? = null,
+    ): Boolean {
+        val target = downloadEditorTarget ?: return false
+        val refreshId = target.refreshDownloadId ?: return false
+        closeDownloadEditor()
+        val cleanName = name.trim().ifBlank { fileNameOf(target.url) }
+        val cleanFolder = folder?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanFolder != null) recordFolderUsed(cleanFolder)
+        val engine = this.engine ?: return false
+        return engine.replaceUrlAndResume(
+            refreshId,
+            videoUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.url,
+            cleanName,
+            cleanFolder,
+        )
+    }
+
+    /**
+     * Spec 025 Batch G1 (§9 editor): the check-URL probe — a HEAD
+     * probe of the URL without creating a row. True when the probe
+     * succeeds; false when it fails or the engine is unavailable
+     * (the dialog toasts the outcome).
+     */
+    suspend fun probeDownloadUrl(url: String): Boolean {
+        return engine?.probeUrl(url) ?: false
+    }
+
+    /**
+     * Spec 025 Batch G1 (§9): opens the editor for a hand-off
+     * `DownloadInfo` (the full form — normal, overlay-player, SW
+     * Prepared, or refresh). The magnet form funnels here too; the
+     * dialog shows the honest "torrents not available yet" for it.
+     */
+    fun openDownloadEditorForInfo(info: com.dreamsofts.neodm.browser.BrowserDownloadInfo) {
+        downloadEditorBlobRequest = null
+        downloadEditorTarget = DownloadEditorTarget(
+            url = info.url,
+            fileName = info.fileName,
+            mimeType = info.mimeType,
+            sizeBytes = info.contentLength.takeIf { it > 0 },
+            isBlob = info.isBlob,
+            audioUrl = info.audioUrl,
+            referer = info.referer,
+            contentDisposition = info.contentDisposition,
+            additionalHeaders = info.additionalHeaders,
+            cookies = info.cookies,
+            linkType = info.linkType,
+            isServiceWorker = info.isServiceWorker,
+            isMagnet = info.isMagnet,
+            preparedId = info.preparedId,
+            refreshDownloadId = info.refreshDownloadId,
+            systemDownload = info.systemDownload,
+            hidden = info.hidden,
+            folder = info.folder,
+        )
+    }
+
+    /**
+     * Spec 025 Batch G1 (§9): the skip-editor direct start — the
+     * hand-off decided the editor is skipped (per-site flag or
+     * global pref), so the download starts with the same gates as
+     * the editor's Start (roaming / cap / warn-before-data — the
+     * warn dialog is the deliberate divergence, it still applies).
+     */
+    fun directStartDownload(info: com.dreamsofts.neodm.browser.BrowserDownloadInfo) {
+        val request = EnqueueRequest(
+            url = info.url,
+            fileNameOverride = info.fileName,
+            destination = null,
+            audioUri = info.audioUrl,
+            referrer = info.referer?.takeIf { it.isNotBlank() }
+                ?: pageUrl?.takeIf { it.isNotBlank() && it != "about:blank" },
+            userAgent = info.userAgent ?: browserUserAgent,
+            sourceType = if (info.isServiceWorker) SourceType.SERVICE_WORKER else SourceType.BROWSER,
+            incognito = currentBrowserTab?.isIncognito == true,
+            hidden = info.hidden,
+            systemDownload = info.systemDownload,
         )
         startCapture(request)
     }
@@ -2683,13 +3300,61 @@ class NeoState(private val engine: NeoEngine? = null) {
         private set
 
     /** The current tab's renderer died — shows the crash card. */
-    fun showTabCrashed(url: String?) {
-        tabCrashed = TabCrashedInfo(url?.takeIf { it.isNotBlank() })
+    fun showTabCrashed(url: String?, canRetry: Boolean = true) {
+        tabCrashed = TabCrashedInfo(url?.takeIf { it.isNotBlank() }, canRetry = canRetry)
     }
 
     /** Clears the crash card (a later navigation committed, or the tab changed). */
     fun clearTabCrashed() {
         tabCrashed = null
+    }
+
+    /**
+     * Spec 025 H (§12): tab construction failed (e.g. a broken
+     * system WebView) — the non-cancelable error dialog shows until
+     * the user dismisses it.
+     */
+    var tabCreateFailed by mutableStateOf(false)
+        private set
+
+    /**
+     * Spec 025 H (§15): the ask-before-open-new-tab confirm — the
+     * domain asking, or null when no confirm is showing. The host
+     * holds the pop-up transport until the user answers; a denial
+     * (or a dismiss) drops it and the tab never opens.
+     */
+    var openTabConfirm by mutableStateOf<String?>(null)
+        private set
+
+    /** The host asks before a site opens a new tab — shows the confirm. */
+    fun showOpenTabConfirm(domain: String) {
+        openTabConfirm = domain
+    }
+
+    /** The ask-before-open-new-tab confirm was answered. */
+    fun answerOpenTabConfirm(allow: Boolean) {
+        openTabConfirm = null
+        browserBridge?.answerOpenTabConfirm(allow)
+    }
+
+    /** The confirm was dismissed — a denial (the tab never opens). */
+    fun dismissOpenTabConfirm() {
+        openTabConfirm = null
+        browserBridge?.answerOpenTabConfirm(false)
+    }
+
+    /** A tab could not be created — shows the error dialog. */
+    fun showTabCreateFailed() {
+        tabCreateFailed = true
+    }
+
+    /**
+     * Dismisses the tab-creation error; the bridge closes the
+     * browser when zero tabs remain (there is nothing to show).
+     */
+    fun dismissTabCreateFailed() {
+        tabCreateFailed = false
+        browserBridge?.onTabCreateFailedDismissed()
     }
 
     /**
@@ -2701,6 +3366,25 @@ class NeoState(private val engine: NeoEngine? = null) {
     fun reloadCrashedTab() {
         tabCrashed = null
         reloadPage()
+    }
+
+    /**
+     * Spec 025 H (§13): closes the crashed tab from the crash card
+     * (the "Close tab" action — the card only ever belongs to the
+     * current tab). The card clears first; the host's close captures
+     * the tab in Recently closed, so the snackbar still offers it
+     * back.
+     */
+    fun closeCrashedTab() {
+        tabCrashed = null
+        val engineId = currentTabEngineId
+        val uiTab = tabs.firstOrNull { it.engineTabId == engineId }
+        if (uiTab != null) closeTab(uiTab.id)
+    }
+
+    /** Spec 025 H (§13): closes the browser from the crash card (the "Close browser" action). */
+    fun closeBrowser() {
+        browserBridge?.closeBrowser()
     }
 
     // ---- Tab drawer (spec 016, §5) ----
@@ -2871,16 +3555,63 @@ class NeoState(private val engine: NeoEngine? = null) {
             else d.copy(status = DlStatus.Running, speed = 4f + Random.nextFloat() * 3f)
     }
 
-    fun mobileSpeedOf(d: Download): Float = when {
-        !dualEnabled || d.status != DlStatus.Running -> 0f
-        !isDemo -> d.mobileSpeed
-        d.sizeMb > 100f -> d.speed * DEMO_MOBILE_SHARE
-        else -> 0f
+    // ---- Spec 025 Batch G1 (UX-13/UX-14): the list bulk + row actions ----
+    // All delegate to the engine (NeoEngine → DownloadCommands); in
+    // demo mode (no engine) they are no-ops, like toggleDownload.
+
+    /** The exported links text (the export dialog shows it) — null when nothing was exported. */
+    var exportText by mutableStateOf<String?>(null)
+    fun clearExportText() { exportText = null }
+
+    /** The v2 list's sort (a PRESENTATION sort of the fetched rows — the canonical branch sort lives in the VM's SQL ORDER BY; MANUAL = the engine's own order). */
+    var downloadSortOrder by mutableStateOf(DownloadListSort.DATE)
+    /** The sort direction (NAME → Z–A, SIZE → smallest first, DATE → oldest first, STATUS → desc, MANUAL → lowest priority first). */
+    var downloadSortReversed by mutableStateOf(false)
+
+    /** The rows in display order (the sort + direction applied to the engine's list). */
+    val sortedDownloads: List<Download>
+        get() {
+            val sorted = when (downloadSortOrder) {
+                DownloadListSort.DATE -> downloads.sortedBy { it.id }
+                DownloadListSort.NAME -> downloads.sortedBy { it.name.lowercase() }
+                DownloadListSort.SIZE -> downloads.sortedBy { it.sizeMb }
+                DownloadListSort.STATUS -> downloads.sortedBy { it.status.ordinal }
+                DownloadListSort.MANUAL -> downloads
+            }
+            return if (downloadSortReversed) sorted.reversed() else sorted
+        }
+
+    fun removeFinished() { engine?.removeFinished() }
+    fun removeLeftoverParts() { engine?.removeLeftoverParts() }
+    fun pauseAllDownloads() { engine?.pauseAll() }
+    fun resumeAllDownloads() { engine?.resumeAll() }
+    fun forceStartDownload(id: Long) { engine?.forceStart(id) }
+    fun recheckDownload(id: Long) { engine?.recheck(id) }
+    fun renameDownload(id: Long, newName: String) { engine?.renameFile(id, newName) }
+    fun copyDownload(id: Long) { engine?.copyFile(id) }
+    fun moveDownload(id: Long, destinationFolder: String) { engine?.moveFile(id, destinationFolder) }
+    fun exportLinks(ids: List<Long>) { engine?.exportLinks(ids) }
+    fun redownload(id: Long) { engine?.redownload(id) }
+    /** The manual "Refresh link" (§10): opens the referer tab with the row's DownloadInfo attached. */
+    fun refreshLinkManually(id: Long) { engine?.refreshLinkManually(id) }
+
+    /** Moves a row one step up in the manual order (swaps priorities with the row above it). */
+    fun moveDownloadUp(id: Long) {
+        val rows = downloads
+        val i = rows.indexOfFirst { it.id == id }
+        if (i <= 0) return
+        engine?.swapPriority(rows[i].id, rows[i - 1].id)
     }
 
-    fun usesDual(d: Download) = mobileSpeedOf(d) > 0f
+    /** Moves a row one step down in the manual order (swaps priorities with the row below it). */
+    fun moveDownloadDown(id: Long) {
+        val rows = downloads
+        val i = rows.indexOfFirst { it.id == id }
+        if (i < 0 || i >= rows.size - 1) return
+        engine?.swapPriority(rows[i].id, rows[i + 1].id)
+    }
 
-    fun effectiveSpeed(d: Download) = d.speed + mobileSpeedOf(d)
+    fun effectiveSpeed(d: Download) = d.speed
 
     /**
      * The engine's single live aggregate rate: the sum of every
@@ -2908,11 +3639,12 @@ class NeoState(private val engine: NeoEngine? = null) {
     /**
      * Mobile line speed (Bug 2 Phase A, spec 016 §7): the whole live
      * aggregate when cellular is the active transport, 0 otherwise.
-     * Demo mode keeps the preview's own per-row split, as before.
+     * In demo mode the preview keeps its own per-row split
+     * ([DEMO_MOBILE_SHARE] of each running row's rate).
      */
     val mobileSpeed: Float
         get() = if (isDemo) {
-            downloads.map { mobileSpeedOf(it) }.sum()
+            downloads.filter { it.status == DlStatus.Running }.map { it.speed * DEMO_MOBILE_SHARE }.sum()
         } else {
             attributeTransportSpeed(aggregateSpeed, activeTransport).second
         }
@@ -2929,24 +3661,6 @@ class NeoState(private val engine: NeoEngine? = null) {
             downloads[i] = moved.copy(progress = p, status = if (p >= 100f) DlStatus.Done else DlStatus.Running)
         }
     }
-}
-
-/** Pending pairing offer, mapped from PairingManager.PairingOffer (key/link never logged). */
-data class PairingOfferInfo(
-    val link: String,
-    val key: String,
-    val expiresAtMs: Long,
-)
-
-/**
- * Auto-off mapping. The real setting (EngineSettings.mcpAutoOffMinutes)
- * is an Int clamped to 5–480 with no "never" value, so "Never" maps to
- * the 480-minute maximum and the UI says so; "Screen off" keeps the
- * minutes and stops the server on screen-off instead.
- */
-fun autoOffMinutesFor(label: String): Int = when (label) {
-    "Never" -> 480
-    else -> 30
 }
 
 /** Host of an http(s) URL, lower-cased, or null for anything else. */
@@ -2986,17 +3700,6 @@ fun extensionOf(name: String): String =
  * also enforced where it has an effect; these are the single source
  * of truth for the decision itself.
  */
-
-/**
- * Dual effective state (Bug 2 Phase A, owner's rule exact): ON only
- * when the user's preference is ON AND Wi-Fi AND cellular are both
- * available. A single transport — or the preference off — means OFF.
- */
-internal fun dualEnabledEffective(
-    preference: Boolean,
-    wifiAvailable: Boolean,
-    cellularAvailable: Boolean,
-): Boolean = preference && wifiAvailable && cellularAvailable
 
 /**
  * Resolve the active transport from the real network state (Bug 2
@@ -3111,4 +3814,32 @@ internal fun newMobileBytes(
     if (activeIsWifi) return 0L
     val delta = currentTotalBytes - previousTotalBytes
     return if (delta > 0L) delta else 0L
+}
+
+/** Spec 025 H (§15): the source a file input is filled from. */
+enum class FileChooserSource {
+    FILES,
+    CAMERA,
+}
+
+/** Spec 025 H (§15): the file-input source choice (null = no choice showing). */
+data class FileChooserOptions(
+    val multiple: Boolean,
+    val acceptTypes: Array<String>,
+    val offerCamera: Boolean,
+)
+
+/**
+ * Spec 025 H (§15): whether a file input offers a camera capture —
+ * the input accepts images (an image type, the generic wildcard,
+ * or no restriction at all). A document-only input (`.pdf`,
+ * `application/pdf`) never offers the camera. Pure, so the rule is
+ * testable without a browser host fixture.
+ */
+fun shouldOfferCamera(acceptTypes: Array<String>): Boolean {
+    if (acceptTypes.isEmpty()) return true
+    return acceptTypes.any { type ->
+        val clean = type.trim().lowercase()
+        clean.isEmpty() || clean == "*/*" || clean.startsWith("image/")
+    }
 }

@@ -37,6 +37,24 @@ interface DownloadEngine {
     suspend fun cancel(id: Long)
 
     /**
+     * Spec 025 G1 (UX-14, force start): starts a download
+     * immediately, bypassing the queue cap. A manual [resume] routes
+     * a QUEUED row through promotion (the cap); a force start is the
+     * user's explicit override — the worker starts now. Terminal /
+     * running rows are a no-op, like [resume]. The retry wait is
+     * cleared, like a manual resume.
+     */
+    suspend fun forceStart(id: Long)
+
+    /**
+     * Spec 025 G1 (UX-13): deletes orphaned `.part` files in the
+     * part dir (no row references them — a killed download's
+     * leftovers) and returns how many were removed. Live rows'
+     * `.part` files are never touched.
+     */
+    suspend fun removeLeftoverParts(): Int
+
+    /**
      * Phase 2.5 (FR-507, contracts §1.8): sets one download's speed cap
      * (bytes/sec); null or 0 = unlimited. A value below 1 KiB/s clamps
      * to 1 KiB/s. The stored cap always equals the enforced cap: the row
@@ -59,6 +77,15 @@ interface DownloadEngine {
      * module — re-runs startup recovery. Idempotent.
      */
     suspend fun restartModule()
+
+    /**
+     * Spec 025 G2 (§11): waits for engine startup to finish
+     * (reconcile + smart-download resume + promotion). Every public
+     * method awaits this already; this exposes the wait on its own —
+     * the boot receiver's smart-resume seam uses it to start the
+     * engine without any other engine call.
+     */
+    suspend fun awaitReady()
 
     /** Live events for one download (progress, state, errors). */
     fun observe(id: Long): Flow<DownloadEvent>
@@ -91,6 +118,13 @@ data class EnqueueRequest(
      * debug/test trigger only in this phase (contract `engine-2.1-delta.md` §1).
      */
     val requestedConnections: Int? = null,
+    /**
+     * Spec 025 Batch F (UX-24): per-download speed cap, bytes/sec.
+     * Null = unlimited (the global cap still applies). Stored on
+     * the row at enqueue (`speedLimitBytesPerSec`) and enforced by
+     * the limiter — the multi-link dialog's speed limit.
+     */
+    val speedLimitBytesPerSec: Long? = null,
     /**
      * Phase 2.9 (FR-906, T052/T053): opaque credential reference for
      * FTP/FTPS auth (resolved at connect time via the credential
@@ -193,6 +227,27 @@ data class EnqueueRequest(
      */
     val transferKind: TransferKind = TransferKind.RANGE,
     /**
+     * Spec 025 G2 (§26, A/V split): the audio leg's URL, when the
+     * extractor split the download into video + audio legs (null = no
+     * split). Stored on the row at enqueue; the engine downloads the
+     * audio leg after the video leg and muxes the pair at publish
+     * (MediaMuxer when the codecs are holdable, `conversionNeeded`
+     * otherwise — FFmpeg is Batch I).
+     */
+    val audioUri: String? = null,
+    /**
+     * Spec 025 Batch G1 (§9): the editor's hidden toggle — the row's
+     * `hidden` (a hidden download is not shown in the list). Stored
+     * on the row at enqueue.
+     */
+    val hidden: Boolean = false,
+    /**
+     * Spec 025 Batch G1 (§9): the system-downloader checkbox — the
+     * row's `systemDownload` (eligible direct files only, default
+     * OFF). Stored on the row at enqueue.
+     */
+    val systemDownload: Boolean = false,
+    /**
      * Phase 5.3 (FR-511/512, G-1, T114): the playlist segment list,
      * used only when [transferKind] is PLAYLIST. The engine writes
      * these rows to `playlist_segments` (the single source of truth)
@@ -277,6 +332,14 @@ sealed interface DownloadEvent {
         val bytesPerSecond: Long,
         val segmentCount: Int = 0,
         val segmentRanges: List<Pair<Long, Long>> = emptyList(),
+        /**
+         * Spec 025 G2 (§26): per-part percents (part index → 0f..1f),
+         * 1DM's `DownloadInfo.percents`. The UI's 8-segment bar reads
+         * these; empty = unknown (single-stream emitters, playlist
+         * progress). Parts with an unknown length are omitted, never
+         * fabricated — see [PartPercents].
+         */
+        val perPartPercents: Map<Int, Float> = emptyMap(),
     ) : DownloadEvent
     // totalBytes == null → UI shows bytes only, never a fabricated percentage.
     data class Completed(val publishedUri: String, val sha256: String) : DownloadEvent
@@ -363,4 +426,29 @@ data class DownloadSummary(
      * instead of guessing a stage — a stuck download must say why.
      */
     val errorReason: String? = null,
+    /**
+     * Spec 025 G2 (§26): per-part percents (part index → 0f..1f),
+     * 1DM's `DownloadInfo.percents` — the UI's 8-segment bar reads
+     * these. Live from the worker handle; empty when no worker is
+     * running (a non-running row shows its aggregate percent).
+     */
+    val perPartPercents: Map<Int, Float> = emptyMap(),
+    /**
+     * Spec 025 G2 (§26): aggregate percent 0f..1f, or null when the
+     * total is unknown (a stream — the UI shows an indeterminate
+     * state, not 0%).
+     */
+    val percent: Float? = null,
+    /** Spec 025 G2 (§26): a stream download (no length upfront). */
+    val isStream: Boolean = false,
+    /** Spec 025 G2 (§26): the editor's hidden toggle. */
+    val hidden: Boolean = false,
+    /** Spec 025 G2 (§26): the published file was deleted outside the app. */
+    val fileMissing: Boolean = false,
+    /**
+     * Spec 025 Batch G1 (UX-14): the row's download URL — the
+     * row menu's copy / redownload / refresh actions need it, and
+     * the summary is the UI row's data (the entity holds it).
+     */
+    val url: String = "",
 )

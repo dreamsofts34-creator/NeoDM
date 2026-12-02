@@ -38,6 +38,19 @@ private val TokenBg = Color(0xFFF5F1EA)
  * `thirdPartyCookies`, `desktopMode`, `textZoom`, `adBlockerOff`).
  * Defaults match the table: JS on, third-party cookies on (spec 023
  * B-03 — Chrome parity), desktop off, zoom 100, blocker on.
+ *
+ * Spec 025 Batch A (§21 minimal): the 18 fields 1DM's per-site model
+ * needs at P0. Five of them map onto fields that already existed
+ * (same meaning, NeoDM's name): `javascript` → [javaScriptEnabled],
+ * `blockThirdPartyCookies` → `!`[thirdPartyCookies] (allowed by
+ * default), `adblock` → `!`[adBlockerOff] (on by default),
+ * `desktopMode` and `textZoom` as-is. The other thirteen are new
+ * here, with 1DM-faithful defaults; their consumers land in later
+ * batches (B/C/F/G1/H/J) — Batch A wires [blockImages] (step 15)
+ * and [useragent] (per-site UA switching) through [DomainSettings].
+ * `useragent` is 1DM's 4-bit mode: 0 = follow the tab, 2 = force
+ * desktop, 4 = auto-detect from the UA string (see
+ * `WebViewSettingsApplier.USER_AGENT_MODE_*`).
  */
 data class SiteSettings(
     val javaScriptEnabled: Boolean = true,
@@ -63,6 +76,56 @@ data class SiteSettings(
      * false, the safe default.
      */
     val popupsAllowed: Boolean = false,
+    // ---- Spec 025 Batch A (§21 minimal) ----
+    /** 1DM `blockWebsite`: the site itself is blocked (Batch B §2 step 6). */
+    val blockWebsite: Boolean = false,
+    /** 1DM `blockImages`: images do not load automatically for this site (step 15). */
+    val blockImages: Boolean = false,
+    /** 1DM `popupHandling` mode for this site (Batch C/H): 0 = default. */
+    val popupHandling: Int = 0,
+    /**
+     * 1DM `captureResources`: the media sniffer captures this site's
+     * resources (Batch F). Default TRUE — 1DM's `m9076(pageUrl,
+     * true, null)` (DECOMPILE.md:258); Batch A's false would leave
+     * the Grabber permanently empty for a site with no override.
+     */
+    val captureResources: Boolean = true,
+    /** 1DM `cacheIFrameUrls`: iframe/subdocument resources are cached for the Grabber (Batch F). */
+    val cacheIFrameUrls: Boolean = true,
+    /** 1DM additional content types the sniffer treats as downloadable for this site (Batch F). */
+    val additionalContentTypes: Set<String> = emptySet(),
+    /** 1DM additional file extensions the sniffer treats as downloadable for this site (Batch F). */
+    val additionalFileExtensions: Set<String> = emptySet(),
+    /** 1DM combined file-type-and-content-type string for this site (Batch F). */
+    val additionalFileTypeAndContentType: String = "",
+    /** 1DM additional resource sniffing for this site (Batch F). */
+    val additionalResourceSniffing: Boolean = false,
+    /** 1DM additional resource content types for this site (Batch F). */
+    val additionalResourceContentTypes: Set<String> = emptySet(),
+    /** 1DM additional resource extensions for this site (Batch F). */
+    val additionalResourceExtensions: Set<String> = emptySet(),
+    /** 1DM `skipDownloadEditor`: browser downloads skip the editor for this site (Batch G1). */
+    val skipDownloadEditor: Boolean = false,
+    /** 1DM per-site `useragent` mode (Batch A): 0 = follow the tab, 2 = desktop, 4 = auto. */
+    val useragent: Int = 0,
+    /** 1DM per-site `darkMode`: force dark mode for this site. */
+    val darkMode: Boolean = false,
+    /** 1DM per-site `cookies`: cookies allowed for this site (on by default). */
+    val cookies: Boolean = true,
+    /** 1DM per-site `doNotTrack`: send DNT for this site. */
+    val doNotTrack: Boolean = false,
+    /** 1DM per-site `saveData`: send Save-Data for this site. */
+    val saveData: Boolean = false,
+    /** 1DM `blockWebRTCLeak`: block WebRTC IP leaks for this site (Batch H §15). */
+    val blockWebRTCLeak: Boolean = false,
+    /** 1DM `ignoreSSLErrors`: ignore SSL errors for this site (Batch H §14). */
+    val ignoreSSLErrors: Boolean = false,
+    /** 1DM `httpsEverywhere`: upgrade this site to HTTPS (Batch H §14). */
+    val httpsEverywhere: Boolean = false,
+    /** 1DM `allowOpenExternalApp`: this site may open external apps (Batch H §15). Default true — the picker asks. */
+    val allowOpenExternalApp: Boolean = true,
+    /** 1DM `askOpenTab`: ask before this site opens a new tab (Batch H §15). Default false — no confirm. */
+    val askOpenTab: Boolean = false,
 )
 
 /**
@@ -87,6 +150,28 @@ class RoomSiteSettingsStore(private val dao: SiteSettingsDao) : SiteSettingsStor
             desktopMode = row.desktopMode,
             textZoom = row.textZoom,
             adBlockerOff = row.adBlockerOff,
+            // `popupsAllowed` is DataStore-only (spec 021 B-09) —
+            // Room rows read as false, the safe default.
+            blockWebsite = row.blockWebsite,
+            blockImages = row.blockImages,
+            popupHandling = row.popupHandling,
+            captureResources = row.captureResources,
+            cacheIFrameUrls = row.cacheIFrameUrls,
+            additionalContentTypes = row.additionalContentTypes.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+            additionalFileExtensions = row.additionalFileExtensions.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+            additionalFileTypeAndContentType = row.additionalFileTypeAndContentType,
+            additionalResourceSniffing = row.additionalResourceSniffing,
+            additionalResourceContentTypes = row.additionalResourceContentTypes.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+            additionalResourceExtensions = row.additionalResourceExtensions.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+            skipDownloadEditor = row.skipDownloadEditor,
+            useragent = row.useragent,
+            darkMode = row.darkMode,
+            cookies = row.cookies,
+            doNotTrack = row.doNotTrack,
+            saveData = row.saveData,
+            blockWebRTCLeak = row.blockWebRTCLeak,
+            ignoreSSLErrors = row.ignoreSSLErrors,
+            httpsEverywhere = row.httpsEverywhere,
         )
     }
 
@@ -99,6 +184,26 @@ class RoomSiteSettingsStore(private val dao: SiteSettingsDao) : SiteSettingsStor
                 desktopMode = settings.desktopMode,
                 textZoom = settings.textZoom,
                 adBlockerOff = settings.adBlockerOff,
+                blockWebsite = settings.blockWebsite,
+                blockImages = settings.blockImages,
+                popupHandling = settings.popupHandling,
+                captureResources = settings.captureResources,
+                cacheIFrameUrls = settings.cacheIFrameUrls,
+                additionalContentTypes = settings.additionalContentTypes.joinToString(","),
+                additionalFileExtensions = settings.additionalFileExtensions.joinToString(","),
+                additionalFileTypeAndContentType = settings.additionalFileTypeAndContentType,
+                additionalResourceSniffing = settings.additionalResourceSniffing,
+                additionalResourceContentTypes = settings.additionalResourceContentTypes.joinToString(","),
+                additionalResourceExtensions = settings.additionalResourceExtensions.joinToString(","),
+                skipDownloadEditor = settings.skipDownloadEditor,
+                useragent = settings.useragent,
+                darkMode = settings.darkMode,
+                cookies = settings.cookies,
+                doNotTrack = settings.doNotTrack,
+                saveData = settings.saveData,
+                blockWebRTCLeak = settings.blockWebRTCLeak,
+                ignoreSSLErrors = settings.ignoreSSLErrors,
+                httpsEverywhere = settings.httpsEverywhere,
             ),
         )
     }

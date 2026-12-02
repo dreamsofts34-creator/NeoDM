@@ -50,12 +50,6 @@ sealed class NeoDMDestination(val route: String) {
     /** Settings (3.6 + 3.13). */
     data object Settings : NeoDMDestination("settings")
 
-    /** "Connect to Muse" (Phase 7.5, T065) — pairing link/key/QR + connected state. */
-    data object MuseConnect : NeoDMDestination("settings/muse-connect")
-
-    /** The audit log (Phase 7.8, T074) — every AI action, newest first. */
-    data object AuditLog : NeoDMDestination("settings/audit-log")
-
     /** Self-heal diagnostics (UI v2, 2026-11-30) — heal-log + module health. */
     data object Diagnostics : NeoDMDestination("settings/diagnostics")
 

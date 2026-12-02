@@ -154,7 +154,6 @@ class DataModuleTest {
                 PreferenceDataStoreFactory.create(scope = scope, produceFile = { file }),
             )
             // Defaults.
-            assertTrue(settings.dualEnabled.first())
             assertTrue(settings.warnBeforeData.first())
             assertTrue(settings.stopOnRoaming.first())
             assertTrue(settings.askBeforeRemove.first())
@@ -164,8 +163,6 @@ class DataModuleTest {
             assertEquals(0L, settings.dailyMobileBytesUsed.first())
             assertNull(settings.dailyMobileBytesDate.first())
             // Round-trip.
-            settings.setDualEnabled(false)
-            assertFalse(settings.dualEnabled.first())
             settings.setSearchSuggestEnabled(false)
             assertFalse(settings.searchSuggestEnabled.first())
             settings.setSearchSuggestEnabled(true)
@@ -185,6 +182,31 @@ class DataModuleTest {
             assertEquals(123_456L, settings.dailyMobileBytesUsed.first())
             settings.setDailyMobileBytesDate("2026-11-30")
             assertEquals("2026-11-30", settings.dailyMobileBytesDate.first())
+            scope.cancel()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Spec 025 H (§12): restore-tabs defaults ON (1DM's
+     * `restoreLostTabs`) and round-trips — the same real-DataStore
+     * pattern as the tests above (no fake).
+     */
+    @Test
+    fun `restoreTabsOnStartup defaults true and round-trips`() = runBlocking {
+        val dir = Files.createTempDirectory("neodm-settings-restore-test").toFile()
+        try {
+            val file = File(dir, "neodm_settings.preferences_pb")
+            val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+            val settings = DataStoreEngineSettings(
+                PreferenceDataStoreFactory.create(scope = scope, produceFile = { file }),
+            )
+            assertTrue(settings.restoreTabsOnStartup.first())
+            settings.setRestoreTabsOnStartup(false)
+            assertFalse(settings.restoreTabsOnStartup.first())
+            settings.setRestoreTabsOnStartup(true)
+            assertTrue(settings.restoreTabsOnStartup.first())
             scope.cancel()
         } finally {
             dir.deleteRecursively()

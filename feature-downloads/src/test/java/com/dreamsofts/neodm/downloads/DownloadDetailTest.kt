@@ -10,8 +10,10 @@ import androidx.compose.ui.test.onNodeWithText
 import com.dreamsofts.neodm.data.BranchQueryBuilder
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadRepository
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.ResumeRecord
 import com.dreamsofts.neodm.data.SegmentEntity
 import com.dreamsofts.neodm.downloads.ui.DownloadDetailScreen
 import com.dreamsofts.neodm.engine.DownloadEngine
@@ -74,9 +76,12 @@ class DownloadDetailTest {
         override suspend fun pause(id: Long) {}
         override suspend fun resume(id: Long) {}
         override suspend fun cancel(id: Long) {}
+        override suspend fun forceStart(id: Long) {}
+        override suspend fun removeLeftoverParts(): Int = 0
         override suspend fun setDownloadSpeedLimit(id: Long, bytesPerSec: Long?) {}
         override suspend fun resumeIfSpaceAvailable() {}
         override suspend fun restartModule() {}
+        override suspend fun awaitReady() = Unit
         override fun observe(id: Long): Flow<DownloadEvent> = events
         override fun observeAll(): Flow<List<DownloadSummary>> = emptyFlow()
     }
@@ -89,19 +94,23 @@ class DownloadDetailTest {
             statuses: Set<DownloadStatus>?,
             sort: DownloadSort,
             groupByQueue: Boolean,
+            reversed: Boolean,
         ): Flow<List<DownloadEntity>> = rows.map {
-            BranchQueryBuilder.applyInMemory(it.values.toList(), statuses, sort, groupByQueue)
+            BranchQueryBuilder.applyInMemory(it.values.toList(), statuses, sort, groupByQueue, reversed)
         }
         override suspend fun getBranch(
             statuses: Set<DownloadStatus>?,
             sort: DownloadSort,
             groupByQueue: Boolean,
+            reversed: Boolean,
         ): List<DownloadEntity> =
-            BranchQueryBuilder.applyInMemory(rows.value.values.toList(), statuses, sort, groupByQueue)
+            BranchQueryBuilder.applyInMemory(rows.value.values.toList(), statuses, sort, groupByQueue, reversed)
         override suspend fun getByStatus(status: DownloadStatus): List<DownloadEntity> =
             rows.value.values.filter { it.status == status }
         override suspend fun getByStatuses(statuses: List<DownloadStatus>): List<DownloadEntity> =
             rows.value.values.filter { it.status in statuses }
+        override suspend fun getPartPaths(): Set<String> =
+            rows.value.values.map { it.partPath }.toSet()
         override suspend fun getHistoryByStatuses(statuses: List<DownloadStatus>): List<DownloadEntity> =
             rows.value.values.filter { it.status in statuses }
         override suspend fun getByQueueAndStatuses(
@@ -116,6 +125,18 @@ class DownloadDetailTest {
         override suspend fun update(download: DownloadEntity) {
             rows.value = rows.value + (download.id to download)
         }
+        // Spec 025 G2 (§26): UI-level fake — resume records are an
+        // engine concern; the detail screen never reads them.
+        override suspend fun clearRetriedInSession() {}
+        override suspend fun getResumeRecord(downloadId: Long): ResumeRecord? = null
+        override suspend fun getBySystemDownloadId(systemDownloadId: Long): DownloadEntity? = null
+        override suspend fun upsertResumeRecord(record: ResumeRecord) {}
+        override suspend fun deleteResumeRecord(downloadId: Long) {}
+        // Spec 025 UX-15: the detail screen never reads schedules.
+        override suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity? = null
+        override suspend fun upsertSchedule(entity: DownloadScheduleEntity) {}
+        override suspend fun deleteSchedule(downloadId: Long) {}
+        override fun observeSchedules(): Flow<List<DownloadScheduleEntity>> = emptyFlow()
         override suspend fun setSpeedLimitBytesPerSec(id: Long, bytesPerSec: Long?, nowMs: Long) {}
         override suspend fun setStatus(id: Long, status: DownloadStatus, nowMs: Long) {}
         override suspend fun setPriority(id: Long, priority: Int, nowMs: Long) {}

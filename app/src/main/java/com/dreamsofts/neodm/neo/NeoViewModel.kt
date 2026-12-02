@@ -5,19 +5,22 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.dreamsofts.neodm.automation.DownloadCommands
-import com.dreamsofts.neodm.data.DownloadSort
+import com.dreamsofts.neodm.automation.FileOpResult
+import com.dreamsofts.neodm.downloads.DownloadLinkExporter
+import com.dreamsofts.neodm.browser.DownloadRefresh
 import com.dreamsofts.neodm.data.DownloadStatus
-import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
+import com.dreamsofts.neodm.downloads.ui.fileOpMessageFor
 import com.dreamsofts.neodm.logging.LogTags
 import com.dreamsofts.neodm.logging.NeoLog
+import com.dreamsofts.neodm.quickaccess.QuickAccessActions
 import com.neodm.ui.model.DlStatus
 import com.neodm.ui.model.Download
 import com.neodm.ui.model.NeoEngine
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.model.extensionOf
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -45,6 +48,12 @@ private const val BYTES_PER_MB = 1_000_000f
  */
 class NeoViewModel(
     private val downloadCommands: DownloadCommands,
+    /**
+     * Spec 025 Batch G1 (§10): the browser refresh coordinator
+     * (MainActivity passes it; null in tests — the manual refresh
+     * then toasts that it is unavailable instead of crashing).
+     */
+    private val refreshCoordinator: BrowserRefreshCoordinator? = null,
 ) : ViewModel(), NeoEngine {
 
     /** The UI state, built on this real engine — never demo mode. */
@@ -55,20 +64,9 @@ class NeoViewModel(
         // buffer's first line after a cold start.
         NeoLog.i(LogTags.UI, "NeoDM session started")
         viewModelScope.launch {
-            combine(
-                downloadCommands.list(),
-                downloadCommands.observeBranch(
-                    statuses = null, // All rows: only sourceType is read from them.
-                    sort = DownloadSort.DATE,
-                    groupByQueue = false,
-                ),
-            ) { summaries, entities ->
-                val aiIds = entities
-                    .filter { it.sourceType == SourceType.MCP }
-                    .map { it.id }
-                    .toSet()
-                summaries.map { it.toUiDownload(byAi = it.id in aiIds) }
-            }.collect { ui.updateDownloads(it) }
+            downloadCommands.list().collect { summaries ->
+                ui.updateDownloads(summaries.map { it.toUiDownload() })
+            }
         }
 
         // Beta: the roaming / daily-cap watchers — pause every running
@@ -164,6 +162,158 @@ class NeoViewModel(
             runCatching { downloadCommands.resume(id) }
         }
     }
+
+    override suspend fun replaceUrlAndResume(
+        id: Long,
+        newUrl: String,
+        fileName: String,
+        folder: String?,
+    ): Boolean {
+        return runCatching {
+            downloadCommands.replaceUrlAndResume(id, newUrl, fileName, folder)
+        }.onFailure {
+            NeoLog.e(LogTags.DOWNLOAD, "Could not refresh download $id: ${it.message}")
+            ui.toast("Could not refresh the download")
+        }.getOrDefault(false)
+    }
+
+    // ---- Spec 025 Batch G1 (UX-13/UX-14): the bulk + row actions ----
+    // Each delegates to DownloadCommands (the single write path) and
+    // toasts the outcome — a file-op result is shown, never a stack
+    // trace. The list re-emits the real state either way.
+
+    override fun removeFinished() {
+        viewModelScope.launch {
+            runCatching { downloadCommands.removeFinished() }
+                .onFailure { ui.toast("Could not remove finished downloads") }
+        }
+    }
+
+    override fun removeLeftoverParts() {
+        viewModelScope.launch {
+            runCatching { downloadCommands.removeLeftoverParts() }
+                .onSuccess { removed -> ui.toast("Removed $removed leftover part file${if (removed == 1) "" else "s"}") }
+                .onFailure { ui.toast("Could not clean up part files") }
+        }
+    }
+
+    override fun swapPriority(a: Long, b: Long) {
+        viewModelScope.launch {
+            runCatching { downloadCommands.swapPriority(a, b) }
+        }
+    }
+
+    override fun forceStart(id: Long) {
+        viewModelScope.launch {
+            runCatching { downloadCommands.forceStart(id) }
+                .onFailure { ui.toast("Could not force-start the download") }
+        }
+    }
+
+    override fun recheck(id: Long) {
+        viewModelScope.launch {
+            runCatching { downloadCommands.recheck(id) }
+                .onSuccess { result -> ui.toast(fileOpMessageFor(result)) }
+                .onFailure { ui.toast("Could not re-check the file") }
+        }
+    }
+
+    override fun renameFile(id: Long, newName: String) {
+        viewModelScope.launch {
+            runCatching { downloadCommands.renameFile(id, newName) }
+                .onSuccess { result -> ui.toast(fileOpMessageFor(result)) }
+                .onFailure { ui.toast("Could not rename the file") }
+        }
+    }
+
+    override fun copyFile(id: Long) {
+        viewModelScope.launch {
+            runCatching { downloadCommands.copyFile(id) }
+                .onSuccess { result -> ui.toast(fileOpMessageFor(result)) }
+                .onFailure { ui.toast("Could not copy the file") }
+        }
+    }
+
+    override fun moveFile(id: Long, destinationFolder: String) {
+        viewModelScope.launch {
+            runCatching { downloadCommands.moveFile(id, destinationFolder) }
+                .onSuccess { result -> ui.toast(fileOpMessageFor(result)) }
+                .onFailure { ui.toast("Could not move the file") }
+        }
+    }
+
+    override fun exportLinks(ids: List<Long>) {
+        viewModelScope.launch {
+            runCatching { downloadCommands.exportLinks(ids) }
+                .onSuccess { pairs ->
+                    ui.exportText = DownloadLinkExporter.build(
+                        pairs.map { (name, url) -> DownloadLinkExporter.ExportedLink(name, url) },
+                    )
+                    ui.toast("Exported ${pairs.size} link${if (pairs.size == 1) "" else "s"}")
+                }
+                .onFailure { ui.toast("Could not export the links") }
+        }
+    }
+
+    override fun redownload(id: Long) {
+        viewModelScope.launch {
+            val row = runCatching { downloadCommands.get(id) }.getOrNull() ?: run {
+                ui.toast("Download not found")
+                return@launch
+            }
+            runCatching {
+                downloadCommands.add(
+                    EnqueueRequest(url = row.url, fileNameOverride = row.fileName),
+                )
+            }.onFailure {
+                NeoLog.e(LogTags.DOWNLOAD, "Could not redownload $id: ${it.message}")
+                ui.toast("Could not redownload")
+            }
+        }
+    }
+
+    override fun refreshLinkManually(id: Long) {
+        viewModelScope.launch {
+            val row = runCatching { downloadCommands.get(id) }.getOrNull() ?: run {
+                ui.toast("Download not found")
+                return@launch
+            }
+            if (!DownloadRefresh.canRefresh(row)) {
+                ui.toast("This download has no referrer page to refresh from")
+                return@launch
+            }
+            val coordinator = refreshCoordinator ?: run {
+                ui.toast("Link refresh is unavailable")
+                return@launch
+            }
+            val tabId = coordinator.openRefreshTabManually(row)
+            if (tabId == null) ui.toast("Could not open the referrer page")
+        }
+    }
+
+    override fun pauseAll() {
+        viewModelScope.launch {
+            runCatching {
+                val summaries = downloadCommands.list().first()
+                QuickAccessActions.pauseAll(downloadCommands, summaries)
+            }.onFailure { ui.toast("Could not pause all downloads") }
+        }
+    }
+
+    override fun resumeAll() {
+        viewModelScope.launch {
+            runCatching {
+                val summaries = downloadCommands.list().first()
+                summaries.filter { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.QUEUED }
+                    .forEach { downloadCommands.resume(it.id) }
+            }.onFailure { ui.toast("Could not resume all downloads") }
+        }
+    }
+
+    override suspend fun probeUrl(url: String): Boolean {
+        return runCatching { downloadCommands.probe(url).failureReason == null }
+            .getOrDefault(false)
+    }
 }
 
 /**
@@ -177,27 +327,16 @@ class NeoViewModel(
  *   last emitted progress rate for a RUNNING row, 0 otherwise) in
  *   MB/s. There is no per-transport split to report (see
  *   `mobileSpeed` below).
- * - `mobileSpeed`: always 0. Searched core-engine, core-data and
- *   core-network for dual/NeoNet per-transport reporting
- *   ("dual", "NeoNet", "mobileSpeed", per-transport byte rates):
- *   none exists. The engine reports exactly one live rate per row
- *   (the worker handle's `lastBytesPerSecond`, merged in
- *   `EngineImpl.observeAll`); it never splits Wi-Fi vs mobile bytes,
- *   and no dual-connection stats flow exists anywhere. So the
- *   per-row value stays 0 and the PANEL attributes the single live
- *   aggregate to the active transport instead (Bug 2 Phase A, spec
- *   016 §7: [NeoState.wifiSpeed] / [NeoState.mobileSpeed] read the
- *   real network state, never a guessed split).
- * - `byAi`: true only when the stored row's `sourceType` is MCP.
- *   Every MCP `add_download` tags `SourceType.MCP` (automation
- *   `CommandSchema`), i.e. the download was added by the connected
- *   AI client (Muse / ChatGPT) through the MCP tools. The audit log
- *   is a record of actions, not a per-row flag, and
- *   [DownloadSummary] carries no origin — so the row flag, read
- *   through [DownloadCommands.observeBranch], is the reliable
- *   marker. Nothing is ever guessed from the file name.
+ * - There is no per-transport split to report: the engine reports
+ *   exactly one live rate per row (the worker handle's
+ *   `lastBytesPerSecond`, merged in `EngineImpl.observeAll`); it
+ *   never splits Wi-Fi vs mobile bytes. The panel attributes the
+ *   single live aggregate to the active transport instead (Bug 2
+ *   Phase A, spec 016 §7: [NeoState.wifiSpeed] /
+ *   [NeoState.mobileSpeed] read the real network state, never a
+ *   guessed split).
  */
-private fun DownloadSummary.toUiDownload(byAi: Boolean): Download {
+private fun DownloadSummary.toUiDownload(): Download {
     // Local copy: totalBytes is a public property from another module,
     // so it cannot be smart-cast — read it once into a local val.
     val total = totalBytes
@@ -214,8 +353,6 @@ private fun DownloadSummary.toUiDownload(byAi: Boolean): Download {
         },
         status = status.toDlStatus(),
         speed = bytesPerSecond / BYTES_PER_MB,
-        byAi = byAi,
-        mobileSpeed = 0f,
         // Beta: the real bytes downloaded so far — the daily mobile-
         // data cap usage tracker samples this (see NeoSettingsSync).
         downloadedBytes = downloadedBytes,
@@ -226,6 +363,9 @@ private fun DownloadSummary.toUiDownload(byAi: Boolean): Download {
         // Spec 022 (S-4 / A-02): the incognito bit rides to the row so
         // the list can hide it once no incognito tab is open.
         incognito = incognito,
+        // Spec 025 Batch G1 (UX-14): the row's URL (copy / redownload
+        // / refresh actions).
+        url = url,
     )
 }
 
@@ -272,12 +412,17 @@ private fun DownloadStatus.toDlStatus(): DlStatus = when (this) {
  */
 class NeoViewModelFactory(
     private val commands: DownloadCommands,
+    /**
+     * Spec 025 Batch G1 (§10): the browser refresh coordinator
+     * (MainActivity passes it; null in tests).
+     */
+    private val refreshCoordinator: BrowserRefreshCoordinator? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         require(modelClass == NeoViewModel::class.java) {
             "NeoViewModelFactory only creates NeoViewModel"
         }
-        return NeoViewModel(commands) as T
+        return NeoViewModel(commands, refreshCoordinator) as T
     }
 }

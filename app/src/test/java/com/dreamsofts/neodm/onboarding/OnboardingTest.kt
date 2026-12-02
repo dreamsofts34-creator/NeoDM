@@ -2,7 +2,6 @@ package com.dreamsofts.neodm.onboarding
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.dreamsofts.neodm.data.DataStoreEngineSettings
 import com.dreamsofts.neodm.downloads.ui.OnboardingStep
 import com.dreamsofts.neodm.downloads.ui.OnboardingSteps
 import java.io.File
@@ -69,23 +68,4 @@ class OnboardingTest {
         }
     }
 
-    @Test
-    fun `NIA stays OFF unless the user turns it on`() { runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val dir = File(context.cacheDir, "neodm-nia-default-test-${System.nanoTime()}").also { it.mkdirs() }
-        val file = File(dir, "settings.preferences_pb")
-        val settings = DataStoreEngineSettings(
-            androidx.datastore.preferences.core.PreferenceDataStoreFactory.create { file },
-        )
-        // Default OFF on a fresh install.
-        assertFalse(settings.niaEnabled.first())
-        // ... and the onboarding toggle is the only writer in the flow.
-        settings.setNiaEnabled(true)
-        assertTrue(settings.niaEnabled.first())
-        // Analytics stays OFF by default too.
-        assertFalse(settings.analyticsOptIn.first())
-        assertFalse(settings.crashReportingOptIn.first())
-        dir.deleteRecursively()
-        }
-    }
 }

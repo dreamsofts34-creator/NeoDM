@@ -76,14 +76,14 @@ class NeoStateLogTest {
     @Test
     fun `network change logs once and dedupes unchanged state`() {
         val state = NeoState()
-        state.updateDualEffective()
-        state.updateDualEffective()
+        state.noteNetworkChange()
+        state.noteNetworkChange()
         val network = messages(LogTags.NETWORK)
         assertEquals(1, network.size)
         assertEquals("Network: wifi=false cellular=false active=NONE roaming=false", network[0])
         state.wifiAvailable = true
         state.activeIsWifi = true
-        state.updateDualEffective()
+        state.noteNetworkChange()
         assertEquals(2, messages(LogTags.NETWORK).size)
     }
 

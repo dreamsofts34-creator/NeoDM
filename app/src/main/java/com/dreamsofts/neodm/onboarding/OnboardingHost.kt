@@ -33,9 +33,8 @@ import kotlinx.coroutines.launch
  * - The notification permission is requested only from the
  *   NOTIFICATIONS step's button, after its context — never before,
  *   never automatically.
- * - NIA defaults OFF (the toggle writes [EngineSettings.niaEnabled]
- *   only when the user turns it on); crash reporting defaults OFF;
- *   analytics is never offered and stays OFF.
+ * - Crash reporting defaults OFF; analytics is never offered and
+ *   stays OFF.
  */
 @Composable
 fun OnboardingHost(
@@ -48,7 +47,6 @@ fun OnboardingHost(
     val scope = rememberCoroutineScope()
     var stepIndex by remember { mutableStateOf(0) }
     val step = OnboardingSteps.ALL[stepIndex]
-    val niaEnabled by settings.niaEnabled.collectAsState(initial = false)
     val crashOptIn by settings.crashReportingOptIn.collectAsState(initial = false)
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -69,8 +67,6 @@ fun OnboardingHost(
 
     OnboardingScreen(
         step = step,
-        niaEnabled = niaEnabled,
-        onNiaChange = { scope.launch { settings.setNiaEnabled(it) } },
         crashOptIn = crashOptIn,
         onCrashOptInChange = { scope.launch { settings.setCrashReportingOptIn(it) } },
         onRequestNotificationPermission = {

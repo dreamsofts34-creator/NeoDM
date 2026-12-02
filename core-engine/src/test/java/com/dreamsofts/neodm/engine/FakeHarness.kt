@@ -431,11 +431,6 @@ class FakeHarness(
     private val quiescedAfter403 = java.util.concurrent.atomic.AtomicBoolean(false)
     private val maxConcurrentAfterQuiesce = AtomicInteger(0)
     private val forbiddenAllServed = AtomicInteger(0)
-    // Phase 6.1 (T038): the `nia-weak-host` mirror — concurrent
-    // in-flight requests to the weak host (limit 4, 429 beyond it).
-    // Kept separate from `concurrentRequests` so the NIA legs never
-    // disturb the `connection-limit` T024 assertions.
-    private val niaWeakActive = AtomicInteger(0)
     // Phase 2.11 (T066): captive-portal counters — mirrors
     // NetworkScenarios.captivePortal() in the real harness. The portal
     // page bytes below are the same literal as
@@ -479,7 +474,6 @@ class FakeHarness(
         quiescedAfter403.set(false)
         maxConcurrentAfterQuiesce.set(0)
         forbiddenAllServed.set(0)
-        niaWeakActive.set(0)
         portalAlwaysServed.set(0)
         portalTransferServed.set(0)
     }
@@ -621,10 +615,9 @@ class FakeHarness(
             // any thief range are never throttled, so exactly one
             // segment's connection is slow. Query defaults: slowStart
             // = fileSize - fileSize/4 (the last quarter), slowRate =
-            // 4 MiB/s. The NiaAdaptiveTest "throughput alone" leg uses
-            // this scenario with no query (defaults); without the
-            // mirror the fake 404s it (unknown scenario) and the
-            // download never completes.
+            // 4 MiB/s. A slow-host leg uses this scenario with no
+            // query (defaults); without the mirror the fake 404s it
+            // (unknown scenario) and the download never completes.
             "slow-range" -> {
                 val slowStart = queryParam(exchange, "slowStart")?.toLongOrNull()
                     ?.takeIf { it >= 0 } ?: (size - size / 4)
@@ -738,47 +731,6 @@ class FakeHarness(
                     }
                 }
             }
-            // Phase 6.1 (T038): the `nia-weak-host` mirror — the real
-            // harness's NiaScenarios.weakHost(): limit 4, the 5th+
-            // concurrent connection answers 429 + `Retry-After: 1`,
-            // the first four are throttled (the test passes 4 MiB/s
-            // so a 64 MiB A/B leg finishes in seconds) and stay in
-            // flight while the 5th+ arrives.
-            "nia-weak-host" -> {
-                val now = niaWeakActive.incrementAndGet()
-                try {
-                    if (now > 4) {
-                        val body = """{"error":"rate_limited","message":"too many concurrent connections (limit 4)","retry_after":1}""".toByteArray()
-                        respond(
-                            exchange, 429, method, path, range, ifRange,
-                            mapOf("Content-Type" to "application/json", "Retry-After" to "1"),
-                            body,
-                        )
-                    } else {
-                        serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = slowRateBytesPerSec)
-                    }
-                } finally {
-                    niaWeakActive.decrementAndGet()
-                }
-            }
-            // Phase 6.1 (T038): the `nia-fast-host` mirror — ranged
-            // bytes, each connection throttled to 4 MiB/s
-            // (per-connection fairness, like the real harness), so the
-            // aggregate scales with the connection count.
-            // CI-22: was 16 MiB/s. At 16 MiB/s the starting 8
-            // connections demand 128 MiB/s aggregate — past what the
-            // slow local VM / a contended CI runner can serve — so the
-            // CPU, not the connection count, caps throughput, the
-            // curve goes flat, and the controller (correctly) never
-            // grows: the A-B peak stayed 8 in both pairs in sweep pass
-            // 2. At 4 MiB/s the starting 8 demand 32 MiB/s, well under
-            // the ~70 MiB/s the VM serves, so the rising curve — and
-            // the growth it drives — survives load. The ratio improves
-            // too (the ramp completes earlier relative to the
-            // download). The 8 MiB `starts at 8` leg still finishes
-            // inside one MID progress tick (0.25 s < 500 ms), so its
-            // peak stays 8.
-            "nia-fast-host" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = 4L * 1024 * 1024)
             // CI-13: the `presence-flip` mirror — ranged bytes, each
             // connection throttled to 2 MiB/s (8 connections on HIGH
             // tier ⇒ 16 MiB/s aggregate). The full-speed-when-away
@@ -796,13 +748,6 @@ class FakeHarness(
             // test still measures cap vs bypass, only the bypass
             // ceiling is now the server, not the loopback.
             "presence-flip" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1, throttle = 2L * 1024 * 1024)
-            // Phase 6.4 (T038/T040): the `nia-killed-link` mirror —
-            // every request answers 404; the health check must flag
-            // the link DEAD.
-            "nia-killed-link" -> {
-                val body = """{"error":"not_found","message":"link no longer available"}""".toByteArray()
-                respond(exchange, 404, method, path, range, ifRange, mapOf("Content-Type" to "application/json"), body)
-            }
             "forbidden-first-request" -> {
                 // Phase 2.4 (T023): every request 403s, probe included.
                 val body = """{"error":"forbidden","message":"access forbidden"}""".toByteArray()

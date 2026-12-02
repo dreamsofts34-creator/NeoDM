@@ -11,6 +11,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
 import com.dreamsofts.neodm.fulguris.ssl.SslState
+import com.dreamsofts.neodm.fulguris.sw.ServiceWorkerDownloadBridge
 import com.dreamsofts.neodm.fulguris.view.WebPageTab
 
 /**
@@ -315,16 +316,110 @@ interface FulgurisHost {
     /**
      * A page wants to open a new window (`target=_blank` /
      * `window.open`). [isUserGesture] is false for an unsolicited
-     * pop-up, which the host blocks. Returns true only once the new
-     * tab exists and the [resultMsg] was delivered to it. (Fulguris
-     * returned true unconditionally — the known wart; the fork does
-     * not copy it.)
+     * pop-up, which the host blocks. [popupUrl] is the popup's URL
+     * from the §3.4 script token (null until Batch D installs it —
+     * the host falls back to the opener URL for the notice).
+     * [disableNewWindow] is the one-shot veto from the JS layer.
+     * Returns true only once the new tab exists and the [resultMsg]
+     * was delivered to it. (Fulguris returned true unconditionally —
+     * the known wart; the fork does not copy it.)
      */
     /** A page wants a new window (target=_blank / window.open). [tab] is the opener — its domain is the pop-up's source (spec 021 B-09). */
-    fun onCreateWindow(tab: WebPageTab, resultMsg: Message, isUserGesture: Boolean): Boolean
+    fun onCreateWindow(
+        tab: WebPageTab,
+        resultMsg: Message,
+        isUserGesture: Boolean,
+        popupUrl: String? = null,
+        disableNewWindow: Boolean = false,
+    ): Boolean
 
     /** A page asked to close its own window (`window.close()`). */
     fun onCloseWindow(tab: WebPageTab)
+
+    /**
+     * A Cloudflare challenge page was detected (spec 025 Batch D,
+     * UX-34 — the §3.3 DDOS script's `checkDDOSPage` reported
+     * evidence). The host shows the Cloudflare-issue dialog with
+     * a live preview of [url]. Default no-op; the app host
+     * overrides it (the dialog lives in OUR UI).
+     */
+    fun onCloudflareChallengeDetected(url: String, title: String) = Unit
+
+    /**
+     * The device's System WebView does not support AndroidX
+     * `DOCUMENT_START_SCRIPT` (spec 025 Batch D, §3): the
+     * document-start scripts were NOT installed and the features
+     * that depend on them degrade to intercept-only. Default
+     * no-op; the app host overrides it to log the degradation in
+     * Debug logs.
+     */
+    fun onDocumentStartUnsupported() = Unit
+
+    /**
+     * The device's System WebView lacks a feature flag the
+     * service-worker download bridge needs (spec 025 Batch E, §4
+     * — one of `SERVICE_WORKER_BASIC_USAGE`,
+     * `SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST`,
+     * `WEB_MESSAGE_LISTENER`, `DOCUMENT_START_SCRIPT`): the bridge
+     * was NOT installed on this tab and service-worker downloads
+     * fall back to the normal path. Default no-op; the app host
+     * overrides it to log the missing bridge in Debug logs.
+     */
+    fun onServiceWorkerBridgeUnsupported() = Unit
+
+    /**
+     * A service-worker download is ready (spec 025 Batch E, §4):
+     * the page's worker validated the fetch and [prepared] is
+     * streaming — drain it with [Prepared.writeTo] into the
+     * download's file. Default no-op; Batch G1 implements it in
+     * the app host (the `DownloadInfo` whose source is the bridge
+     * stream, `SourceType.SERVICE_WORKER`). The bridge never calls
+     * this itself — Batch F's sniffer calls `prepare` with a
+     * callback that routes here.
+     */
+    fun onServiceWorkerDownloadReady(prepared: ServiceWorkerDownloadBridge.Prepared) = Unit
+
+    /**
+     * A tab's WebView was created (spec 025 Batch F, §5): the
+     * document-start scripts and the service-worker bridge are
+     * installed, and the JsBridge exists. Default no-op; the app
+     * host overrides it to set the tab's media-capture sink
+     * (`tab.mediaCaptureSink = sniffer.captureSink(tabId)`) so the
+     * bridge's `handleM3u8Url` decisions reach the sniffer.
+     */
+    fun onTabWebViewCreated(tab: WebPageTab) = Unit
+
+    /**
+     * A banner was clicked (spec 025 Batch F, §5 —
+     * `handleBannerClick`): the banner JSON (its `url` / `href` /
+     * `link` field). Default no-op; the app host overrides it to
+     * route the URL through the sniffer's `handleBannerClick` (and
+     * open the tab when one is found).
+     */
+    fun onBannerClick(bannerJson: String) = Unit
+
+    /**
+     * The Grabber's link capture (spec 025 Batch F, §5 —
+     * `grabDownloadLink(urls, ints, ...)`): capture each URL into
+     * the sniffer's store. Default false (nothing captured); the
+     * app host overrides it to delegate to the sniffer.
+     */
+    fun grabDownloadLink(urls: List<String>, flags: List<Int>): Boolean = false
+
+    /**
+     * The generic-video-link lookup (spec 025 Batch F, §5 —
+     * `getGenericVideoLink(url, ...)`): the tab's captured video
+     * link for a page URL. Default null; the app host overrides it
+     * to delegate to the sniffer.
+     */
+    fun getGenericVideoLink(url: String): String? = null
+
+    /**
+     * Whether a URL is already captured (spec 025 Batch F, §5 —
+     * `isUrlCaptured(url)`). Default false; the app host overrides
+     * it to delegate to the sniffer.
+     */
+    fun isUrlCaptured(url: String): Boolean = false
 
     // -- Downloads ------------------------------------------------------------
 

@@ -3,33 +3,42 @@ package com.dreamsofts.neodm.automation
 import com.dreamsofts.neodm.data.BranchQueryBuilder
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadRepository
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.PromotionSnapshot
+import com.dreamsofts.neodm.data.ResumeRecord
 import com.dreamsofts.neodm.data.SegmentEntity
-import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DownloadEvent
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.ProxyOverride
+import com.dreamsofts.neodm.engine.PublishedFileOps
+import com.dreamsofts.neodm.engine.PublishedInfo
 import com.dreamsofts.neodm.network.ProbeResult
 import com.dreamsofts.neodm.runtime.CredentialRef
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -92,7 +101,7 @@ class DownloadCommandsTest {
         val engine = FakeDownloadEngine()
         val repo = FakeDownloadRepository()
         val deletedUris = mutableListOf<String>()
-        val commands = DefaultDownloadCommands(engine, repo) { uri -> deletedUris += uri }
+        val commands = DefaultDownloadCommands(engine, repo, deletePublishedFile = { uri -> deletedUris += uri })
         val id = repo.insert(
             row(0, DownloadStatus.RUNNING).copy(publishedUri = "content://media/1"),
         )
@@ -108,7 +117,7 @@ class DownloadCommandsTest {
         val engine = FakeDownloadEngine()
         val repo = FakeDownloadRepository()
         val deletedUris = mutableListOf<String>()
-        val commands = DefaultDownloadCommands(engine, repo) { uri -> deletedUris += uri }
+        val commands = DefaultDownloadCommands(engine, repo, deletePublishedFile = { uri -> deletedUris += uri })
         val id = repo.insert(
             row(0, DownloadStatus.COMPLETED).copy(publishedUri = "content://media/7"),
         )
@@ -159,206 +168,405 @@ class DownloadCommandsTest {
         assertEquals("a.bin", listed[0].fileName)
     }
 
-    // ---- Phase 7.1 (T046, FR-702/FR-704/FR-706, SC-7.1) ----
-    //
-    // The schema legs prove the registry's contract: validation runs
-    // before any engine call, and a schema change without a code
-    // change is impossible by construction (the schema is generated
-    // from the arg DTOs — see CommandSchemaTest legs below). The gate
-    // legs prove the external path closes when the master switch is
-    // OFF, while the UI's local path (DefaultDownloadCommands) is
-    // never gated.
+    // ---- Spec 025 UX-15: the per-download scheduler ----
 
     @Test
-    fun `schema is generated from the DTO with url the only required add field`() {
-        val schema = CommandSchema.schemaFor(McpTool.ADD_DOWNLOAD)
-        assertEquals("object", schema["type"]?.jsonPrimitive?.content)
-        assertEquals(false, schema["additionalProperties"]?.jsonPrimitive?.content?.toBoolean())
+    fun `schedule set get and clear round-trip through the repository`() = runTest {
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), FakeDownloadRepository())
+        val schedule = DownloadScheduleEntity(
+            downloadId = 7,
+            enabled = true,
+            startMinutes = 60,
+            stopMinutes = 120,
+            wifi = true,
+        )
+        assertNull(commands.getSchedule(7))
+        commands.setSchedule(schedule)
+        val stored = commands.getSchedule(7)
+        assertNotNull(stored)
+        assertEquals(schedule.downloadId, stored!!.downloadId)
+        assertEquals(schedule.enabled, stored.enabled)
+        assertEquals(schedule.startMinutes, stored.startMinutes)
+        assertEquals(schedule.stopMinutes, stored.stopMinutes)
+        assertEquals(schedule.wifi, stored.wifi)
+        assertTrue(stored.updatedAt > 0)
+        assertEquals(listOf(7L), commands.observeSchedules().first().map { it.downloadId })
+        commands.clearSchedule(7)
+        assertNull(commands.getSchedule(7))
+        assertTrue(commands.observeSchedules().first().isEmpty())
+    }
+
+    // ---- Spec 025 UX-16: the post-download file ops ----
+
+    private suspend fun finishedRow(repo: FakeDownloadRepository, uri: String): Long =
+        repo.insert(row(0, DownloadStatus.COMPLETED).copy(publishedUri = uri))
+
+    private fun encrypt(plain: ByteArray, key: ByteArray, iv: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        return cipher.doFinal(plain)
+    }
+
+    @Test
+    fun `decrypt without file ops is Unavailable and unknown rows are NotFound`() = runTest {
+        val repo = FakeDownloadRepository()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo)
+        assertEquals(FileOpResult.Unavailable, commands.decryptFile(1, "AAAA", "BBBB"))
+        assertEquals(FileOpResult.Unavailable, commands.mergeSplitFiles(1))
+        val ops = FakePublishedFileOps()
+        val withOps = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        assertEquals(FileOpResult.NotFound, withOps.decryptFile(999, "AAAA", "BBBB"))
+        assertEquals(FileOpResult.NotFound, withOps.mergeSplitFiles(999))
+        val id = repo.insert(row(0, DownloadStatus.COMPLETED))
+        assertEquals(FileOpResult.NotFound, withOps.decryptFile(id, "AAAA", "BBBB"))
+        assertEquals(FileOpResult.NotFound, withOps.mergeSplitFiles(id))
+    }
+
+    @Test
+    fun `decrypt rejects a bad key and a bad IV before touching the file`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        val id = finishedRow(repo, "content://media/1")
+        ops.add("content://media/1", "secret".toByteArray(), "secret.bin")
+        val badKey = commands.decryptFile(id, "not base64!!!", Base64.getEncoder().encodeToString(ByteArray(16)))
+        assertTrue(badKey is FileOpResult.Failed)
+        assertEquals("Invalid key — enter the base64 AES key (16, 24 or 32 bytes)", (badKey as FileOpResult.Failed).reason)
+        val badIv = commands.decryptFile(id, Base64.getEncoder().encodeToString(ByteArray(16)), "AAAA")
+        assertTrue(badIv is FileOpResult.Failed)
+        assertEquals("Invalid IV — enter the base64 IV (16 bytes)", (badIv as FileOpResult.Failed).reason)
+    }
+
+    @Test
+    fun `decrypt writes the plaintext as name-decrypted and keeps the original`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        val key = ByteArray(16) { (it + 1).toByte() }
+        val iv = ByteArray(16) { (it + 7).toByte() }
+        val plain = "decrypted content here".toByteArray()
+        ops.add("content://media/1", encrypt(plain, key, iv), "secret.bin")
+        val id = finishedRow(repo, "content://media/1")
+        val result = commands.decryptFile(
+            id,
+            Base64.getEncoder().encodeToString(key),
+            Base64.getEncoder().encodeToString(iv),
+        )
+        assertTrue(result is FileOpResult.Done)
+        val done = result as FileOpResult.Done
+        assertEquals("secret.bin.decrypted", done.fileName)
+        assertArrayEquals(plain, ops.files[done.uri]!!.bytes)
+        // The original is untouched.
+        assertEquals("secret.bin", ops.files["content://media/1"]!!.displayName)
+    }
+
+    @Test
+    fun `decrypt with the wrong key reports a wrong key, not a crash`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        val key = ByteArray(16) { (it + 1).toByte() }
+        val iv = ByteArray(16) { (it + 7).toByte() }
+        ops.add("content://media/1", encrypt("x".toByteArray(), key, iv), "secret.bin")
+        val id = finishedRow(repo, "content://media/1")
+        val wrongKey = ByteArray(16) { (it + 2).toByte() }
+        val result = commands.decryptFile(
+            id,
+            Base64.getEncoder().encodeToString(wrongKey),
+            Base64.getEncoder().encodeToString(iv),
+        )
+        assertTrue(result is FileOpResult.Failed)
         assertEquals(
-            listOf("url"),
-            schema["required"]?.jsonArray?.map { it.jsonPrimitive.content },
+            "Decryption failed — the key or IV is wrong, or the file is corrupt",
+            (result as FileOpResult.Failed).reason,
         )
-        val properties = schema["properties"]?.jsonObject
-        assertTrue(properties?.containsKey("url") == true)
-        assertTrue(properties?.containsKey("checksum") == true)
-        assertTrue(properties?.containsKey("fileName") == true)
-        assertEquals("string", properties?.get("url")?.jsonObject?.get("type")?.jsonPrimitive?.content)
-        assertEquals("integer", properties?.get("queueId")?.jsonObject?.get("type")?.jsonPrimitive?.content)
-        val ids = CommandSchema.schemaFor(McpTool.PAUSE_DOWNLOADS)["properties"]
-            ?.jsonObject?.get("ids")?.jsonObject
-        assertEquals("array", ids?.get("type")?.jsonPrimitive?.content)
-        assertEquals(
-            "integer",
-            ids?.get("items")?.jsonObject?.get("type")?.jsonPrimitive?.content,
-        )
+        // No half-written output stays behind.
+        assertEquals(1, ops.files.size)
     }
 
     @Test
-    fun `schema rejects a malformed URL and a bad checksum`() {
-        assertThrows(CommandValidationException::class.java) {
-            CommandSchema.validate(
-                McpTool.ADD_DOWNLOAD,
-                kotlinx.serialization.json.buildJsonObject {
-                    put("url", "not a url")
-                },
-            )
-        }
-        assertThrows(CommandValidationException::class.java) {
-            CommandSchema.validate(
-                McpTool.ADD_DOWNLOAD,
-                kotlinx.serialization.json.buildJsonObject {
-                    put("url", "https://127.0.0.1/a.bin")
-                    put("checksum", "ZZZ")
-                },
-            )
-        }
-        // Unknown keys are rejected (additionalProperties: false).
-        assertThrows(CommandValidationException::class.java) {
-            CommandSchema.validate(
-                McpTool.ADD_DOWNLOAD,
-                kotlinx.serialization.json.buildJsonObject {
-                    put("url", "https://127.0.0.1/a.bin")
-                    put("cookie", "session=abc")
-                },
-            )
-        }
+    fun `merge with no parts is NoSplitParts and a lone part is not a set`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        ops.add("content://media/1", "only".toByteArray(), "movie.mkv")
+        val id = finishedRow(repo, "content://media/1")
+        assertEquals(FileOpResult.NoSplitParts, commands.mergeSplitFiles(id))
+        ops.add("content://media/2", "part1".toByteArray(), "movie.mkv.001")
+        val id2 = finishedRow(repo, "content://media/2")
+        assertEquals(FileOpResult.NoSplitParts, commands.mergeSplitFiles(id2))
     }
 
     @Test
-    fun `schema rejects magnet and torrent with support nahi`() {
-        val magnet = assertThrows(CommandValidationException::class.java) {
-            CommandSchema.validate(
-                McpTool.ADD_DOWNLOAD,
-                kotlinx.serialization.json.buildJsonObject {
-                    put("url", "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
-                },
-            )
-        }
-        assertEquals("support nahi", magnet.message)
-        val torrent = assertThrows(CommandValidationException::class.java) {
-            CommandSchema.validate(
-                McpTool.ADD_DOWNLOAD,
-                kotlinx.serialization.json.buildJsonObject {
-                    put("url", "https://127.0.0.1/files/ubuntu.torrent")
-                },
-            )
-        }
-        assertEquals("support nahi", torrent.message)
+    fun `merge concatenates a contiguous run into the base name`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        ops.add("content://media/1", "one-".toByteArray(), "archive.zip.001")
+        ops.add("content://media/2", "two-".toByteArray(), "archive.zip.002")
+        ops.add("content://media/3", "three".toByteArray(), "archive.zip.003")
+        val id = finishedRow(repo, "content://media/1")
+        val result = commands.mergeSplitFiles(id)
+        assertTrue(result is FileOpResult.Done)
+        val done = result as FileOpResult.Done
+        assertEquals("archive.zip", done.fileName)
+        assertNull(done.warning)
+        assertEquals("one-two-three", ops.files[done.uri]!!.bytes.toString(Charsets.UTF_8))
     }
 
     @Test
-    fun `schema accepts a valid add and maps it to the engine request`() {
-        val args = AddDownloadArgs(
-            url = "https://127.0.0.1/a.bin",
-            startNow = false,
-            queueId = 5L,
-            folder = "Videos",
-            fileName = "a.bin",
-            categoryId = 2L,
-            checksum = "a".repeat(64),
-            referer = "https://127.0.0.1/",
-            userAgent = "NeoDM/1.0",
+    fun `merge with a gap refuses without force and warns with force`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        ops.add("content://media/1", "one-".toByteArray(), "archive.zip.001")
+        ops.add("content://media/2", "two-".toByteArray(), "archive.zip.002")
+        ops.add("content://media/4", "four".toByteArray(), "archive.zip.004")
+        val id = finishedRow(repo, "content://media/1")
+        val refused = commands.mergeSplitFiles(id)
+        assertTrue(refused is FileOpResult.IncompleteParts)
+        assertEquals(listOf(3), (refused as FileOpResult.IncompleteParts).missing)
+        val forced = commands.mergeSplitFiles(id, force = true)
+        assertTrue(forced is FileOpResult.Done)
+        val done = forced as FileOpResult.Done
+        assertEquals("archive.zip", done.fileName)
+        assertEquals("Merged without part 3", done.warning)
+        assertEquals("one-two-four", ops.files[done.uri]!!.bytes.toString(Charsets.UTF_8))
+    }
+
+    // ---- Spec 025 Batch G1: the new bulk / row actions ----
+
+    @Test
+    fun `removeFinished removes only terminal rows and keeps files`() = runTest {
+        val engine = FakeDownloadEngine()
+        val repo = FakeDownloadRepository()
+        val deletedUris = mutableListOf<String>()
+        val commands = DefaultDownloadCommands(engine, repo, deletePublishedFile = { uri -> deletedUris += uri })
+        val done = repo.insert(row(0, DownloadStatus.COMPLETED).copy(publishedUri = "content://media/1"))
+        val failed = repo.insert(row(0, DownloadStatus.FAILED))
+        val running = repo.insert(row(0, DownloadStatus.RUNNING))
+        val paused = repo.insert(row(0, DownloadStatus.PAUSED))
+        commands.removeFinished()
+        assertNull(repo.get(done))
+        assertNull(repo.get(failed))
+        assertNotNull(repo.get(running))
+        assertNotNull(repo.get(paused))
+        assertTrue(deletedUris.isEmpty())
+    }
+
+    @Test
+    fun `swapPriority swaps two rows priorities and ignores unknown ids`() = runTest {
+        val repo = FakeDownloadRepository()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo)
+        val a = repo.insert(row(0, DownloadStatus.QUEUED).copy(priority = 5))
+        val b = repo.insert(row(0, DownloadStatus.QUEUED).copy(priority = 1))
+        commands.swapPriority(a, b)
+        assertEquals(1, repo.get(a)?.priority)
+        assertEquals(5, repo.get(b)?.priority)
+        commands.swapPriority(a, 999L)
+        assertEquals(1, repo.get(a)?.priority)
+        commands.swapPriority(a, a)
+        assertEquals(1, repo.get(a)?.priority)
+    }
+
+    @Test
+    fun `forceStart delegates to the engine`() = runTest {
+        val engine = FakeDownloadEngine()
+        val commands = DefaultDownloadCommands(engine, FakeDownloadRepository())
+        commands.forceStart(7L)
+        assertEquals(listOf(7L), engine.forceStarted)
+        assertTrue(engine.resumed.isEmpty())
+    }
+
+    @Test
+    fun `removeLeftoverParts delegates to the engine`() = runTest {
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), FakeDownloadRepository())
+        assertEquals(0, commands.removeLeftoverParts())
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun `recheck passes when size and hash match`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        val bytes = "hello-download".toByteArray()
+        ops.add("content://media/1", bytes, "hello.bin")
+        val id = repo.insert(
+            row(0, DownloadStatus.COMPLETED).copy(
+                publishedUri = "content://media/1",
+                totalBytes = bytes.size.toLong(),
+                expectedHash = sha256Hex(bytes),
+            ),
         )
-        CommandSchema.validate(
-            McpTool.ADD_DOWNLOAD,
-            kotlinx.serialization.json.Json.encodeToJsonElement(AddDownloadArgs.serializer(), args).jsonObject,
-        )
-        val request = CommandSchema.toEnqueueRequest(args)
-        assertEquals("https://127.0.0.1/a.bin", request.url)
-        assertEquals("a.bin", request.fileNameOverride)
-        assertEquals("a".repeat(64), request.expectedHash)
-        assertEquals(false, request.startNow)
-        assertEquals(5L, request.queueId)
-        assertEquals(2L, request.categoryId)
-        assertEquals("Videos", request.destination)
-        assertEquals("https://127.0.0.1/", request.referrer)
-        assertEquals("NeoDM/1.0", request.userAgent)
-        assertEquals(SourceType.MCP, request.sourceType)
+        val result = commands.recheck(id)
+        assertTrue(result is FileOpResult.Done)
+        assertEquals("0.bin", (result as FileOpResult.Done).fileName)
     }
 
     @Test
-    fun `schema rejects empty ids and an unknown list status`() {
-        assertThrows(CommandValidationException::class.java) {
-            CommandSchema.validate(
-                McpTool.PAUSE_DOWNLOADS,
-                kotlinx.serialization.json.buildJsonObject {
-                    put(
-                        "ids",
-                        kotlinx.serialization.json.buildJsonArray {},
-                    )
-                },
-            )
-        }
-        assertThrows(CommandValidationException::class.java) {
-            CommandSchema.validate(
-                McpTool.LIST_DOWNLOADS,
-                kotlinx.serialization.json.buildJsonObject {
-                    put("status", "BOGUS")
-                },
-            )
-        }
-        // A valid status filter passes.
-        CommandSchema.validate(
-            McpTool.LIST_DOWNLOADS,
-            kotlinx.serialization.json.buildJsonObject {
-                put("status", "RUNNING")
-                put("query", "mp4")
+    fun `recheck fails on size mismatch`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        val bytes = "hello-download".toByteArray()
+        ops.add("content://media/1", bytes, "hello.bin")
+        val id = repo.insert(
+            row(0, DownloadStatus.COMPLETED).copy(
+                publishedUri = "content://media/1",
+                totalBytes = bytes.size.toLong() + 10,
+            ),
+        )
+        val result = commands.recheck(id)
+        assertTrue(result is FileOpResult.Failed)
+        assertTrue((result as FileOpResult.Failed).reason.contains("Size mismatch"))
+    }
+
+    @Test
+    fun `recheck fails on hash mismatch`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        val bytes = "hello-download".toByteArray()
+        ops.add("content://media/1", bytes, "hello.bin")
+        val id = repo.insert(
+            row(0, DownloadStatus.COMPLETED).copy(
+                publishedUri = "content://media/1",
+                totalBytes = bytes.size.toLong(),
+                expectedHash = sha256Hex("different-bytes".toByteArray()),
+            ),
+        )
+        val result = commands.recheck(id)
+        assertTrue(result is FileOpResult.Failed)
+        assertTrue((result as FileOpResult.Failed).reason.contains("Hash mismatch"))
+    }
+
+    @Test
+    fun `recheck on a non-completed row fails`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        ops.add("content://media/1", "x".toByteArray(), "x.bin")
+        val id = repo.insert(
+            row(0, DownloadStatus.RUNNING).copy(publishedUri = "content://media/1"),
+        )
+        assertTrue(commands.recheck(id) is FileOpResult.Failed)
+    }
+
+    @Test
+    fun `renameFile renames the published file and the row`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        ops.add("content://media/1", "data".toByteArray(), "old.bin")
+        val renamed = mutableListOf<Pair<String, String>>()
+        val commands = DefaultDownloadCommands(
+            FakeDownloadEngine(), repo, publishedFileOps = ops,
+            renamePublishedFile = { uri, name ->
+                ops.files[uri]?.let { ops.files[uri] = it.copy(displayName = name) }
+                renamed += uri to name
+                true
             },
         )
+        val id = finishedRow(repo, "content://media/1")
+        val result = commands.renameFile(id, "new.bin")
+        assertTrue(result is FileOpResult.Done)
+        assertEquals("new.bin", (result as FileOpResult.Done).fileName)
+        assertEquals("new.bin", ops.files["content://media/1"]?.displayName)
+        assertEquals("new.bin", repo.get(id)?.fileName)
+        assertEquals(listOf("content://media/1" to "new.bin"), renamed)
     }
 
     @Test
-    fun `gate OFF refuses every command and the engine sees nothing`() = runTest {
-        val engine = FakeDownloadEngine()
+    fun `renameFile rejects an invalid name`() = runTest {
         val repo = FakeDownloadRepository()
-        val gated = AutomationGate(
-            mcpEnabled = flowOf(false),
-            commands = DefaultDownloadCommands(engine, repo),
+        val ops = FakePublishedFileOps()
+        ops.add("content://media/1", "data".toByteArray(), "old.bin")
+        val commands = DefaultDownloadCommands(
+            FakeDownloadEngine(), repo, publishedFileOps = ops,
+            renamePublishedFile = { _, _ -> true },
         )
-        assertRefused { gated.add(EnqueueRequest(url = "https://127.0.0.1/a.bin")) }
-        assertRefused { gated.pause(1L) }
-        assertRefused { gated.resume(1L) }
-        assertRefused { gated.remove(1L) }
-        assertRefused { gated.startQueue(5L) }
-        assertRefused { gated.stopQueue(5L) }
-        assertRefused { gated.probe("https://127.0.0.1/a.bin") }
-        assertRefused { gated.list().first() }
-        assertRefused {
-            gated.observeBranch(null, DownloadSort.DATE, groupByQueue = false).first()
-        }
-        assertTrue(engine.probed.isEmpty())
-        assertTrue(engine.enqueued.isEmpty())
-        assertTrue(engine.paused.isEmpty())
-        assertTrue(engine.resumed.isEmpty())
-        assertTrue(engine.cancelled.isEmpty())
-        assertTrue(repo.rows.isEmpty())
+        val id = finishedRow(repo, "content://media/1")
+        assertTrue(commands.renameFile(id, "  ") is FileOpResult.Failed)
+        assertTrue(commands.renameFile(id, "a/b.bin") is FileOpResult.Failed)
     }
 
     @Test
-    fun `gate ON delegates every command`() = runTest {
-        val engine = FakeDownloadEngine()
+    fun `copyFile copies into the same folder under a new name`() = runTest {
         val repo = FakeDownloadRepository()
-        val gated = AutomationGate(
-            mcpEnabled = flowOf(true),
-            commands = DefaultDownloadCommands(engine, repo),
-        )
-        assertEquals(1L, gated.add(EnqueueRequest(url = "https://127.0.0.1/a.bin")))
-        gated.pause(1L)
-        gated.resume(1L)
-        assertEquals(listOf(1L), engine.paused)
-        assertEquals(listOf(1L), engine.resumed)
-        assertEquals(1024L, gated.probe("https://127.0.0.1/a.bin").totalBytes)
-        assertTrue(gated.list().first().isEmpty())
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        ops.add("content://media/1", "data".toByteArray(), "file.bin")
+        val id = finishedRow(repo, "content://media/1")
+        val result = commands.copyFile(id)
+        assertTrue(result is FileOpResult.Done)
+        val done = result as FileOpResult.Done
+        assertEquals("file (1).bin", done.fileName)
+        assertEquals("data", ops.files[done.uri]!!.bytes.toString(Charsets.UTF_8))
+        // The row still points at the original.
+        assertEquals("content://media/1", repo.get(id)?.publishedUri)
     }
 
-    private suspend fun assertRefused(block: suspend () -> Unit) {
-        try {
-            block()
-        } catch (_: AutomationGateClosedException) {
-            return
-        }
-        fail("expected AutomationGateClosedException")
+    @Test
+    fun `moveFile moves into the destination folder and re-points the row`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val deletedUris = mutableListOf<String>()
+        val commands = DefaultDownloadCommands(
+            FakeDownloadEngine(), repo,
+            deletePublishedFile = { uri -> deletedUris += uri },
+            publishedFileOps = ops,
+        )
+        ops.add("content://media/1", "data".toByteArray(), "file.bin", "Download/")
+        val id = finishedRow(repo, "content://media/1")
+        val result = commands.moveFile(id, "Download/Video/")
+        assertTrue(result is FileOpResult.Done)
+        val done = result as FileOpResult.Done
+        assertEquals("file.bin", done.fileName)
+        assertEquals("Download/Video/", ops.files[done.uri]?.relativePath)
+        assertEquals(listOf("content://media/1"), deletedUris)
+        assertEquals(done.uri, repo.get(id)?.publishedUri)
+        assertEquals("Download/Video/", repo.get(id)?.destination)
     }
+
+    @Test
+    fun `exportLinks returns name-url pairs in order`() = runTest {
+        val repo = FakeDownloadRepository()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo)
+        val a = repo.insert(row(0, DownloadStatus.COMPLETED).copy(url = "https://127.0.0.1/a.bin", fileName = "a.bin"))
+        val b = repo.insert(row(0, DownloadStatus.FAILED).copy(url = "https://127.0.0.1/b.bin", fileName = "b.bin"))
+        assertEquals(
+            listOf("a.bin" to "https://127.0.0.1/a.bin", "b.bin" to "https://127.0.0.1/b.bin"),
+            commands.exportLinks(listOf(a, 999L, b)),
+        )
+    }
+
+    @Test
+    fun `replaceUrlAndResume replaces the URL on the same row and resumes`() = runTest {
+        val engine = FakeDownloadEngine()
+        val repo = FakeDownloadRepository()
+        val commands = DefaultDownloadCommands(engine, repo)
+        val id = repo.insert(
+            row(0, DownloadStatus.FAILED).copy(
+                url = "https://127.0.0.1/old.bin",
+                fileName = "old.bin",
+                etag = "\"abc\"",
+                totalBytes = 4096L,
+            ),
+        )
+        assertTrue(commands.replaceUrlAndResume(id, "https://127.0.0.1/new.bin", "old.bin", "Download/Video/"))
+        val updated = repo.get(id)
+        assertEquals("https://127.0.0.1/new.bin", updated?.url)
+        assertEquals("old.bin", updated?.fileName)
+        assertEquals("Download/Video/", updated?.destination)
+        assertNull(updated?.etag)
+        assertEquals(DownloadStatus.QUEUED, updated?.status)
+        assertEquals(listOf(id), engine.resumed)
+        assertFalse(commands.replaceUrlAndResume(999L, "https://127.0.0.1/x.bin", "x.bin", null))
+    }
+
 }
 
 /** Records engine calls; never touches a database or the network. */
@@ -409,11 +617,77 @@ private class FakeDownloadEngine : DownloadEngine {
         cancelled += id
     }
 
+    val forceStarted = mutableListOf<Long>()
+
+    override suspend fun forceStart(id: Long) {
+        forceStarted += id
+    }
+
+    override suspend fun removeLeftoverParts(): Int = 0
+
     override suspend fun setDownloadSpeedLimit(id: Long, bytesPerSec: Long?) = Unit
     override suspend fun resumeIfSpaceAvailable() = Unit
     override suspend fun restartModule() = Unit
+    override suspend fun awaitReady() = Unit
     override fun observe(id: Long): Flow<DownloadEvent> = flowOf()
     override fun observeAll(): Flow<List<DownloadSummary>> = summaries
+}
+
+/** In-memory [PublishedFileOps] (spec 025 UX-16): files are byte arrays keyed by URI. */
+private class FakePublishedFileOps : PublishedFileOps {
+    data class Entry(val bytes: ByteArray, val displayName: String, val relativePath: String)
+
+    val files = mutableMapOf<String, Entry>()
+    private var nextId = 100
+
+    fun add(uri: String, bytes: ByteArray, displayName: String, relativePath: String = "Download/") {
+        files[uri] = Entry(bytes, displayName, relativePath)
+    }
+
+    override fun queryPublished(uri: String): PublishedInfo? =
+        files[uri]?.let { PublishedInfo(uri, it.displayName, it.relativePath) }
+
+    override fun openInput(uri: String): InputStream? =
+        files[uri]?.bytes?.let { ByteArrayInputStream(it) }
+
+    override fun listPublished(relativePath: String): List<PublishedInfo> =
+        files.entries.filter { it.value.relativePath == relativePath }
+            .map { PublishedInfo(it.key, it.value.displayName, it.value.relativePath) }
+
+    override suspend fun resolveCollision(fileName: String, relativePath: String): String {
+        val existing = files.values
+            .filter { it.relativePath == relativePath }
+            .map { it.displayName }
+            .toSet()
+        if (fileName !in existing) return fileName
+        val dot = fileName.lastIndexOf('.')
+        val (base, ext) = if (dot <= 0) {
+            fileName to ""
+        } else {
+            fileName.substring(0, dot) to fileName.substring(dot + 1)
+        }
+        var n = 1
+        while (true) {
+            val candidate = if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext"
+            if (candidate !in existing) return candidate
+            n++
+        }
+    }
+
+    override suspend fun insertStream(
+        relativePath: String,
+        fileName: String,
+        mimeType: String?,
+        write: suspend (OutputStream) -> Unit,
+    ): String? {
+        val uri = "content://media/${nextId++}"
+        val out = ByteArrayOutputStream()
+        // A failed write stores nothing (the real impl deletes the
+        // pending entry) and rethrows.
+        write(out)
+        files[uri] = Entry(out.toByteArray(), fileName, relativePath)
+        return uri
+    }
 }
 
 /** Minimal in-memory [DownloadRepository]: rows only, no segments. */
@@ -437,21 +711,26 @@ private class FakeDownloadRepository : DownloadRepository {
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+            reversed: Boolean,
     ): Flow<List<DownloadEntity>> =
-        allFlow.map { BranchQueryBuilder.applyInMemory(it, statuses, sort, groupByQueue) }
+        allFlow.map { BranchQueryBuilder.applyInMemory(it, statuses, sort, groupByQueue, reversed) }
 
     override suspend fun getBranch(
         statuses: Set<DownloadStatus>?,
         sort: DownloadSort,
         groupByQueue: Boolean,
+            reversed: Boolean,
     ): List<DownloadEntity> =
-        BranchQueryBuilder.applyInMemory(rows.values.toList(), statuses, sort, groupByQueue)
+        BranchQueryBuilder.applyInMemory(rows.values.toList(), statuses, sort, groupByQueue, reversed)
 
     override suspend fun getByStatus(status: DownloadStatus): List<DownloadEntity> =
         rows.values.filter { it.status == status }
 
     override suspend fun getByStatuses(statuses: List<DownloadStatus>): List<DownloadEntity> =
         rows.values.filter { it.status in statuses }
+
+    override suspend fun getPartPaths(): Set<String> =
+        rows.values.map { it.partPath }.toSet()
 
     override suspend fun getHistoryByStatuses(
         statuses: List<DownloadStatus>,
@@ -486,6 +765,34 @@ private class FakeDownloadRepository : DownloadRepository {
         rows[download.id] = download
         refresh()
     }
+
+    // Spec 025 G2 (§26): test fake — resume records are an engine
+    // concern; the command layer never reads them.
+    override suspend fun clearRetriedInSession() = Unit
+    override suspend fun getResumeRecord(downloadId: Long): ResumeRecord? = null
+    override suspend fun getBySystemDownloadId(systemDownloadId: Long): DownloadEntity? = null
+    override suspend fun upsertResumeRecord(record: ResumeRecord) = Unit
+    override suspend fun deleteResumeRecord(downloadId: Long) = Unit
+
+    // Spec 025 UX-15: the in-memory schedule store (one row per
+    // download id); the flow replays on every write.
+    private val schedules = mutableMapOf<Long, DownloadScheduleEntity>()
+    private val schedulesFlow = MutableStateFlow<List<DownloadScheduleEntity>>(emptyList())
+
+    override suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity? =
+        schedules[downloadId]
+
+    override suspend fun upsertSchedule(entity: DownloadScheduleEntity) {
+        schedules[entity.downloadId] = entity
+        schedulesFlow.value = schedules.values.toList()
+    }
+
+    override suspend fun deleteSchedule(downloadId: Long) {
+        schedules.remove(downloadId)
+        schedulesFlow.value = schedules.values.toList()
+    }
+
+    override fun observeSchedules(): Flow<List<DownloadScheduleEntity>> = schedulesFlow
 
     override suspend fun setSpeedLimitBytesPerSec(id: Long, bytesPerSec: Long?, nowMs: Long) = Unit
 

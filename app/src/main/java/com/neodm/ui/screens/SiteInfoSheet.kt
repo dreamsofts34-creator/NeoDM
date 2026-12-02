@@ -79,6 +79,17 @@ fun SiteInfoSheet(state: NeoState) {
             )
         }
         Spacer(Modifier.height(16.dp))
+        // Spec 025 Batch C (§7.5): the blocked counter — how many
+        // resources the engine blocked on this page (never a bare
+        // "blocked": the count is the notice for subdocuments).
+        val blockedCount = state.currentPageBlockedCount
+        if (blockedCount > 0) {
+            Text(
+                "$blockedCount blocked on this page",
+                fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.pri,
+            )
+            Spacer(Modifier.height(10.dp))
+        }
         Text("Site settings", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.mute)
         Spacer(Modifier.height(6.dp))
         if (settings == null) {

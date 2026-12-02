@@ -37,6 +37,27 @@ class NeoStateDownloadEditorTest {
         var reorderCalls = mutableListOf<Pair<Int, Int>>()
         override fun openTab(url: String?, incognito: Boolean): BrowserTab =
             BrowserTab(1, "New tab").also { openedTabUrl = url }
+        // Spec 025 UX-02: the background-tab / share / copy-link calls.
+        var lastBackgroundTabUrl: String? = null
+        var lastBackgroundTabIncognito: Boolean? = null
+        override fun openTabInBackground(url: String, incognito: Boolean): BrowserTab {
+            lastBackgroundTabUrl = url
+            lastBackgroundTabIncognito = incognito
+            return BrowserTab(2, "Background tab")
+        }
+        var lastSharedUrl: String? = null
+        var lastSharedTitle: String? = null
+        override fun shareUrl(url: String, title: String?) {
+            lastSharedUrl = url
+            lastSharedTitle = title
+        }
+        var lastCopiedLink: String? = null
+        override fun copyLink(url: String) { lastCopiedLink = url }
+        // Spec 025 Batch G1 (§9): the blocked-download snackbar's
+        // "Allow" — the hand-off re-opens the editor bypassing the
+        // ad-block check for this one download.
+        var lastAllowedBlockedDownload: String? = null
+        override fun allowBlockedDownload(url: String) { lastAllowedBlockedDownload = url }
         override fun closeEngineTab(engineTabId: String): Boolean = true
         override fun switchEngineTab(engineTabId: String): Boolean = true
         override fun openOrLoadUrl(url: String) {}
@@ -49,6 +70,10 @@ class NeoStateDownloadEditorTest {
         override fun goForwardCurrent(): Boolean = false
         var reloadCalls = 0
         override fun reloadCurrent() { reloadCalls++ }
+        override fun onTabCreateFailedDismissed() {}
+        override fun closeBrowser() {}
+        override fun answerSslErrorAlwaysIgnore(domain: String) {}
+        override fun answerOpenTabConfirm(allow: Boolean) {}
         override fun setDesktopSite(enabled: Boolean) {}
         override fun findInPage(query: String) {}
         override fun findNext() {}
@@ -70,6 +95,14 @@ class NeoStateDownloadEditorTest {
         override fun showBlockedPopup(): Boolean { showBlockedPopupCalls++; return true }
         override fun allowPopupsForSite(): Boolean { allowPopupsCalls++; return true }
         override fun dismissBlockedPopup() { dismissBlockedPopupCalls++ }
+        var startHideElementPickerCalls = 0
+        var stopHideElementPickerCalls = 0
+        var lastConfirmHideElement: Pair<String, String>? = null
+        var dismissHideElementConfirmCalls = 0
+        override fun startHideElementPicker() { startHideElementPickerCalls++ }
+        override fun stopHideElementPicker() { stopHideElementPickerCalls++ }
+        override fun confirmHideElement(domain: String, selector: String) { lastConfirmHideElement = domain to selector }
+        override fun dismissHideElementConfirm() { dismissHideElementConfirmCalls++ }
         override fun printCurrentPage() {}
         override fun backForwardEntries(): Pair<List<com.dreamsofts.neodm.browser.NavHistoryEntry>, Int> =
             emptyList<com.dreamsofts.neodm.browser.NavHistoryEntry>() to -1
@@ -119,6 +152,51 @@ class NeoStateDownloadEditorTest {
         assertEquals("https://example.com/watch", request.referrer)
         assertEquals("NeoDM/1.0 (Linux; Android)", request.userAgent)
         assertEquals(SourceType.BROWSER, request.sourceType)
+    }
+
+    @Test
+    fun `editor opens for an A-V pair and confirm enqueues both legs (spec 025 UX-23)`() {
+        val (state, engine) = stateWithEngine()
+        state.openDownloadEditorForAv(
+            videoUrl = "https://cdn.example.com/clip-video.mp4",
+            audioUrl = "https://cdn.example.com/clip-audio.m4a",
+            mimeType = "video/mp4",
+            sizeBytes = 12_000_000L,
+        )
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals("https://cdn.example.com/clip-video.mp4", target!!.url)
+        assertEquals("https://cdn.example.com/clip-audio.m4a", target.audioUrl)
+        state.confirmDownloadEditor("clip.mp4", 4, "Download/Video")
+        assertEquals(1, engine.captures.size)
+        val request = engine.captures[0]
+        assertEquals("https://cdn.example.com/clip-video.mp4", request.url)
+        assertEquals("https://cdn.example.com/clip-audio.m4a", request.audioUri)
+    }
+
+    @Test
+    fun `editor confirm without an audio leg enqueues a single-leg download (spec 025 UX-23)`() {
+        val (state, engine) = stateWithEngine()
+        state.openDownloadEditor(media())
+        state.confirmDownloadEditor("clip.mp4", 4, "Download/Video")
+        assertEquals(1, engine.captures.size)
+        assertNull(engine.captures[0].audioUri)
+    }
+
+    @Test
+    fun `editor confirm with an edited audio link uses the edited link (spec 025 UX-23)`() {
+        val (state, engine) = stateWithEngine()
+        state.openDownloadEditorForAv(
+            videoUrl = "https://cdn.example.com/clip-video.mp4",
+            audioUrl = "https://cdn.example.com/clip-audio.m4a",
+        )
+        state.confirmDownloadEditor(
+            "clip.mp4", 4, "Download/Video",
+            videoUrl = "https://cdn.example.com/clip-video.mp4",
+            audioUrl = "https://cdn.example.com/clip-audio-fixed.m4a",
+        )
+        assertEquals(1, engine.captures.size)
+        assertEquals("https://cdn.example.com/clip-audio-fixed.m4a", engine.captures[0].audioUri)
     }
 
     @Test

@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dreamsofts.neodm.neo.FulgurisBrowserHost
 import com.dreamsofts.neodm.neo.StoragePermissionGate
 import com.neodm.ui.components.*
 import com.neodm.ui.model.NavTab
@@ -72,6 +73,11 @@ fun NeoDmApp(
     onItemClick: (String) -> Unit = {},
     pageContent: @Composable (url: String) -> Unit = { SamplePage() },
     onDownloadClick: (Long) -> Unit = {},
+    // Spec 025 Batch F (§6): the real browser host, for the Grabber
+    // and PageResourceList screens (they read the host's sniffer +
+    // Grabber repository). Null in demo/preview hosts — the screens
+    // simply do not open there.
+    browserHost: FulgurisBrowserHost? = null,
     // Real settings values (from NeoSettingsSync) — null / false until
     // the sync loads, so the screens show honest unknowns, never defaults.
     connectionsPerFile: Int? = null,
@@ -83,6 +89,9 @@ fun NeoDmApp(
     speedLimitKnown: Boolean = false,
     onSpeedLimitChange: ((Long?) -> Unit)? = null,
     healthSummary: String? = null,
+    // Spec 025 Batch G1 (UX-13): the overflow menu's "Storage" opens
+    // the Storage screen (MainActivity navigates there).
+    onStorage: () -> Unit = {},
 ) {
     if (state.isDemo) {
         LaunchedEffect(state) {
@@ -173,7 +182,12 @@ fun NeoDmApp(
                             // §3): the home and the page are one
                             // screen now — no PageOverlay on top of it.
                             NavTab.Browser -> BrowserScreen(state, pageContent)
-                            NavTab.Downloads -> DownloadsScreen(state, Modifier.statusBarsPadding(), onDownloadClick = onDownloadClick)
+                            NavTab.Downloads -> DownloadsScreen(
+                                state,
+                                Modifier.statusBarsPadding(),
+                                onDownloadClick = onDownloadClick,
+                                onStorage = onStorage,
+                            )
                             NavTab.Settings -> SettingsScreen(
                                 state,
                                 Modifier.statusBarsPadding(),
@@ -195,11 +209,12 @@ fun NeoDmApp(
             }
 
             when (state.subPage) {
-                SubPage.Dual -> DualScreen(state, onBack = { state.subPage = null }, onItemClick = onItemClick)
-                SubPage.Ai -> AiScreen(state, onBack = { state.subPage = null })
+                SubPage.MobileData -> MobileDataScreen(state, onBack = { state.subPage = null }, onItemClick = onItemClick)
                 SubPage.About -> AboutScreen(state, onBack = { state.subPage = null })
                 // Spec 017 (§2): the Debug logs screen (Settings → Debug logs).
                 SubPage.DebugLogs -> DebugLogsScreen(state, onBack = { state.subPage = null })
+                // Spec 025 Batch C (§7): the Ad-blocker screen (Settings → Ad-blocker).
+                SubPage.AdBlocker -> AdBlockerSettingsScreen(state, onBack = { state.subPage = null })
                 null -> Unit
             }
             if (state.menuOpen) BrowserMenu(state, onItemClick)
@@ -224,6 +239,11 @@ fun NeoDmApp(
             if (state.bookmarksOpen) BookmarksScreen(state)
             if (state.historyOpen) HistoryScreen(state)
             if (state.sitePermissionsOpen) SitePermissionsScreen(state)
+            // Spec 025 Batch F (§6): the Grabber and the
+            // PageResourceList (both need the real host — they read
+            // its sniffer + Grabber repository).
+            if (state.grabberOpen && browserHost != null) GrabberScreen(state, browserHost)
+            if (state.pageResourcesOpen && browserHost != null) PageResourceListScreen(state, browserHost)
             if (state.groupPickerOpen) {
                 AnimatedVisibility(
                     state.groupPickerOpen,
@@ -241,6 +261,10 @@ fun NeoDmApp(
             // so they can appear from any entry point — the same pattern
             // as the warn-before-data / remove confirmations below.
             BrowserPermissionDialog(state)
+            TabCreateFailedDialog(state)
+            OpenTabConfirmDialog(state)
+            FileChooserSourceDialog(state)
+            FilePickerUnavailableDialog(state)
             AddToHomeScreenDialog(state)
             BrowserJsDialog(state)
             BrowserHttpAuthDialog(state)
@@ -299,7 +323,6 @@ fun NeoDmApp(
                     url = state.sheetUrl,
                     onUrlChange = { state.sheetUrl = it },
                     isDemo = state.isDemo,
-                    dualOn = state.dualEnabled,
                     onPaste = {
                         val text = clipboard.getText()?.text?.trim().orEmpty()
                         if (isWebLink(text)) {
@@ -465,33 +488,43 @@ fun androidx.compose.foundation.layout.BoxScope.TabClosedUndoSnackbar(state: Neo
 }
 
 /**
- * "Pop-up blocked" (spec 021 B-09): the bottom snackbar shown when
- * a non-gesture pop-up is blocked. Show opens it once; Always allow
- * stores a per-site exception and opens it. The snackbar dismisses
- * itself after 8 seconds (the LaunchedEffect in [NeoDmApp]), which
- * drops the held pop-up.
+ * "Pop-up blocked" (spec 021 B-09, spec 025 Batch C §8): the bottom
+ * snackbar shown when a non-gesture pop-up is blocked. Show opens it
+ * once; Always allow stores a per-site exception and opens it. The
+ * snackbar dismisses itself after 8 seconds (the LaunchedEffect in
+ * [NeoDmApp]), which drops the held pop-up. The notice carries the
+ * pop-up's URL (the §3.4 token's URL when known, else the opener's
+ * URL) so the user can judge it.
  */
 @Composable
 fun androidx.compose.foundation.layout.BoxScope.BlockedPopupSnackbar(state: NeoState) {
     val c = Neo.colors
     val domain = state.blockedPopupDomain ?: return
-    Row(
+    val popupUrl = state.blockedPopupUrl
+    Column(
         Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
             .padding(start = 20.dp, end = 20.dp, bottom = 92.dp)
             .background(c.ink, RoundedCornerShape(14.dp))
-            .padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
     ) {
         Text(
             "Pop-up blocked · $domain", color = c.bg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f),
             maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
-        TextButton(onClick = { state.showBlockedPopupOnce() }) {
-            Text("Show", color = c.pri, fontWeight = FontWeight.Bold)
+        if (popupUrl != null && popupUrl != domain) {
+            Text(
+                popupUrl, color = c.bg.copy(alpha = 0.75f), fontSize = 12.sp,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
         }
-        TextButton(onClick = { state.allowBlockedPopupForSite() }) {
-            Text("Always allow", color = c.pri, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { state.showBlockedPopupOnce() }) {
+                Text("Show", color = c.pri, fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = { state.allowBlockedPopupForSite() }) {
+                Text("Always allow", color = c.pri, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import com.dreamsofts.neodm.data.DatabaseHealthGate
 import com.dreamsofts.neodm.data.DownloadRepository
 import com.dreamsofts.neodm.data.EngineSettings
+import com.dreamsofts.neodm.data.HlsAesKeyStore
 import com.dreamsofts.neodm.data.NeoDMDatabase
 import com.dreamsofts.neodm.data.QueueEntity
 import com.dreamsofts.neodm.data.RoomQueueCapStore
@@ -17,12 +18,13 @@ import com.dreamsofts.neodm.engine.ExecutionHost
 import com.dreamsofts.neodm.engine.FtpTransportAdapter
 import com.dreamsofts.neodm.engine.FtpsTransportAdapter
 import com.dreamsofts.neodm.engine.HeaderProfiles
-import com.dreamsofts.neodm.engine.HealthCheckService
 import com.dreamsofts.neodm.engine.HostHistory
 import com.dreamsofts.neodm.engine.LinkRefresher
+import com.dreamsofts.neodm.engine.MediaStorePublishedFileOps
 import com.dreamsofts.neodm.engine.MediaStorePublisher
 import com.dreamsofts.neodm.engine.MirrorProviderImpl
 import com.dreamsofts.neodm.engine.NetworkPolicy
+import com.dreamsofts.neodm.engine.PublishedFileOps
 import com.dreamsofts.neodm.engine.Publisher
 import com.dreamsofts.neodm.engine.Recovery
 import com.dreamsofts.neodm.engine.SpacePreflight
@@ -31,7 +33,6 @@ import com.dreamsofts.neodm.network.CommonsFtpProbeClient
 import com.dreamsofts.neodm.network.DownloadOkHttp
 import com.dreamsofts.neodm.network.FtpTransport
 import com.dreamsofts.neodm.network.FtpsTransport
-import com.dreamsofts.neodm.network.HealthProbeClient
 import com.dreamsofts.neodm.network.ProbeClient
 import com.dreamsofts.neodm.network.ProxyClientFactory
 import com.dreamsofts.neodm.runtime.BufferPool
@@ -40,7 +41,6 @@ import com.dreamsofts.neodm.runtime.DeviceSignals
 import com.dreamsofts.neodm.runtime.FaultHooks
 import com.dreamsofts.neodm.runtime.HealLog
 import com.dreamsofts.neodm.runtime.HealthBus
-import com.dreamsofts.neodm.runtime.LinkHealthStore
 import com.dreamsofts.neodm.runtime.JournalSnapshot
 import com.dreamsofts.neodm.runtime.PresenceProvider
 import com.dreamsofts.neodm.runtime.QueueCapStore
@@ -166,6 +166,19 @@ abstract class EngineModule {
         ): Publisher = MediaStorePublisher(context.contentResolver, bufferPool)
 
         /**
+         * Spec 025 UX-16: the MediaStore half of the post-download
+         * file ops (decrypt / merge split files) — the command layer
+         * injects this instead of a ContentResolver, so the ops stay
+         * testable behind the [PublishedFileOps] seam.
+         */
+        @Provides
+        @Singleton
+        fun providePublishedFileOps(
+            @ApplicationContext context: Context,
+            publisher: Publisher,
+        ): PublishedFileOps = MediaStorePublishedFileOps(context, publisher)
+
+        /**
          * Phase 2.11 (T063, contracts §7): the production connectivity
          * source for the network policy — one `ConnectivityManager`
          * default-network-callback registration (see
@@ -195,26 +208,6 @@ abstract class EngineModule {
         fun provideQueueCapStore(db: NeoDMDatabase): QueueCapStore =
             RoomQueueCapStore(db.queueCapDao())
 
-        /**
-         * Phase 6.4 (T043): the dead-link health-check service — the
-         * periodic worker's run logic. Provided (not @Inject) so the
-         * clock stays an explicit seam, like the engine's own
-         * construction below.
-         */
-        @Provides
-        @Singleton
-        fun provideHealthCheckService(
-            repository: DownloadRepository,
-            probeClient: HealthProbeClient,
-            store: LinkHealthStore,
-            engineSettings: EngineSettings,
-        ): HealthCheckService = HealthCheckService(
-            repository = repository,
-            probeClient = probeClient,
-            store = store,
-            engineSettings = engineSettings,
-        )
-
         @Provides
         @Singleton
         fun provideDownloadEngine(
@@ -238,6 +231,8 @@ abstract class EngineModule {
             scope: CoroutineScope,
             engineSettings: EngineSettings,
             workerDispatcher: CoroutineDispatcher,
+            // Spec 025 Batch F (UX-28): the stored HLS AES keys.
+            hlsAesKeyStore: HlsAesKeyStore,
             // Phase 2.13 (T101/T104): the shared buffer pool and the
             // live device signals (both @Singleton, from :core-runtime
             // via the optional binding — absent only in tests).
@@ -333,6 +328,8 @@ abstract class EngineModule {
                 networkPolicy = networkPolicy,
                 scope = scope,
                 engineSettings = engineSettings,
+                // Spec 025 Batch F (UX-28): the stored HLS AES keys.
+                hlsAesKeyStore = hlsAesKeyStore,
                 workerDispatcher = workerDispatcher,
                 // Phase 2.3: production uses the real health gate with
                 // the default fsync / checkpoint seams (never flipped).

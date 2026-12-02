@@ -64,6 +64,12 @@ fun MediaPanel(
     onOpenExtractor: (() -> Unit)?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * Spec 025 Batch F (§5): opens the Grabber (the full list with
+     * multi-select / sort / search / filters / export). Null = no
+     * Grabber entry (the old sheet, e.g. a test host).
+     */
+    onOpenGrabber: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -79,11 +85,21 @@ fun MediaPanel(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Only direct media links are listed. In-page players (blob/MSE), " +
-                    "POST downloads and redirect targets are not observable here.",
+                // Spec 025 Batch F (§5): the sheet is fed by all three
+                // sniffer inputs now — direct files, playlists
+                // (HLS/DASH), and media the page's scripts or service
+                // worker loaded (XHR/fetch/SW). Blob/MSE players and
+                // POST downloads are still not observable here.
+                text = "Direct media, playlists (HLS/DASH), and media loaded by the page's scripts or service worker are listed. In-page players (blob/MSE) and POST downloads are not observable here.",
                 color = TokenMute,
                 fontSize = 13.sp,
             )
+            if (onOpenGrabber != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(onClick = onOpenGrabber) {
+                    Text(text = "Open Grabber", color = TokenPri)
+                }
+            }
             Spacer(modifier = Modifier.height(12.dp))
             if (observations.isEmpty()) {
                 if (pageHasOnlyBlobOrMse) {
@@ -192,6 +208,9 @@ private fun MediaKindBadge(kind: MediaKind) {
         MediaKind.VIDEO -> "Video"
         MediaKind.AUDIO -> "Audio"
         MediaKind.PLAYLIST -> "Playlist"
+        // Spec 025 Batch F (§5): the sniffer's FILE kind (a direct
+        // file that is not video/audio/playlist).
+        MediaKind.FILE -> "File"
     }
     Surface(color = TokenPriTint, shape = androidx.compose.foundation.shape.RoundedCornerShape(13.dp)) {
         Text(

@@ -70,7 +70,7 @@ object DataModule {
         Room.databaseBuilder(context, NeoDMDatabase::class.java, "neodm.db")
             .addCallback(synchronousFullCallback)
             .addCallback(phase3SeedCallback)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .build()
 
     @Provides
@@ -105,17 +105,14 @@ object DataModule {
     @Provides
     fun provideCategoryDao(db: NeoDMDatabase): CategoryDao = db.categoryDao()
 
-    /**
-     * Phase 7.5/7.8 (T064/T073, Lane 7B): the pairing + audit DAOs.
-     * (Kept here with the other DAO providers so `:mcp` can take the
-     * DAOs directly — taking the database would drag the Room
-     * supertype onto `:mcp`'s classpath.)
-     */
+    /** Spec 025 G2 (§26): the persisted `Resume` records. */
     @Provides
-    fun providePairedDeviceDao(db: NeoDMDatabase): PairedDeviceDao = db.pairedDeviceDao()
+    fun provideResumeDao(db: NeoDMDatabase): ResumeDao = db.resumeDao()
 
+    /** Spec 025 G2 (§11): the per-download + global schedules. */
     @Provides
-    fun provideAuditLogDao(db: NeoDMDatabase): AuditLogDao = db.auditLogDao()
+    fun provideDownloadScheduleDao(db: NeoDMDatabase): DownloadScheduleDao =
+        db.downloadScheduleDao()
 
     /** Phase 3.4 (T009): queues repository (single source of truth, FR-014). */
     @Provides
@@ -147,6 +144,16 @@ object DataModule {
     @Singleton
     fun provideEngineSettings(dataStore: DataStore<Preferences>): EngineSettings =
         DataStoreEngineSettings(dataStore)
+
+    /**
+     * Spec 025 Batch F (UX-28): the HLS AES key store, backed by the
+     * same `neodm_settings` DataStore as the engine settings (one
+     * string key — no Room migration, no new file).
+     */
+    @Provides
+    @Singleton
+    fun provideHlsAesKeyStore(dataStore: DataStore<Preferences>): HlsAesKeyStore =
+        DataStoreHlsAesKeyStore(dataStore)
 
     /**
      * Room-backed heal-log sink: writes go through [HealLogDao.insertAndPrune],

@@ -209,6 +209,8 @@ class DataTest {
         private val totals = mutableMapOf<Long, Long>()
         private val updatedAts = mutableMapOf<Long, Long>()
 
+        override suspend fun getPartPaths(): List<String> = emptyList()
+
         fun seed(id: Long) {
             totals[id] = 0L
             updatedAts[id] = 0L
@@ -233,6 +235,15 @@ class DataTest {
         // Gate fix 2026-11-27: the targeted status write — likewise not
         // exercised by the checkpoint tests.
         override suspend fun setStatus(id: Long, status: DownloadStatus, now: Long): Unit =
+            throw UnsupportedOperationException()
+
+        // Spec 025 G2: the per-episode retry reset + the system
+        // download lookup — not exercised by the checkpoint tests,
+        // so they throw like the other unused members.
+        override suspend fun clearRetriedInSession(): Unit =
+            throw UnsupportedOperationException()
+
+        override suspend fun getBySystemDownloadId(systemDownloadId: Long): DownloadEntity? =
             throw UnsupportedOperationException()
 
         override suspend fun insert(entity: DownloadEntity): Long =

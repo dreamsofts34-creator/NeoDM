@@ -11,6 +11,7 @@ import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.EngineSettings
 import com.dreamsofts.neodm.data.HashIndexDao
 import com.dreamsofts.neodm.data.HashIndexEntity
+import com.dreamsofts.neodm.data.HlsAesKeyStore
 import com.dreamsofts.neodm.data.NeoDMDatabase
 import com.dreamsofts.neodm.data.PlaylistSegmentDao
 import com.dreamsofts.neodm.data.PlaylistSegmentEntity
@@ -239,6 +240,13 @@ class EngineImpl(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /** DataStore toggle for the 128-connection ceiling (FR-020); null in unit tests that do not set it. */
     private val engineSettings: EngineSettings? = null,
+    /**
+     * Spec 025 Batch F (UX-28): the stored HLS AES keys (the user
+     * supplied them for streams whose key URI cannot be fetched).
+     * Null in unit tests that do not set it — the network fetch is
+     * the only path then.
+     */
+    private val hlsAesKeyStore: HlsAesKeyStore? = null,
     /**
      * Dedicated segment-worker dispatcher (FR-014): one bounded pool for
      * the whole app (Phase 2.13: fixed size from the tier knob, never
@@ -685,6 +693,14 @@ class EngineImpl(
          */
         @Volatile var lastBytesPerSecond: Long = 0,
         /**
+         * Spec 025 G2 (§26): the last emitted per-part percents
+         * (1DM's `DownloadInfo.percents`), merged into the summary
+         * by [observeAll] for the 8-segment bar. Written only by
+         * [emit], alongside the rate; a stopped worker leaves no
+         * handle, so a non-running row reads empty.
+         */
+        @Volatile var lastPerPartPercents: Map<Int, Float> = emptyMap(),
+        /**
          * Phase 2.6 (T033/T035, FR-603/FR-604): true once host-limit
          * evidence fired during this run. The completion consumer reads
          * it to suppress the +1 raise for an evidence run (SC-6.1) —
@@ -999,6 +1015,17 @@ class EngineImpl(
         @Volatile var lastBytes: Long,
         val baseBytes: Long,
         val liveTotal: () -> Long,
+        /**
+         * Spec 025 G2 (§26): the live per-part percents (1DM's
+         * `DownloadInfo.percents`). Supplied by the supervisor from
+         * its segment table + live handles; the default is empty
+         * (single-stream emitters have no segment table). Read at
+         * emit time, so a split/relaunch is reflected on the next tick.
+         * Suspend: the supplier re-reads the durable segment table
+         * (one indexed query per tick) and merges the live handle
+         * bytes, so the percents are never a stale snapshot.
+         */
+        val perPartPercents: suspend () -> Map<Int, Float> = { emptyMap() },
         @Volatile var settledBytes: Long = 0,
         @Volatile var segmentCount: Int = 0,
         @Volatile var segmentRanges: List<Pair<Long, Long>> = emptyList(),
@@ -1017,11 +1044,6 @@ class EngineImpl(
         id: Long,
         totalBytes: Long?,
         now: Long,
-        // Phase 6.1 (T037): the run's adaptive controller (null when
-        // NIA is off). Fed the windowed aggregate throughput on every
-        // emitted tick — one sample per progress interval, from
-        // whichever worker hits the tick first.
-        controller: AdaptiveController? = null,
     ) {
         if (now - lastEmitMs < intervalMs) return
         if (!mutex.tryLock()) return
@@ -1032,24 +1054,7 @@ class EngineImpl(
             val bps = (totalDownloaded - lastBytes) * 1_000 / elapsed
             lastEmitMs = now
             lastBytes = totalDownloaded
-            // Beta fix (NIA-2): the throughput feed is an adaptive
-            // decision — it only runs while NIA is live. Once a run's
-            // controller exists (NIA was ON at start), an OFF flip
-            // mid-download must stop the feed, so the controller stops
-            // adding and the run falls back to fixed defaults (the
-            // caps below read the same live gate). The doc comment on
-            // [niaEnabled] promised this live re-read; the feed is
-            // where it was missing.
-            if (niaEnabled) {
-                controller?.observeThroughput(bps.toDouble())
-                // Beta (NIA-4): the controller's one-line decision
-                // reason is recorded per download so the UI can show
-                // it (the design promises no black box). Only while
-                // NIA is live — after an OFF flip the feed stops and
-                // the last reason stands.
-                controller?.let { lastNiaDecisionReason[id] = it.lastDecisionReason }
-            }
-            emit(id, DownloadEvent.Progress(totalDownloaded, totalBytes, bps, segmentCount, segmentRanges))
+            emit(id, DownloadEvent.Progress(totalDownloaded, totalBytes, bps, segmentCount, segmentRanges, perPartPercents()))
         } finally {
             mutex.unlock()
         }
@@ -1093,15 +1098,6 @@ class EngineImpl(
      * lifetime rather than reaped at fan-out end.
      */
     private val peakLiveWorkers = ConcurrentHashMap<Long, Int>()
-    /**
-     * Beta (NIA-4): the NIA controller's last one-line decision reason
-     * per download, recorded on every adaptive evaluation (see
-     * [DownloadProgress.maybeEmit] and the 429 path). Read by
-     * [niaDecisionReason]; entries are tiny (one String per download
-     * id) and are kept for the engine's lifetime, like
-     * [peakLiveWorkers].
-     */
-    private val lastNiaDecisionReason = ConcurrentHashMap<Long, String>()
     private val events = MutableSharedFlow<Pair<Long, DownloadEvent>>(extraBufferCapacity = 256)
 
     /**
@@ -1151,28 +1147,6 @@ class EngineImpl(
     private var chargingOnlyEnabled: Boolean = false
 
     /**
-     * Phase 6.0 (T018, FR-601/FR-602, contract §1.2): the NIA gate —
-     * live read of `EngineSettings.niaEnabled`, kept in step by the
-     * observer in `ready` (same pattern as `fullSpeedWhenAwayEnabled`).
-     * OFF = the fixed-defaults path only: no adaptive code path may
-     * run while this is false. ON = the adaptive paths (6.1–6.4) are
-     * allowed. Read at download start; the controller hook (T037)
-     * re-reads it live per evaluation, so an OFF flip mid-download
-     * falls back to fixed defaults without failing the download.
-     * Default false — a missing `nia_enabled` key reads as OFF.
-     */
-    @Volatile
-    private var niaEnabled: Boolean = false
-
-    /**
-     * Phase 6.0 (T017/T018) test seam: the live gate value. The
-     * controller-engagement behaviour is proven by
-     * `AdaptiveControllerTest` (T034, Chunk 4); this accessor only
-     * proves the gate itself was read.
-     */
-    internal val niaGateEnabled: Boolean get() = niaEnabled
-
-    /**
      * Phase 2.13 (T104): downloads refused a start by the pressure
      * gate (thermal ≥ moderate, or charging-only with no charger).
      * A refused start is a deferral, never a drop: when the signals
@@ -1219,17 +1193,6 @@ class EngineImpl(
     /** Test-visible peak live-worker count for one download (0 when never run). */
     internal fun peakLiveWorkers(downloadId: Long): Int = peakLiveWorkers[downloadId] ?: 0
 
-    /**
-     * Beta (NIA-4): the NIA controller's one-line decision reason for
-     * one download (null when no adaptive decision was ever recorded —
-     * NIA OFF from the start, or the run has not ticked yet). The
-     * reason is the last decision the controller made while NIA was
-     * live; after an OFF flip it stands (it is the last adaptive
-     * decision, not a live one). Engine-side exposure only — the UI
-     * display (download detail screen) is a follow-up.
-     */
-    internal fun niaDecisionReason(downloadId: Long): String? = lastNiaDecisionReason[downloadId]
-
     /** Records a register: peak = max(peak, live handle count for this download). */
     private fun noteWorkerRegistered(downloadId: Long) {
         val live = segmentHandles.keys.count { it.downloadId == downloadId }
@@ -1257,15 +1220,6 @@ class EngineImpl(
         // after reconcile finishes; the next acquire uses the new rate
         // (existing tokens kept, capacity recomputed by the bucket).
         if (engineSettings != null) {
-            // Beta fix (NIA race): synchronously seed the NIA gate from
-            // the settings' current value BEFORE any download can start.
-            // The collector below is async — a download starting before
-            // it runs would see the false default and create no adaptive
-            // controller (no growth), even though NIA is ON. .first()
-            // returns immediately for a StateFlow and reads the current
-            // value once for a DataStore Flow; ready() is awaited by
-            // every public call, so the seed always lands first.
-            niaEnabled = engineSettings.niaEnabled.first()
             scope.launch {
                 engineSettings.globalSpeedLimitBps.collect { limiter.setGlobalRate(it) }
             }
@@ -1275,11 +1229,6 @@ class EngineImpl(
             // Phase 2.13 (T104): live read of the charging-only option.
             scope.launch {
                 engineSettings.chargingOnlyDownloads.collect { chargingOnlyEnabled = it }
-            }
-            // Phase 6.0 (T018, FR-601/FR-602): live read of the NIA
-            // gate — same pattern as the charging-only option above.
-            scope.launch {
-                engineSettings.niaEnabled.collect { niaEnabled = it }
             }
         }
         try {
@@ -1292,6 +1241,13 @@ class EngineImpl(
             val activeDoctor = doctor
                 ?: if (journalSnapshot != null || database != null) buildDoctor() else null
             val republishIds: List<Long>
+            // Spec 025 G2 (§11): the ids reconcile rested at PAUSED
+            // because the download was killed mid-flight — the
+            // smart-download resume step below re-queues them when the
+            // pref is on. The legacy path reads them off the report;
+            // the Doctor path reads them off its outcome (which now
+            // carries them — see DoctorReconcileOutcome).
+            var killedRunningIds: List<Long> = emptyList()
             if (activeDoctor != null) {
                 val doctorReport = activeDoctor.runAtStartup()
                 when (doctorReport.health) {
@@ -1329,6 +1285,7 @@ class EngineImpl(
                 // on the next start (its rows are still VERIFYING then);
                 // nothing is lost by not starting them now.
                 republishIds = doctorReport.reconcile?.republishIds.orEmpty()
+                killedRunningIds = doctorReport.reconcile?.killedRunningIds.orEmpty()
             } else {
                 when (val health = healthCheck?.invoke()) {
                     null, DatabaseHealth.Healthy -> Unit
@@ -1345,7 +1302,11 @@ class EngineImpl(
                         return@async
                     }
                 }
-                republishIds = runRecoveryStep().republishIds
+                republishIds = runRecoveryStep().also { report ->
+                    killedRunningIds = report.perDownload
+                        .filter { it.finding == RecoveryFindingKind.KILLED_RUNNING }
+                        .map { it.downloadId }
+                }.republishIds
             }
             // Journal snapshot (T087): a fresh snapshot at startup —
             // forced, so the rebuild source exists even when the last
@@ -1357,6 +1318,19 @@ class EngineImpl(
             // WAITING_LIMIT rows whose period rolled over restart
             // without a user tap (the cap paused them, not a crash).
             resumeLimitParked()
+            // Spec 025 G2 (§26): a new session retries fresh — the
+            // `retriedInSession` flag resets for every row at engine
+            // start (a retry in the new session sets it again).
+            runCatching { repository.clearRetriedInSession() }
+            // Spec 025 G2 (§11): "smart download" — resume the rows
+            // killed mid-flight (reconcile rested them at PAUSED) when
+            // the pref is on. The re-queued rows join the normal
+            // promotion below (same row ID, same byte count); the
+            // network policy collectors still park any row the live
+            // network does not allow. Off (or no settings wired) =
+            // the old behaviour: the rows rest PAUSED until the user
+            // resumes them.
+            resumeInterruptedAfterKill(killedRunningIds)
             for (id in republishIds) startWorker(id)
             // Phase 2.4 (T032/FR-012, T040): REFRESHING_LINK rows re-enter
             // the refresh wait — LinkExpired is re-emitted once per engine
@@ -1862,7 +1836,7 @@ class EngineImpl(
      * instead of PART_MISSING on CI). Every public method awaits this
      * already; this exposes the wait on its own.
      */
-    suspend fun awaitReady() {
+    override suspend fun awaitReady() {
         ready.await()
     }
 
@@ -1950,6 +1924,14 @@ class EngineImpl(
                 proxyHost = request.proxyHost,
                 proxyPort = request.proxyPort,
                 proxyCredentialRef = request.proxyCredentialRef?.alias,
+                // Spec 025 G2 (§26, A/V split): the audio leg's URL —
+                // the engine downloads it after the video leg (null =
+                // no split; the extractor sets it when it splits).
+                audioUri = request.audioUri,
+                // Spec 025 Batch F (UX-24): the per-download speed
+                // cap from the multi-link dialog (null = unlimited;
+                // the limiter reads it at start).
+                speedLimitBytesPerSec = request.speedLimitBytesPerSec,
                 // Phase 2.11 (FR-1103/FR-1104): the per-download
                 // network rules — evaluated by the network policy on
                 // every network change.
@@ -1966,6 +1948,11 @@ class EngineImpl(
                 // column exists since schema v4 (FR-3.13-09); enqueue
                 // is the single choke point, so this is where it lands.
                 incognito = request.incognito,
+                // Spec 025 Batch G1 (§9): the editor's hidden toggle
+                // + system-downloader checkbox — the row columns exist
+                // (G2 §26); enqueue is the single choke point.
+                hidden = request.hidden,
+                systemDownload = request.systemDownload,
                 // Phase 3.1 (FR-3.1-01/02, FR-3.2-02): the queue,
                 // category, and explicit destination the add sheet
                 // carries; nulls mean Main / extension-resolved /
@@ -2117,6 +2104,9 @@ class EngineImpl(
                 proxyHost = request.proxyHost,
                 proxyPort = request.proxyPort,
                 proxyCredentialRef = request.proxyCredentialRef?.alias,
+                // Spec 025 Batch F (UX-24): the per-download speed cap
+                // (same as the file path — a playlist batch caps too).
+                speedLimitBytesPerSec = request.speedLimitBytesPerSec,
                 wifiOnly = request.wifiOnly,
                 allowMetered = request.allowMetered,
                 referrer = request.referrer,
@@ -2331,6 +2321,49 @@ class EngineImpl(
         noteStateChange()
     }
 
+    override suspend fun forceStart(id: Long) {
+        ready.await()
+        requireDatabaseHealthy()
+        val row = repository.get(id) ?: return
+        if (row.status == DownloadStatus.COMPLETED ||
+            row.status == DownloadStatus.FAILED ||
+            row.status == DownloadStatus.CANCELLED
+        ) {
+            return // No-op on terminal rows (a retry after FAILED is a fresh enqueue).
+        }
+        if (row.status == DownloadStatus.RUNNING || row.status == DownloadStatus.PROBING) return
+        if (workers.containsKey(id)) return
+        // Spec 025 G1 (UX-14): a force start is the user's explicit
+        // override of the queue cap — the worker starts NOW, for a
+        // QUEUED row as well as a held one. The retry wait is
+        // cleared, like a manual resume; the queueRetryCount bound
+        // survives (a fresh failure re-parks the row).
+        if (row.nextRetryAt != null) {
+            repository.setNextRetryAt(id, null, nowMs())
+        }
+        resumeJobs[id]?.cancel()
+        resumeAttempts.remove(id)
+        startWorker(id)
+        noteStateChange()
+    }
+
+    override suspend fun removeLeftoverParts(): Int {
+        ready.await()
+        // Spec 025 G1 (UX-13): orphaned `.part` files — the part dir
+        // holds one `<id>.part` per live row; anything else is a
+        // killed download's leftover. Live rows' `.part` files are
+        // never touched (their path is in the repository's set).
+        val live = repository.getPartPaths()
+        var removed = 0
+        val files = runCatching { partDir.listFiles() }.getOrNull() ?: return 0
+        for (file in files) {
+            if (!file.isFile || !file.name.endsWith(".part")) continue
+            if (file.absolutePath in live) continue
+            if (runCatching { file.delete() }.getOrDefault(false)) removed++
+        }
+        return removed
+    }
+
     override suspend fun cancel(id: Long) {
         ready.await()
         // Phase 2.4 (T027/T030): cancelling a download parked in
@@ -2422,6 +2455,18 @@ class EngineImpl(
                     // to the UI so a stuck row can say why (never a
                     // guessed stage).
                     errorReason = it.errorReason,
+                    // Spec 025 G2 (§26): the live per-part percents
+                    // from the worker handle (empty when idle), the
+                    // aggregate percent (null when the total is
+                    // unknown — a stream), and the row's §26 flags.
+                    perPartPercents = workers[it.id]?.lastPerPartPercents ?: emptyMap(),
+                    percent = it.totalBytes?.takeIf { total -> total > 0 }?.let { total ->
+                        (it.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    },
+                    url = it.url,
+                    isStream = it.isStream,
+                    hidden = it.hidden,
+                    fileMissing = it.fileMissing,
                 )
             }
         }
@@ -2691,7 +2736,30 @@ class EngineImpl(
             // the supervisor + segment workers; anything else keeps the
             // exact Phase 1 single-stream path.
             val segments = repository.getSegments(id)
-            val isParallel = row.transferKind == TransferKind.RANGE && segments.size > 1
+            // Spec 025 G2 (§26): resume from the DB record — when the
+            // segment table is empty but a valid resume record exists
+            // (the table was lost/damaged while the app was dead), the
+            // plan is rebuilt from the record instead of re-planning
+            // from zero. A stale record (URL or validators changed) or
+            // a malformed one is ignored: the download keeps its normal
+            // path (single-stream / fresh plan). A fresh download has
+            // no record, so this never fires for it.
+            val restoredSegments = if (segments.isEmpty() && row.useDBResume) {
+                runCatching {
+                    val record = repository.getResumeRecord(id)
+                    if (record != null && ResumeStore.isValidFor(record, row)) {
+                        ResumeStore.restoreSegments(record, id)?.also { restored ->
+                            repository.replaceSegments(id, restored, nowMs())
+                        }
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
+            val effectiveSegments = restoredSegments ?: segments
+            val isParallel = row.transferKind == TransferKind.RANGE && effectiveSegments.size > 1
             if (isParallel) {
                 runParallel(row, handle)
             } else {
@@ -2902,6 +2970,18 @@ class EngineImpl(
         }
 
         override suspend fun fetchKey(keyUri: String, row: DownloadEntity): ByteArray? {
+            // Spec 025 Batch F (UX-28): a stored key wins over the
+            // network fetch — the key URI may be unfetchable (the key
+            // was handed out of band). A stored key is 16 bytes by
+            // the store's own validation; anything else falls through
+            // to the network.
+            val stored = runCatching { hlsAesKeyStore?.keyFor(keyUri) }.getOrNull()
+            if (stored != null) {
+                val bytes = runCatching {
+                    java.util.Base64.getDecoder().decode(stored.keyBase64.trim())
+                }.getOrNull()
+                if (bytes != null && bytes.size == 16) return bytes
+            }
             return try {
                 transportFor(row, keyUri)
                     .openStream(keyUri, credentialFor(row), headersFor(row))
@@ -2921,6 +3001,18 @@ class EngineImpl(
             } catch (_: Exception) {
                 null
             }
+        }
+
+        override suspend fun fetchKeyIv(keyUri: String, row: DownloadEntity): ByteArray? {
+            // Spec 025 Batch F (UX-28): the stored IV, for a segment
+            // whose manifest states no IV (the sequence IV is the
+            // fallback the manifest would have given).
+            val stored = runCatching { hlsAesKeyStore?.keyFor(keyUri) }.getOrNull() ?: return null
+            val ivBase64 = stored.ivBase64 ?: return null
+            val bytes = runCatching {
+                java.util.Base64.getDecoder().decode(ivBase64.trim())
+            }.getOrNull()
+            return if (bytes != null && bytes.size == 16) bytes else null
         }
     }
 
@@ -3077,6 +3169,10 @@ class EngineImpl(
                                     repository.update(
                                         recovered.copy(
                                             retryCount = recovered.retryCount + 1,
+                                            // Spec 025 G2 (§26): this
+                                            // session already retried
+                                            // the row.
+                                            retriedInSession = true,
                                             errorReason = outcome.reason,
                                             updatedAt = nowMs(),
                                         ),
@@ -3094,6 +3190,7 @@ class EngineImpl(
                     attempt++
                     val delay = outcome.retryAfterMs ?: ErrorClassifier.retryDelayMs(
                         outcome.status, outcome.retryAfter, attempt - 1, nowMs(), random,
+                        maxAttempts = currentRow.maxRetries,
                     )
                     if (delay == null) {
                         // Phase 2.4 (T038): the episode is exhausted — queue
@@ -3355,6 +3452,26 @@ class EngineImpl(
             // cadence — LOW 1 Hz / MID 2 Hz / HIGH 4 Hz.
             deviceProfile.progressTickIntervalMs, nowMs(), doneBytes,
             baseBytes = doneBytes, liveTotal = { segmentHandlesTotal(id) },
+            // Spec 025 G2 (§26): per-part percents for the 8-segment
+            // bar — durable segment bytes merged with the live handle
+            // bytes (a running segment's handle is ahead of its last
+            // checkpoint). A segment whose handle is gone reads its
+            // durable bytes.
+            perPartPercents = {
+                PartPercents.compute(
+                    repository.getSegments(id).map { seg ->
+                        val live = segmentHandles[SegmentKey(id, seg.segmentIndex)]?.downloadedBytes
+                        PartPercents.PartInput(
+                            index = seg.segmentIndex,
+                            startByte = seg.startByte,
+                            endByte = seg.endByte,
+                            downloadedBytes = maxOf(seg.downloadedBytes, live ?: 0),
+                            done = seg.state == SegmentState.DONE,
+                        )
+                    },
+                    row.totalBytes,
+                )
+            },
         )
         progress.updateSegments(segments)
         val todo = segments.filter { it.state != SegmentState.DONE }
@@ -3373,49 +3490,17 @@ class EngineImpl(
         val learnedLimit = hostHistory?.knownLimit(
             HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "",
         ) ?: todo.size
-        // Phase 6.1 (T037, FR-612–FR-614): the adaptive controller,
-        // created once per run when NIA is on. It starts at the
-        // host_history starting count for the host (the learned limit,
-        // or the tier default — 8 for an unknown host) and its live
-        // count joins the per-run cap, so the controller's decisions
-        // apply without ever editing the row. The ceiling is the
-        // planned segment count — the planner already applied the tier
-        // ceiling when it built the segments, and a run can never use
-        // more workers than segments. The planner itself is untouched:
-        // it runs before the run (and before any controller exists), so
-        // the per-run cap is the enforcement point, not the plan.
-        // NIA OFF: null, and every hook below falls back to the exact
-        // pre-6.1 behaviour.
-        val adaptiveController = if (niaEnabled) {
-            AdaptiveController(
-                startingCount = hostHistory?.startingLimit(
-                    HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "",
-                ) ?: AdaptiveController.DEFAULT_STARTING_COUNT,
-                ceiling = todo.size,
-                nowMs = nowMs,
-            )
-        } else {
-            null
-        }
+        // Spec 025 strip: the adaptive controller (Phase 6.1) is
+        // removed — the per-run cap is the fixed learned limit, no
+        // adaptive growth. See the strip record for the re-addition.
         // Phase 2.13 (T104): the initial fan-out also honours the live
         // pressure factors — a hot device starts fewer workers.
-        val cap = pressureCap(
-            minOf(todo.size, learnedLimit, adaptiveController?.currentConnections ?: todo.size),
-        )
-        // CI-13: the LIVE cap — the same min, recomputed from the
-        // controller's CURRENT count instead of the fixed initial
-        // `cap`. The controller grows as the host proves faster; a
-        // steal/relaunch bounded by the initial cap (8) can never open
-        // a 9th worker, so the peak never exceeds the starting count
-        // and the A-B test can never pass. The learned host limit and
-        // the segment count still bound it. Identical to `cap` when
-        // NIA is off or after an OFF flip (the fallback is the fixed
-        // `cap`, NOT todo.size — falling back to todo.size would let
-        // the count grow to the segment count after the flip, and
-        // NiaToggleTest forbids any new worker after OFF).
-        fun liveCap(): Int = pressureCap(
-            minOf(todo.size, learnedLimit, (if (niaEnabled) adaptiveController?.currentConnections else null) ?: cap),
-        )
+        val cap = pressureCap(minOf(todo.size, learnedLimit))
+        // The LIVE cap — the same fixed min as `cap`, recomputed so
+        // steals/relaunches share one bound. (Was CI-13: the
+        // controller's CURRENT count; with the controller stripped
+        // the live cap is the fixed cap.)
+        fun liveCap(): Int = pressureCap(minOf(todo.size, learnedLimit, cap))
         val results = Channel<SegmentResult>(Channel.UNLIMITED)
         val launched = mutableListOf<Pair<SegmentEntity, SegmentHandle>>()
         var terminalReason: String? = null
@@ -3479,7 +3564,6 @@ class EngineImpl(
                             runSegment(
                                 segment, handleToUse, handle, writer, progress, row, doneBytes,
                                 checkpointCoordinator = checkpointCoordinator,
-                                controller = adaptiveController,
                             )
                         } catch (e: CancellationException) {
                             // Follow-up fix 2026-11-27 (SC-11.3): the
@@ -3551,17 +3635,6 @@ class EngineImpl(
                         liveCap(),
                         observedHostLimits[id] ?: liveCap(),
                         handle.healConnectionCap ?: liveCap(),
-                        // Phase 6.1 (T037): the controller's live count
-                        // bounds steals — a steal never opens a worker
-                        // past the count the controller currently allows.
-                        // Beta (NIA-2): only while NIA is live — after
-                        // an OFF flip the controller's count is stale
-                        // and the steal falls back to the fixed cap.
-                        // CI-13: `liveCap()` (above) is the controller's
-                        // CURRENT count — the fixed `cap` here pinned
-                        // steals at the initial 8 and growth never
-                        // opened a new worker.
-                        (if (niaEnabled) adaptiveController?.currentConnections else null) ?: liveCap(),
                     )
                     if (liveWorkers >= effectiveCap) return
                     // Phase 2.11 (T063): a run parking for the network
@@ -3705,19 +3778,9 @@ class EngineImpl(
                         // Phase 2.4 (T021): relaunch within the per-run
                         // host-limit cap — a host-limited segment is never
                         // relaunched past the observed limit.
-                        // Phase 6.1 (T037): the controller's live count
-                        // joins the same bound. Beta (NIA-2): only
-                        // while NIA is live — after an OFF flip the
-                        // controller's count is stale and the relaunch
-                        // falls back to the fixed cap.
-                        // CI-13: `liveCap()` is the controller's CURRENT
-                        // count — the fixed `cap` pinned relaunches at
-                        // the initial 8 and growth never opened a new
-                        // worker.
                         val effectiveCap = minOf(
                             liveCap(),
                             observedHostLimits[id] ?: liveCap(),
-                            (if (niaEnabled) adaptiveController?.currentConnections else null) ?: liveCap(),
                         )
                         for (segment in stranded) {
                             if (liveWorkers >= effectiveCap) break
@@ -3791,47 +3854,15 @@ class EngineImpl(
                                 handle.hostLimitEvidenceSeen = true
                             }
                             emit(id, DownloadEvent.HostLimitEvidence(outcome.host, outcome.signal, nowMs()))
-                            // Phase 6.1 (T037, FR-616): the 429 feeds
-                            // the controller too — the live count drops
-                            // by one and the back-off starts. The 2.4
-                            // evidence rule wins any disagreement: the
-                            // controller never touches host_history, and
-                            // the back-off is enforced by the host gate,
-                            // not by blocking relaunches in this loop
-                            // (a zero cap with no live workers would
-                            // deadlock the supervisor on results.receive).
-                            // The wait is the server's own Retry-After
-                            // when one was recorded; when the 429 carries
-                            // none, the controller's default is recorded
-                            // into the gate so the back-off is still
-                            // honoured — a headerless 429 binds the host
-                            // for 5 s, the same way a Retry-After does.
-                            adaptiveController?.let { controller ->
-                                val waitMs = hostWaitRegistry.waitMs(outcome.host)
-                                if (waitMs == null && outcome.host.isNotEmpty()) {
-                                    hostWaitRegistry.record(
-                                        outcome.host,
-                                        AdaptiveController.DEFAULT_RATE_LIMIT_BACKOFF_MS,
-                                    )
-                                }
-                                // Beta (NIA-2): the controller's back-off
-                                // is an adaptive decision — it only
-                                // applies while NIA is live. The
-                                // hostWaitRegistry.record above stays
-                                // unconditional (the 2.4 evidence rule;
-                                // the same record fires from the
-                                // fetch/retry paths, so NIA-OFF runs
-                                // still get their host back-off).
-                                if (niaEnabled) {
-                                    controller.onRateLimited(
-                                        waitMs ?: AdaptiveController.DEFAULT_RATE_LIMIT_BACKOFF_MS,
-                                    )
-                                    // Beta (NIA-4): the 429 decision's
-                                    // reason is recorded too (the
-                                    // progress feed is not the only
-                                    // evaluation point).
-                                    lastNiaDecisionReason[id] = controller.lastDecisionReason
-                                }
+                            // Spec 025 strip (Phase 6.1 removed): the
+                            // 429 no longer feeds an adaptive
+                            // controller. The fixed default stands: a
+                            // headerless 429 binds the host for 5 s in
+                            // the host gate (the 2.4 evidence rule),
+                            // the same way a Retry-After does.
+                            val waitMs = hostWaitRegistry.waitMs(outcome.host)
+                            if (waitMs == null && outcome.host.isNotEmpty()) {
+                                hostWaitRegistry.record(outcome.host, RATE_LIMIT_BACKOFF_MS)
                             }
                         }
                         is SegmentOutcome.Paused ->
@@ -3929,9 +3960,6 @@ class EngineImpl(
         // Phase 8.1: the download's checkpoint coordinator (one per
         // `.part` file) — threaded to the attempt's tick checkpoints.
         checkpointCoordinator: CheckpointCoordinator,
-        // Phase 6.1 (T037): the run's adaptive controller (null when
-        // NIA is off) — threaded to the attempt's progress feed.
-        controller: AdaptiveController? = null,
     ): SegmentOutcome {
         val id = row.id
         var restarts = 0
@@ -3947,7 +3975,7 @@ class EngineImpl(
                 .firstOrNull { it.segmentIndex == segment.segmentIndex }
                 ?: return SegmentOutcome.Terminal("SEGMENT_MISSING")
             if (current.state == SegmentState.DONE) return SegmentOutcome.Done
-            when (val outcome = segmentAttempt(current, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator, controller)) {
+            when (val outcome = segmentAttempt(current, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)) {
                 is SegmentAttemptOutcome.Done -> return SegmentOutcome.Done
                 is SegmentAttemptOutcome.Split -> return SegmentOutcome.Split
                 is SegmentAttemptOutcome.Paused -> return SegmentOutcome.Paused(outcome.reason)
@@ -4017,13 +4045,18 @@ class EngineImpl(
                         }
                     }
                     segHandle.attempts++
-                    if (segHandle.attempts > ErrorClassifier.MAX_ATTEMPTS_PER_EPISODE) {
+                    // Spec 025 G2 (§26): the episode cap is the row's
+                    // `maxRetries` (default 5 = the old constant), not
+                    // a hardcoded 5 — a download can raise/lower its
+                    // own cap.
+                    if (segHandle.attempts > row.maxRetries) {
                         // Phase 2.4 (T038): the episode is exhausted —
                         // queue end, not a terminal failure (FR-011).
                         return SegmentOutcome.EpisodeExhausted(outcome.reason)
                     }
                     val delay = ErrorClassifier.retryDelayMs(
                         outcome.status, outcome.retryAfter, segHandle.attempts - 1, nowMs(), random,
+                        maxAttempts = row.maxRetries,
                     ) ?: return SegmentOutcome.EpisodeExhausted(outcome.reason)
                     updateRetryCount(id, segHandle.attempts)
                     // Phase 2.4 (T047/FR-014): every scheduled retry is
@@ -4076,9 +4109,6 @@ class EngineImpl(
         // Phase 8.1: the download's checkpoint coordinator (one per
         // `.part` file) — the tick and stop checkpoints go through it.
         checkpointCoordinator: CheckpointCoordinator,
-        // Phase 6.1 (T037): the run's adaptive controller (null when
-        // NIA is off) — threaded to the progress feed.
-        controller: AdaptiveController? = null,
     ): SegmentAttemptOutcome {
         // Debug fault hook (mirrors downloadAttempt): the parallel worker
         // must honour it too — without this, the hook only fires on the
@@ -4157,7 +4187,7 @@ class EngineImpl(
                 // pretend to resume). Recorded in the HealLog; the
                 // fallback re-probes and slice-consumes.
                 healLog.log("core-engine", "REST_UNSUPPORTED", "FALLBACK_SINGLE_STREAM", "APP_ALIVE")
-                return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator, controller)
+                return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)
             } catch (e: IOException) {
                 if (!checkpointCoordinator.checkpoint(segment.id, offset - startByte, nowMs(), flushNow = true)) {
                     return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
@@ -4246,7 +4276,7 @@ class EngineImpl(
                         // Range ignored: verify the file didn't change,
                         // then fetch this segment's slice from a plain GET.
                         conn.close()
-                        return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator, controller)
+                        return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)
                     }
                     status == 206 -> {
                         val start = parseRangeStart(conn.header("Content-Range"))
@@ -4266,7 +4296,6 @@ class EngineImpl(
                         bodyStartOffset = offset, initialDownloaded = offset - startByte,
                         buffer = buffer,
                         checkpointCoordinator = checkpointCoordinator,
-                        controller = controller,
                     )
                 } finally {
                     pool.release(buffer)
@@ -4340,9 +4369,6 @@ class EngineImpl(
         // Phase 8.1: the download's checkpoint coordinator (one per
         // `.part` file) — the tick and stop checkpoints go through it.
         checkpointCoordinator: CheckpointCoordinator,
-        // Phase 6.1 (T037): the run's adaptive controller (null when
-        // NIA is off) — threaded to the progress feed.
-        controller: AdaptiveController? = null,
     ): SegmentAttemptOutcome {
         val id = row.id
         val segStart = segment.startByte
@@ -4504,7 +4530,7 @@ class EngineImpl(
                 lastCheckpointMs = now
                 lastCheckpointBytes = downloaded
             }
-            progress.maybeEmit(id, row.totalBytes, now, controller)
+            progress.maybeEmit(id, row.totalBytes, now)
         }
         // Phase 2.2 Split check — BEFORE the EOF short-read check
         // (contract §2.1): if a clip was reached, checkpoint at the clip
@@ -4585,9 +4611,6 @@ class EngineImpl(
         // Phase 8.1: the download's checkpoint coordinator (one per
         // `.part` file) — threaded to the slice fetch.
         checkpointCoordinator: CheckpointCoordinator,
-        // Phase 6.1 (T037): the run's adaptive controller (null when
-        // NIA is off) — threaded to the slice fetch's progress feed.
-        controller: AdaptiveController? = null,
     ): SegmentAttemptOutcome {
         resetSegment(segment, checkpointCoordinator)
         segHandle.downloadedBytes = 0
@@ -4610,7 +4633,7 @@ class EngineImpl(
         ) {
             return SegmentAttemptOutcome.FileChanged(probe)
         }
-        return fetchSegmentSlice(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator, controller)
+        return fetchSegmentSlice(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)
     }
 
     /** Plain GET + slice-consume into one segment's range (the 200 path of [handleRangeIgnored]). */
@@ -4625,9 +4648,6 @@ class EngineImpl(
         // Phase 8.1: the download's checkpoint coordinator (one per
         // `.part` file) — threaded to the slice's stream.
         checkpointCoordinator: CheckpointCoordinator,
-        // Phase 6.1 (T037): the run's adaptive controller (null when
-        // NIA is off) — threaded to the progress feed.
-        controller: AdaptiveController? = null,
     ): SegmentAttemptOutcome {
         // Phase 2.4 (T043/FR-013): the host gate, as in segmentAttempt.
         awaitHostGate(row.finalUrl ?: row.url)
@@ -4734,7 +4754,6 @@ class EngineImpl(
                         bodyStartOffset = bodyStart, initialDownloaded = 0,
                         buffer = buffer,
                         checkpointCoordinator = checkpointCoordinator,
-                        controller = controller,
                     )
                 } finally {
                     pool.release(buffer)
@@ -4793,6 +4812,26 @@ class EngineImpl(
         now: Long,
     ) {
         repository.checkpointSegments(downloadId, checkpoints, now)
+        // Spec 025 G2 (§26): the resume snapshot follows every
+        // checkpoint — the record is the atomic resume state (URL,
+        // ranges, validators, temp paths), so a resume after a kill
+        // reads one consistent record. Best-effort: a record failure
+        // must never break a checkpoint.
+        runCatching { snapshotResumeRecord(downloadId, now) }
+    }
+
+    /**
+     * Spec 025 G2 (§26): writes the resume snapshot for [downloadId]
+     * from the row + its current segment table. Skipped when the row
+     * has `useDBResume` off or the segment table is empty (a
+     * single-stream download has no ranges to snapshot).
+     */
+    private suspend fun snapshotResumeRecord(downloadId: Long, nowMs: Long) {
+        val row = repository.get(downloadId) ?: return
+        if (!row.useDBResume) return
+        val segments = repository.getSegments(downloadId)
+        if (segments.isEmpty()) return
+        repository.upsertResumeRecord(ResumeStore.snapshot(row, segments, nowMs))
     }
 
     private suspend fun checkpointSegment(
@@ -4956,6 +4995,42 @@ class EngineImpl(
     }
 
     /**
+     * Spec 025 G2 (§11): "smart download" (1DM's
+     * `idm_pref_smart_download`, default ON) — resume the downloads
+     * killed mid-flight. [killedRunningIds] are the ids reconcile
+     * rested at PAUSED with a `KILLED_RUNNING` finding. With the pref
+     * on, each row goes back to QUEUED — the same row ID, the same
+     * byte count, only the status moves — so the normal promotion
+     * below starts it (the network policy still parks any row the
+     * live network does not allow). With the pref off (or no settings
+     * wired — tests without a settings store), nothing moves: the
+     * rows rest PAUSED until the user resumes them (the old
+     * behaviour). Returns the re-queued ids.
+     *
+     * This is deliberately NOT part of [Recovery.reconcile] itself:
+     * reconcile never starts a download (Phase 2.8, FR-810, pinned
+     * by RecoveryTest T078). The resume is a separate, opt-in step
+     * after reconcile, in the startup path only.
+     */
+    private suspend fun resumeInterruptedAfterKill(killedRunningIds: List<Long>): List<Long> {
+        if (killedRunningIds.isEmpty() || !databaseHealthy) return emptyList()
+        val smart = try {
+            engineSettings?.smartDownload?.first() ?: false
+        } catch (_: Exception) {
+            false
+        }
+        if (!smart) return emptyList()
+        val resumed = mutableListOf<Long>()
+        for (downloadId in killedRunningIds) {
+            val row = repository.get(downloadId) ?: continue
+            if (row.status != DownloadStatus.PAUSED) continue
+            repository.update(row.copy(status = DownloadStatus.QUEUED, updatedAt = nowMs()))
+            resumed += row.id
+        }
+        return resumed
+    }
+
+    /**
      * Phase 2.12 (T096): the Supervisor's restart for the
      * `core-engine` module — re-runs startup recovery. Idempotent: a
      * second reconcile returns all-`UNCHANGED` and changes no row.
@@ -4991,7 +5066,17 @@ class EngineImpl(
         },
         reconcile = {
             val report = runRecoveryStep()
-            DoctorReconcileOutcome(report.downloadsChecked, report.downloadsRepaired, report.republishIds)
+            DoctorReconcileOutcome(
+                report.downloadsChecked,
+                report.downloadsRepaired,
+                report.republishIds,
+                // Spec 025 G2 (§11): the killed-mid-flight ids ride the
+                // outcome so the smart-download step can re-queue them
+                // (the outcome otherwise carries no per-download detail).
+                killedRunningIds = report.perDownload
+                    .filter { it.finding == RecoveryFindingKind.KILLED_RUNNING }
+                    .map { it.downloadId },
+            )
         },
         rebuildFromSnapshot = { rebuildDatabaseFromSnapshot() },
         healLog = healLog,
@@ -5293,7 +5378,17 @@ class EngineImpl(
     private suspend fun updateRetryCount(downloadId: Long, attempts: Int) {
         val current = repository.get(downloadId) ?: return
         if (attempts > current.retryCount) {
-            repository.update(current.copy(retryCount = attempts, updatedAt = nowMs()))
+            // Spec 025 G2 (§26): a retry in this session marks the
+            // row `retriedInSession` (reset on engine start — a new
+            // session retries fresh). The flag is what distinguishes
+            // "retried in-session" from "retried across sessions".
+            repository.update(
+                current.copy(
+                    retryCount = attempts,
+                    retriedInSession = true,
+                    updatedAt = nowMs(),
+                ),
+            )
         }
     }
 
@@ -6372,6 +6467,7 @@ class EngineImpl(
         }
         val waitMs = delay ?: outcome.retryAfterMs ?: ErrorClassifier.retryDelayMs(
             outcome.status, outcome.retryAfter, attempt - 1, nowMs(), random,
+            maxAttempts = row.maxRetries,
         ) ?: return false
         val current = repository.get(row.id) ?: return false
         // Phase 2.4 (T047/FR-014): the persisted nextRetryAt and the
@@ -6461,13 +6557,265 @@ class EngineImpl(
         return folder?.takeIf { it.isNotBlank() } ?: "Download/"
     }
 
+    // ---- Spec 025 G2 (§26): the A/V split audio leg ----
+
+    /**
+     * The audio leg's outcome — the same shapes as the video leg's
+     * attempt outcomes, so the caller finalizes the row the same way
+     * (pause / cancel / network-wait / fail).
+     */
+    private sealed interface AudioLegOutcome {
+        data object Done : AudioLegOutcome
+        data class Paused(val reason: String? = null) : AudioLegOutcome
+        data object Cancelled : AudioLegOutcome
+        data object NetworkWait : AudioLegOutcome
+        data class Failed(val reason: String) : AudioLegOutcome
+    }
+
+    /** The pair-remux step for A/V splits (same preflight as the playlist remux). */
+    private val directRemuxStep: RemuxStep by lazy {
+        RemuxStep { dir -> spacePreflight.availableBytes(dir) }
+    }
+
+    /**
+     * Spec 025 G2 (§26): downloads the audio leg of an A/V-split row
+     * (`audioUri`) to `<partPath>.audio`, after the video leg
+     * completed. Single-stream, resumable from `avAudioFinished`,
+     * throttled by the row's own speed cap (the same bucket as the
+     * video leg), checkpointing `avAudioFinished` to the row every
+     * 1 MiB and at the end — a kill mid-leg resumes from the durable
+     * offset, never from zero.
+     *
+     * Safety rules (same as the video leg): the audio file's own
+     * probe validators guard the leg (the row's ETag / Last-Modified
+     * belong to the video leg and must never validate the audio leg);
+     * a length change since the last run, or no range support, restarts
+     * the leg from 0 — never splice a changed file. A transient
+     * failure pauses the row (resumable from the offset); a
+     * never-retry failure (TLS, …) fails it, exactly like the video
+     * leg. The audio leg has no ETag column of its own yet — a
+     * same-length content change is undetectable (noted in the proof).
+     */
+    private suspend fun downloadAudioLeg(row: DownloadEntity, handle: WorkerHandle): AudioLegOutcome {
+        val audioUri = row.audioUri ?: return AudioLegOutcome.Done
+        if (row.hasNoAudio) return AudioLegOutcome.Done
+        val id = row.id
+        val knownAudioLength = row.avAudioLength
+        if (knownAudioLength != null && row.avAudioFinished >= knownAudioLength) {
+            return AudioLegOutcome.Done
+        }
+        awaitHostGate(audioUri)
+        val probe = probeFor(audioUri, credentialFor(row), proxyConfigFor(row), row = row)
+        val probeFailure = probe.failureReason
+        if (probeFailure != null) return AudioLegOutcome.Failed(probeFailure)
+        // The length is nullable by design: a chunked response carries
+        // no usable length (the probe's own rule — research Decision
+        // 2), so the leg runs in STREAM mode and reads to EOF, exactly
+        // like the video path's unknown-length downloads. An unknown
+        // length is NOT a failure.
+        val total = probe.totalBytes
+        var offset = row.avAudioFinished
+        // The durable offset is trusted only when the probe proves the
+        // file is the same (a matching length + proven ranges). A
+        // missing length cannot validate the resume (the FTP SC-9.1
+        // rule), so the leg restarts from 0.
+        if (total == null || (knownAudioLength != null && knownAudioLength != total) ||
+            !probe.rangeSupported
+        ) {
+            offset = 0
+        }
+        // The space preflight needs a known remainder — in stream mode
+        // there is none, so it is skipped (the video path does the same
+        // for unknown-length downloads).
+        if (total != null &&
+            spacePreflight.check(partDir, (total - offset).coerceAtLeast(0L)) is PreflightResult.Insufficient
+        ) {
+            return AudioLegOutcome.Paused("OUT_OF_SPACE")
+        }
+        val audioFile = File(ResumeStore.audioLegPath(row.partPath))
+        if (offset == 0L) runCatching { if (audioFile.exists()) audioFile.delete() }
+        checkpointAudioLeg(id, offset, total, probe.rangeSupported)
+        val connection = try {
+            transportFor(row, audioUri).openRange(
+                audioUri,
+                TransportRange(offset, total?.minus(1)),
+                credentialFor(row),
+                TransportValidators(probe.etag, probe.lastModified),
+                headersFor(row),
+            )
+        } catch (e: IOException) {
+            return audioLegFailure(e, handle)
+        }
+        val buffer = pool.acquire()
+        try {
+            connection.use { conn ->
+                if (conn.status != 200 && conn.status != 206) {
+                    return AudioLegOutcome.Failed(ErrorClassifier.reasonForStatus(conn.status))
+                }
+                val source = throttledSource(conn.body.source(), id, handle, null)
+                var downloaded = offset
+                RandomAccessFile(audioFile, "rw").use { raf ->
+                    raf.seek(offset)
+                    var lastCheckpointMs = nowMs()
+                    var lastCheckpointBytes = downloaded
+                    // Stream mode (total == null) reads to EOF; the
+                    // bounded mode stops at the known length.
+                    while (total == null || downloaded < total) {
+                        if (handle.cancelRequested) {
+                            checkpointAudioLeg(id, downloaded, total, probe.rangeSupported)
+                            return AudioLegOutcome.Cancelled
+                        }
+                        if (handle.pauseRequested) {
+                            checkpointAudioLeg(id, downloaded, total, probe.rangeSupported)
+                            return AudioLegOutcome.Paused()
+                        }
+                        if (handle.networkWaitRequested) {
+                            checkpointAudioLeg(id, downloaded, total, probe.rangeSupported)
+                            return AudioLegOutcome.NetworkWait
+                        }
+                        val read = try {
+                            source.read(buffer)
+                        } catch (e: IOException) {
+                            checkpointAudioLeg(id, downloaded, total, probe.rangeSupported)
+                            return audioLegFailure(e, handle)
+                        }
+                        if (read == -1) break
+                        raf.write(buffer, 0, read)
+                        downloaded += read
+                        if (downloaded - lastCheckpointBytes >= 1024 * 1024 ||
+                            nowMs() - lastCheckpointMs >= 1000
+                        ) {
+                            checkpointAudioLeg(id, downloaded, total, probe.rangeSupported)
+                            lastCheckpointMs = nowMs()
+                            lastCheckpointBytes = downloaded
+                        }
+                    }
+                    raf.channel.force(false)
+                }
+                // In stream mode the length IS what arrived — the final
+                // checkpoint records it, so the row carries the real
+                // audio size for the mux + the next resume.
+                val finalLength = total ?: downloaded
+                checkpointAudioLeg(id, downloaded.coerceAtMost(finalLength), finalLength, probe.rangeSupported)
+                // A short read (the server closed early) is a failure,
+                // never a silent short file. In stream mode "short" can
+                // only mean "empty" — EOF with nothing arrived.
+                val finished = repository.get(id)?.avAudioFinished ?: 0L
+                if (total != null) {
+                    if (finished < total) return AudioLegOutcome.Failed("AUDIO_SHORT_READ")
+                } else if (finished == 0L) {
+                    return AudioLegOutcome.Failed("AUDIO_SHORT_READ")
+                }
+                return AudioLegOutcome.Done
+            }
+        } finally {
+            pool.release(buffer)
+        }
+    }
+
+    /** Maps an audio-leg IOException the way the video leg maps one. */
+    private fun audioLegFailure(e: IOException, handle: WorkerHandle): AudioLegOutcome {
+        if (handle.cancelRequested) return AudioLegOutcome.Cancelled
+        if (handle.pauseRequested) return AudioLegOutcome.Paused()
+        if (handle.networkWaitRequested) return AudioLegOutcome.NetworkWait
+        if (isOutOfSpace(e)) return AudioLegOutcome.Paused("OUT_OF_SPACE")
+        if (ErrorClassifier.classifyException(e) == FailureClass.NEVER_RETRY) {
+            return AudioLegOutcome.Failed(ErrorClassifier.reasonForException(e))
+        }
+        return AudioLegOutcome.Paused(ErrorClassifier.reasonForException(e))
+    }
+
+    /** Persists the audio leg's durable offset (re-reads the row fresh — never clobbers the video leg's progress). */
+    private suspend fun checkpointAudioLeg(id: Long, finished: Long, length: Long?, acceptRanges: Boolean) {
+        val fresh = repository.get(id) ?: return
+        repository.update(
+            fresh.copy(
+                avAudioFinished = finished,
+                avAudioLength = length,
+                avAudioAcceptRanges = acceptRanges,
+                updatedAt = nowMs(),
+            ),
+        )
+    }
+
+    /**
+     * The publish funnel's audio-leg step: downloads the leg when the
+     * row is an A/V split with the leg pending. Returns true when the
+     * publish may proceed; false when the run ended here (the row was
+     * already finalized by the leg's outcome).
+     */
+    private suspend fun finishAudioLeg(row: DownloadEntity, handle: WorkerHandle): Boolean {
+        if (row.audioUri == null || row.hasNoAudio) return true
+        return when (val outcome = downloadAudioLeg(row, handle)) {
+            AudioLegOutcome.Done -> true
+            is AudioLegOutcome.Paused -> {
+                if (outcome.reason == "OUT_OF_SPACE" || outcome.reason == "CHECKPOINT_FAILED") {
+                    pauseWithReason(row.id, outcome.reason)
+                }
+                finalizePause(repository.get(row.id) ?: row, handle)
+                false
+            }
+            AudioLegOutcome.Cancelled -> {
+                finalizeCancel(repository.get(row.id) ?: row, handle)
+                false
+            }
+            AudioLegOutcome.NetworkWait -> {
+                finalizeNetworkWait(repository.get(row.id) ?: row, handle)
+                false
+            }
+            is AudioLegOutcome.Failed -> {
+                failRow(repository.get(row.id) ?: row, outcome.reason)
+                false
+            }
+        }
+    }
+
     private suspend fun publishStep(row: DownloadEntity, handle: WorkerHandle) {
         var current = repository.get(row.id) ?: return
         if (handle.cancelRequested) return finalizeCancel(current, handle)
+        // Spec 025 G2 (§26): the A/V split — the audio leg downloads
+        // before anything publishes. The video leg is complete here;
+        // the recovery path re-enters with the leg pending after a
+        // crash during the audio download, and the leg resumes from
+        // its durable offset.
+        if (!finishAudioLeg(current, handle)) return
+        current = repository.get(current.id) ?: return
         if (current.status != DownloadStatus.VERIFYING) {
             current = transition(current, DownloadStatus.VERIFYING) ?: return
         }
         val partFile = File(current.partPath)
+        // Spec 025 G2 (§26): both legs finished means the pair is
+        // muxed into one MP4 before publishing (MediaMuxer, holdable
+        // codecs only — the planner refuses the rest). A refusal keeps
+        // both legs and marks the row `conversionNeeded` (the FFmpeg
+        // pass in Batch I muxes it); no space pauses with
+        // OUT_OF_SPACE and a resume re-runs the remux (idempotent).
+        if (current.audioUri != null && !current.hasNoAudio &&
+            current.avAudioLength.let { it != null && current.avAudioFinished >= it }
+        ) {
+            val audioFile = File(ResumeStore.audioLegPath(current.partPath))
+            when (val muxed = directRemuxStep.remuxPair(partFile, audioFile)) {
+                RemuxResult.Remuxed -> {
+                    runCatching { audioFile.delete() }
+                    current = repository.get(current.id) ?: return
+                }
+                is RemuxResult.KeptOriginal -> {
+                    val latest = repository.get(current.id) ?: return
+                    repository.update(
+                        latest.copy(
+                            conversionNeeded = true,
+                            ffmpegConcatRequired = true,
+                            updatedAt = nowMs(),
+                        ),
+                    )
+                    current = repository.get(current.id) ?: return
+                }
+                RemuxResult.NeedsSpace -> {
+                    pauseWithReason(current.id, "OUT_OF_SPACE")
+                    return finalizePause(current, handle)
+                }
+            }
+        }
         // Phase 3.2 (T024, FR-3.2-06): the publish folder — the row's
         // explicit destination wins, else the row's category folder,
         // else `Download/`. The folder is recorded on the row
@@ -6624,6 +6972,9 @@ class EngineImpl(
                     ),
                 )
                 emit(row.id, DownloadEvent.StateChanged(DownloadStatus.PAUSED))
+                // Spec 025 G2 (§26): the pause writes the final resume
+                // snapshot — the record is what the next resume reads.
+                runCatching { snapshotResumeRecord(row.id, nowMs()) }
             }
         }
         // Phase 2.11 (T063): a pause ends the episode — the resume
@@ -6637,6 +6988,9 @@ class EngineImpl(
         withContext(NonCancellable) {
             val current = repository.get(row.id) ?: return@withContext
             deletePartAndPending(current)
+            // Spec 025 G2 (§26): a cancelled download never resumes —
+            // its resume record dies with it (the .part file is gone).
+            runCatching { repository.deleteResumeRecord(row.id) }
             if (current.status != DownloadStatus.CANCELLED) {
                 repository.update(
                     // Phase 2.7 (FR-706/T040): a cancelled publish must not
@@ -6868,11 +7222,14 @@ class EngineImpl(
         // the next progress tick, never a fabricated 0 mid-transfer).
         if (event is DownloadEvent.Progress) {
             workers[id]?.lastBytesPerSecond = event.bytesPerSecond
+            workers[id]?.lastPerPartPercents = event.perPartPercents
         }
         events.emit(id to event)
     }
 
     companion object {
+        /** The fixed 429 back-off — a headerless 429 binds the host for 5 s in the host gate. */
+        private const val RATE_LIMIT_BACKOFF_MS = 5_000L
         private const val CHECKPOINT_BYTES = 4L * 1024 * 1024
         /**
          * CI-13: connection-settle grace before a replacement worker

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
@@ -60,8 +61,9 @@ class HistoryStore(
 
     /** Replaces the whole list (called on every visit / delete / clear). */
     suspend fun save(list: List<HistoryEntry>) {
+        val limit = loadLimit()
         val json = JSONArray()
-        for (item in list.take(MAX_ENTRIES)) {
+        for (item in list.take(limit)) {
             val obj = JSONObject()
             obj.put("url", item.url)
             obj.put("title", item.title)
@@ -71,11 +73,24 @@ class HistoryStore(
         dataStore.edit { it[HISTORY_KEY] = json.toString() }
     }
 
+    /**
+     * Spec 025 UX-02: the user-set history entry cap (the History
+     * screen's limit dialog). [save] enforces it, so a stored list
+     * can never grow past what the user chose.
+     */
+    suspend fun loadLimit(): Int = dataStore.data.map { it[LIMIT_KEY] ?: MAX_ENTRIES }.first()
+
+    /** Persists the history entry cap. */
+    suspend fun saveLimit(limit: Int) {
+        dataStore.edit { it[LIMIT_KEY] = limit.coerceIn(1, MAX_ENTRIES) }
+    }
+
     companion object {
         /** The history cap (matches the archive cap in NeoState). */
         const val MAX_ENTRIES: Int = 1000
 
         private val HISTORY_KEY = stringPreferencesKey("history_json")
+        private val LIMIT_KEY = intPreferencesKey("history_limit")
 
         /** Parses the stored JSON; any failure yields an empty list. */
         fun parse(raw: String): List<HistoryEntry> {

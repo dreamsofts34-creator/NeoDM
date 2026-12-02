@@ -14,17 +14,13 @@ import com.dreamsofts.neodm.downloads.UrlExtractor
 import com.dreamsofts.neodm.engine.DuplicateCheck
 import com.dreamsofts.neodm.engine.DuplicateVerdict
 import com.dreamsofts.neodm.engine.EnqueueRequest
-import com.dreamsofts.neodm.engine.Suggestion
-import com.dreamsofts.neodm.engine.SuggestionEngine
 import com.dreamsofts.neodm.network.FileNameSanitizer
 import com.dreamsofts.neodm.network.ProbeResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 /**
@@ -42,11 +38,9 @@ import kotlinx.coroutines.launch
  * `DownloadCommands.add`. No row is created before Start, and a
  * failed or trapped probe creates none either (contracts §1.1).
  *
- * Phase 6.2 (T025/T026): when NIA is on, a successful probe also
- * computes a [Suggestion] (clean name + folder, one-line reason) —
- * it seeds the editable file-name draft and the category, the user's
- * edit always wins, and nothing is auto-applied. With NIA off there
- * is no suggestion and the probe's own name stands.
+ * The probe's own name seeds the editable file-name draft and the
+ * extension default (CategoryResolver) seeds the category; the
+ * user's edit always wins, and nothing is auto-applied.
  *
  * Phase 6.3 (T032): Start runs the duplicate cheap check first
  * ([DuplicateCheck.checkCheap]) — a SAME_URL / SAME_NAME_SIZE
@@ -60,8 +54,6 @@ class AddDownloadViewModel(
     private val categories: CategoryRepository,
     private val queues: QueueRepository,
     private val probeDebounceMs: Long = 400L,
-    /** Phase 6.2 (FR-621): the suggestion engine lives behind the NIA toggle. */
-    private val niaEnabled: Flow<Boolean> = flowOf(false),
     /** Phase 6.3 (T030): null = no duplicate check (tests that do not wire one). */
     private val duplicateCheck: DuplicateCheck? = null,
 ) : ViewModel() {
@@ -126,16 +118,9 @@ class AddDownloadViewModel(
     private val _addedId = MutableStateFlow<Long?>(null)
     val addedId: StateFlow<Long?> = _addedId.asStateFlow()
 
-    /** Phase 6.2: the current suggestion (null when NIA is off or no probe yet). */
-    private val _suggestion = MutableStateFlow<Suggestion?>(null)
-    val suggestion: StateFlow<Suggestion?> = _suggestion.asStateFlow()
-
     /** Phase 6.3: the duplicate warning standing between Start and the enqueue. */
     private val _duplicateWarning = MutableStateFlow<DuplicateWarning?>(null)
     val duplicateWarning: StateFlow<DuplicateWarning?> = _duplicateWarning.asStateFlow()
-
-    /** Phase 6.2: the live NIA toggle (collected from [niaEnabled] in init). */
-    private val _niaOn = MutableStateFlow(false)
 
     private var probeJob: Job? = null
     private var lastProbedUrl: String? = null
@@ -163,9 +148,6 @@ class AddDownloadViewModel(
     )
 
     init {
-        viewModelScope.launch {
-            niaEnabled.collect { _niaOn.value = it }
-        }
         viewModelScope.launch {
             categories.observeAll().collect { list ->
                 _categories.value = list
@@ -199,8 +181,7 @@ class AddDownloadViewModel(
     /** The link field changed — re-extract, re-validate, re-probe. */
     fun setUrl(text: String) {
         _urlText.value = text
-        // A new link voids the previous suggestion and warning.
-        _suggestion.value = null
+        // A new link voids the previous warning.
         _duplicateWarning.value = null
         val url = UrlExtractor.extractFirstUrl(text)
         _urlError.value = when {
@@ -238,7 +219,6 @@ class AddDownloadViewModel(
     private suspend fun runProbe(url: String) {
         lastProbedUrl = url
         _probeState.value = ProbeState.Probing
-        _suggestion.value = null
         val result = commands.probe(url)
         // `failureReason` is a public val from another module, so the
         // compiler cannot smart-cast it after a null check — capture it
@@ -249,27 +229,12 @@ class AddDownloadViewModel(
             failureReason != null ->
                 ProbeState.Failed(failureMessage(failureReason))
             else -> {
-                // Phase 6.2: the suggestion (NIA on only) seeds the
-                // editable file name and the category; the probe's own
-                // name stands when the suggestion has none, and the
-                // extension default stands when it has no category.
-                val suggestion = if (_niaOn.value) {
-                    SuggestionEngine.suggest(
-                        url = url,
-                        contentDisposition = null,
-                        pageTitle = null,
-                        mimeType = result.mimeType,
-                        categories = _categories.value,
-                        rawName = result.fileName,
-                    )
-                } else {
-                    null
-                }
-                _suggestion.value = suggestion
-                _fileName.value = suggestion?.suggestedName ?: result.fileName
+                // The probe's own name seeds the editable file name;
+                // the category comes from the extension default
+                // (CategoryResolver) unless the user picked one by hand.
+                _fileName.value = result.fileName
                 if (!categoryManuallySet) {
-                    val categoryId = suggestion?.suggestedCategory?.id
-                        ?: CategoryResolver.resolve(result.fileName, _categories.value)?.id
+                    val categoryId = CategoryResolver.resolve(result.fileName, _categories.value)?.id
                     categoryId?.let { _categoryId.value = it }
                 }
                 ProbeState.Ready(result, formatFileSize(result.totalBytes))
@@ -465,8 +430,6 @@ class AddDownloadViewModelFactory(
     private val commands: DownloadCommands,
     private val categories: CategoryRepository,
     private val queues: QueueRepository,
-    /** Phase 6.2: the NIA toggle flow (MainActivity passes `engineSettings.niaEnabled`). */
-    private val niaEnabled: Flow<Boolean> = flowOf(false),
     /** Phase 6.3: the duplicate check (MainActivity passes the injected one). */
     private val duplicateCheck: DuplicateCheck? = null,
 ) : ViewModelProvider.Factory {
@@ -475,6 +438,6 @@ class AddDownloadViewModelFactory(
         require(modelClass == AddDownloadViewModel::class.java) {
             "AddDownloadViewModelFactory only creates AddDownloadViewModel"
         }
-        return AddDownloadViewModel(commands, categories, queues, niaEnabled = niaEnabled, duplicateCheck = duplicateCheck) as T
+        return AddDownloadViewModel(commands, categories, queues, duplicateCheck = duplicateCheck) as T
     }
 }

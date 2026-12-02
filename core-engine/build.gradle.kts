@@ -23,10 +23,6 @@ dependencies {
     implementation(libs.room.runtime)
     implementation(platform(libs.okhttp.bom))
     implementation(libs.okhttp)
-    // Phase 6.4 (T043): the periodic dead-link health-check worker
-    // (HealthCheckWorker) lives in this module, so WorkManager is a
-    // main dependency here — not only in :app (DownloadChunkWorker).
-    implementation(libs.work.runtime)
 
     ksp(libs.hilt.compiler)
 

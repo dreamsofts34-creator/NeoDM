@@ -14,10 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
  * One reading of the device's networks (Beta, spec 014, Settings
  * lane). Unlike the engine's [com.dreamsofts.neodm.engine
  * .ConnectivitySnapshot] — which only knows the DEFAULT network —
- * this tracks BOTH transports, because the Dual toggle rule (owner,
- * Bug 2 Phase A) is "ON only when Wi-Fi AND mobile data are both
- * available", and the warn-before-data / stop-on-roaming / daily-cap
- * rules need the active transport and the roaming state.
+ * this tracks BOTH transports, because the warn-before-data /
+ * stop-on-roaming / daily-cap rules need the active transport and
+ * the roaming state.
  *
  * - [wifiAvailable]: a Wi-Fi network is up (transport + INTERNET
  *   capability, validated when the OS knows).
@@ -46,21 +45,6 @@ data class NetworkAvailability(
     companion object {
         val NONE = NetworkAvailability()
     }
-}
-
-/**
- * True when dual can be ON: both transports are available. This is
- * the owner's rule, exact (Bug 2 Phase A): the Dual switch is ON
- * only when Wi-Fi AND mobile data are both available.
- */
-fun NetworkAvailability.dualAvailable(): Boolean = wifiAvailable && cellularAvailable
-
-/** Human reason when dual is unavailable (null = dual is available). */
-fun NetworkAvailability.dualUnavailableReason(): String? = when {
-    !wifiAvailable && !cellularAvailable -> "No network — Dual needs Wi-Fi + mobile data"
-    !wifiAvailable -> "Dual needs Wi-Fi + mobile data"
-    !cellularAvailable -> "Dual needs Wi-Fi + mobile data"
-    else -> null
 }
 
 /** App-level connectivity source (one registration, behind a class). */

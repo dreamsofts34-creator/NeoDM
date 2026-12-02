@@ -86,8 +86,9 @@ interface FulgurisCorePreferences {
     val adBlockEnabled: Boolean
 
     /** Element hiding (ad-block CSS injection). Currently unused: the
-     *  fork's ListAdBlocker does request blocking only. Kept so the
-     *  setting survives if element hiding is added later. */
+     *  fork's engine does request blocking; cosmetic hiding lands
+     *  with Batch C's engine (the facade's cosmetic cache). Kept so
+     *  the setting survives if element hiding is added later. */
     val elementHide: Boolean
 
     /** Verbose logging from the core. */

@@ -2,6 +2,8 @@ package com.dreamsofts.neodm.neo
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.dreamsofts.neodm.browser.SiteSettings
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -41,5 +43,50 @@ class BrowserPrefsSiteSettingsTest {
         assertEquals(false, back.javaScriptEnabled)
         assertEquals(150, back.textZoom)
         assertTrue(back.popupsAllowed)
+    }
+
+    @Test
+    fun `spec 025 minimal model fields round-trip through the store`() = runBlocking {
+        val prefs = store("site-settings-minimal")
+        val settings = SiteSettings(
+            blockWebsite = true,
+            blockImages = true,
+            popupHandling = 2,
+            captureResources = true,
+            skipDownloadEditor = true,
+            useragent = 2,
+            darkMode = true,
+            cookies = false,
+            doNotTrack = true,
+            saveData = true,
+            blockWebRTCLeak = true,
+            ignoreSSLErrors = true,
+            httpsEverywhere = true,
+        )
+        prefs.set("example.com", settings)
+        val back = prefs.get("example.com")
+        assertEquals(settings, back)
+    }
+
+    @Test
+    fun `old stored rows without the new keys read as the minimal defaults`() = runBlocking {
+        // A row written before Batch A has only the six old keys in
+        // its JSON; the thirteen new fields must read as their
+        // defaults (cookies on, the rest off / 0) via optBoolean /
+        // optInt. Written raw, so `set` (which writes all keys)
+        // cannot mask a missing-default bug.
+        val file = File(RuntimeEnvironment.getApplication().filesDir, "site-settings-oldrow.preferences_pb")
+        val dataStore: androidx.datastore.core.DataStore<Preferences> =
+            PreferenceDataStoreFactory.create(produceFile = { file })
+        val oldJson = """{"old.example":{"javaScriptEnabled":false,"thirdPartyCookies":false,"desktopMode":false,"textZoom":125,"adBlockerOff":false,"popupsAllowed":false}}"""
+        dataStore.edit { it[stringPreferencesKey("site_settings")] = oldJson }
+        val prefs = BrowserPrefsStore(dataStore)
+        val back = prefs.get("old.example")
+        assertEquals(false, back.javaScriptEnabled)
+        assertEquals(125, back.textZoom)
+        assertEquals(SiteSettings().blockImages, back.blockImages)
+        assertEquals(SiteSettings().useragent, back.useragent)
+        assertEquals(SiteSettings().cookies, back.cookies)
+        assertEquals(SiteSettings().httpsEverywhere, back.httpsEverywhere)
     }
 }

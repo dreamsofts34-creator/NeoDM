@@ -47,4 +47,12 @@ interface PlaylistSegmentSource {
 
     /** Fetches one AES-128 key (16 bytes) from [keyUri], or null on failure. */
     suspend fun fetchKey(keyUri: String, row: DownloadEntity): ByteArray?
+
+    /**
+     * Spec 025 Batch F (UX-28): the stored IV for a key URI (the
+     * HLS AES key list), for a segment whose manifest states no IV.
+     * Default null (no stored IV) — the engine overrides it; the
+     * decryptor falls back to the manifest IV first.
+     */
+    suspend fun fetchKeyIv(keyUri: String, row: DownloadEntity): ByteArray? = null
 }

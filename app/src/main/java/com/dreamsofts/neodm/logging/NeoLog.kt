@@ -63,7 +63,38 @@ data class DeviceInfo(
      * the caller cannot query the package (unit tests, no WebView).
      */
     val webViewVersion: String? = null,
+    /**
+     * The current tab's WebView settings (spec 025 Batch A, §1) —
+     * the mixed-content mode, the media-gesture flag, the
+     * third-party-cookie flag and the UA string. Null when no tab
+     * is open (unit tests, no browser). Proves the configuration a
+     * bug report was taken with.
+     */
+    val webViewSettings: WebViewSettingsSnapshot? = null,
 )
+
+/**
+ * The WebView settings snapshot (spec 025 Batch A, §1): the four
+ * settings a bug report needs to prove — mixed content, media
+ * gesture, third-party cookies, UA — plus (spec 025 Batch E, §4)
+ * whether the service-worker download bridge is installed on the
+ * current tab (an "SW site doesn't download" report is only
+ * diagnosable with this line).
+ */
+data class WebViewSettingsSnapshot(
+    val mixedContentMode: String,
+    val mediaPlaybackRequiresUserGesture: Boolean,
+    val thirdPartyCookies: Boolean,
+    val userAgent: String,
+    val serviceWorkerBridgeInstalled: Boolean = false,
+) {
+    /** `mixed-content=NEVER_ALLOW, gesture=true, third-party-cookies=true, UA=…, sw-bridge=true`. */
+    fun format(): String =
+        "WebView settings: mixed-content=$mixedContentMode, " +
+            "gesture=$mediaPlaybackRequiresUserGesture, " +
+            "third-party-cookies=$thirdPartyCookies, UA=$userAgent, " +
+            "sw-bridge=$serviceWorkerBridgeInstalled"
+}
 
 /**
  * The debug log (spec 017, §2): the single place for debugging.
@@ -158,7 +189,10 @@ object NeoLog {
     }
 
     /** The real device + app identity (production only — Build is a stub in unit tests). */
-    fun deviceInfo(webViewVersion: String? = null): DeviceInfo = DeviceInfo(
+    fun deviceInfo(
+        webViewVersion: String? = null,
+        webViewSettings: WebViewSettingsSnapshot? = webViewSettingsProvider?.invoke(),
+    ): DeviceInfo = DeviceInfo(
         appVersion = BuildConfig.VERSION_NAME,
         versionCode = BuildConfig.VERSION_CODE.toLong(),
         androidVersion = Build.VERSION.RELEASE ?: "unknown",
@@ -166,7 +200,17 @@ object NeoLog {
         deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
         abi = Build.SUPPORTED_ABIS?.firstOrNull() ?: "unknown",
         webViewVersion = webViewVersion,
+        webViewSettings = webViewSettings,
     )
+
+    /**
+     * The current tab's WebView settings, for the export header
+     * (spec 025 Batch A, §1). Set by the browser host (it owns the
+     * WebView); null until then (unit tests, no browser). Read
+     * lazily by [deviceInfo] so the export always carries the live
+     * settings, not a stale copy.
+     */
+    var webViewSettingsProvider: (() -> WebViewSettingsSnapshot?)? = null
 
     /** Pure header builder (tested): the export's first lines. */
     fun formatHeader(info: DeviceInfo, exportedAtMillis: Long = System.currentTimeMillis()): String = buildString {
@@ -175,6 +219,7 @@ object NeoLog {
         appendLine("Device: ${info.deviceModel}")
         appendLine("ABI: ${info.abi}")
         info.webViewVersion?.let { appendLine("WebView: $it") }
+        info.webViewSettings?.let { appendLine(it.format()) }
         appendLine("Exported: ${formatDateTime(exportedAtMillis)}")
         appendLine("---")
     }

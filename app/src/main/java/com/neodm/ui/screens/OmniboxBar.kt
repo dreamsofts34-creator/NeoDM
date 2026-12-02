@@ -266,11 +266,27 @@ fun OmniboxBar(
                 // Spec 022 (V-04): the icon follows the scheme — a lock
                 // only on HTTPS; HTTP shows Chrome's "Not secure"
                 // warning triangle instead of the identical lock.
-                val isSecure = state.pageUrl?.startsWith("https://", ignoreCase = true) == true
+                // Spec 025 H (§14): an invalid certificate shows the
+                // same warning even on HTTPS (the user proceeded past
+                // an SSL error — the connection is not private).
+                val isSecure = state.pageUrl?.startsWith("https://", ignoreCase = true) == true &&
+                    !state.pageSslInvalid
                 if (isSecure) {
                     IconBtn(NeoIcon.Lock, "Site info", onClick = { state.openSiteInfo() }, tint = c.mute)
                 } else {
                     IconBtn(NeoIcon.AlertTriangle, "Not secure", onClick = { state.openSiteInfo() }, tint = c.mute)
+                }
+                // Spec 025 Batch C (§7.5): the shield — the ad-blocker
+                // blocked something on this page. The count lives in
+                // the site-info sheet; the shield is the at-a-glance
+                // state (tapping it opens the same sheet).
+                if (state.currentPageBlockedCount > 0) {
+                    IconBtn(
+                        NeoIcon.Shield,
+                        "${state.currentPageBlockedCount} blocked on this page",
+                        onClick = { state.openSiteInfo() },
+                        tint = c.ok,
+                    )
                 }
             } else if (isGoogle) {
                 // Chrome's "G" mark (the engine picker decides the

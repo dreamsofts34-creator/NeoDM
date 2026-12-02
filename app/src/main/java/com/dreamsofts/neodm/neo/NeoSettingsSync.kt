@@ -40,11 +40,15 @@ import java.time.LocalDate
  * - httpsOnly -> EngineSettings.httpsOnlyMode
  * - pauseOnMobile -> EngineSettings.wifiOnlyGlobal (pause on mobile
  *   data IS the Wi-Fi-only rule: true means downloads wait on mobile)
- * - dualPreference -> EngineSettings.dualEnabled (the user's Dual
- *   choice). The EFFECTIVE dual state is preference AND Wi-Fi AND
- *   cellular available (Bug 2 Phase A); dual ON also clears
- *   wifiOnlyGlobal, dual OFF sets it — Dual and pause-on-mobile are
- *   two views of one rule, kept consistent both ways.
+ * - smartDownload -> EngineSettings.smartDownload (resume the
+ *   downloads killed mid-flight on boot / engine restart; spec 025
+ *   G2 §11, default ON)
+ * - clipboardCapture -> EngineSettings.clipboardCapture (offer a
+ *   download for a copied URL while foregrounded; spec 025 G2 §11,
+ *   default OFF)
+ * - pauseOnBatterySaver -> EngineSettings.pauseOnBatterySaver
+ *   (pause running downloads when power-save turns on; spec 025 G2
+ *   §11, default OFF)
  * - warnBeforeData -> EngineSettings.warnBeforeData (the start gate
  *   in NeoState asks before a mobile-data download)
  * - stopOnRoaming -> EngineSettings.stopOnRoaming (the start gate
@@ -54,7 +58,6 @@ import java.time.LocalDate
  * - dailyCapBytes -> EngineSettings.dailyMobileDataCapBytes (null =
  *   no cap); dailyCapUsedBytes is sampled by the tracker below and
  *   persisted in EngineSettings.dailyMobileBytesUsed (+ date)
- * - niaEnabled -> EngineSettings.niaEnabled (the NIA toggle)
  * - speed limit (read) -> EngineSettings.globalSpeedLimitBps
  *   (null = Off); written by the coordinator through
  *   `EngineSettings.setGlobalSpeedLimitBps`, not from here
@@ -66,11 +69,8 @@ import java.time.LocalDate
  *
  * Deliberately NOT synced — no real backend exists anywhere in the
  * tree, and no DataStore key is invented for them:
- * - aiEnabled / aiAutoOff: owned by the AI lane (MCP:
- *   EngineSettings.mcpEnabled / mcpAutoOffMinutes); this lane does
- *   not touch them.
- * - "Use mobile data for" (a preview invention on the Dual screen):
- *   no such setting exists; the row was removed, not wired.
+ * - "Use mobile data for" (a preview invention on the old Dual
+ *   screen): no such setting exists; the row was removed, not wired.
  *
  * Echo guard: every write-back collector skips until its load has
  * arrived, and skips writes that equal the last-known backend value,
@@ -174,6 +174,21 @@ fun parseSpeedLimitKiBps(text: String): Long? {
 }
 
 /**
+ * Spec 025 UX-11: the gesture-height field (0–999 dp, 0 = off for
+ * that edge). Pure — unit-tested.
+ */
+fun isValidGestureHeightInput(text: String): Boolean {
+    val value = text.trim().toIntOrNull() ?: return false
+    return value in 0..999
+}
+
+/** Parses a gesture-height field; null when the text is not 0–999 dp. */
+fun parseGestureHeightDp(text: String): Int? {
+    val value = text.trim().toIntOrNull() ?: return null
+    return if (value in 0..999) value else null
+}
+
+/**
  * The real download directory: files are published through MediaStore
  * into the public Downloads collection (`MediaStore.Downloads`,
  * relative path `Download/` — see Publisher), i.e. this directory.
@@ -234,6 +249,18 @@ fun CoroutineScope.collectNeoSettingsSync(
     var dataSaverLoaded = false
     var lastDnt = false
     var dntLoaded = false
+    // Spec 025 H (§12): restore open tabs on startup (default ON).
+    var lastRestoreTabs = true
+    var restoreTabsLoaded = false
+    // Spec 025 UX-11: the gesture override — on, 200 dp per edge.
+    var lastGestureLeftTopToBottom = true
+    var gestureLeftTopToBottomLoaded = false
+    var lastGestureLeftHeightDp = 200
+    var gestureLeftHeightDpLoaded = false
+    var lastGestureRightTopToBottom = true
+    var gestureRightTopToBottomLoaded = false
+    var lastGestureRightHeightDp = 200
+    var gestureRightHeightDpLoaded = false
     var lastGpc = false
     var gpcLoaded = false
     var lastSafeBrowsing = true
@@ -247,21 +274,42 @@ fun CoroutineScope.collectNeoSettingsSync(
     var homepageUrlLoaded = false
     var lastWifiOnly = false
     var wifiOnlyLoaded = false
-    // Beta (spec 014): the five formerly-fake settings + NIA + daily cap.
-    var lastDualPreference = true
-    var dualLoaded = false
+    // Spec 025 G2 (§11): smart download + clipboard capture +
+    // pause on battery saver.
+    var lastSmartDownload = true
+    var smartDownloadLoaded = false
+    var lastClipboardCapture = false
+    var clipboardCaptureLoaded = false
+    var lastPauseOnBatterySaver = false
+    var pauseOnBatterySaverLoaded = false
+    // Beta (spec 014): the formerly-fake settings + daily cap.
     var lastWarnBeforeData = true
     var warnBeforeDataLoaded = false
     var lastStopOnRoaming = true
     var stopOnRoamingLoaded = false
     var lastAskBeforeRemove = true
     var askBeforeRemoveLoaded = false
-    var lastNiaEnabled = false
-    var niaLoaded = false
     var lastDailyCapBytes: Long? = null
     var dailyCapLoaded = false
     var lastDailyUsedBytes = 0L
     var dailyUsedLoaded = false
+    // Spec 025 Batch G1: the hand-off / UX settings.
+    var lastSkipDownloadEditorGlobal = false
+    var skipDownloadEditorGlobalLoaded = false
+    var lastShowDownloadProgressAtBottom = false
+    var showDownloadProgressAtBottomLoaded = false
+    var lastShowFloatingDownloadButton = false
+    var showFloatingDownloadButtonLoaded = false
+    var lastBatteryPromptDismissed = false
+    var batteryPromptDismissedLoaded = false
+    var lastSafDownloadFolderUri: String? = null
+    var safDownloadFolderUriLoaded = false
+    var lastDownloadFolderPrimary: String? = null
+    var downloadFolderPrimaryLoaded = false
+    var lastDownloadFolderSecondary: String? = null
+    var downloadFolderSecondaryLoaded = false
+    var lastFolderHistory: List<String> = emptyList()
+    var folderHistoryLoaded = false
 
     var currentProfile: DeviceProfile? = null
     var lastManyConnections = false
@@ -312,6 +360,43 @@ fun CoroutineScope.collectNeoSettingsSync(
         }
     }
     launch {
+        settings.restoreTabsOnStartup.collect { enabled ->
+            state.restoreTabsOnStartup = enabled
+            lastRestoreTabs = enabled
+            restoreTabsLoaded = true
+        }
+    }
+    // Spec 025 UX-11: the gesture override loads the same way (the
+    // host re-applies the rects + detector when the values land).
+    launch {
+        settings.gestureLeftTopToBottom.collect { enabled ->
+            state.gestureLeftTopToBottom = enabled
+            lastGestureLeftTopToBottom = enabled
+            gestureLeftTopToBottomLoaded = true
+        }
+    }
+    launch {
+        settings.gestureLeftHeightDp.collect { dp ->
+            state.gestureLeftHeightDp = dp
+            lastGestureLeftHeightDp = dp
+            gestureLeftHeightDpLoaded = true
+        }
+    }
+    launch {
+        settings.gestureRightTopToBottom.collect { enabled ->
+            state.gestureRightTopToBottom = enabled
+            lastGestureRightTopToBottom = enabled
+            gestureRightTopToBottomLoaded = true
+        }
+    }
+    launch {
+        settings.gestureRightHeightDp.collect { dp ->
+            state.gestureRightHeightDp = dp
+            lastGestureRightHeightDp = dp
+            gestureRightHeightDpLoaded = true
+        }
+    }
+    launch {
         settings.gpcEnabled.collect { enabled ->
             state.gpcEnabled = enabled
             lastGpc = enabled
@@ -351,32 +436,36 @@ fun CoroutineScope.collectNeoSettingsSync(
     }
     launch {
         settings.wifiOnlyGlobal.collect { enabled ->
-            // Reconcile the two views of one rule: Wi-Fi-only IS
-            // pause-on-mobile, and the Dual preference is its inverse.
-            // applyPauseOnMobile updates both, so a stored wifiOnly that
-            // disagrees with a stored dual preference resolves to the
-            // engine-enforced rule (wifiOnly wins).
+            // Wi-Fi-only IS pause-on-mobile: the stored rule wins.
             state.applyPauseOnMobile(enabled)
             lastWifiOnly = enabled
             wifiOnlyLoaded = true
         }
     }
-    // Beta (spec 014): the formerly-fake settings now load from DataStore.
+    // Spec 025 G2 (§11): the smart-download / clipboard / battery
+    // settings load from DataStore the same way.
     launch {
-        settings.dualEnabled.collect { pref ->
-            if (pref == lastDualPreference && dualLoaded) return@collect
-            lastDualPreference = pref
-            dualLoaded = true
-            state.applyDualPreference(pref)
-            // Dual ON permits mobile data; Dual OFF restricts to Wi-Fi.
-            // Write it directly (not via the write-backs, which may not
-            // have loaded yet); the wifiOnly collector echoes it back.
-            if (!wifiOnlyLoaded || lastWifiOnly != !pref) {
-                lastWifiOnly = !pref
-                settings.setWifiOnlyGlobal(!pref)
-            }
+        settings.smartDownload.collect { enabled ->
+            state.applySmartDownload(enabled)
+            lastSmartDownload = enabled
+            smartDownloadLoaded = true
         }
     }
+    launch {
+        settings.clipboardCapture.collect { enabled ->
+            state.applyClipboardCapture(enabled)
+            lastClipboardCapture = enabled
+            clipboardCaptureLoaded = true
+        }
+    }
+    launch {
+        settings.pauseOnBatterySaver.collect { enabled ->
+            state.applyPauseOnBatterySaver(enabled)
+            lastPauseOnBatterySaver = enabled
+            pauseOnBatterySaverLoaded = true
+        }
+    }
+    // Beta (spec 014): the formerly-fake settings now load from DataStore.
     launch {
         settings.warnBeforeData.collect { enabled ->
             state.warnBeforeData = enabled
@@ -399,13 +488,6 @@ fun CoroutineScope.collectNeoSettingsSync(
         }
     }
     launch {
-        settings.niaEnabled.collect { enabled ->
-            state.niaEnabled = enabled
-            lastNiaEnabled = enabled
-            niaLoaded = true
-        }
-    }
-    launch {
         settings.dailyMobileDataCapBytes.collect { cap ->
             state.dailyCapBytes = cap
             lastDailyCapBytes = cap
@@ -419,6 +501,65 @@ fun CoroutineScope.collectNeoSettingsSync(
             lastDailyUsedBytes = used
             dailyUsedLoaded = true
             state.dailyCapReached = isDailyCapReached(used, state.dailyCapBytes)
+        }
+    }
+    // Spec 025 Batch G1: the hand-off / UX settings load from DataStore the same way.
+    launch {
+        settings.skipDownloadEditorGlobal.collect { enabled ->
+            state.skipDownloadEditorGlobal = enabled
+            lastSkipDownloadEditorGlobal = enabled
+            skipDownloadEditorGlobalLoaded = true
+        }
+    }
+    launch {
+        settings.showDownloadProgressAtBottom.collect { enabled ->
+            state.showDownloadProgressAtBottom = enabled
+            lastShowDownloadProgressAtBottom = enabled
+            showDownloadProgressAtBottomLoaded = true
+        }
+    }
+    launch {
+        settings.showFloatingDownloadButton.collect { enabled ->
+            state.showFloatingDownloadButton = enabled
+            lastShowFloatingDownloadButton = enabled
+            showFloatingDownloadButtonLoaded = true
+        }
+    }
+    launch {
+        settings.batteryPromptDismissed.collect { dismissed ->
+            state.batteryPromptDismissed = dismissed
+            lastBatteryPromptDismissed = dismissed
+            batteryPromptDismissedLoaded = true
+        }
+    }
+    launch {
+        settings.safDownloadFolderUri.collect { uri ->
+            state.safDownloadFolderUri = uri
+            lastSafDownloadFolderUri = uri
+            safDownloadFolderUriLoaded = true
+        }
+    }
+    launch {
+        settings.downloadFolderPrimary.collect { folder ->
+            state.downloadFolderPrimary = folder
+            lastDownloadFolderPrimary = folder
+            downloadFolderPrimaryLoaded = true
+        }
+    }
+    launch {
+        settings.downloadFolderSecondary.collect { folder ->
+            state.downloadFolderSecondary = folder
+            lastDownloadFolderSecondary = folder
+            downloadFolderSecondaryLoaded = true
+        }
+    }
+    launch {
+        settings.folderHistory.collect { history ->
+            // The history is append-only from the editor (recordFolderUsed
+            // writes through DataStore); the UI state mirrors it.
+            state.folderHistory = history.take(10)
+            lastFolderHistory = history
+            folderHistoryLoaded = true
         }
     }
     launch {
@@ -497,6 +638,44 @@ fun CoroutineScope.collectNeoSettingsSync(
         }
     }
     launch {
+        snapshotFlow { state.restoreTabsOnStartup }.collect { enabled ->
+            if (!restoreTabsLoaded || enabled == lastRestoreTabs) return@collect
+            lastRestoreTabs = enabled
+            settings.setRestoreTabsOnStartup(enabled)
+        }
+    }
+    // Spec 025 UX-11: the gesture override writes back the same
+    // way (each field separately, so a toggle and a height edit
+    // never clobber each other).
+    launch {
+        snapshotFlow { state.gestureLeftTopToBottom }.collect { enabled ->
+            if (!gestureLeftTopToBottomLoaded || enabled == lastGestureLeftTopToBottom) return@collect
+            lastGestureLeftTopToBottom = enabled
+            settings.setGestureLeftTopToBottom(enabled)
+        }
+    }
+    launch {
+        snapshotFlow { state.gestureLeftHeightDp }.collect { dp ->
+            if (!gestureLeftHeightDpLoaded || dp == lastGestureLeftHeightDp) return@collect
+            lastGestureLeftHeightDp = dp
+            settings.setGestureLeftHeightDp(dp)
+        }
+    }
+    launch {
+        snapshotFlow { state.gestureRightTopToBottom }.collect { enabled ->
+            if (!gestureRightTopToBottomLoaded || enabled == lastGestureRightTopToBottom) return@collect
+            lastGestureRightTopToBottom = enabled
+            settings.setGestureRightTopToBottom(enabled)
+        }
+    }
+    launch {
+        snapshotFlow { state.gestureRightHeightDp }.collect { dp ->
+            if (!gestureRightHeightDpLoaded || dp == lastGestureRightHeightDp) return@collect
+            lastGestureRightHeightDp = dp
+            settings.setGestureRightHeightDp(dp)
+        }
+    }
+    launch {
         snapshotFlow { state.gpcEnabled }.collect { enabled ->
             if (!gpcLoaded || enabled == lastGpc) return@collect
             lastGpc = enabled
@@ -538,19 +717,29 @@ fun CoroutineScope.collectNeoSettingsSync(
             settings.setWifiOnlyGlobal(enabled)
         }
     }
-    // ---- Write-back: Beta settings (spec 014) ----
+    // ---- Write-back: spec 025 G2 (§11) ----
     launch {
-        snapshotFlow { state.dualPreference }.collect { pref ->
-            if (!dualLoaded || pref == lastDualPreference) return@collect
-            lastDualPreference = pref
-            settings.setDualEnabled(pref)
-            // Dual ON permits mobile data; Dual OFF restricts to Wi-Fi.
-            if (lastWifiOnly != !pref) {
-                lastWifiOnly = !pref
-                settings.setWifiOnlyGlobal(!pref)
-            }
+        snapshotFlow { state.smartDownload }.collect { enabled ->
+            if (!smartDownloadLoaded || enabled == lastSmartDownload) return@collect
+            lastSmartDownload = enabled
+            settings.setSmartDownload(enabled)
         }
     }
+    launch {
+        snapshotFlow { state.clipboardCapture }.collect { enabled ->
+            if (!clipboardCaptureLoaded || enabled == lastClipboardCapture) return@collect
+            lastClipboardCapture = enabled
+            settings.setClipboardCapture(enabled)
+        }
+    }
+    launch {
+        snapshotFlow { state.pauseOnBatterySaver }.collect { enabled ->
+            if (!pauseOnBatterySaverLoaded || enabled == lastPauseOnBatterySaver) return@collect
+            lastPauseOnBatterySaver = enabled
+            settings.setPauseOnBatterySaver(enabled)
+        }
+    }
+    // ---- Write-back: Beta settings (spec 014) ----
     launch {
         snapshotFlow { state.warnBeforeData }.collect { enabled ->
             if (!warnBeforeDataLoaded || enabled == lastWarnBeforeData) return@collect
@@ -573,18 +762,73 @@ fun CoroutineScope.collectNeoSettingsSync(
         }
     }
     launch {
-        snapshotFlow { state.niaEnabled }.collect { enabled ->
-            if (!niaLoaded || enabled == lastNiaEnabled) return@collect
-            lastNiaEnabled = enabled
-            settings.setNiaEnabled(enabled)
-        }
-    }
-    launch {
         snapshotFlow { state.dailyCapBytes }.collect { cap ->
             if (!dailyCapLoaded || cap == lastDailyCapBytes) return@collect
             lastDailyCapBytes = cap
             settings.setDailyMobileDataCapBytes(cap)
             state.dailyCapReached = isDailyCapReached(state.dailyCapUsedBytes, cap)
+        }
+    }
+    // ---- Write-back: Batch G1 settings ----
+    launch {
+        snapshotFlow { state.skipDownloadEditorGlobal }.collect { enabled ->
+            if (!skipDownloadEditorGlobalLoaded || enabled == lastSkipDownloadEditorGlobal) return@collect
+            lastSkipDownloadEditorGlobal = enabled
+            settings.setSkipDownloadEditorGlobal(enabled)
+        }
+    }
+    launch {
+        snapshotFlow { state.showDownloadProgressAtBottom }.collect { enabled ->
+            if (!showDownloadProgressAtBottomLoaded || enabled == lastShowDownloadProgressAtBottom) return@collect
+            lastShowDownloadProgressAtBottom = enabled
+            settings.setShowDownloadProgressAtBottom(enabled)
+        }
+    }
+    launch {
+        snapshotFlow { state.showFloatingDownloadButton }.collect { enabled ->
+            if (!showFloatingDownloadButtonLoaded || enabled == lastShowFloatingDownloadButton) return@collect
+            lastShowFloatingDownloadButton = enabled
+            settings.setShowFloatingDownloadButton(enabled)
+        }
+    }
+    launch {
+        snapshotFlow { state.batteryPromptDismissed }.collect { dismissed ->
+            if (!batteryPromptDismissedLoaded || dismissed == lastBatteryPromptDismissed) return@collect
+            lastBatteryPromptDismissed = dismissed
+            settings.setBatteryPromptDismissed(dismissed)
+        }
+    }
+    launch {
+        snapshotFlow { state.safDownloadFolderUri }.collect { uri ->
+            if (!safDownloadFolderUriLoaded || uri == lastSafDownloadFolderUri) return@collect
+            lastSafDownloadFolderUri = uri
+            settings.setSafDownloadFolderUri(uri)
+        }
+    }
+    launch {
+        snapshotFlow { state.downloadFolderPrimary }.collect { folder ->
+            if (!downloadFolderPrimaryLoaded || folder == lastDownloadFolderPrimary) return@collect
+            lastDownloadFolderPrimary = folder
+            settings.setDownloadFolderPrimary(folder)
+        }
+    }
+    launch {
+        snapshotFlow { state.downloadFolderSecondary }.collect { folder ->
+            if (!downloadFolderSecondaryLoaded || folder == lastDownloadFolderSecondary) return@collect
+            lastDownloadFolderSecondary = folder
+            settings.setDownloadFolderSecondary(folder)
+        }
+    }
+    launch {
+        // The folder history is append-only: when the editor records a
+        // folder (recordFolderUsed), the new head is persisted; the
+        // load collector mirrors it back (the echo guard stops the loop).
+        snapshotFlow { state.folderHistory }.collect { history ->
+            if (!folderHistoryLoaded) return@collect
+            val head = history.firstOrNull() ?: return@collect
+            if (head == lastFolderHistory.firstOrNull()) return@collect
+            lastFolderHistory = history
+            settings.recordFolderUsed(head)
         }
     }
 

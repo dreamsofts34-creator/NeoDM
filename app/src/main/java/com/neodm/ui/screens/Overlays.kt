@@ -47,7 +47,6 @@ import com.neodm.ui.components.*
 import com.neodm.ui.model.BrowserTab
 import com.neodm.ui.model.NavTab
 import com.neodm.ui.model.NeoState
-import com.neodm.ui.model.SubPage
 import com.neodm.ui.theme.Neo
 
 @Composable
@@ -114,16 +113,19 @@ fun BrowserMenu(state: NeoState, onItemClick: (String) -> Unit = {}) {
             MenuDivider()
             MenuItem(NeoIcon.Down, "Downloads") { state.go(NavTab.Downloads) }
             MenuItem(NeoIcon.Grab, "Page grabber") { pick("Page grabber") }
+            // Spec 025 Batch F (§6): the Grabber (the full sniffer
+            // list with multi-select / sort / search / filters) and
+            // the PageResourceList (every intercepted request + byte
+            // preview). Both open directly from the state — no
+            // MainActivity routing needed.
+            MenuItem(NeoIcon.Grab, "Grabber") { close(); state.openGrabber() }
+            MenuItem(NeoIcon.List, "Page resources") { close(); state.openPageResources() }
             // Spec 021 A-11: the row shows a check while desktop mode
             // is on (Chrome's menu checkbox) — the state was there,
             // the menu never read it.
             MenuItem(NeoIcon.Monitor, "Desktop site", checked = state.desktopSite) { pick("Desktop site") }
             // Find in page (spec 013, A5): opens the find bar on the current page.
             MenuItem(NeoIcon.Search, "Find in page") { close(); state.openFindBar() }
-            // Neo AI (spec 016, §3): the "N" button lives on the home
-            // toolbar only (the page toolbar is too narrow) — the
-            // menu is the page's entry to the AI / Muse-connect panel.
-            MenuItem(NeoIcon.Bolt, "Neo AI") { close(); state.subPage = SubPage.Ai }
             MenuDivider()
             // Page actions (spec 015, §4 — Chrome's menu): share,
             // copy link, open in the external browser, add to the home
@@ -208,7 +210,6 @@ fun AddDownloadSheet(
     url: String,
     onUrlChange: (String) -> Unit,
     isDemo: Boolean,
-    dualOn: Boolean = true,
     onPaste: () -> Unit,
     onStart: () -> Unit,
 ) {
@@ -270,11 +271,13 @@ fun AddDownloadSheet(
                     }
                 }
             }
-            Text(
-                (if (isDemo) "Downloads/Video · 8 connections · " else "") + "Dual " + if (dualOn) "on" else "off",
-                style = mono(11.5f, c.mute),
-                modifier = Modifier.padding(bottom = 14.dp),
-            )
+            if (isDemo) {
+                Text(
+                    "Downloads/Video · 8 connections",
+                    style = mono(11.5f, c.mute),
+                    modifier = Modifier.padding(bottom = 14.dp),
+                )
+            }
         }
         PrimaryButton("Start download", NeoIcon.Down, onClick = onStart, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
     }

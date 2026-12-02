@@ -43,6 +43,12 @@ data class DoctorReconcileOutcome(
     val downloadsRepaired: Int,
     /** VERIFYING ids whose `.part` is complete and must re-publish. */
     val republishIds: List<Long>,
+    /**
+     * Spec 025 G2 (§11): ids reconcile rested at PAUSED because the
+     * download was killed mid-flight (`KILLED_RUNNING`) — the
+     * smart-download step re-queues these when the pref is on.
+     */
+    val killedRunningIds: List<Long> = emptyList(),
 )
 
 /** What the snapshot-rebuild step did. */

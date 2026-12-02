@@ -378,9 +378,12 @@ class ArchitectureTest {
                 override suspend fun pause(id: Long) { engineCalls += "pause:$id" }
                 override suspend fun resume(id: Long) { engineCalls += "resume:$id" }
                 override suspend fun cancel(id: Long) { engineCalls += "cancel:$id" }
+                override suspend fun forceStart(id: Long) { engineCalls += "forceStart:$id" }
+                override suspend fun removeLeftoverParts(): Int = 0
                 override suspend fun setDownloadSpeedLimit(id: Long, bytesPerSec: Long?) = Unit
                 override suspend fun resumeIfSpaceAvailable() = Unit
                 override suspend fun restartModule() = Unit
+                override suspend fun awaitReady() = Unit
                 override fun observe(id: Long): Flow<DownloadEvent> = emptyFlow()
                 override fun observeAll(): Flow<List<DownloadSummary>> = emptyFlow()
             }

@@ -249,9 +249,12 @@ object ErrorClassifier {
 
     /**
      * The wait before the next attempt after a retryable failure, or null
-     * when the download must fail now (never-retry, or the 5-attempt cap
+     * when the download must fail now (never-retry, or the attempt cap
      * is reached). [attempt] is 0-based; [retryAfterHeader] is honoured on
-     * 429/503 when present.
+     * 429/503 when present. [maxAttempts] is the episode cap — the
+     * row's `maxRetries` (spec 025 G2, §26) where the row is in scope,
+     * else [MAX_ATTEMPTS_PER_EPISODE] (the probe path runs before any
+     * row exists, so it cannot read one).
      */
     fun retryDelayMs(
         status: Int?,
@@ -259,8 +262,9 @@ object ErrorClassifier {
         attempt: Int,
         nowMs: Long,
         random: () -> Double = Math::random,
+        maxAttempts: Int = MAX_ATTEMPTS_PER_EPISODE,
     ): Long? {
-        if (attempt >= MAX_ATTEMPTS_PER_EPISODE) return null
+        if (attempt >= maxAttempts) return null
         if (status != null) {
             if (classifyStatus(status) == FailureClass.NEVER_RETRY) return null
             if (status == 429 || status == 503) {

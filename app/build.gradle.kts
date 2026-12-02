@@ -110,7 +110,6 @@ dependencies {
     implementation(project(":feature-extractor"))
     implementation(project(":feature-torrent"))
     implementation(project(":automation"))
-    implementation(project(":mcp"))
     // Phase 6.3 (T030, Lane 6): AppModule.provideDuplicateCheck takes
     // a NeoDMDatabase — Room's supertype must be on :app's classpath.
     // :core-data declares room-runtime as `implementation`, so it is

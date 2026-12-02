@@ -33,6 +33,14 @@ enum class ListSort {
 
     /** Status name, then newest first. */
     STATUS,
+
+    /**
+     * Spec 025 UX-13: the manual queue order (priority, then
+     * oldest first) — the only sort under which move up / down is
+     * visible, because the other sorts re-order the list by their
+     * own key.
+     */
+    MANUAL,
 }
 
 /** The list's filter tabs (Phase 3.2, FR-3.2-05). */
@@ -98,6 +106,22 @@ class ListPreferences(private val dataStore: DataStore<Preferences>) {
         }
     }
 
+    /**
+     * Spec 025 UX-13: whether the branch's sort runs reversed
+     * (Z–A, smallest first, oldest first). Stored per branch next
+     * to the sort itself; default false = the long-standing order.
+     */
+    fun sortReversed(branch: ListBranch): Flow<Boolean> =
+        dataStore.data.map { preferences ->
+            preferences[booleanPreferencesKey(SORT_REVERSED_KEY_PREFIX + branch.name)] ?: false
+        }
+
+    suspend fun setSortReversed(branch: ListBranch, reversed: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[booleanPreferencesKey(SORT_REVERSED_KEY_PREFIX + branch.name)] = reversed
+        }
+    }
+
     private inline fun <reified T : Enum<T>> readEnum(raw: String?, default: T): T {
         if (raw == null) return default
         return runCatching { enumValueOf<T>(raw) }.getOrDefault(default)
@@ -105,6 +129,7 @@ class ListPreferences(private val dataStore: DataStore<Preferences>) {
 
     companion object {
         private const val SORT_KEY_PREFIX = "sort_"
+        private const val SORT_REVERSED_KEY_PREFIX = "sort_reversed_"
         private const val FILTER_KEY_PREFIX = "filter_"
         private const val NOTIFICATION_PERMISSION_ASKED_KEY = "notification_permission_asked"
     }

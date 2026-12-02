@@ -59,4 +59,16 @@ enum class SourceType {
     EXTRACTOR,
     REMOTE,
     MCP,
+    /**
+     * Spec 025 Batch E (§4): the download's bytes came from the
+     * service-worker bridge stream (a prepared download the
+     * page's worker served), not from the engine's HTTP transport.
+     * The hand-off (Batch G1) sets this so the ad-block check is
+     * skipped (§9.1) and the blob path is not used; the link
+     * refresher falls through to the browser implementor when
+     * the row carries a referrer (the `else` branch — an SW
+     * download is refreshable through the browser like any
+     * browser capture).
+     */
+    SERVICE_WORKER,
 }

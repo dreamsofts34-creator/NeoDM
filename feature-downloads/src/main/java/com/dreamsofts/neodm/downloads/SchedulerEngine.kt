@@ -138,9 +138,11 @@ object SchedulerEngine {
      * True when [minuteOfDay] falls inside a window from [start] to
      * [stop] minutes after midnight. A stop after the start is a
      * same-day range; a stop at or before the start wraps past midnight
-     * (overnight window: [start, 24:00) and [00:00, stop)).
+     * (overnight window: [start, 24:00) and [00:00, stop)). Shared by
+     * the per-download evaluator ([DownloadScheduleEvaluator]) — the
+     * rule is one rule, in one place.
      */
-    private fun inWindow(minuteOfDay: Int, start: Int, stop: Int): Boolean =
+    internal fun inWindow(minuteOfDay: Int, start: Int, stop: Int): Boolean =
         if (stop > start) minuteOfDay in start until stop
         else minuteOfDay >= start || minuteOfDay < stop
 

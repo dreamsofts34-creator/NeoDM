@@ -54,7 +54,7 @@ import com.dreamsofts.neodm.fulguris.DomainSettings
 import com.dreamsofts.neodm.fulguris.FulgurisCorePreferences
 import com.dreamsofts.neodm.fulguris.FulgurisHost
 import com.dreamsofts.neodm.fulguris.R
-import com.dreamsofts.neodm.fulguris.adblock.AdBlocker
+import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
 import com.dreamsofts.neodm.fulguris.browser.sessions.Session
 import com.dreamsofts.neodm.fulguris.favicon.FaviconModel
 import com.dreamsofts.neodm.fulguris.utils.FileUtils
@@ -95,7 +95,8 @@ class TabsManager @Inject constructor(
     private val prefs: FulgurisCorePreferences,
     private val sessionsManager: SessionsManager,
     private val domainSettings: DomainSettings,
-    private val adBlocker: AdBlocker,
+    /** The §7 ad-block engine (spec 025 Batch C — the real three-engine AdBlock, via the host). */
+    private val networkAdBlock: NetworkAdBlock,
     private val faviconModel: FaviconModel,
     private val webRtcPermissionsModel: WebRtcPermissionsModel
 ) {
@@ -531,19 +532,7 @@ class TabsManager @Inject constructor(
         newTabPosition: NewTabPosition
     ): WebPageTab {
         FulgurisLog.i("New tab")
-        val tab = WebPageTab(
-            host.activityContext,
-            tabInitializer,
-            host.isIncognito(),
-            homePageInitializer,
-            incognitoPageInitializer,
-            host,
-            prefs,
-            domainSettings,
-            adBlocker,
-            faviconModel,
-            webRtcPermissionsModel
-        )
+        val tab = createTab(tabInitializer)
 
         // Add our new tab at the specified position
         val currentIndex = indexOfCurrentTab()
@@ -571,11 +560,39 @@ class TabsManager @Inject constructor(
     }
 
     /**
+     * Spec 025 H (§12): creates a tab at an explicit index — an
+     * out-of-range index appends (1DM's rule: `i3 < 0` or `i3 >=
+     * size` → append, else insert at `i3`).
+     */
+    fun newTabAt(tabInitializer: TabInitializer, index: Int): WebPageTab {
+        FulgurisLog.i("New tab")
+        val tab = createTab(tabInitializer)
+        tabList.add(clampTabInsertIndex(index, tabList.size), tab)
+        tabNumberListeners.forEach { it(size()) }
+        return tab
+    }
+
+    private fun createTab(tabInitializer: TabInitializer): WebPageTab = WebPageTab(
+        host.activityContext,
+        tabInitializer,
+        host.isIncognito(),
+        homePageInitializer,
+        incognitoPageInitializer,
+        host,
+        prefs,
+        domainSettings,
+        networkAdBlock,
+        faviconModel,
+        webRtcPermissionsModel
+    )
+
+    /**
      * Removes a tab from the list and destroys the tab. If the tab removed is the current tab, the
      * reference to the current tab will be nullified.
      *
      * @param position The position of the tab to remove.
      */
+    @Synchronized
     private fun removeTab(position: Int) {
         if (position >= tabList.size) {
             return
@@ -676,7 +693,10 @@ class TabsManager @Inject constructor(
     private fun saveCurrentSession(aName: String) {
         FulgurisLog.d("saveCurrentSession - $aName, ${tabList.size} tabs")
         val outState = Bundle(ClassLoader.getSystemClassLoader())
-        val savableTabs = tabList.filterNot { it.isIncognito }
+        // Spec 025 H (§13): a retried crashed tab is omitted (see
+        // [shouldPersistTabInSession]) — a kill during the retried
+        // load must not restore the crash-loop URL.
+        val savableTabs = tabList.filter { shouldPersistTabInSession(it.isIncognito, it.excludeFromSession) }
         savableTabs
             .withIndex()
             .forEach { (index, tab) ->
@@ -1097,3 +1117,23 @@ class TabsManager @Inject constructor(
     }
 
 }
+
+/**
+ * Spec 025 H (§12): the explicit-index insert clamp (1DM's rule) —
+ * an index inside the list inserts there; anything else appends
+ * (returns [size], the append position). Pure, so the rule is
+ * testable without a tab manager fixture.
+ */
+fun clampTabInsertIndex(index: Int, size: Int): Int =
+    if (index < 0 || index >= size) size else index
+
+/**
+ * Spec 025 H (§13): whether a tab belongs in the persisted session
+ * — an incognito tab never does (its URL must not survive a
+ * restart), and a retried crashed tab does not either until its next
+ * page finishes loading (crash-loop protection: a kill during the
+ * retried load must not restore the crash URL). Pure, so the rule is
+ * testable without a tab manager fixture.
+ */
+fun shouldPersistTabInSession(isIncognito: Boolean, excludeFromSession: Boolean): Boolean =
+    !isIncognito && !excludeFromSession

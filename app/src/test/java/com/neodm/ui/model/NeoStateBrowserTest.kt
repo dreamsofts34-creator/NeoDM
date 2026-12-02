@@ -32,9 +32,41 @@ class NeoStateBrowserTest {
         var jsPromptCalls = 0
         var lastJsPromptValue: String? = null
         var lastSslProceed: Boolean? = null
+        var lastSslAlwaysIgnore: String? = null
+        var lastOpenTabConfirm: Boolean? = null
+        var lastFileChooserAnswer: List<String>? = null
+        var tabCreateFailedDismissCalls = 0
+        var closeBrowserCalls = 0
+
+        // Spec 025 Batch G1 (§9): the blocked-download snackbar's
+        // "Allow" — the hand-off re-opens the editor bypassing the
+        // ad-block check for this one download.
+        override fun allowBlockedDownload(url: String) {}
 
         override fun openTab(url: String?, incognito: Boolean): BrowserTab =
-            BrowserTab(1, "New tab", engineTabId = "eng-1")
+            BrowserTab(1, "New tab", engineTabId = "eng-1").also {
+                lastOpenedTabUrl = url
+                lastOpenedTabIncognito = incognito
+            }
+        var lastOpenedTabUrl: String? = null
+        var lastOpenedTabIncognito: Boolean? = null
+
+        // Spec 025 UX-02: the background-tab / share / copy-link calls.
+        var lastBackgroundTabUrl: String? = null
+        var lastBackgroundTabIncognito: Boolean? = null
+        override fun openTabInBackground(url: String, incognito: Boolean): BrowserTab {
+            lastBackgroundTabUrl = url
+            lastBackgroundTabIncognito = incognito
+            return BrowserTab(2, "Background tab", engineTabId = "eng-2")
+        }
+        var lastSharedUrl: String? = null
+        var lastSharedTitle: String? = null
+        override fun shareUrl(url: String, title: String?) {
+            lastSharedUrl = url
+            lastSharedTitle = title
+        }
+        var lastCopiedLink: String? = null
+        override fun copyLink(url: String) { lastCopiedLink = url }
 
         override fun closeEngineTab(engineTabId: String): Boolean = true
         override fun switchEngineTab(engineTabId: String): Boolean = true
@@ -58,6 +90,10 @@ class NeoStateBrowserTest {
         }
         override fun goForwardCurrent(): Boolean = false
         override fun reloadCurrent() {}
+        override fun onTabCreateFailedDismissed() { tabCreateFailedDismissCalls++ }
+        override fun closeBrowser() { closeBrowserCalls++ }
+        override fun answerSslErrorAlwaysIgnore(domain: String) { lastSslAlwaysIgnore = domain }
+        override fun answerOpenTabConfirm(allow: Boolean) { lastOpenTabConfirm = allow }
         override fun setDesktopSite(enabled: Boolean) {}
         override fun findInPage(query: String) { lastFind = query }
         override fun findNext() { findNextCalls++ }
@@ -73,7 +109,8 @@ class NeoStateBrowserTest {
         override fun duplicateTab(engineTabId: String): BrowserTab? = null
         override fun shareCurrentPage() {}
         override fun copyCurrentLink() {}
-        override fun openInExternalBrowser() {}
+        var openInExternalBrowserCalls = 0
+        override fun openInExternalBrowser() { openInExternalBrowserCalls++ }
         var lastHomeScreenName: String? = null
         override fun addToHomeScreen(name: String) { lastHomeScreenName = name }
         var showBlockedPopupCalls = 0
@@ -82,6 +119,14 @@ class NeoStateBrowserTest {
         override fun showBlockedPopup(): Boolean { showBlockedPopupCalls++; return true }
         override fun allowPopupsForSite(): Boolean { allowPopupsCalls++; return true }
         override fun dismissBlockedPopup() { dismissBlockedPopupCalls++ }
+        var startHideElementPickerCalls = 0
+        var stopHideElementPickerCalls = 0
+        var lastConfirmHideElement: Pair<String, String>? = null
+        var dismissHideElementConfirmCalls = 0
+        override fun startHideElementPicker() { startHideElementPickerCalls++ }
+        override fun stopHideElementPicker() { stopHideElementPickerCalls++ }
+        override fun confirmHideElement(domain: String, selector: String) { lastConfirmHideElement = domain to selector }
+        override fun dismissHideElementConfirm() { dismissHideElementConfirmCalls++ }
         override fun printCurrentPage() {}
         override fun backForwardEntries(): Pair<List<com.dreamsofts.neodm.browser.NavHistoryEntry>, Int> =
             emptyList<com.dreamsofts.neodm.browser.NavHistoryEntry>() to -1
@@ -89,7 +134,7 @@ class NeoStateBrowserTest {
         override fun setPageDarkMode(dark: Boolean) {}
         override fun answerPermissionRequest(allow: Boolean, remember: Boolean) {}
         override fun answerGeolocation(allow: Boolean, remember: Boolean) {}
-        override fun answerFileChooser(uris: List<String>?) {}
+        override fun answerFileChooser(uris: List<String>?) { lastFileChooserAnswer = uris }
         override fun answerJsAlert() { jsAlertCalls++ }
         override fun answerJsConfirm(confirmed: Boolean) { jsConfirmCalls++; lastJsConfirmed = confirmed }
         override fun answerJsPrompt(value: String?) { jsPromptCalls++; lastJsPromptValue = value }
@@ -270,6 +315,173 @@ class NeoStateBrowserTest {
         assertTrue(state.clearDataDialogOpen)
         assertEquals(1, state.visitedPages.size)
         assertNull(bridge.lastClear)
+    }
+
+    @Test
+    fun `open in external browser calls the bridge when a page is open (spec 025 UX-06)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.pageUrl = "https://example.com"
+        state.openInExternalBrowser()
+        assertEquals(1, bridge.openInExternalBrowserCalls)
+    }
+
+    @Test
+    fun `open in external browser toasts when no page is open (spec 025 UX-06)`() {
+        val state = NeoState()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.openInExternalBrowser()
+        assertEquals(0, bridge.openInExternalBrowserCalls)
+        assertEquals("Open a page first", state.toastMessage)
+    }
+
+    // ---- Spec 025 UX-02: the History screen (sort / range / limit / row actions) ----
+
+    private fun historyEntry(url: String, title: String, visitedAt: Long) =
+        com.dreamsofts.neodm.neo.HistoryEntry(url, title, visitedAt)
+
+    @Test
+    fun `history sort and range default to newest and all`() {
+        val state = NeoState()
+        assertEquals(HistorySort.DATE_NEWEST, state.historySort)
+        assertEquals(HistoryRange.ALL, state.historyRange)
+        state.applyHistorySort(HistorySort.NAME_A_Z)
+        state.applyHistoryRange(HistoryRange.LAST_7_DAYS)
+        assertEquals(HistorySort.NAME_A_Z, state.historySort)
+        assertEquals(HistoryRange.LAST_7_DAYS, state.historyRange)
+    }
+
+    @Test
+    fun `history limit clamps to the dialog options and prunes the list`() {
+        val state = NeoState()
+        val now = System.currentTimeMillis()
+        val entries = (1..150).map { i ->
+            historyEntry("https://example.com/$i", "Page $i", now - i * 1000L)
+        }
+        state.setHistory(entries)
+        assertEquals(150, state.history.size)
+        var savedLimit: Int? = null
+        var savedList: List<com.dreamsofts.neodm.neo.HistoryEntry>? = null
+        state.onHistoryLimitChange = { savedLimit = it }
+        state.onHistoryChange = { savedList = it }
+        state.applyHistoryLimitEntries(100)
+        assertEquals(100, state.historyLimitEntries)
+        assertEquals(100, state.history.size)
+        assertEquals(100, savedLimit)
+        assertEquals(100, savedList?.size)
+        // Below the minimum clamps to 100 (no further prune).
+        state.applyHistoryLimitEntries(50)
+        assertEquals(100, state.historyLimitEntries)
+        assertEquals(100, state.history.size)
+    }
+
+    @Test
+    fun `history limit load sets the cap without persisting or pruning`() {
+        val state = NeoState()
+        var savedLimit: Int? = null
+        state.onHistoryLimitChange = { savedLimit = it }
+        state.loadHistoryLimitEntries(250)
+        assertEquals(250, state.historyLimitEntries)
+        assertNull(savedLimit)
+        state.loadHistoryLimitEntries(50)
+        assertEquals(100, state.historyLimitEntries)
+    }
+
+    @Test
+    fun `history row opens a new tab and switches to it`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.pageUrl = "https://example.com"
+        state.openHistoryInNewTab(historyEntry("https://other.example", "Other", 1000))
+        assertEquals("https://other.example", bridge.lastOpenedTabUrl)
+        assertEquals(false, bridge.lastOpenedTabIncognito)
+        assertFalse(state.historyOpen)
+    }
+
+    @Test
+    fun `history row opens a background tab without switching`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.openHistoryInBackgroundTab(historyEntry("https://other.example", "Other", 1000))
+        assertEquals("https://other.example", bridge.lastBackgroundTabUrl)
+        assertEquals(false, bridge.lastBackgroundTabIncognito)
+    }
+
+    @Test
+    fun `history row opens an incognito tab`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.openHistoryInIncognitoTab(historyEntry("https://other.example", "Other", 1000))
+        assertEquals("https://other.example", bridge.lastOpenedTabUrl)
+        assertEquals(true, bridge.lastOpenedTabIncognito)
+    }
+
+    @Test
+    fun `history row copies the link and shares the entry`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        val entry = historyEntry("https://other.example", "Other page", 1000)
+        state.copyHistoryLink(entry)
+        assertEquals("https://other.example", bridge.lastCopiedLink)
+        state.shareHistoryEntry(entry)
+        assertEquals("https://other.example", bridge.lastSharedUrl)
+        assertEquals("Other page", bridge.lastSharedTitle)
+    }
+
+    // ---- Spec 025 UX-11: the navigation-gesture override ----
+
+    @Test
+    fun `gesture override defaults to on at 200 dp per edge`() {
+        val state = NeoState()
+        assertTrue(state.gestureLeftTopToBottom)
+        assertEquals(200, state.gestureLeftHeightDp)
+        assertTrue(state.gestureRightTopToBottom)
+        assertEquals(200, state.gestureRightHeightDp)
+    }
+
+    @Test
+    fun `applying a gesture edge persists it and notifies the host`() {
+        val state = NeoState()
+        var notifications = 0
+        state.onGestureOverrideChanged = { notifications++ }
+        state.applyGestureLeft(false, 120)
+        assertEquals(false, state.gestureLeftTopToBottom)
+        assertEquals(120, state.gestureLeftHeightDp)
+        assertEquals(1, notifications)
+        state.applyGestureRight(true, 300)
+        assertEquals(true, state.gestureRightTopToBottom)
+        assertEquals(300, state.gestureRightHeightDp)
+        assertEquals(2, notifications)
+        // Unchanged values are a no-op (no notification).
+        state.applyGestureLeft(false, 120)
+        assertEquals(2, notifications)
+    }
+
+    @Test
+    fun `gesture height clamps to 0 to 999 dp`() {
+        val state = NeoState()
+        state.applyGestureLeft(true, 1500)
+        assertEquals(999, state.gestureLeftHeightDp)
+        state.applyGestureRight(true, -5)
+        assertEquals(0, state.gestureRightHeightDp)
+    }
+
+    // ---- Spec 025 UX-12: the disabled file-picker guidance ----
+
+    @Test
+    fun `file picker unavailable flag defaults off and dismisses`() {
+        val state = NeoState()
+        assertFalse(state.filePickerUnavailable)
+        state.filePickerUnavailable = true
+        assertTrue(state.filePickerUnavailable)
+        state.dismissFilePickerUnavailable()
+        assertFalse(state.filePickerUnavailable)
     }
 
     @Test
@@ -755,5 +967,170 @@ class NeoStateBrowserTest {
         state.openFindBar()
         state.rerunFindIfOpen()
         assertNull(bridge.lastFind)
+    }
+
+    @Test
+    fun `tab creation failure shows the error and dismiss notifies the bridge (spec 025 H)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        assertFalse(state.tabCreateFailed)
+        state.showTabCreateFailed()
+        assertTrue(state.tabCreateFailed)
+        state.dismissTabCreateFailed()
+        assertFalse(state.tabCreateFailed)
+        assertEquals(1, bridge.tabCreateFailedDismissCalls)
+    }
+
+    @Test
+    fun `tab creation failure dismiss without a bridge just clears the dialog (spec 025 H)`() {
+        val state = stateWithTab()
+        state.showTabCreateFailed()
+        assertTrue(state.tabCreateFailed)
+        state.dismissTabCreateFailed()
+        assertFalse(state.tabCreateFailed)
+    }
+
+    @Test
+    fun `restore tabs toggle applies and is a no-op when unchanged (spec 025 H)`() {
+        val state = stateWithTab()
+        assertTrue(state.restoreTabsOnStartup)
+        state.applyRestoreTabsOnStartup(false)
+        assertFalse(state.restoreTabsOnStartup)
+        state.applyRestoreTabsOnStartup(false)
+        assertFalse(state.restoreTabsOnStartup)
+    }
+
+    @Test
+    fun `ssl always-ignore clears the request and passes the domain (spec 025 H)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.showSslError("example.com", "ERR_CERT_AUTHORITY_INVALID", "Not trusted", "https://example.com/")
+        assertEquals("example.com", state.sslErrorRequest?.domain)
+        state.answerSslErrorAlwaysIgnore()
+        assertNull(state.sslErrorRequest)
+        assertEquals("example.com", bridge.lastSslAlwaysIgnore)
+    }
+
+    @Test
+    fun `crash card carries canRetry and close actions (spec 025 H)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.setCurrentTab("eng-1", null)
+        // Below the threshold the card offers Reload.
+        state.showTabCrashed("https://example.com/", canRetry = true)
+        assertEquals(true, state.tabCrashed?.canRetry)
+        assertEquals("https://example.com/", state.tabCrashed?.url)
+        // At the threshold it offers no Reload.
+        state.showTabCrashed("https://example.com/", canRetry = false)
+        assertEquals(false, state.tabCrashed?.canRetry)
+        // Close tab clears the card and asks the bridge to close it.
+        state.closeCrashedTab()
+        assertNull(state.tabCrashed)
+        // Close browser reaches the bridge.
+        state.closeBrowser()
+        assertEquals(1, bridge.closeBrowserCalls)
+    }
+
+    @Test
+    fun `open-tab confirm shows the domain and answers through the bridge (spec 025 H)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.showOpenTabConfirm("example.com")
+        assertEquals("example.com", state.openTabConfirm)
+        state.answerOpenTabConfirm(true)
+        assertNull(state.openTabConfirm)
+        assertEquals(true, bridge.lastOpenTabConfirm)
+        // A dismiss is a denial.
+        state.showOpenTabConfirm("example.com")
+        state.dismissOpenTabConfirm()
+        assertNull(state.openTabConfirm)
+        assertEquals(false, bridge.lastOpenTabConfirm)
+    }
+
+    @Test
+    fun `file chooser options offer the camera only for image inputs (spec 025 H)`() {
+        val state = stateWithTab()
+        var lastSource: FileChooserSource? = null
+        state.onFileChooserSource = { source, _, _ -> lastSource = source }
+        // An image input offers the camera.
+        state.showFileChooserOptions(multiple = false, acceptTypes = arrayOf("image/*"))
+        assertEquals(true, state.fileChooserOptions?.offerCamera)
+        state.answerFileChooserSource(FileChooserSource.CAMERA)
+        assertNull(state.fileChooserOptions)
+        assertEquals(FileChooserSource.CAMERA, lastSource)
+        // A document-only input goes straight to the picker.
+        state.showFileChooserOptions(multiple = false, acceptTypes = arrayOf("application/pdf"))
+        assertEquals(false, state.fileChooserOptions?.offerCamera)
+        state.answerFileChooserSource(FileChooserSource.FILES)
+        assertEquals(FileChooserSource.FILES, lastSource)
+        // A dismiss cancels the file callback through the bridge.
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.showFileChooserOptions(multiple = false, acceptTypes = arrayOf("image/*"))
+        state.cancelFileChooser()
+        assertNull(state.fileChooserOptions)
+        assertEquals(emptyList<String>(), bridge.lastFileChooserAnswer)
+    }
+
+    @Test
+    fun `shouldOfferCamera follows the accept types (spec 025 H)`() {
+        assertTrue(shouldOfferCamera(emptyArray()))
+        assertTrue(shouldOfferCamera(arrayOf("*/*")))
+        assertTrue(shouldOfferCamera(arrayOf("image/png", "video/*")))
+        assertTrue(shouldOfferCamera(arrayOf("IMAGE/JPEG")))
+        assertFalse(shouldOfferCamera(arrayOf("application/pdf")))
+        assertFalse(shouldOfferCamera(arrayOf(".pdf", ".doc")))
+        assertFalse(shouldOfferCamera(arrayOf("video/*")))
+    }
+
+    @Test
+    fun `cloudflare issue dialog shows with the URL and dismisses (spec 025 Batch D, UX-34)`() {
+        val state = NeoState()
+        assertNull(state.cloudflareIssue)
+        state.showCloudflareIssue("https://example.com/", "Just a moment…")
+        assertEquals("https://example.com/", state.cloudflareIssue?.url)
+        assertEquals("Just a moment…", state.cloudflareIssue?.title)
+        val key = state.cloudflareIssueKey
+        // A new challenge bumps the key (the dialog re-shows for a new URL).
+        state.showCloudflareIssue("https://other.example.com/", "Checking…")
+        assertTrue(state.cloudflareIssueKey > key)
+        assertEquals("https://other.example.com/", state.cloudflareIssue?.url)
+        state.dismissCloudflareIssue()
+        assertNull(state.cloudflareIssue)
+    }
+
+    @Test
+    fun `hide-element picker starts and stops through the bridge (spec 025 Batch D, section 19)`() {
+        val state = NeoState()
+        val fake = FakeBridge()
+        state.browserBridge = fake
+        state.hideElementPickerActive = true
+        state.startHideElementPicker()
+        assertEquals(1, fake.startHideElementPickerCalls)
+        state.stopHideElementPicker()
+        assertFalse(state.hideElementPickerActive)
+        assertEquals(1, fake.stopHideElementPickerCalls)
+    }
+
+    @Test
+    fun `hide-element confirm shows, confirms the rule and dismisses (spec 025 Batch D, section 19)`() {
+        val state = NeoState()
+        val fake = FakeBridge()
+        state.browserBridge = fake
+        assertNull(state.hideElementConfirm)
+        state.showHideElementConfirm("example.com", "div.ad-banner")
+        assertEquals("example.com", state.hideElementConfirm?.domain)
+        assertEquals("div.ad-banner", state.hideElementConfirm?.selector)
+        state.confirmHideElement()
+        assertNull(state.hideElementConfirm)
+        assertEquals("example.com" to "div.ad-banner", fake.lastConfirmHideElement)
+        state.showHideElementConfirm("example.com", "span.x")
+        state.dismissHideElementConfirm()
+        assertNull(state.hideElementConfirm)
+        assertEquals(1, fake.dismissHideElementConfirmCalls)
     }
 }

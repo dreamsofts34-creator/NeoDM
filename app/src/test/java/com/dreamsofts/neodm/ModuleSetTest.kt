@@ -7,9 +7,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * FR-017: the module set is exactly the ten modules from FR-002 (nine
- * besides `:app`) — no extras, none missing. Any new module not in the
- * plan fails this test until the spec is updated (and this test with it).
+ * FR-017: the module set is exactly the nine modules besides `:app`
+ * (eight with placeholders below, plus `:feature-torrent`) — no
+ * extras, none missing. Any new module not in the plan fails this
+ * test until the spec is updated (and this test with it).
  *
  * Two checks:
  * 1. Every module with a placeholder object is loadable from :app's test
@@ -37,8 +38,6 @@ class ModuleSetTest {
         "feature-browser" to "com.dreamsofts.neodm.browser.BrowserFeature",
         "feature-extractor" to "com.dreamsofts.neodm.extractor.ExtractorFeature",
         "automation" to "com.dreamsofts.neodm.automation.AutomationModule",
-        // Phase 7 (T091, Chunk 10): :mcp is the 11th module (FR-002).
-        "mcp" to "com.dreamsofts.neodm.mcp.McpModule",
     )
 
     private val expectedPackages = setOf(
@@ -57,9 +56,9 @@ class ModuleSetTest {
         "com.dreamsofts.neodm.extractor.sites",
         "com.dreamsofts.neodm.torrent",
         "com.dreamsofts.neodm.automation",
-        // Phase 7 (T091, Chunk 10): :mcp's single package.
-        "com.dreamsofts.neodm.mcp",
-        "com.dreamsofts.neodm.ui.settings",
+        // Spec 025 strip: `com.dreamsofts.neodm.ui.settings` is gone —
+        // its last two screens (MuseConnectScreen, AuditLogScreen)
+        // were removed and the package is now empty.
         "com.dreamsofts.neodm.ui.theme",
         // Spec 008 chunks 2 and 8: :app hosts + presence provider.
         "com.dreamsofts.neodm.execution",
@@ -81,8 +80,8 @@ class ModuleSetTest {
         "com.dreamsofts.neodm.debug",
         "com.dreamsofts.neodm.service",
         // UI v2 (2026-11-30): the NeoDM shell's host layer
-        // (NeoBrowserHost, BrowserPrefsStore, AiSync, the stores) —
-        // a real package, not a stray; the set is bumped with it.
+        // (NeoBrowserHost, BrowserPrefsStore, the stores) — a real
+        // package, not a stray; the set is bumped with it.
         "com.dreamsofts.neodm.neo",
         // Spec 017 (§2): the debug-log infrastructure (NeoLog ring
         // buffer + rotating file + export) — a real package, not a

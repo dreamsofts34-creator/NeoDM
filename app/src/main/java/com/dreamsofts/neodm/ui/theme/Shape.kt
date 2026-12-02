@@ -19,7 +19,7 @@ val NeoDMShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
-/** Dark hero panel (speed / NeoNet): 26dp. */
+/** Dark hero panel (download speed): 26dp. */
 val HeroPanelShape = RoundedCornerShape(26.dp)
 
 /** Browser search pill: 31dp. */

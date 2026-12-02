@@ -1,6 +1,7 @@
 package com.dreamsofts.neodm.browser
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,5 +43,54 @@ class SiteSettingsDefaultsTest {
         assertEquals(false, defaults.desktopMode)
         assertEquals(100, defaults.textZoom)
         assertEquals(false, defaults.adBlockerOff)
+    }
+
+    @Test
+    fun `spec 025 minimal model defaults (Batch A, §21)`() {
+        val defaults = SiteSettings()
+        assertEquals(false, defaults.blockWebsite)
+        assertEquals(false, defaults.blockImages)
+        assertEquals(0, defaults.popupHandling)
+        // Spec 025 Batch F (§5 rows 22–24): capture on by default
+        // (1DM's m9076 default true — DECOMPILE.md:258). Batch A's
+        // false would leave the Grabber permanently empty.
+        assertEquals(true, defaults.captureResources)
+        assertEquals(false, defaults.skipDownloadEditor)
+        assertEquals(0, defaults.useragent)
+        assertEquals(false, defaults.darkMode)
+        assertEquals(true, defaults.cookies)
+        assertEquals(false, defaults.doNotTrack)
+        assertEquals(false, defaults.saveData)
+        assertEquals(false, defaults.blockWebRTCLeak)
+        assertEquals(false, defaults.ignoreSSLErrors)
+        assertEquals(false, defaults.httpsEverywhere)
+    }
+
+    @Test
+    fun `spec 025 sniffer model defaults (Batch F, §5 rows 22-24)`() {
+        val defaults = SiteSettings()
+        assertEquals(true, defaults.cacheIFrameUrls)
+        assertTrue(defaults.additionalContentTypes.isEmpty())
+        assertTrue(defaults.additionalFileExtensions.isEmpty())
+        assertEquals("", defaults.additionalFileTypeAndContentType)
+        assertEquals(false, defaults.additionalResourceSniffing)
+        assertTrue(defaults.additionalResourceContentTypes.isEmpty())
+        assertTrue(defaults.additionalResourceExtensions.isEmpty())
+    }
+
+    @Test
+    fun `minimal model fields can be set per site`() {
+        val settings = SiteSettings(
+            blockImages = true,
+            useragent = 2,
+            darkMode = true,
+            cookies = false,
+            ignoreSSLErrors = true,
+        )
+        assertTrue(settings.blockImages)
+        assertEquals(2, settings.useragent)
+        assertTrue(settings.darkMode)
+        assertFalse(settings.cookies)
+        assertTrue(settings.ignoreSSLErrors)
     }
 }

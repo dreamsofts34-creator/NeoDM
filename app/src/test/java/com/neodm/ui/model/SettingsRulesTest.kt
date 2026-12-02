@@ -13,33 +13,6 @@ import org.junit.Test
  */
 class SettingsRulesTest {
 
-    // ---- Dual effective state (Bug 2 Phase A, owner's rule exact) ----
-
-    @Test
-    fun `dual is ON only when preference AND wifi AND cellular are all available`() {
-        assertTrue(dualEnabledEffective(preference = true, wifiAvailable = true, cellularAvailable = true))
-    }
-
-    @Test
-    fun `dual is OFF when the preference is off even with both transports`() {
-        assertFalse(dualEnabledEffective(preference = false, wifiAvailable = true, cellularAvailable = true))
-    }
-
-    @Test
-    fun `dual is OFF when only wifi is available`() {
-        assertFalse(dualEnabledEffective(preference = true, wifiAvailable = true, cellularAvailable = false))
-    }
-
-    @Test
-    fun `dual is OFF when only cellular is available`() {
-        assertFalse(dualEnabledEffective(preference = true, wifiAvailable = false, cellularAvailable = true))
-    }
-
-    @Test
-    fun `dual is OFF when no transport is available`() {
-        assertFalse(dualEnabledEffective(preference = true, wifiAvailable = false, cellularAvailable = false))
-    }
-
     // ---- Warn before data ----
 
     @Test

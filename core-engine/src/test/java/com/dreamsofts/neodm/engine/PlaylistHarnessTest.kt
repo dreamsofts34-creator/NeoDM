@@ -1,6 +1,8 @@
 package com.dreamsofts.neodm.engine
 
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.HlsAesKey
+import com.dreamsofts.neodm.data.HlsAesKeyStore
 import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.extractor.ExtractContext
 import com.dreamsofts.neodm.extractor.ExtractResult
@@ -10,10 +12,12 @@ import com.dreamsofts.neodm.extractor.ManifestKind
 import com.dreamsofts.neodm.extractor.MediaFlow
 import com.dreamsofts.neodm.extractor.OkHttpManifestFetcher
 import com.dreamsofts.neodm.extractor.ParseResult
+import java.util.Base64
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -101,6 +105,32 @@ class PlaylistHarnessTest {
                 if (row != null && row.status in statuses) return@withTimeout
                 delay(50)
             }
+        }
+    }
+
+    /** Same as [awaitStatus], for a kit other than the setUp kit. */
+    private suspend fun awaitStatusOn(
+        engineKit: EngineTestKit,
+        id: Long,
+        vararg statuses: DownloadStatus,
+        timeoutMs: Long = 60_000,
+    ) {
+        withTimeout(timeoutMs) {
+            while (true) {
+                val row = engineKit.repository.get(id)
+                if (row != null && row.status in statuses) return@withTimeout
+                delay(50)
+            }
+        }
+    }
+
+    /** Fetches [url] once with the kit's client (the test's own read — not the engine's). */
+    private fun fetchBytes(url: String): ByteArray {
+        val client = kit!!.downloadClient as OkHttpClient
+        val request = Request.Builder().url(url).build()
+        client.newCall(request).execute().use { response ->
+            check(response.isSuccessful) { "key fetch failed: ${response.code}" }
+            return response.body!!.bytes()
         }
     }
 
@@ -296,5 +326,93 @@ class PlaylistHarnessTest {
         assertEquals("seg2 fetched once expired + once fresh", 2, counts["seg2.ts"] ?: 0)
         assertEquals("seg3 fetched once expired + once fresh", 2, counts["seg3.ts"] ?: 0)
         assertEquals("the manifest is fetched twice (extract + refresh)", 2, counts["playlist.m3u8"] ?: 0)
+    }
+
+    // ---- Spec 025 Batch F (UX-28): the stored HLS key wins ----
+
+    /**
+     * The stored key wins over the network fetch: the manifest's
+     * segments are re-pointed at a key URI the harness does NOT
+     * serve (404), and the real key bytes are stored under that
+     * URI. The download can only complete from the store — and the
+     * harness log proves the engine never even asked the network
+     * for the key.
+     *
+     * Real-harness-only like the other legs (the fake serves no
+     * manifest scenarios); skipped on this VM, proven on CI.
+     */
+    @Test
+    fun `hls playlist with an unfetchable key URI completes from the stored key`() = runBlocking {
+        val logBefore = server!!.log().size
+        val url = manifestUrl("/aes128.m3u8")
+        val extracted = extractor().extract(url, ExtractContext())
+        val success = extracted as? ExtractResult.Success
+            ?: error("expected a successful extraction, got $extracted")
+        val manifest = success.manifests.first()
+        val parsed = when (
+            val result = extractor().extractSegments(manifest, ExtractContext())
+        ) {
+            is ParseResult.Err -> error("extractSegments failed: ${result.reason}")
+            is ParseResult.Ok -> result.value
+        }
+        // The real key bytes (read once by this test, not by the
+        // engine), stored under an unfetchable URI.
+        val realKeyUri = parsed.segments.first { it.keyUri != null }.keyUri!!
+        val keyBytes = fetchBytes(realKeyUri)
+        assertEquals("the harness key is 16 bytes (AES-128)", 16, keyBytes.size)
+        val storedUri = manifestUrl("/no-such-key.bin")
+        val store = FakeHlsAesKeyStore(
+            mapOf(
+                storedUri to HlsAesKey(
+                    keyUri = storedUri,
+                    keyBase64 = Base64.getEncoder().encodeToString(keyBytes),
+                    ivBase64 = null,
+                    updatedAt = 1L,
+                ),
+            ),
+        )
+        val storeKit = EngineTestKit(
+            server!!,
+            linkRefresher = ExtractorLinkRefresh(
+                GenericManifestExtractor(OkHttpManifestFetcher(OkHttpClient())),
+            ),
+            hlsAesKeyStore = store,
+        )
+        try {
+            val segments = parsed.segments.map { it.copy(keyUri = storedUri) }
+            val id = storeKit.engine.enqueue(
+                MediaFlow.buildPlaylistRequest(
+                    result = success,
+                    manifest = manifest,
+                    segments = segments,
+                    fileNameOverride = "aes-stored.ts",
+                ),
+            )
+            awaitStatusOn(storeKit, id, DownloadStatus.COMPLETED)
+            val row = storeKit.repository.get(id)!!
+            assertEquals(TransferKind.PLAYLIST, row.transferKind)
+            val published = java.io.File(java.net.URI(row.publishedUri!!))
+            assertTrue(
+                "the published bytes must equal the decrypted segments",
+                published.readBytes().contentEquals(ByteArray(4 * 188) { 0x47 }),
+            )
+            val counts = requestCounts(logBefore)
+            assertEquals(
+                "the engine never fetched the unfetchable key URI (the store answered)",
+                0,
+                counts["no-such-key.bin"] ?: 0,
+            )
+        } finally {
+            storeKit.close()
+        }
+    }
+
+    /** A fake [HlsAesKeyStore] backed by a fixed map (read-only). */
+    private class FakeHlsAesKeyStore(private val keys: Map<String, HlsAesKey>) : HlsAesKeyStore {
+        override suspend fun keyFor(keyUri: String): HlsAesKey? = keys[keyUri]
+        override suspend fun allKeys(): List<HlsAesKey> = keys.values.toList()
+        override suspend fun putKey(key: HlsAesKey): Boolean = false
+        override suspend fun removeKey(keyUri: String) {}
+        override suspend fun clear() {}
     }
 }

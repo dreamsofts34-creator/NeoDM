@@ -4,11 +4,13 @@ import android.content.Context
 import android.os.Build
 import androidx.work.WorkManager
 import com.dreamsofts.neodm.data.NeoDMDatabase
+import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DuplicateCheck
 import com.dreamsofts.neodm.engine.ExecutionHost
 import com.dreamsofts.neodm.engine.LinkRefresher
 import com.dreamsofts.neodm.engine.RoomDownloadLookup
 import com.dreamsofts.neodm.network.OkHttpPartialHashFetcher
+import com.dreamsofts.neodm.neo.BrowserRefreshCoordinator
 import com.dreamsofts.neodm.execution.AlarmSource
 import com.dreamsofts.neodm.execution.BootHandler
 import com.dreamsofts.neodm.execution.ChunkIdStore
@@ -151,13 +153,26 @@ abstract class AppModule {
         /**
          * The boot handler (T079). Provided (not `@Inject`) because
          * Dagger cannot provide the test seam (`scope`).
+         *
+         * Spec 025 G2 (§11): the smart-download seam is wired here —
+         * the engine's `awaitReady` (its startup reconcile + resume)
+         * gated on the `smartDownload` pref (default ON). The handler
+         * itself still holds no engine reference; the lambda is the
+         * only bridge, and it runs only at boot with the pref on.
          */
         @Provides
         @Singleton
         fun provideBootHandler(
             chunkHost: WorkChunkHost,
             notifier: ResumeNotifier,
-        ): BootHandler = BootHandler(chunkHost, notifier)
+            engine: DownloadEngine,
+            settings: EngineSettings,
+        ): BootHandler = BootHandler(
+            chunkHost,
+            notifier,
+            smartResume = { engine.awaitReady() },
+            smartDownloadEnabled = { settings.smartDownload.first() },
+        )
 
         /**
          * Phase 4.4 (T054): the single bound `LinkRefresher` is the
@@ -174,8 +189,14 @@ abstract class AppModule {
          */
         @Provides
         @Singleton
-        fun provideLinkRefresher(extractor: Extractor): LinkRefresher =
-            CompositeLinkRefresher(browser = null, extractor = ExtractorLinkRefresh(extractor))
+        fun provideLinkRefresher(
+            extractor: Extractor,
+            browserRefreshCoordinator: BrowserRefreshCoordinator,
+        ): LinkRefresher =
+            CompositeLinkRefresher(
+                browser = browserRefreshCoordinator,
+                extractor = ExtractorLinkRefresh(extractor),
+            )
 
         /**
          * Phase 5.1 (T100): the single bound [Extractor] is the

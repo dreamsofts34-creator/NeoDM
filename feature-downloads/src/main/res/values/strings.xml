@@ -36,11 +36,24 @@
          wrote to the app module, where library code cannot see them.
          A library screen resolves R against this module only. -->
     <string name="batch_add_n">Add %1$d</string>
+    <!-- Spec 025 Batch G1 (UX-19/UX-17): the pattern field + the
+         import / advance options. -->
+    <string name="batch_advance_method_label">Advance method</string>
+    <string name="batch_expand">Expand</string>
+    <string name="batch_hide_duplicates">Hide duplicates</string>
     <string name="batch_links_desc">Links</string>
     <string name="batch_links_label">Links, one per line</string>
+    <string name="batch_parts_label">Parts</string>
+    <string name="batch_pattern_expanded_n">Expanded to %1$d links</string>
+    <string name="batch_pattern_hint">e.g. https://example.com/file[1-10].zip</string>
+    <string name="batch_pattern_label">URL pattern</string>
+    <string name="batch_pattern_rejected">Invalid range</string>
+    <string name="batch_pattern_too_many_n">Too many links (%1$d) — at most 100</string>
     <string name="batch_probe">Probe</string>
     <string name="batch_probe_failed_n">%1$s — %2$s</string>
     <string name="batch_probed_n">Probed %1$d of %2$d</string>
+    <string name="batch_skip_server_check">Skip server check</string>
+    <string name="batch_speed_limit_label">Speed limit (KB/s, 0 = unlimited)</string>
     <string name="bulk_delete_files">Delete files</string>
     <string name="bulk_keep_files_note">Files will be kept unless you choose to delete them.</string>
     <string name="bulk_pause_all">Pause all</string>
@@ -65,8 +78,6 @@
     <string name="history_search_hint">Search history</string>
     <string name="onboarding_allow_notifications">Allow notifications</string>
     <string name="onboarding_crash_reporting">Crash reporting</string>
-    <string name="onboarding_nia">Neo Intelligence Algorithm (NIA)</string>
-    <string name="onboarding_nia_desc">Neo Intelligence Algorithm</string>
     <string name="onboarding_notifications_body">NeoDM shows download progress and completion in notifications. Allow notifications to see them.</string>
     <string name="onboarding_privacy">Privacy</string>
     <string name="onboarding_privacy_policy">Privacy policy</string>
@@ -122,8 +133,6 @@
     <string name="settings_full_speed_when_away">Full speed when away</string>
     <string name="settings_hide_filenames">Hide filenames on lock screen</string>
     <string name="settings_many_connections">Many connections</string>
-    <string name="settings_nia">Neo Intelligence Algorithm (NIA)</string>
-    <string name="settings_nia_note">Off by default. When on, NeoDM adapts to your network and device, on-device only.</string>
     <string name="settings_privacy">Privacy</string>
     <string name="settings_proxy">Proxy</string>
     <string name="settings_proxy_host">Host</string>
@@ -138,6 +147,11 @@
     <string name="storage_autodelete_n">Auto-delete old files (%1$d)</string>
     <string name="storage_autodelete_note">Only completed downloads older than 30 days are listed.</string>
     <string name="storage_biggest">Biggest files</string>
+    <string name="storage_choose_folder">Choose folder…</string>
+    <string name="storage_clear_folder">Clear</string>
+    <string name="storage_folder_default">Default folder (Downloads)</string>
+    <string name="storage_folder_note">The folder permission is granted to the app; downloads are saved into a folder of this name.</string>
+    <string name="storage_folder_title">Download folder</string>
     <string name="storage_delete_confirm_n">Delete %1$d old files?</string>
     <string name="storage_delete_files_only">Files only</string>
     <string name="storage_delete_files_records">Files and records</string>
@@ -191,7 +205,6 @@
     <string name="add_cancel">Cancel</string>
     <string name="add_delete">Delete</string>
     <!-- Phase 6.2 (T026): the suggestion's one-line reason, shown under the probe card. -->
-    <string name="add_suggestion_reason">Suggested: %1$s</string>
     <!-- Phase 6.3 (T032, FR-637): the duplicate warning. The scope line states the index covers only this app's downloads (G-23). -->
     <string name="add_duplicate_title">Already downloaded</string>
     <string name="add_duplicate_same_url">This link is already in NeoDM.</string>
@@ -209,17 +222,4 @@
     <string name="categories_name">Name</string>
     <string name="categories_extensions">Extensions (comma-separated)</string>
     <string name="categories_folder">Folder</string>
-    <!-- Phase 7.5 (T065): "Connect to Muse" row. -->
-    <string name="settings_muse_connect">Connect to Muse</string>
-    <string name="settings_muse_connected_name">Connected: %1$s</string>
-    <string name="settings_muse_not_connected">Pair this phone with Muse</string>
-    <!-- Phase 7.8 (T074): audit-log row. -->
-    <string name="settings_audit_log">Audit log</string>
-    <string name="settings_audit_log_note">Every AI action, newest first</string>
-    <!-- Phase 7.7 (T072): AI-access toggles. -->
-    <string name="settings_ai_access">AI access</string>
-    <string name="settings_ai_downloads">Downloads</string>
-    <string name="settings_ai_queue">Queue</string>
-    <string name="settings_ai_browser">Browser</string>
-    <string name="settings_ai_access_note">Only the categories you turn on. All off by default.</string>
 </resources>

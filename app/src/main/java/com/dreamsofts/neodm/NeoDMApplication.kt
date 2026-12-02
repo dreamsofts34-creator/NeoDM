@@ -2,7 +2,6 @@ package com.dreamsofts.neodm
 
 import android.app.Application
 import com.dreamsofts.neodm.engine.DownloadEngine
-import com.dreamsofts.neodm.engine.HealthCheckWorker
 import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.onboarding.OnboardingStore
 import com.dreamsofts.neodm.runtime.ModuleDescriptor
@@ -140,10 +139,5 @@ class NeoDMApplication : Application() {
         // from app start, so a rebuild is notified even when the app was
         // backgrounded.
         rebuildNotifier.start()
-        // Phase 6.4 (T043): the dead-link health check is enqueued once
-        // (KEEP — a later launch never duplicates it). The worker itself
-        // gates on the NIA toggle, so with health check never opted in
-        // it runs, probes nothing, and reports skipped.
-        HealthCheckWorker.enqueue(this)
     }
 }

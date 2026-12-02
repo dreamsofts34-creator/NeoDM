@@ -7,11 +7,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.RingtoneManager
+import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.dreamsofts.neodm.MainActivity
 import com.dreamsofts.neodm.R
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.EngineSettings
 import com.dreamsofts.neodm.engine.DownloadSummary
@@ -185,8 +188,22 @@ open class DownloadNotifications(
      * finished file lives there — and falls back to the detail screen
      * when the row was never published. Ids live in the completed
      * range (never 1, 2, or the active ranges).
+     *
+     * Spec 025 G2 (§11): the schedule's completion actions ride on
+     * [schedule] — the effective schedule for this download (its own
+     * row, else the global default). `notificationDisabled` suppresses
+     * the notification entirely; `sound` plays the schedule's
+     * ringtone (the default notification sound when none is set);
+     * `vibration` vibrates. Null (no schedule) keeps the old
+     * behaviour: the notification posts with the channel defaults.
      */
-    fun notifyCompleted(downloadId: Long, fileName: String, publishedUri: String?) {
+    fun notifyCompleted(
+        downloadId: Long,
+        fileName: String,
+        publishedUri: String?,
+        schedule: DownloadScheduleEntity? = null,
+    ) {
+        if (schedule?.notificationDisabled == true) return
         val notificationId = completedSlots.getOrPut(downloadId) {
             FIRST_COMPLETED_ID + nextCompletedSlot++
         }
@@ -197,6 +214,12 @@ open class DownloadNotifications(
             .setAutoCancel(true)
             .setGroup(GROUP_KEY)
             .setContentIntent(detailPendingIntent(downloadId))
+        if (schedule?.sound == true) {
+            builder.setSound(scheduleRingtoneUri(schedule.ringtone))
+        }
+        if (schedule?.vibration == true) {
+            builder.setVibrate(longArrayOf(0, 250, 250, 250))
+        }
         if (publishedUri != null) {
             builder.addAction(
                 android.R.drawable.ic_menu_view,
@@ -206,6 +229,17 @@ open class DownloadNotifications(
         }
         notificationManager.notify(notificationId, builder.build())
     }
+
+    /**
+     * Spec 025 G2 (§11): the completion sound — the schedule's
+     * ringtone URI when it parses, the default notification sound
+     * otherwise (no ringtone set, or a stale URI the system cannot
+     * resolve — never a crash, never silence by accident).
+     */
+    private fun scheduleRingtoneUri(ringtone: String?): Uri =
+        runCatching { ringtone?.let { Uri.parse(it) } }
+            .getOrNull()?.takeIf { it != Uri.EMPTY }
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
     /** Cancels one download's completed notification. */
     fun cancelCompleted(downloadId: Long) {
