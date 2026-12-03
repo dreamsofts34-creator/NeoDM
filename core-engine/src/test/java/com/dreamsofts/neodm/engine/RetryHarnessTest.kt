@@ -1807,7 +1807,7 @@ class RetryHarnessTest {
             start(linkRefresher = LinkRefresher { gate.await() })
             val id = k().engine.enqueue(EnqueueRequest(srv().url("signed-url-expiry")))
             val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-            val collectJob = k().scope.launch {
+            val collectJob = k().scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 k().engine.observe(id).collect { collected.add(it) }
             }
             awaitStatus(id, DownloadStatus.REFRESHING_LINK)
@@ -1816,6 +1816,26 @@ class RetryHarnessTest {
             assertEquals("LINK_EXPIRED", parked.errorReason)
             assertEquals(null, parked.nextRetryAt)
             assertEquals(0, parked.retryCount)
+            // CI-fix-27: the collector MUST be subscribed before the
+            // refresh gate releases — the same race T035's gate and
+            // Legs 1/3's UNDISPATCHED + settle already close. Without
+            // it, the gate completes while the post-enqueue collector
+            // is still unscheduled (default start mode under CI load),
+            // the 1 MiB file resumes and completes in milliseconds,
+            // and LinkRefreshed — a one-shot event on the replay=0
+            // flow — fires before the subscription lands: the
+            // collected list starts with the synthetic
+            // StateChanged(RUNNING, REFRESHED_FILE_CHANGED) and the
+            // assertion fails. The wait below is the guarantee, not a
+            // longer timeout: observe() emits its synthetic
+            // StateChanged from the row read and subscribes to the
+            // event flow with no suspension point in between, so a
+            // non-empty `collected` proves the subscription has
+            // landed — and the refresher (blocked on gate.await())
+            // cannot emit LinkRefreshed until the gate completes.
+            withTimeout(30_000) {
+                while (collected.isEmpty()) delay(50)
+            }
             // CI-13: the fresh URL is resolved HERE, after start() —
             // a URL captured before start() points at the @Before
             // server that start() closed, so the resumed download
