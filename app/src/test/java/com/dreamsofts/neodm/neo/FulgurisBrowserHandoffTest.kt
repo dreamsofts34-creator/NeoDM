@@ -390,7 +390,10 @@ class FulgurisBrowserHandoffTest {
         data class Task(val delayMs: Long, val task: () -> Unit, var cancelled: Boolean = false)
 
         val tasks = mutableListOf<Task>()
+        /** When true, `schedule` throws (a dead scheduler / dead WebView on the phone). */
+        var throwOnSchedule: Boolean = false
         override fun schedule(delayMs: Long, task: () -> Unit): SwCancellable {
+            if (throwOnSchedule) throw IllegalStateException("test: scheduler gone")
             val t = Task(delayMs, task)
             tasks.add(t)
             return SwCancellable { t.cancelled = true }
@@ -405,9 +408,9 @@ class FulgurisBrowserHandoffTest {
     }
 
     /** The fake SW platform: records every command the bridge sends the page; installs without a real provider. */
-    private class FakeSwPlatform {
+    private class FakeSwPlatform(throwOnSchedule: Boolean = false) {
         val evaluateScripts = mutableListOf<String>()
-        val scheduler = ManualSwScheduler()
+        val scheduler = ManualSwScheduler().also { it.throwOnSchedule = throwOnSchedule }
         private var n = 0
         val deps = SwBridgeDeps(
             clock = { System.currentTimeMillis() },
@@ -443,8 +446,12 @@ class FulgurisBrowserHandoffTest {
      * itself in `createWebView`), so the test sets the backing field
      * by reflection — test-only, no production seam.
      */
-    private fun installSwBridge(host: FulgurisBrowserHost, parentId: Int): Pair<ServiceWorkerDownloadBridge, FakeSwPlatform> {
-        val platform = FakeSwPlatform()
+    private fun installSwBridge(
+        host: FulgurisBrowserHost,
+        parentId: Int,
+        throwOnSchedule: Boolean = false,
+    ): Pair<ServiceWorkerDownloadBridge, FakeSwPlatform> {
+        val platform = FakeSwPlatform(throwOnSchedule)
         val bridge = ServiceWorkerDownloadBridge(platform.deps)
         val view = host.engineWebView(parentId)!!
         assertTrue(bridge.install(view))
@@ -622,6 +629,25 @@ class FulgurisBrowserHandoffTest {
         assertNull(target!!.swPrepared)
         assertFalse(target.isServiceWorker)
         assertTrue(System.currentTimeMillis() - startedAt < 5000L)
+    }
+
+    @Test
+    fun `handoff failure outside the ad-block check toasts instead of vanishing (phone-failure audit)`() {
+        // P0: only the ad-block check ran guarded — a failure in the
+        // SW prepare (here: the bridge's scheduler throws, as a dead
+        // WebView would on the phone) killed the whole hand-off with
+        // no toast, no editor, no row. The guard closes any drain
+        // taken and tells the user, exactly as 1DM toasts on a task
+        // exception (FEATURE_MAP §9).
+        val (state, host, engine) = hostWithEngineTab()
+        val parentId = host.currentTabId!!
+        installSwBridge(host, parentId, throwOnSchedule = true)
+        val url = "https://example.com/clip.mp4"
+        host.onDownloadRequested(downloadRequest(url))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+        assertEquals("Could not start download", state.toastMessage)
     }
 
     @Test

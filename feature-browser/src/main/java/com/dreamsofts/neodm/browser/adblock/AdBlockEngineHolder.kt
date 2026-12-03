@@ -4,6 +4,7 @@ import android.content.Context
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,7 +55,15 @@ object AdBlockEngineHolder {
         scope.launch {
             try {
                 adBlock.start()
-            } catch (_: Exception) {
+            } catch (t: Throwable) {
+                // Phone-failure audit (spec 025, 2026-12-03): the old
+                // `catch (Exception)` let an Error escape — an
+                // OutOfMemoryError compiling the filter lists on a
+                // low-RAM device is an uncaught coroutine exception,
+                // and the default handler kills the process. Fail-open
+                // the same way for any Throwable (cancellation is
+                // not a failure: it is rethrown).
+                if (t is CancellationException) throw t
                 // The engine stays empty (fail-open: nothing blocked)
                 // when the bundled list cannot load — a missing or
                 // corrupt asset, a failed seed, or a failed compile

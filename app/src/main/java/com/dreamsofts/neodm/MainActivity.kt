@@ -110,6 +110,7 @@ import com.dreamsofts.neodm.neo.NeoSettingsSyncState
 import com.dreamsofts.neodm.neo.NetworkAvailabilitySource
 import com.dreamsofts.neodm.neo.NeoViewModel
 import com.dreamsofts.neodm.neo.NeoViewModelFactory
+import com.dreamsofts.neodm.neo.StoragePermissionGate
 import com.dreamsofts.neodm.neo.ShortcutStore
 import com.dreamsofts.neodm.neo.collectNeoSettingsSync
 import com.neodm.ui.NeoDmApp
@@ -513,6 +514,22 @@ class MainActivity : FragmentActivity() {
         // Spec 021 (B-04): the default browser can change in system
         // settings while NeoDM is backgrounded — re-read on return.
         refreshDefaultBrowser()
+        // Phone-failure UX audit (2026-12-03): a download held for
+        // the storage permission survives "Open Settings" — if the
+        // user granted it in Settings, resume the held start on
+        // return. (The launcher result covers the in-app prompt;
+        // the Settings round-trip has no result callback, so this
+        // is its only resume path.) No held start = no-op; still
+        // denied = no-op. The grant re-enters the gated start, so
+        // the roaming / cap / warn gates still run.
+        neoStateRef?.let { state ->
+            if ((state.pendingStorageUrl != null || state.pendingStorageCapture != null) &&
+                ContextCompat.checkSelfPermission(this, StoragePermissionGate.PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                state.onStoragePermissionResult(granted = true, permanentlyDenied = false)
+            }
+        }
         // Spec 025 G2 (§11): the foreground clipboard listener is
         // registered here and unregistered in onPause — it can only
         // fire while the app is foregrounded. A copy made while the

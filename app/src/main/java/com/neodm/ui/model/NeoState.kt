@@ -922,6 +922,16 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** A download is waiting for the "use mobile data?" confirmation. Null = none. */
     var pendingWarnUrl by mutableStateOf<String?>(null)
         private set
+    /**
+     * Overflow queue for the warn-before-data dialog (phone-failure
+     * UX audit, 2026-12-03): bulk import / batch download parks one
+     * URL per link, and the single [pendingWarnUrl] slot used to be
+     * overwritten by each next link — confirming started only the
+     * last link and silently dropped the rest. Confirming the dialog
+     * starts the head URL plus every queued URL.
+     */
+    var pendingWarnUrlQueue by mutableStateOf<List<String>>(emptyList())
+        private set
     // ---- Storage permission (Beta Bug 3, Fulguris shape) ----
     /** The device API level (set by the host at startup; 0 = unknown, never gates). */
     var deviceApiLevel by mutableStateOf(0)
@@ -2548,9 +2558,18 @@ class NeoState(private val engine: NeoEngine? = null) {
         browserBridge?.dismissHideElementConfirm()
     }
 
+    /**
+     * Switches the bottom tab. The page URL is NOT cleared here:
+     * it belongs to the current browser tab (the host owns it), and
+     * switching to Downloads / Settings and back must return to the
+     * same page. Clearing it dropped the user to the NTP on every
+     * return (phone-failure UX audit, 2026-12-03: start a download
+     * → Downloads → Browser → home page, search gone). Home
+     * ([goHome]) and back-to-NTP ([handleBack]) still clear it
+     * deliberately — those are navigation, this is not.
+     */
     fun go(tab: NavTab) {
         subPage = null
-        pageUrl = null
         menuOpen = false
         navTab = tab
     }
@@ -2769,7 +2788,11 @@ class NeoState(private val engine: NeoEngine? = null) {
      * does it return to the Downloads tab (NeoDM is a download
      * manager; Downloads is the app's home, not the browser).
      * Fullscreen, sheets, menus, the tab switcher and sub-pages
-     * are dismissed before any navigation.
+     * are dismissed before any navigation. The page branches run
+     * only on the Browser tab (phone-failure UX audit, 2026-12-03):
+     * the page URL is now preserved across bottom-tab switches, so
+     * Back on Downloads must never drive the hidden WebView's
+     * history — it just returns to Downloads (a no-op there).
      */
     fun handleBack() {
         when {
@@ -2778,8 +2801,8 @@ class NeoState(private val engine: NeoEngine? = null) {
             menuOpen -> menuOpen = false
             tabsOpen -> tabsOpen = false
             subPage != null -> subPage = null
-            pageUrl != null && canGoBack -> goBack()
-            pageUrl != null -> pageUrl = null
+            navTab == NavTab.Browser && pageUrl != null && canGoBack -> goBack()
+            navTab == NavTab.Browser && pageUrl != null -> pageUrl = null
             else -> go(NavTab.Downloads)
         }
     }
@@ -2832,14 +2855,37 @@ class NeoState(private val engine: NeoEngine? = null) {
      * silently: no dialog, no toast, no row, no error.
      */
     val warnDialogPending: Boolean
-        get() = pendingWarnUrl != null || pendingWarnCapture != null
+        get() = pendingWarnUrl != null || pendingWarnUrlQueue.isNotEmpty() || pendingWarnCapture != null
+
+    /** How many downloads the warn dialog is about (1 = the usual single start). */
+    val pendingWarnCount: Int
+        get() = (if (pendingWarnUrl != null) 1 else 0) + pendingWarnUrlQueue.size +
+            (if (pendingWarnCapture != null) 1 else 0)
+
+    /**
+     * The file the warn dialog is about (null unless exactly one
+     * download is parked): the dialog names the file instead of
+     * asking about an anonymous "this download" (phone-failure UX
+     * audit, 2026-12-03 — the editor had already closed, so the
+     * user could no longer see which file the dialog meant).
+     */
+    val pendingWarnFileName: String?
+        get() = when {
+            pendingWarnCapture != null && pendingWarnUrl == null && pendingWarnUrlQueue.isEmpty() ->
+                pendingWarnCapture?.let { it.fileNameOverride ?: fileNameOf(it.url) }
+            pendingWarnUrl != null && pendingWarnCapture == null && pendingWarnUrlQueue.isEmpty() ->
+                pendingWarnUrl?.let { fileNameOf(it) }
+            else -> null
+        }
 
     /** The user confirmed the pending mobile-data download: start it now. */
     fun confirmWarnDownload() {
         pendingWarnCapture?.let { startCaptureNow(it) }
         pendingWarnCapture = null
         pendingWarnUrl?.let { startDownloadNow(it) }
+        pendingWarnUrlQueue.forEach { startDownloadNow(it) }
         pendingWarnUrl = null
+        pendingWarnUrlQueue = emptyList()
     }
 
     /** The user cancelled the pending mobile-data download. */
@@ -2849,6 +2895,7 @@ class NeoState(private val engine: NeoEngine? = null) {
         pendingWarnCapture?.swPrepared?.close()
         pendingWarnCapture = null
         pendingWarnUrl = null
+        pendingWarnUrlQueue = emptyList()
     }
 
     // ---- Storage permission (Beta Bug 3, Fulguris shape) ----
@@ -2861,9 +2908,14 @@ class NeoState(private val engine: NeoEngine? = null) {
      * held start re-enters the GATED entry point (not the `Now`
      * variant): the permission gate now passes, and the roaming /
      * cap / warn gates still run. On denial the held start is
-     * dropped — the user taps Start again — and the denial drives
-     * the rationale dialog (first denial) or the Settings dialog
-     * (permanent denial, or denied twice).
+     * RETAINED (phone-failure UX audit, 2026-12-03): the old code
+     * dropped it, so the rationale's "Try again" re-asked the
+     * permission and then — with nothing held — started nothing,
+     * and the user had to redo the whole capture/editor flow. The
+     * denial drives the rationale dialog (first denial) or the
+     * Settings dialog (permanent denial, or denied twice); a grant
+     * after either resumes the held start. Only an explicit abandon
+     * ([abandonHeldStorageStart]) drops it.
      */
     fun onStoragePermissionResult(granted: Boolean, permanentlyDenied: Boolean) {
         storageGranted = granted
@@ -2875,11 +2927,6 @@ class NeoState(private val engine: NeoEngine? = null) {
             return
         }
         storageDenials++
-        pendingStorageUrl = null
-        // The denied start never enqueues — its SW drain (if any)
-        // is closed instead of leaking the page-side stream.
-        pendingStorageCapture?.swPrepared?.close()
-        pendingStorageCapture = null
         if (permanentlyDenied || storageDenials >= 2) {
             storageRationaleVisible = false
             storageSettingsVisible = true
@@ -2894,10 +2941,35 @@ class NeoState(private val engine: NeoEngine? = null) {
         storageLaunchRequest++
     }
 
-    /** The user dismissed a storage dialog — the held start stays dropped. */
+    /**
+     * The user dismissed a storage dialog to go to system Settings
+     * ("Open Settings") — the dialogs hide but the held start is
+     * RETAINED, so granting in Settings resumes it on return
+     * (MainActivity.onResume re-enters the result). Dropping the
+     * held start is [abandonHeldStorageStart], not this.
+     */
     fun cancelStoragePermission() {
         storageRationaleVisible = false
         storageSettingsVisible = false
+    }
+
+    /**
+     * The user abandoned the held storage-permission start (the
+     * rationale / Settings dialog's Cancel or dismiss): the held
+     * start is dropped — its SW drain closed, its session cookie
+     * wiped — instead of leaking the page-side stream (phone-failure
+     * UX audit, 2026-12-03). This is the ONLY path that drops a
+     * held storage start besides a grant consuming it.
+     */
+    fun abandonHeldStorageStart() {
+        val held = pendingStorageUrl != null || pendingStorageCapture != null
+        pendingStorageUrl = null
+        pendingStorageCapture?.sessionCookie?.fill('\u0000')
+        pendingStorageCapture?.swPrepared?.close()
+        pendingStorageCapture = null
+        storageRationaleVisible = false
+        storageSettingsVisible = false
+        if (held) toast("Download cancelled")
     }
 
     // ---- Link context menu (spec 016, §4 — long-press a link) ----
@@ -3470,7 +3542,7 @@ class NeoState(private val engine: NeoEngine? = null) {
             addDownload(name, extensionOf(name), 100f)
         } else {
             current.startCapture(request)
-            showDownloads()
+            announceDownloadStarted()
         }
     }
 
@@ -3666,8 +3738,13 @@ class NeoState(private val engine: NeoEngine? = null) {
             return
         }
         // Beta: warn before using mobile data — ask on cellular, start on confirm.
+        // A warn already pending keeps its URL as the head; further
+        // links queue behind it (phone-failure UX audit, 2026-12-03
+        // — bulk import used to overwrite the single slot, so only
+        // the last link ever started).
         if (shouldWarnBeforeData(warnBeforeData, activeIsWifi)) {
-            pendingWarnUrl = link
+            if (pendingWarnUrl == null) pendingWarnUrl = link
+            else pendingWarnUrlQueue = pendingWarnUrlQueue + link
             return
         }
         startDownloadNow(link, demoSizeMb)
@@ -3682,7 +3759,7 @@ class NeoState(private val engine: NeoEngine? = null) {
             addDownload(name, extensionOf(name), demoSizeMb)
         } else {
             current.start(link)
-            showDownloads()
+            announceDownloadStarted()
         }
     }
 
@@ -3761,15 +3838,31 @@ class NeoState(private val engine: NeoEngine? = null) {
         }
     }
 
-    private fun showDownloads() {
+    /**
+     * A download started (phone-failure UX audit, 2026-12-03): the
+     * user STAYS where they are — 1DM starts the download in the
+     * browser and shows progress there (our ActiveDownloadProgressRow
+     * under the toolbar; tapping it opens Downloads). The old
+     * behaviour yanked the user to Downloads on every start AND
+     * cleared the page URL (go()), so returning to the browser
+     * showed the NTP and the search had to be redone. The list
+     * filter still resets to All so the new row is visible when the
+     * user does open Downloads.
+     *
+     * Phone-failure audit (2026-12-03, P1): this used to toast
+     * "Download started" before the engine enqueue had even run —
+     * the enqueue is async, so a probe failure left a Paused row
+     * while the user had been told it started. 1DM claims nothing
+     * here; the list row appearing is the feedback, and a real
+     * failure toasts its own message.
+     */
+    private fun announceDownloadStarted() {
         filter = DlFilter.All
-        go(NavTab.Downloads)
-        toast("Download started")
     }
 
     private fun addDownload(name: String, ext: String, sizeMb: Float) {
         downloads.add(0, Download(nextId++, name, ext, sizeMb, 1f, DlStatus.Running, 5.2f))
-        showDownloads()
+        announceDownloadStarted()
     }
 
     fun toggleDownload(id: Long) {

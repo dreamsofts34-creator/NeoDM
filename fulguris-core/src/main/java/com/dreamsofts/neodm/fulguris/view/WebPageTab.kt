@@ -107,6 +107,7 @@ import com.dreamsofts.neodm.fulguris.FulgurisCorePreferences
 import com.dreamsofts.neodm.fulguris.FulgurisHost
 import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
 import com.dreamsofts.neodm.fulguris.browser.TabModel
+import com.dreamsofts.neodm.fulguris.browser.formatTabCreateFailureDetail
 import com.dreamsofts.neodm.fulguris.documentstart.DocumentStartScripts
 import com.dreamsofts.neodm.fulguris.documentstart.HideElementPickerBridge
 import com.dreamsofts.neodm.fulguris.documentstart.HideElementPickerScript
@@ -417,19 +418,45 @@ class WebPageTab(
 
     /**
      * This method sets the tab as the foreground tab or a background tab.
+     *
+     * Phone-failure audit (spec 025, 2026-12-03): the thaw — a frozen
+     * tab builds its WebView here — can throw (a broken system
+     * WebView throws in createWebView, a host hook throws), and the
+     * old code let that throw propagate out of the setter, through
+     * `TabsManager.tabChanged`, and kill the process on the restore
+     * switch, with no tab ever opening. 1DM's rule (§12) is the
+     * dialog, never a process death: a failed thaw is contained —
+     * the partial WebView is destroyed, the frozen initializer is
+     * KEPT so a later foreground retries the build, the failure is
+     * recorded for the dialog's detail, and the setter returns
+     * normally. The manager's `onTabChanged` sees the null WebView
+     * and reports the dialog instead of dereferencing it.
      */
     var isForeground: Boolean = false
         set(aIsForeground) {
             field = aIsForeground
             if (isForeground) {
                 // When frozen tab goes foreground we need to load its bundle in webView
-                latentTabInitializer?.apply {
-		            // Lazy creation of our WebView
-                    createWebView()
-                    // Load bundle in WebView
-                    initializeContent(this)
-                    // Discard tab initializer since we just consumed it
-                    latentTabInitializer = null
+                val initializer = latentTabInitializer
+                if (initializer != null) {
+                    try {
+                        // Lazy creation of our WebView
+                        createWebView()
+                        // Load bundle in WebView
+                        initializeContent(initializer)
+                        // Discard tab initializer since we just consumed it
+                        latentTabInitializer = null
+                    } catch (ex: Throwable) {
+                        FulgurisLog.e(ex, "Failed to thaw tab $id")
+                        thawFailure = ex
+                        // A half-built WebView is unusable — destroy
+                        // it (best effort) so the next foreground
+                        // rebuilds from scratch; the frozen
+                        // initializer above stays, so the retry has
+                        // something to restore from.
+                        runCatching { webView?.autoDestruction() }
+                        webView = null
+                    }
                 }
             } else {
                 // A tab sent to the background is not so new anymore
@@ -437,6 +464,24 @@ class WebPageTab(
             }
             host.onTabChanged(this)
         }
+
+    /**
+     * The thaw failure the last foreground attempt recorded, if any
+     * — consumed by [takeThawFailureDetail] for the tab-creation
+     * failure dialog (1DM §12: the dialog shows the error message +
+     * exception class). Null when the last thaw succeeded or no
+     * thaw was attempted.
+     */
+    private var thawFailure: Throwable? = null
+
+    /**
+     * The failure dialog's detail for the last failed thaw, or null
+     * when nothing was recorded — consumed exactly once, so a later
+     * null-WebView report (a tab destroyed without a thaw) falls
+     * back to the generic detail instead of re-showing a stale one.
+     */
+    fun takeThawFailureDetail(): String? =
+        thawFailure?.let { formatTabCreateFailureDetail(it) }.also { thawFailure = null }
     /**
      * Gets whether or not the page rendering is inverted or not. The main purpose of this is to
      * indicate that JavaScript should be run at the end of a page load to invert only the images
@@ -1201,7 +1246,27 @@ class WebPageTab(
      * Save the state of this tab and return it as a [Bundle].
      */
     fun saveState(): Bundle {
-         return getModel().toBundle()
+        // Phone-failure audit (spec 025, 2026-12-03): the session
+        // save runs on the navigation path (openOrLoadUrl →
+        // syncTabsToState → saveState), so a tab whose WebView state
+        // cannot be saved must not kill the navigation that
+        // triggered it. The fallback persists the URL/title/mode
+        // with no WebView state — the tab restores by re-loading its
+        // URL instead of restoring its bundle.
+        return try {
+            getModel().toBundle()
+        } catch (ex: Exception) {
+            FulgurisLog.w(ex, "saveState: full state failed, persisting URL only for $url")
+            runCatching {
+                TabModel(url, title, desktopMode, darkMode, favicon, searchQuery, searchActive, null)
+                    .toBundle()
+            }.getOrElse {
+                Bundle(ClassLoader.getSystemClassLoader()).apply {
+                    putString(TabModel.URL_KEY, url)
+                    putString(TabModel.TAB_TITLE_KEY, title)
+                }
+            }
+        }
     }
     /**
      * Pause the current WebView instance.
@@ -1695,8 +1760,27 @@ class WebPageTab(
                 host.onSpecialUrl(aUrl)
             }
         } else {
-            if (applySettings) applyPerSiteSettingsForNavigation(aUrl)
-            webView?.loadUrl(aUrl, requestHeaders)
+            // Phone-failure audit (spec 025, 2026-12-03): this is the
+            // search-submit path (omnibox → openOrLoadUrl → here), and
+            // both calls below used to run unguarded on the main
+            // thread — a throw in the per-site settings application
+            // (WebSettings / profile-header calls on the device's
+            // System WebView) or in the platform loadUrl killed the
+            // app the moment the owner searched, before onPageStarted
+            // could re-arm the crash marker and before any tab
+            // opened. 1DM applies the same per-site settings before
+            // the load, but NeoDM's settings path additionally runs
+            // the profile custom-header sync + Sec-CH-UA hints —
+            // platform calls 1DM never makes. Fail-open: a throwing
+            // settings step is logged and the load still goes out
+            // with the current settings; a throwing load is logged
+            // and the tab keeps its previous state.
+            if (applySettings) {
+                runCatching { applyPerSiteSettingsForNavigation(aUrl) }
+                    .onFailure { FulgurisLog.e(it, "loadUrl: per-site settings failed open for $aUrl") }
+            }
+            runCatching { webView?.loadUrl(aUrl, requestHeaders) }
+                .onFailure { FulgurisLog.e(it, "loadUrl: WebView.loadUrl failed open for $aUrl") }
         }
     }
 

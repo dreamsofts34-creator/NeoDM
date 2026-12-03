@@ -129,4 +129,90 @@ class StoragePermissionGateTest {
         assertEquals(1, state.storageLaunchRequest)
         assertTrue(engine.started.isEmpty())
     }
+
+    @Test
+    fun `denying keeps the held start so Try again resumes it (phone-failure UX)`() {
+        val engine = FakeEngine()
+        val state = NeoState(engine = engine)
+        state.deviceApiLevel = 30
+        state.storageGranted = false
+        state.activeIsWifi = true // skip the warn gate: the grant must reach the engine
+        state.startDownload("https://download.test/file.zip")
+        assertEquals("https://download.test/file.zip", state.pendingStorageUrl)
+        state.onStoragePermissionResult(granted = false, permanentlyDenied = false)
+        assertTrue(state.storageRationaleVisible)
+        // The held start survives the denial — the old code dropped
+        // it here, so "Try again" + grant started nothing.
+        assertEquals("https://download.test/file.zip", state.pendingStorageUrl)
+        state.retryStoragePermission()
+        assertEquals(2, state.storageLaunchRequest)
+        state.onStoragePermissionResult(granted = true, permanentlyDenied = false)
+        assertNull(state.pendingStorageUrl)
+        assertEquals(listOf("https://download.test/file.zip"), engine.started)
+    }
+
+    @Test
+    fun `denying keeps the held capture (phone-failure UX)`() {
+        val engine = FakeEngine()
+        val state = NeoState(engine = engine)
+        state.deviceApiLevel = 30
+        state.storageGranted = false
+        state.activeIsWifi = true
+        val drain = RecordingDrain()
+        val request = EnqueueRequest(url = "https://download.test/clip.mp4", swPrepared = drain)
+        state.startCapture(request)
+        state.onStoragePermissionResult(granted = false, permanentlyDenied = false)
+        assertEquals(request, state.pendingStorageCapture)
+        assertFalse(drain.closed)
+        state.onStoragePermissionResult(granted = true, permanentlyDenied = false)
+        assertNull(state.pendingStorageCapture)
+        assertEquals(listOf("https://download.test/clip.mp4"), engine.started)
+    }
+
+    @Test
+    fun `abandoning the storage dialog drops the held start and closes its drain (phone-failure UX)`() {
+        val engine = FakeEngine()
+        val state = NeoState(engine = engine)
+        state.deviceApiLevel = 30
+        state.storageGranted = false
+        state.activeIsWifi = true
+        val drain = RecordingDrain()
+        val request = EnqueueRequest(url = "https://download.test/clip.mp4", swPrepared = drain)
+        state.startCapture(request)
+        state.onStoragePermissionResult(granted = false, permanentlyDenied = false)
+        state.abandonHeldStorageStart()
+        assertNull(state.pendingStorageCapture)
+        assertTrue(drain.closed)
+        assertFalse(state.storageRationaleVisible)
+        assertFalse(state.storageSettingsVisible)
+        assertEquals("Download cancelled", state.toastMessage)
+        assertTrue(engine.started.isEmpty())
+    }
+
+    @Test
+    fun `cancel for Settings keeps the held start for the onResume resume (phone-failure UX)`() {
+        val state = NeoState()
+        state.deviceApiLevel = 30
+        state.storageGranted = false
+        state.startDownload("https://download.test/file.zip")
+        state.onStoragePermissionResult(granted = false, permanentlyDenied = false)
+        // "Open Settings" hides the dialogs without abandoning.
+        state.cancelStoragePermission()
+        assertFalse(state.storageRationaleVisible)
+        assertEquals("https://download.test/file.zip", state.pendingStorageUrl)
+    }
+
+    /** A drain that records whether it was closed (never delivers bytes). */
+    private class RecordingDrain(
+        override val id: String = "sw-test-1",
+        override val expectedLength: Long = -1L,
+    ) : com.dreamsofts.neodm.engine.SwPreparedDrain {
+        var closed = false
+        override fun drain(
+            out: java.io.OutputStream,
+            isCancelled: () -> Boolean,
+            onProgress: (Int) -> Unit,
+        ): Long = 0L
+        override fun close() { closed = true }
+    }
 }

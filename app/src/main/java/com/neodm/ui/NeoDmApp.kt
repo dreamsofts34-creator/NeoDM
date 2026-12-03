@@ -122,6 +122,18 @@ fun NeoDmApp(
     // Dismiss in the snackbar. (The old 8 s auto-dismiss lived
     // here; it dropped the held pop-up with the notice.)
 
+    // The blocked-download notice (spec 025 §9; 1DM's 3000 ms
+    // SnackBar — phone-failure UX audit, 2026-12-03: the state
+    // existed and the host set it, but nothing ever rendered it, so
+    // a blocked download vanished silently). The key restarts the
+    // timer for each new block.
+    LaunchedEffect(state.blockedDownloadKey) {
+        if (state.blockedDownloadUrl != null) {
+            delay(3000)
+            state.dismissBlockedDownload()
+        }
+    }
+
     // Remember each screen's scroll position across tab switches.
     val screens = rememberSaveableStateHolder()
     val clipboard = LocalClipboardManager.current
@@ -163,11 +175,17 @@ fun NeoDmApp(
         SystemBarIcons(darkBackground = c.isDark)
         BackHandler(
             enabled = state.fullscreenActive || state.sheetOpen || state.menuOpen || state.tabsOpen ||
-                state.subPage != null || state.pageUrl != null || state.navTab != NavTab.Downloads,
+                state.subPage != null || (state.navTab == NavTab.Browser && state.pageUrl != null) ||
+                state.navTab != NavTab.Downloads,
         ) {
             // The decision lives in NeoState.handleBack (spec 021 A-01)
             // so it is unit-testable; the enabled condition mirrors
-            // it exactly (some branch would run).
+            // it exactly (some branch would run). The page branch is
+            // Browser-only (phone-failure UX audit, 2026-12-03): the
+            // page URL is preserved across bottom-tab switches, so a
+            // Back press on Downloads must not claim to handle
+            // anything — otherwise Back would stop exiting the app
+            // there while doing nothing.
             state.handleBack()
         }
 
@@ -353,8 +371,19 @@ fun NeoDmApp(
                     onDismissRequest = { state.cancelWarnDownload() },
                     title = { Text("Use mobile data?", fontWeight = FontWeight.Bold) },
                     text = {
+                        // The dialog names the file (phone-failure UX
+                        // audit, 2026-12-03): the editor had already
+                        // closed when this dialog appeared, so "this
+                        // download" no longer said which file it
+                        // meant. A bulk confirm names the count.
+                        val count = state.pendingWarnCount
+                        val name = state.pendingWarnFileName
                         Text(
-                            "You are on mobile data. This download will use your mobile data allowance.",
+                            when {
+                                count > 1 -> "You are on mobile data. These $count downloads will use your mobile data allowance."
+                                name != null -> "You are on mobile data. “$name” will use your mobile data allowance."
+                                else -> "You are on mobile data. This download will use your mobile data allowance."
+                            },
                             color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
                         )
                     },
@@ -370,7 +399,7 @@ fun NeoDmApp(
             // and re-asks; denied twice / permanently opens Settings.
             if (state.storageRationaleVisible) {
                 AlertDialog(
-                    onDismissRequest = { state.cancelStoragePermission() },
+                    onDismissRequest = { state.abandonHeldStorageStart() },
                     title = { Text("Storage permission needed", fontWeight = FontWeight.Bold) },
                     text = {
                         Text(
@@ -382,13 +411,13 @@ fun NeoDmApp(
                         TextButton(onClick = { state.retryStoragePermission() }) { Text("Try again") }
                     },
                     dismissButton = {
-                        TextButton(onClick = { state.cancelStoragePermission() }) { Text("Cancel") }
+                        TextButton(onClick = { state.abandonHeldStorageStart() }) { Text("Cancel") }
                     },
                 )
             }
             if (state.storageSettingsVisible) {
                 AlertDialog(
-                    onDismissRequest = { state.cancelStoragePermission() },
+                    onDismissRequest = { state.abandonHeldStorageStart() },
                     title = { Text("Storage permission denied", fontWeight = FontWeight.Bold) },
                     text = {
                         Text(
@@ -398,6 +427,10 @@ fun NeoDmApp(
                     },
                     confirmButton = {
                         TextButton(onClick = {
+                            // Hide the dialogs but KEEP the held start
+                            // (cancelStoragePermission, not abandon):
+                            // granting in Settings resumes it on
+                            // return via MainActivity.onResume.
                             state.cancelStoragePermission()
                             val intent = Intent(
                                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -407,7 +440,7 @@ fun NeoDmApp(
                         }) { Text("Open Settings") }
                     },
                     dismissButton = {
-                        TextButton(onClick = { state.cancelStoragePermission() }) { Text("Cancel") }
+                        TextButton(onClick = { state.abandonHeldStorageStart() }) { Text("Cancel") }
                     },
                 )
             }
@@ -437,6 +470,8 @@ fun NeoDmApp(
                 TabClosedUndoSnackbar(state)
             } else if (state.blockedPopupDomain != null) {
                 BlockedPopupSnackbar(state)
+            } else if (state.blockedDownloadUrl != null) {
+                BlockedDownloadSnackbar(state)
             } else {
                 state.toastMessage?.let { message ->
                     Text(
@@ -534,6 +569,52 @@ fun androidx.compose.foundation.layout.BoxScope.BlockedPopupSnackbar(state: NeoS
             }
             TextButton(onClick = { state.allowBlockedPopupForSite() }) {
                 Text("Always allow", color = c.pri, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/**
+ * "Download blocked" (spec 025 §9; 1DM's 3000 ms SnackBar with
+ * action — phone-failure UX audit, 2026-12-03: the state and the
+ * host call sites existed but no composable rendered it, so a
+ * blocked download vanished silently). Allow once re-opens the
+ * editor for the blocked URL anyway (the user's explicit override);
+ * Dismiss drops it. The 3 s auto-dismiss lives in the LaunchedEffect
+ * in [NeoDmApp]; this snackbar only renders the state.
+ */
+@Composable
+fun androidx.compose.foundation.layout.BoxScope.BlockedDownloadSnackbar(state: NeoState) {
+    val c = Neo.colors
+    val url = state.blockedDownloadUrl ?: return
+    val rule = state.blockedDownloadRule
+    Column(
+        Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+            .padding(start = 20.dp, end = 20.dp, bottom = 92.dp)
+            .background(c.ink, RoundedCornerShape(14.dp))
+            .padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+    ) {
+        Text(
+            "Download blocked", color = c.bg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+        Text(
+            url, color = c.bg.copy(alpha = 0.75f), fontSize = 12.sp,
+            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+        if (rule != null) {
+            Text(
+                "Blocked by: $rule", color = c.bg.copy(alpha = 0.75f), fontSize = 12.sp,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { state.dismissBlockedDownload() }) {
+                Text("Dismiss", color = c.pri, fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = { state.allowBlockedDownloadOnce() }) {
+                Text("Allow once", color = c.pri, fontWeight = FontWeight.Bold)
             }
         }
     }

@@ -95,3 +95,68 @@ class CrashRestoreDropTest {
         assertEquals(listOf(0, 7), recent)
     }
 }
+
+/**
+ * Phone-failure audit (spec 025, 2026-12-03): the restore switch
+ * must always select a real tab. The persisted current index is the
+ * last recent entry when valid; a stale file (a -1 written before
+ * the `recentIndicesFor` fix, or an out-of-range index) falls back
+ * to the last tab instead of selecting nothing — the old
+ * `tabChanged(savedRecentTabsIndices.last())` with a -1 last entry
+ * returned early and the app opened with NO tab selected.
+ */
+@RunWith(RobolectricTestRunner::class)
+class RestoreCurrentIndexTest {
+
+    @Test
+    fun `valid last recent index wins`() {
+        assertEquals(1, resolveRestoreCurrentIndex(listOf(0, 2, 1), 3))
+    }
+
+    @Test
+    fun `a -1 last index falls back to the last tab`() {
+        assertEquals(2, resolveRestoreCurrentIndex(listOf(0, -1), 3))
+    }
+
+    @Test
+    fun `an out-of-range last index falls back to the last tab`() {
+        assertEquals(1, resolveRestoreCurrentIndex(listOf(0, 7), 2))
+    }
+
+    @Test
+    fun `empty recent indices fall back to the last tab`() {
+        assertEquals(2, resolveRestoreCurrentIndex(emptyList(), 3))
+    }
+
+    @Test
+    fun `no tabs resolves to -1`() {
+        assertEquals(-1, resolveRestoreCurrentIndex(listOf(0), 0))
+    }
+}
+
+/**
+ * Phone-failure audit (spec 025, 2026-12-03): the persisted recent
+ * indices never contain -1. A recent tab with no savable position
+ * (a retried crashed tab, `excludeFromSession`) is dropped from the
+ * list instead of persisting as -1 — the -1 defeated the crash-loop
+ * drop and the restore switch.
+ */
+@RunWith(RobolectricTestRunner::class)
+class RecentIndicesForTest {
+
+    @Test
+    fun `recent order is preserved with savable positions`() {
+        assertEquals(listOf(2, 0, 1), recentIndicesFor(listOf("a", "b", "c"), listOf("c", "a", "b")))
+    }
+
+    @Test
+    fun `an unsavable recent tab is dropped, not written as -1`() {
+        // "x" is recent (a retried crashed tab) but not savable.
+        assertEquals(listOf(0, 1), recentIndicesFor(listOf("a", "b"), listOf("a", "x", "b")))
+    }
+
+    @Test
+    fun `an all-unsavable recent list persists empty`() {
+        assertEquals(emptyList<Int>(), recentIndicesFor(listOf("a"), listOf("x", "y")))
+    }
+}

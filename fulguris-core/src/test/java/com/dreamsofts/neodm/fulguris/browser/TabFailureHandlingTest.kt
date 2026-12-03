@@ -25,6 +25,7 @@ import com.dreamsofts.neodm.fulguris.favicon.FaviconModel
 import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
 import com.dreamsofts.neodm.fulguris.ssl.SslState
 import com.dreamsofts.neodm.fulguris.utils.FileUtils
+import com.dreamsofts.neodm.fulguris.view.FreezableBundleInitializer
 import com.dreamsofts.neodm.fulguris.view.HomePageInitializer
 import com.dreamsofts.neodm.fulguris.view.IncognitoPageInitializer
 import com.dreamsofts.neodm.fulguris.view.LayerType
@@ -409,5 +410,108 @@ class WebPageTabRenderProcessGoneTest {
         val tab = fixture.newTab()
         assertTrue(tab.onRenderProcessGone(tab.webView, FakeDetail(crashed = true)))
         assertEquals(listOf(tab), fixture.host.renderProcessGoneTabs)
+    }
+}
+
+/**
+ * Phone-failure audit (spec 025, 2026-12-03): the thaw and the
+ * search submit must fail open, never kill the process.
+ *
+ * - A frozen tab whose WebView build throws (a broken system
+ *   WebView) must contain the failure in the foreground setter and
+ *   report the 1DM §12 dialog from the restore switch — the old
+ *   code let the throw propagate out of `tabChanged` (and the old
+ *   `webView!!` in `onTabChanged` NPE'd when the thaw left no
+ *   WebView), so the app crashed on open with no tab ever opening.
+ * - A search `loadUrl` whose per-site settings throw (a WebSettings
+ *   / profile-header call the device's WebView rejects) must still
+ *   return normally and still load the URL — the old unguarded
+ *   call killed the app the moment the owner searched, before
+ *   onPageStarted could re-arm the crash marker.
+ */
+@RunWith(RobolectricTestRunner::class)
+class PhoneFailureThawAndLoadTest {
+
+    private val fixture = TabFailureFixture()
+
+    @Before
+    fun setUp() = fixture.setUp()
+
+    /** Per-site settings that throw only for the search domain. */
+    private class ThrowingSearchDomainSettings : DomainSettings by TabFailureFixture.FakeDomainSettings() {
+        override fun javaScriptEnabled(domain: String): Boolean =
+            if (domain == "www.google.com") throw IllegalStateException("settings boom")
+            else true
+    }
+
+    private fun frozenTab(): WebPageTab {
+        val model = TabModel(
+            "https://www.google.com/search?q=test",
+            "test",
+            false,
+            false,
+            Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888),
+            "",
+            false,
+            Bundle(),
+        )
+        return fixture.manager.newTab(FreezableBundleInitializer(model), false)
+    }
+
+    @Test
+    fun `a thaw that throws does not kill the restore switch`() {
+        val tab = frozenTab()
+        assertNull(tab.webView)
+        assertTrue(tab.isFrozen)
+        fixture.host.throwOnTabWebViewCreated =
+            IllegalStateException("WebView constructor failed")
+        // The restore switch — the exact call setupTabs makes.
+        fixture.manager.tabChanged(0, false, false)
+        // No throw, no NPE from the old `webView!!`: the dialog was
+        // reported with the thaw's own detail, and the tab stays
+        // frozen so a later foreground retries the build.
+        assertEquals(1, fixture.host.tabCreateFailedDetails.size)
+        val detail = fixture.host.tabCreateFailedDetails.single()!!
+        assertTrue(detail.contains("WebView constructor failed"))
+        assertTrue(detail.contains("IllegalStateException"))
+        assertNull(tab.webView)
+        assertTrue(tab.isFrozen)
+    }
+
+    @Test
+    fun `a thaw that throws is retryable on the next foreground`() {
+        val tab = frozenTab()
+        fixture.host.throwOnTabWebViewCreated =
+            IllegalStateException("WebView constructor failed")
+        tab.isForeground = true
+        assertNull(tab.webView)
+        assertTrue(tab.isFrozen)
+        // The host hook heals: the retry builds the WebView.
+        fixture.host.throwOnTabWebViewCreated = null
+        tab.isForeground = true
+        assertTrue(tab.webView != null)
+        assertFalse(tab.isFrozen)
+    }
+
+    @Test
+    fun `a search loadUrl with throwing per-site settings still loads`() {
+        val tab = WebPageTab(
+            fixture.app,
+            UrlInitializer("https://example.com"),
+            false,
+            HomePageInitializer(),
+            IncognitoPageInitializer(),
+            fixture.host,
+            TabFailureFixture.FakePrefs(),
+            ThrowingSearchDomainSettings(),
+            TabFailureFixture.AllowAllNetworkAdBlock(),
+            FaviconModel(fixture.app),
+            WebRtcPermissionsModel(),
+            newTabTitle = "New tab",
+        )
+        // Must not throw — the settings failure is logged and the
+        // load still goes out with the current settings.
+        tab.loadUrl("https://www.google.com/search?q=test")
+        assertEquals("https://www.google.com/search?q=test", tab.url)
     }
 }

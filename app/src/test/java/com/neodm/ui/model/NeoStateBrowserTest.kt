@@ -41,7 +41,8 @@ class NeoStateBrowserTest {
         // Spec 025 Batch G1 (§9): the blocked-download snackbar's
         // "Allow" — the hand-off re-opens the editor bypassing the
         // ad-block check for this one download.
-        override fun allowBlockedDownload(url: String) {}
+        var lastAllowedDownloadUrl: String? = null
+        override fun allowBlockedDownload(url: String) { lastAllowedDownloadUrl = url }
         var lastLinkEditor: Triple<String, String?, Long?>? = null
         override fun openLinkDownloadEditor(url: String, mimeType: String?, sizeBytes: Long?) {
             lastLinkEditor = Triple(url, mimeType, sizeBytes)
@@ -205,6 +206,72 @@ class NeoStateBrowserTest {
         assertEquals(1, state.visitedPages.size)
         assertEquals(1, state.history.size)
         assertEquals("https://example.com", state.history[0].url)
+    }
+
+    @Test
+    fun `go() keeps the page URL across bottom-tab switches (phone-failure UX)`() {
+        val state = stateWithTab()
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.go(NavTab.Downloads)
+        assertEquals(NavTab.Downloads, state.navTab)
+        assertEquals("https://example.com/page", state.pageUrl)
+        state.go(NavTab.Browser)
+        assertEquals("https://example.com/page", state.pageUrl)
+    }
+
+    @Test
+    fun `starting a download from the browser stays in the browser (phone-failure UX)`() {
+        val state = NeoState()
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/search?q=neo"
+        state.activeIsWifi = true // skip the warn gate: the start must land, not park
+        state.startDownload("https://cdn.example.org/file.zip")
+        assertEquals(NavTab.Browser, state.navTab)
+        assertEquals("https://example.com/search?q=neo", state.pageUrl)
+        // No success is claimed here (phone-failure audit): the row
+        // appearing is the feedback, never a "Download started"
+        // toast before the engine has run.
+        assertNull(state.toastMessage)
+        assertEquals(DlFilter.All, state.filter)
+        assertEquals(1, state.downloads.count { it.name == "file.zip" })
+    }
+
+    @Test
+    fun `back on Downloads with a page open does not drive the hidden WebView (phone-failure UX)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.canGoBack = true
+        state.go(NavTab.Downloads)
+        state.handleBack()
+        assertEquals(0, bridge.goBackCalls)
+        assertEquals(NavTab.Downloads, state.navTab)
+        assertEquals("https://example.com/page", state.pageUrl)
+    }
+
+    @Test
+    fun `blocked download shows the notice and Allow once clears it (phone-failure UX)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.showBlockedDownloadNotice = true
+        state.showBlockedDownload("https://cdn.example.org/file.zip", "||ads.example^")
+        assertEquals("https://cdn.example.org/file.zip", state.blockedDownloadUrl)
+        assertEquals("||ads.example^", state.blockedDownloadRule)
+        state.allowBlockedDownloadOnce()
+        assertNull(state.blockedDownloadUrl)
+        assertEquals("https://cdn.example.org/file.zip", bridge.lastAllowedDownloadUrl)
+    }
+
+    @Test
+    fun `blocked download stays silent when the notice is off (phone-failure UX)`() {
+        val state = stateWithTab()
+        state.showBlockedDownloadNotice = false
+        state.showBlockedDownload("https://cdn.example.org/file.zip", "||ads.example^")
+        assertNull(state.blockedDownloadUrl)
     }
 
     @Test

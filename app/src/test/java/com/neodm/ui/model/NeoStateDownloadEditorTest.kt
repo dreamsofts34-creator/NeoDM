@@ -276,6 +276,20 @@ class NeoStateDownloadEditorTest {
     }
 
     @Test
+    fun `starting a download does not claim success before the engine runs (phone-failure audit)`() {
+        // The announce used to toast "Download started" before the
+        // async enqueue had run — a probe failure then left a Paused
+        // row while the user had been told it started. The row
+        // appearing is the feedback now; no success is claimed here.
+        val (state, engine) = stateWithEngine()
+        state.openDownloadEditor(media())
+        state.confirmDownloadEditor("clip.mp4", null, null)
+        assertEquals(1, engine.captures.size)
+        assertNull(state.toastMessage)
+        assertEquals(DlFilter.All, state.filter)
+    }
+
+    @Test
     fun `warn dialog is pending for a parked browser capture (spec 023 B-01)`() {
         val (state, engine) = stateWithEngine()
         state.warnBeforeData = true
@@ -305,6 +319,70 @@ class NeoStateDownloadEditorTest {
         state.confirmWarnDownload()
         assertEquals(1, engine.startedUrls.size)
         assertFalse(state.warnDialogPending)
+    }
+
+    @Test
+    fun `warn queue - bulk starts on mobile data all confirm (phone-failure UX)`() {
+        val (state, engine) = stateWithEngine()
+        state.warnBeforeData = true
+        state.activeIsWifi = false
+        state.startDownload("https://cdn.example.org/one.zip")
+        state.startDownload("https://cdn.example.org/two.zip")
+        state.startDownload("https://cdn.example.org/three.zip")
+        assertEquals("https://cdn.example.org/one.zip", state.pendingWarnUrl)
+        assertEquals(
+            listOf("https://cdn.example.org/two.zip", "https://cdn.example.org/three.zip"),
+            state.pendingWarnUrlQueue,
+        )
+        assertEquals(3, state.pendingWarnCount)
+        assertTrue(state.warnDialogPending)
+        state.confirmWarnDownload()
+        assertEquals(
+            listOf(
+                "https://cdn.example.org/one.zip",
+                "https://cdn.example.org/two.zip",
+                "https://cdn.example.org/three.zip",
+            ),
+            engine.startedUrls,
+        )
+        assertFalse(state.warnDialogPending)
+        assertNull(state.pendingWarnUrl)
+        assertTrue(state.pendingWarnUrlQueue.isEmpty())
+    }
+
+    @Test
+    fun `warn cancel clears the queued urls too (phone-failure UX)`() {
+        val (state, engine) = stateWithEngine()
+        state.warnBeforeData = true
+        state.activeIsWifi = false
+        state.startDownload("https://cdn.example.org/one.zip")
+        state.startDownload("https://cdn.example.org/two.zip")
+        state.cancelWarnDownload()
+        assertNull(state.pendingWarnUrl)
+        assertTrue(state.pendingWarnUrlQueue.isEmpty())
+        assertFalse(state.warnDialogPending)
+        assertTrue(engine.startedUrls.isEmpty())
+    }
+
+    @Test
+    fun `warn dialog names the single parked file (phone-failure UX)`() {
+        val (state, _) = stateWithEngine()
+        state.warnBeforeData = true
+        state.activeIsWifi = false
+        state.startDownload("https://cdn.example.org/clip.mp4")
+        assertEquals("clip.mp4", state.pendingWarnFileName)
+        assertEquals(1, state.pendingWarnCount)
+    }
+
+    @Test
+    fun `warn dialog has no single file name for a bulk confirm (phone-failure UX)`() {
+        val (state, _) = stateWithEngine()
+        state.warnBeforeData = true
+        state.activeIsWifi = false
+        state.startDownload("https://cdn.example.org/one.zip")
+        state.startDownload("https://cdn.example.org/two.zip")
+        assertNull(state.pendingWarnFileName)
+        assertEquals(2, state.pendingWarnCount)
     }
 
     @Test

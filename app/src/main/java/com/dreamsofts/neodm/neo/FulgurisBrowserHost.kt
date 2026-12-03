@@ -117,6 +117,7 @@ import com.neodm.ui.model.extensionOf
 import com.neodm.ui.model.fileNameOf
 import com.neodm.ui.model.hostOf
 import com.neodm.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -1102,6 +1103,26 @@ class FulgurisBrowserHost(
 
     override fun notifyTabViewInitialized() {
         tabsReady = true
+        // Phone-failure audit (spec 025, 2026-12-03): the startup
+        // marker's clean signal. Until now the ONLY clean signal was
+        // a page finish (onPageFinished → markCleanStartup) — but the
+        // home tab loads nothing (HomePageInitializer.initialize is
+        // a no-op; the host shows the Compose NTP), so a session that
+        // never loads a page NEVER cleared its marker: EVERY start
+        // after the first read lastStartCrashed=true and the
+        // crash-loop guard dropped the current tab on EVERY start,
+        // clean or not. The restore completing IS the clean signal
+        // for startup: the session restored and the current tab
+        // switched to a live WebView (setupTabs calls this after the
+        // switch on purpose). A crash mid-load is still recorded —
+        // onPageStarted re-arms the marker for every navigation.
+        // The live-WebView gate matters: a restore whose switch
+        // failed (the thaw threw) must NOT clear the marker, or the
+        // next start would re-thaw the same broken tab instead of
+        // dropping it.
+        if (currentTab()?.webView != null || tabsManager.size() == 0) {
+            safeMode?.markCleanStartup()
+        }
         syncTabsToState()
         syncRecentlyClosed()
     }
@@ -1452,7 +1473,13 @@ class FulgurisBrowserHost(
             sniffer.observe(tabId, requestUrl, request.method) != null
         }
         if (captured && !alreadySeen && currentTabId?.toString() == tabId) {
-            refreshDetectedMedia()
+            // Phone-failure audit (spec 025, 2026-12-03): this runs
+            // on the WebView's network thread (shouldInterceptRequest),
+            // but refreshDetectedMedia mutates Compose snapshot state
+            // (detectedMedia / feedMedia) — that write belongs on the
+            // main thread. Post it to the host scope instead of
+            // touching UI state from a network thread.
+            hostScope.launch { refreshDetectedMedia() }
         }
         return null
     }
@@ -2473,120 +2500,142 @@ class FulgurisBrowserHost(
         val tabId = tab?.id?.toString().orEmpty()
         val referer = request.referer ?: tab?.url
         NeoLog.i(LogTags.BROWSER, "Download hand-off: ${NeoLog.sanitizeUrl(request.url)}")
-        // 1. The refresh session (§10) FIRST — a refresh capture
-        //    re-probes its fresh URL through the engine. The
-        //    refresh path prepares through its own trigger inside
-        //    [resolveRefreshCapture] (final re-audit F-1, 2026-12-03),
-        //    so a worker-served fresh URL drains instead of fetching
-        //    over plain HTTP.
-        val session = refreshCoordinator?.sessionForTab(tabId)
-        if (session != null) {
-            resolveRefreshCapture(request, tabId, session, takePendingSwPreparedFor(request.url))
-            return
-        }
-        // 2. The SW Prepared for THIS url (SW trigger fix 2026-12-03,
-        //    R-1): take an already-prepared stream, else prepare
-        //    FIRST when the tab's worker can serve the URL — the
-        //    trigger that was dead (the flag could never be true on
-        //    a first download, so no prepare ever ran and every
-        //    worker-served download fetched over plain HTTP). A
-        //    failed / timed-out prepare returns null and the
-        //    hand-off falls back to HTTP, exactly as before.
-        //    Gap 16 (2026-12-03): take-for-url — a Prepared for a
-        //    different url stays pending for its own capture instead
-        //    of being taken and dropped here.
-        val prepared = prepareSwForDownload(
-            request.url,
-            request.mimeType,
-            request.contentLength.takeIf { it > 0 },
-        )
-        // 3. The ad-block check (§9.1) — background thread. SKIPPED
-        //    for a pre-vetted SW Prepared (§9: a DownloadInfo already
-        //    exists on the view — the SW bridge already fetched and
-        //    verified it, so the check would only re-block a download
-        //    the user explicitly prepared).
-        val isBlockAd = adBlock.isBlockAd(referer ?: request.url)
-        val decision = if (prepared != null) {
-            NeoLog.i(LogTags.BROWSER, "Download hand-off: pre-vetted SW Prepared, check skipped")
-            AdBlockDecision.Allowed
-        } else try {
-            withContext(Dispatchers.Default) {
-                adBlock.getDownloadResponse(
-                    isBlockAd,
-                    tabId,
-                    referer ?: request.url,
-                    request.url,
-                )
+        // Phone-failure audit (2026-12-03, P0): the hand-off
+        // used to run unguarded outside the ad-block check — a
+        // phone-only failure (a bridge/WebView throw, a
+        // resource-list race) vanished with no toast, no
+        // editor, no row. 1DM's hand-off toasts on a task
+        // exception (FEATURE_MAP §9); this one does now too.
+        // `prepared` is the SW drain taken below; `handedOff`
+        // marks the point the editor / warn park / engine owns
+        // it, so the catch never closes a drain in use.
+        var prepared: ServiceWorkerDownloadBridge.Prepared? = null
+        var handedOff = false
+        try {
+            // 1. The refresh session (§10) FIRST — a refresh capture
+            //    re-probes its fresh URL through the engine. The
+            //    refresh path prepares through its own trigger inside
+            //    [resolveRefreshCapture] (final re-audit F-1, 2026-12-03),
+            //    so a worker-served fresh URL drains instead of fetching
+            //    over plain HTTP.
+            val session = refreshCoordinator?.sessionForTab(tabId)
+            if (session != null) {
+                resolveRefreshCapture(request, tabId, session, takePendingSwPreparedFor(request.url))
+                return
             }
+            // 2. The SW Prepared for THIS url (SW trigger fix 2026-12-03,
+            //    R-1): take an already-prepared stream, else prepare
+            //    FIRST when the tab's worker can serve the URL — the
+            //    trigger that was dead (the flag could never be true on
+            //    a first download, so no prepare ever ran and every
+            //    worker-served download fetched over plain HTTP). A
+            //    failed / timed-out prepare returns null and the
+            //    hand-off falls back to HTTP, exactly as before.
+            //    Gap 16 (2026-12-03): take-for-url — a Prepared for a
+            //    different url stays pending for its own capture instead
+            //    of being taken and dropped here.
+            prepared = prepareSwForDownload(
+                request.url,
+                request.mimeType,
+                request.contentLength.takeIf { it > 0 },
+            )
+            // 3. The ad-block check (§9.1) — background thread. SKIPPED
+            //    for a pre-vetted SW Prepared (§9: a DownloadInfo already
+            //    exists on the view — the SW bridge already fetched and
+            //    verified it, so the check would only re-block a download
+            //    the user explicitly prepared).
+            val isBlockAd = adBlock.isBlockAd(referer ?: request.url)
+            val decision = if (prepared != null) {
+                NeoLog.i(LogTags.BROWSER, "Download hand-off: pre-vetted SW Prepared, check skipped")
+                AdBlockDecision.Allowed
+            } else try {
+                withContext(Dispatchers.Default) {
+                    adBlock.getDownloadResponse(
+                        isBlockAd,
+                        tabId,
+                        referer ?: request.url,
+                        request.url,
+                    )
+                }
+            } catch (e: Exception) {
+                prepared?.close()
+                NeoLog.e(LogTags.BROWSER, "Download hand-off check failed: ${e.message}")
+                state.toast("Could not check the download link")
+                return
+            }
+            when (decision) {
+                is AdBlockDecision.Blocked -> {
+                    prepared?.close()
+                    NeoLog.i(
+                        LogTags.BROWSER,
+                        "Download blocked (${decision.rule}): ${NeoLog.sanitizeUrl(request.url)}",
+                    )
+                    state.showBlockedDownload(request.url, decision.rule)
+                    return
+                }
+                is AdBlockDecision.Redirect -> {
+                    // The rule redirects the request to a stub resource —
+                    // the download must not proceed to the original URL.
+                    prepared?.close()
+                    NeoLog.i(
+                        LogTags.BROWSER,
+                        "Download redirected (${decision.rule}): ${NeoLog.sanitizeUrl(request.url)}",
+                    )
+                    state.showBlockedDownload(request.url, decision.rule)
+                    return
+                }
+                AdBlockDecision.Allowed -> { /* proceed */ }
+            }
+            // 3b. The resource-list restore (§9.1, gap fix 2026-12-03,
+            // Gap 9): the download is confirmed (the check passed), so
+            // the snapshot the download's own navigation cleared comes
+            // back, with the download record kept. The guarded restore
+            // no-ops when the page's resources are still live.
+            restoreResourceListAfterDownloadConfirm(tab, request, referer)
+            // 3c. The blob metadata (§9.1, gap fix 2026-12-03, Gap 8):
+            // a blob download evaluates the page's registry FIRST, so
+            // the editor shows the registry's filename / MIME / size
+            // (a real `File` keeps its name) instead of the listener's
+            // guess. An unsafe extension (an installer, a script, a
+            // package) is never offered — the hand-off toasts instead.
+            // Non-blob downloads skip this (no registry read).
+            val blobMetadata = if (request.isBlob) fetchBlobMetadata(tab, request.url) else null
+            if (blobMetadata != null && !DownloadHandoff.isSafeBlobExtension(blobMetadata.extension)) {
+                prepared?.close()
+                NeoLog.i(LogTags.BROWSER, "Blob download refused (unsafe extension): ${NeoLog.sanitizeUrl(request.url)}")
+                state.toast("This file type cannot be downloaded")
+                return
+            }
+            // 4. The DownloadInfo.
+            val info = buildDownloadInfo(request, tab, referer, prepared, blobMetadata)
+            // 5. The skip-editor decision.
+            val perSiteSkip = perSiteSkipEditor(referer)
+            val skipDecision = DownloadHandoff.decideSkipEditor(
+                isBlob = request.isBlob,
+                isDataUri = DownloadHandoff.isDataUri(request.url),
+                isServiceWorker = prepared != null,
+                perSiteSkip = perSiteSkip,
+                globalSkipEditor = state.skipDownloadEditorGlobal,
+            )
+            when (skipDecision) {
+                DownloadHandoff.SkipDecision.ShowEditor -> {
+                    NeoLog.i(LogTags.BROWSER, "Download hand-off: editor for ${NeoLog.sanitizeUrl(request.url)}")
+                    handedOff = true
+                    openEditor(info)
+                }
+                DownloadHandoff.SkipDecision.DirectStart -> {
+                    NeoLog.i(LogTags.BROWSER, "Download hand-off: direct start for ${NeoLog.sanitizeUrl(request.url)}")
+                    handedOff = true
+                    state.directStartDownload(info)
+                }
+            }
+        } catch (e: CancellationException) {
+            if (!handedOff) prepared?.close()
+            throw e
         } catch (e: Exception) {
-            prepared?.close()
-            NeoLog.e(LogTags.BROWSER, "Download hand-off check failed: ${e.message}")
-            state.toast("Could not check the download link")
-            return
-        }
-        when (decision) {
-            is AdBlockDecision.Blocked -> {
-                prepared?.close()
-                NeoLog.i(
-                    LogTags.BROWSER,
-                    "Download blocked (${decision.rule}): ${NeoLog.sanitizeUrl(request.url)}",
-                )
-                state.showBlockedDownload(request.url, decision.rule)
-                return
-            }
-            is AdBlockDecision.Redirect -> {
-                // The rule redirects the request to a stub resource —
-                // the download must not proceed to the original URL.
-                prepared?.close()
-                NeoLog.i(
-                    LogTags.BROWSER,
-                    "Download redirected (${decision.rule}): ${NeoLog.sanitizeUrl(request.url)}",
-                )
-                state.showBlockedDownload(request.url, decision.rule)
-                return
-            }
-            AdBlockDecision.Allowed -> { /* proceed */ }
-        }
-        // 3b. The resource-list restore (§9.1, gap fix 2026-12-03,
-        // Gap 9): the download is confirmed (the check passed), so
-        // the snapshot the download's own navigation cleared comes
-        // back, with the download record kept. The guarded restore
-        // no-ops when the page's resources are still live.
-        restoreResourceListAfterDownloadConfirm(tab, request, referer)
-        // 3c. The blob metadata (§9.1, gap fix 2026-12-03, Gap 8):
-        // a blob download evaluates the page's registry FIRST, so
-        // the editor shows the registry's filename / MIME / size
-        // (a real `File` keeps its name) instead of the listener's
-        // guess. An unsafe extension (an installer, a script, a
-        // package) is never offered — the hand-off toasts instead.
-        // Non-blob downloads skip this (no registry read).
-        val blobMetadata = if (request.isBlob) fetchBlobMetadata(tab, request.url) else null
-        if (blobMetadata != null && !DownloadHandoff.isSafeBlobExtension(blobMetadata.extension)) {
-            prepared?.close()
-            NeoLog.i(LogTags.BROWSER, "Blob download refused (unsafe extension): ${NeoLog.sanitizeUrl(request.url)}")
-            state.toast("This file type cannot be downloaded")
-            return
-        }
-        // 4. The DownloadInfo.
-        val info = buildDownloadInfo(request, tab, referer, prepared, blobMetadata)
-        // 5. The skip-editor decision.
-        val perSiteSkip = perSiteSkipEditor(referer)
-        val skipDecision = DownloadHandoff.decideSkipEditor(
-            isBlob = request.isBlob,
-            isDataUri = DownloadHandoff.isDataUri(request.url),
-            isServiceWorker = prepared != null,
-            perSiteSkip = perSiteSkip,
-            globalSkipEditor = state.skipDownloadEditorGlobal,
-        )
-        when (skipDecision) {
-            DownloadHandoff.SkipDecision.ShowEditor -> {
-                NeoLog.i(LogTags.BROWSER, "Download hand-off: editor for ${NeoLog.sanitizeUrl(request.url)}")
-                openEditor(info)
-            }
-            DownloadHandoff.SkipDecision.DirectStart -> {
-                NeoLog.i(LogTags.BROWSER, "Download hand-off: direct start for ${NeoLog.sanitizeUrl(request.url)}")
-                state.directStartDownload(info)
-            }
+            if (!handedOff) prepared?.close()
+            NeoLog.e(LogTags.BROWSER, "Download hand-off failed: ${e.message}")
+            state.toast("Could not start download")
         }
     }
 
@@ -2664,102 +2713,126 @@ class FulgurisBrowserHost(
         incomingPrepared: ServiceWorkerDownloadBridge.Prepared?,
     ) {
         val coordinator = refreshCoordinator ?: return
-        // F-1: prepare for the REFRESHED url, on the refresh tab
-        // (the tab that re-captured it — currentTab() is that tab:
-        // the session was found by its id). A failed / timed-out
-        // prepare returns null and the refresh falls back to HTTP.
-        val prepared = incomingPrepared ?: prepareSwForDownload(
-            request.url,
-            request.mimeType,
-            request.contentLength.takeIf { it > 0 },
-        )
-        val referer = request.referer ?: currentTab()?.url
-        val isBlockAd = adBlock.isBlockAd(referer ?: request.url)
-        val decision = try {
-            withContext(Dispatchers.Default) {
-                adBlock.getDownloadResponse(
-                    isBlockAd,
-                    tabId,
-                    referer ?: request.url,
-                    request.url,
-                )
-            }
-        } catch (e: Exception) {
-            prepared?.close()
-            coordinator.cancelSession(tabId)
-            NeoLog.e(LogTags.BROWSER, "Refresh capture check failed: ${e.message}")
-            state.toast("Could not check the refreshed link")
-            closeTabById(tabId)
-            return
-        }
-        if (decision != AdBlockDecision.Allowed) {
-            prepared?.close()
-            coordinator.cancelSession(tabId)
-            val rule = (decision as? AdBlockDecision.Blocked)?.rule
-                ?: (decision as? AdBlockDecision.Redirect)?.rule
-                ?: ""
-            NeoLog.i(LogTags.BROWSER, "Refreshed link blocked ($rule): ${NeoLog.sanitizeUrl(request.url)}")
-            state.showBlockedDownload(request.url, rule)
-            closeTabById(tabId)
-            return
-        }
-        val captured = com.dreamsofts.neodm.browser.CapturedDownload(
-            url = request.url,
-            userAgent = request.userAgent,
-            // Gap 17 (2026-12-03): the listener's Content-Disposition
-            // travels with the capture — the refresh validation
-            // derives the fresh file's name from it.
-            contentDisposition = request.contentDisposition,
-            mimeType = request.mimeType,
-            contentLength = request.contentLength.takeIf { it >= 0 },
-            // F-1 (2026-12-03): the drain rides the capture — AUTO
-            // feeds it to the engine, MANUAL carries it in the
-            // editor info. Null = a plain HTTP refresh. The drain
-            // is a [RefreshSwDrain]: the tab that serves it stays
-            // open until the drain ends (closing it now would
-            // destroy the tab's bridge and kill the stream).
-            swPrepared = prepared?.let {
-                RefreshSwDrain(PreparedSwDrain(it), tabId) { id ->
-                    hostScope.launch { closeTabById(id) }
+        // Phone-failure audit (2026-12-03, P0): same guard as
+        // [resolveDownload] — a failure outside the ad-block
+        // check used to strand the refresh session (the
+        // engine's wait never ended) with no feedback.
+        var prepared: ServiceWorkerDownloadBridge.Prepared? = null
+        var handedOff = false
+        try {
+            // F-1: prepare for the REFRESHED url, on the refresh tab
+            // (the tab that re-captured it — currentTab() is that tab:
+            // the session was found by its id). A failed / timed-out
+            // prepare returns null and the refresh falls back to HTTP.
+            prepared = incomingPrepared ?: prepareSwForDownload(
+                request.url,
+                request.mimeType,
+                request.contentLength.takeIf { it > 0 },
+            )
+            val referer = request.referer ?: currentTab()?.url
+            val isBlockAd = adBlock.isBlockAd(referer ?: request.url)
+            val decision = try {
+                withContext(Dispatchers.Default) {
+                    adBlock.getDownloadResponse(
+                        isBlockAd,
+                        tabId,
+                        referer ?: request.url,
+                        request.url,
+                    )
                 }
-            },
-        )
-        // Gap 9 (2026-12-03): a refresh capture confirms the same
-        // way — the referer tab's snapshot comes back with the
-        // capture record kept (guarded: no-op when live).
-        restoreResourceListAfterDownloadConfirm(currentTab(), request, referer)
-        val consumed = coordinator.onCapture(tabId, captured)
-        // F-1: the Prepared is owned by whoever consumed the
-        // capture now (the engine, or the editor via
-        // buildRefreshInfo) — it must NOT be closed here. Only a
-        // capture NO session consumed still owns it here: close it
-        // so the page-side stream never leaks.
-        if (consumed == null) {
-            prepared?.close()
-            return
-        }
-        if (consumed.auto) {
-            NeoLog.i(LogTags.BROWSER, "Refresh capture fed the engine: ${NeoLog.sanitizeUrl(request.url)}")
-            // F-1: a worker-served capture keeps its tab until the
-            // drain ends (the RefreshSwDrain closes it); a plain
-            // capture closes the tab now, as before.
+            } catch (e: Exception) {
+                prepared?.close()
+                coordinator.cancelSession(tabId)
+                NeoLog.e(LogTags.BROWSER, "Refresh capture check failed: ${e.message}")
+                state.toast("Could not check the refreshed link")
+                closeTabById(tabId)
+                return
+            }
+            if (decision != AdBlockDecision.Allowed) {
+                prepared?.close()
+                coordinator.cancelSession(tabId)
+                val rule = (decision as? AdBlockDecision.Blocked)?.rule
+                    ?: (decision as? AdBlockDecision.Redirect)?.rule
+                    ?: ""
+                NeoLog.i(LogTags.BROWSER, "Refreshed link blocked ($rule): ${NeoLog.sanitizeUrl(request.url)}")
+                state.showBlockedDownload(request.url, rule)
+                closeTabById(tabId)
+                return
+            }
+            val captured = com.dreamsofts.neodm.browser.CapturedDownload(
+                url = request.url,
+                userAgent = request.userAgent,
+                // Gap 17 (2026-12-03): the listener's Content-Disposition
+                // travels with the capture — the refresh validation
+                // derives the fresh file's name from it.
+                contentDisposition = request.contentDisposition,
+                mimeType = request.mimeType,
+                contentLength = request.contentLength.takeIf { it >= 0 },
+                // F-1 (2026-12-03): the drain rides the capture — AUTO
+                // feeds it to the engine, MANUAL carries it in the
+                // editor info. Null = a plain HTTP refresh. The drain
+                // is a [RefreshSwDrain]: the tab that serves it stays
+                // open until the drain ends (closing it now would
+                // destroy the tab's bridge and kill the stream).
+                swPrepared = prepared?.let {
+                    RefreshSwDrain(PreparedSwDrain(it), tabId) { id ->
+                        hostScope.launch { closeTabById(id) }
+                    }
+                },
+            )
+            // Gap 9 (2026-12-03): a refresh capture confirms the same
+            // way — the referer tab's snapshot comes back with the
+            // capture record kept (guarded: no-op when live).
+            restoreResourceListAfterDownloadConfirm(currentTab(), request, referer)
+            val consumed = coordinator.onCapture(tabId, captured)
+            // F-1: the Prepared is owned by whoever consumed the
+            // capture now (the engine, or the editor via
+            // buildRefreshInfo) — it must NOT be closed here. Only a
+            // capture NO session consumed still owns it here: close it
+            // so the page-side stream never leaks.
+            if (consumed == null) {
+                prepared?.close()
+                return
+            }
+            handedOff = true
+            if (consumed.auto) {
+                NeoLog.i(LogTags.BROWSER, "Refresh capture fed the engine: ${NeoLog.sanitizeUrl(request.url)}")
+                // F-1: a worker-served capture keeps its tab until the
+                // drain ends (the RefreshSwDrain closes it); a plain
+                // capture closes the tab now, as before.
+                if (prepared == null) closeTabById(tabId)
+                return
+            }
+            // Manual: the editor pre-filled (old folder/filename, NEW
+            // url) — built from the session's attachment (the old row's
+            // info, stored at open time; the host has no row read).
+            val refreshInfo = DownloadRefresh.buildRefreshInfo(
+                info = consumed.info,
+                captured = captured,
+            )
+            NeoLog.i(LogTags.BROWSER, "Refresh capture: editor for ${NeoLog.sanitizeUrl(request.url)}")
+            openEditor(refreshInfo)
+            // F-1: same as AUTO — the editor holds the drain, and the
+            // RefreshSwDrain closes the tab when the drain ends
+            // (confirm → the engine closes it, dismiss → the editor
+            // closes it). A plain capture closes the tab now.
             if (prepared == null) closeTabById(tabId)
-            return
+        } catch (e: CancellationException) {
+            if (!handedOff) {
+                prepared?.close()
+                coordinator.cancelSession(tabId)
+                closeTabById(tabId)
+            }
+            throw e
+        } catch (e: Exception) {
+            if (!handedOff) {
+                prepared?.close()
+                coordinator.cancelSession(tabId)
+                closeTabById(tabId)
+            }
+            NeoLog.e(LogTags.BROWSER, "Refresh capture failed: ${e.message}")
+            state.toast("Could not refresh the download")
         }
-        // Manual: the editor pre-filled (old folder/filename, NEW
-        // url) — built from the session's attachment (the old row's
-        // info, stored at open time; the host has no row read).
-        val refreshInfo = DownloadRefresh.buildRefreshInfo(
-            info = consumed.info,
-            captured = captured,
-        )
-        NeoLog.i(LogTags.BROWSER, "Refresh capture: editor for ${NeoLog.sanitizeUrl(request.url)}")
-        openEditor(refreshInfo)
-        // F-1: same as AUTO — the editor holds the drain, and the
-        // RefreshSwDrain closes the tab when the drain ends
-        // (confirm → the engine closes it, dismiss → the editor
-        // closes it). A plain capture closes the tab now.
-        if (prepared == null) closeTabById(tabId)
     }
 
     /** Builds the hand-off's `DownloadInfo` from the request + the tab's session. */
@@ -2951,23 +3024,33 @@ class FulgurisBrowserHost(
             .setType(DownloadHandoff.deriveLinkType(url, mimeType))
             .build()
         hostScope.launch {
-            val isBlockAd = adBlock.isBlockAd(referer ?: url)
-            val decision = try {
-                withContext(Dispatchers.Default) {
-                    adBlock.getDownloadResponse(isBlockAd, tab?.id?.toString().orEmpty(), referer ?: url, url)
+            // Phone-failure audit (2026-12-03, P0): same guard as
+            // [resolveDownload] — the editor open below used to run
+            // unguarded, so a failure there vanished silently.
+            try {
+                val isBlockAd = adBlock.isBlockAd(referer ?: url)
+                val decision = try {
+                    withContext(Dispatchers.Default) {
+                        adBlock.getDownloadResponse(isBlockAd, tab?.id?.toString().orEmpty(), referer ?: url, url)
+                    }
+                } catch (e: Exception) {
+                    NeoLog.e(LogTags.BROWSER, "Overlay download check failed: ${e.message}")
+                    state.toast("Could not check the download link")
+                    return@launch
                 }
+                if (decision != AdBlockDecision.Allowed) {
+                    val rule = (decision as? AdBlockDecision.Blocked)?.rule
+                        ?: (decision as? AdBlockDecision.Redirect)?.rule ?: ""
+                    state.showBlockedDownload(url, rule)
+                    return@launch
+                }
+                openEditor(info)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                NeoLog.e(LogTags.BROWSER, "Overlay download check failed: ${e.message}")
-                state.toast("Could not check the download link")
-                return@launch
+                NeoLog.e(LogTags.BROWSER, "Overlay download failed: ${e.message}")
+                state.toast("Could not start download")
             }
-            if (decision != AdBlockDecision.Allowed) {
-                val rule = (decision as? AdBlockDecision.Blocked)?.rule
-                    ?: (decision as? AdBlockDecision.Redirect)?.rule ?: ""
-                state.showBlockedDownload(url, rule)
-                return@launch
-            }
-            openEditor(info)
         }
     }
 

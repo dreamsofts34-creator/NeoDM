@@ -95,4 +95,36 @@ class CrashLoopRearmTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `a clean start that never loads a page still marks the next start clean`() {
+        // Phone-failure audit (spec 025, 2026-12-03): the home tab
+        // loads NOTHING (HomePageInitializer.initialize is a no-op;
+        // the host shows the Compose NTP), so no page ever finishes
+        // in a home-only session — the old code's only clean signal
+        // (onPageFinished → markCleanStartup) never fired, EVERY
+        // start after the first read lastStartCrashed=true, and the
+        // crash-loop guard dropped the current tab on EVERY start.
+        // The restore completing is the clean signal: once the host
+        // is ready, the marker is gone and the next start is clean.
+        val dir = Files.createTempDirectory("neodm-rearm-test").toFile()
+        try {
+            val safeMode = SafeMode(dir)
+            safeMode.onProcessStart() // the marker is written for this start
+            assertTrue(marker(dir).exists())
+            val app = RuntimeEnvironment.getApplication()
+            val state = NeoState()
+            val host = FulgurisBrowserHost(app, state, safeMode = safeMode)
+            state.browserBridge = host
+            awaitReady(host)
+            // No page was ever loaded or finished — yet the restore
+            // completed, so the marker must be cleared.
+            assertFalse(marker(dir).exists())
+            val next = SafeMode(dir)
+            next.onProcessStart()
+            assertFalse(next.lastStartCrashed)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

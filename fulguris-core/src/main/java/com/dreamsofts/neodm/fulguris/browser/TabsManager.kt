@@ -797,9 +797,20 @@ class TabsManager @Inject constructor(
             }
 
         //Now save our recent tabs
-        // Create an array of tab indices from our recent tab list to be persisted
+        // Create an array of tab indices from our recent tab list to be persisted.
+        // Phone-failure audit (spec 025, 2026-12-03): the old code
+        // wrote `savableTabs.indexOf(it)` raw — a tab in the recent
+        // list but NOT in the savable list (a retried crashed tab,
+        // `excludeFromSession`) indexed -1, and that -1 was persisted
+        // as the "current" index (finishInitialization's TODO had
+        // already seen -1s in the wild). A -1 last index defeats
+        // both the crash-loop drop (it no-ops on an invalid current)
+        // and the restore switch (tabChanged(-1) selects nothing —
+        // no tab opens). Unmapped tabs are dropped from the list.
         savedRecentTabsIndices.clear()
-        iRecentTabs.filterNot { it.isIncognito }.forEach { savedRecentTabsIndices.add(savableTabs.indexOf(it)) }
+        savedRecentTabsIndices.addAll(
+            recentIndicesFor(savableTabs, iRecentTabs.filterNot { it.isIncognito }),
+        )
         outState.putIntArray(RECENT_TAB_INDICES, savedRecentTabsIndices.toIntArray())
 
         // Write our bundle to disk
@@ -958,6 +969,30 @@ class TabsManager @Inject constructor(
         iScopeMainThread.launch {
             delay(1L)
             val tabs = initializeTabs()
+            if (tabs.isNotEmpty()) {
+                // Switch to persisted current tab. Phone-failure
+                // audit (spec 025, 2026-12-03): the switch is the
+                // thaw — a frozen tab builds its WebView here, and
+                // that build can throw (broken system WebView) just
+                // like the construction `initializeTabs` already
+                // guards. 1DM's rule (§12) is "on ANY failure: the
+                // non-cancelable dialog, never a process death" —
+                // the switch gets the same guard, so a thaw failure
+                // shows the dialog instead of crashing on open.
+                // `notifyTabViewInitialized` runs AFTER the switch
+                // on purpose: the host's clean-startup signal
+                // (SafeMode.markCleanStartup) must only fire once
+                // the restored tab is actually live — a switch that
+                // failed leaves the marker in place, so the next
+                // start drops the tab instead of re-thawing it.
+                val current = resolveRestoreCurrentIndex(savedRecentTabsIndices.toList(), tabs.size)
+                try {
+                    tabChanged(current, false, false)
+                } catch (ex: Throwable) {
+                    FulgurisLog.e(ex, "Failed to switch to restored tab $current")
+                    host.onTabCreateFailed(formatTabCreateFailureDetail(ex))
+                }
+            }
             // Audit A6: every restore can fail (a broken WebView
             // throws on every construction) — an empty restore must
             // not crash on `tabs.last()` below; the failure dialog
@@ -965,10 +1000,6 @@ class TabsManager @Inject constructor(
             // when zero tabs remain (1DM's dismiss rule).
             host.notifyTabViewInitialized()
             host.updateTabNumber(size())
-            if (tabs.isNotEmpty()) {
-                // Switch to persisted current tab
-                tabChanged(if (savedRecentTabsIndices.isNotEmpty()) savedRecentTabsIndices.last() else positionOf(tabs.last()), false, false)
-            }
         }
     }
 
@@ -996,7 +1027,23 @@ class TabsManager @Inject constructor(
         aTab.resumeTimers()
         aTab.onResume()
 
-        host.setTabView(aTab.webView!!, aWasTabAdded, aPreviousTabClosed, aGoingBack)
+        // Phone-failure audit (spec 025, 2026-12-03): the thaw
+        // above can fail (a broken system WebView throws in
+        // createWebView, and the tab keeps its frozen initializer
+        // for a retry) — `webView` is then still null, and the old
+        // `webView!!` crashed the process with an NPE right here,
+        // on the restore switch, with no tab ever opening. 1DM's
+        // rule (§12) is the dialog, never a process death: report
+        // the failure (with the thaw's own detail when the tab
+        // recorded one) and stop — the tab stays listed, frozen,
+        // and a later foreground retries the build.
+        val view = aTab.webView
+        if (view == null) {
+            FulgurisLog.e("onTabChanged: no WebView for tab ${aTab.id} after foreground")
+            host.onTabCreateFailed(aTab.takeThawFailureDetail())
+            return
+        }
+        host.setTabView(view, aWasTabAdded, aPreviousTabClosed, aGoingBack)
         val index = indexOfTab(aTab)
         if (index >= 0) {
             host.notifyTabViewChanged(indexOfTab(aTab))
@@ -1247,6 +1294,36 @@ fun clampTabInsertIndex(index: Int, size: Int): Int =
  */
 fun shouldPersistTabInSession(isIncognito: Boolean, excludeFromSession: Boolean): Boolean =
     !isIncognito && !excludeFromSession
+
+/**
+ * Phone-failure audit (spec 025, 2026-12-03): the persisted
+ * recent-tab indices for a restore — the [savableTabs] positions of
+ * the [recentTabs], in recent order. A recent tab with no savable
+ * position (a retried crashed tab, `excludeFromSession`, or an
+ * incognito tab that slipped in) maps to -1 and is DROPPED, never
+ * persisted: a -1 in the file defeats the crash-loop drop (it
+ * no-ops on an invalid current index) and leaves the restore switch
+ * selecting nothing. Pure, so the rule is testable without a tab
+ * manager fixture.
+ */
+fun <T> recentIndicesFor(savableTabs: List<T>, recentTabs: List<T>): List<Int> =
+    recentTabs.mapNotNull { savableTabs.indexOf(it).takeIf { index -> index >= 0 } }
+
+/**
+ * Phone-failure audit (spec 025, 2026-12-03): which restored tab
+ * the startup switch selects. The persisted current tab is the LAST
+ * recent index when it is valid; an empty list or an invalid last
+ * index (blank, -1, out of range — e.g. a session file written
+ * before the -1 fix above) falls back to the LAST tab instead of
+ * selecting nothing. Pure, so the rule is testable without a tab
+ * manager fixture.
+ */
+fun resolveRestoreCurrentIndex(recentIndices: List<Int>, tabCount: Int): Int {
+    if (tabCount <= 0) return -1
+    val last = recentIndices.lastOrNull()
+    if (last != null && last in 0 until tabCount) return last
+    return tabCount - 1
+}
 
 /**
  * Crash-loop guard (spec 025 §13): drop the tab that was current
