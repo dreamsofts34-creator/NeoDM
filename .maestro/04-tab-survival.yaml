@@ -1,0 +1,57 @@
+# NeoDM emulator E2E — 04: page survives a tab switch (go() regression).
+#
+# PROVES: opening example.com, switching to Downloads, and switching
+# back to Browser still shows the same page — the regression test
+# for the old go() bug that destroyed the page on every tab switch
+# (phone-failure UX audit, 2026-12-03, B-2: fixed by preserving the
+# page URL across bottom-tab switches).
+# DOES NOT PROVE: downloads (flow 03), multi-tab behaviour, or
+# back-button navigation (this uses the bottom tabs only).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and opens
+# example.com itself; it does NOT depend on flow 02 or 03 having
+# succeeded. If it fails, it fails on its own evidence. See flow
+# 01's header for the continueOnFailure mechanism (Maestro default
+# true; pin it in `.maestro/config.yaml`).
+#
+# SELECTORS (from source, not guessed):
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt; default engine Google (NeoState.kt).
+# - "Example Domain" — the <h1> of example.com, exposed through
+#   the WebView's accessibility tree.
+# - "Nothing here yet" — empty Downloads list text
+#   (DownloadsScreen.kt: "Nothing here yet.\nTap + to add a link."),
+#   asserted to prove we actually arrived on the Downloads screen
+#   (a fresh clearState launch has no downloads). This also proves
+#   the Downloads screen itself composes.
+# - "^Downloads$" / "^Browser$" — anchored regex for the bottom-tab
+#   taps, so they cannot match "Downloading" or any other text.
+# - Page reload wait 60 s (ARM translation on the x86_64 emulator
+#   is slow; the page is re-shown from the preserved tab, not
+#   re-fetched from scratch, so this should be fast — the timeout
+#   is headroom, not an expectation).
+appId: com.dreamsofts.neodm
+name: 04 - Page survives tab switch
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- tapOn:
+    text: "^Downloads$"
+- waitForAnimationToEnd
+- assertVisible: "Nothing here yet"
+- tapOn:
+    text: "^Browser$"
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- takeScreenshot: 04-tab-survival

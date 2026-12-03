@@ -1,0 +1,113 @@
+# NeoDM emulator E2E — 11: Scheduler screen composes; enable a queue window.
+#
+# PROVES: the Scheduler screen (Settings → "Queues & schedule" →
+# "Scheduler" button) composes from a clean install — the honest-copy
+# line, the seeded "Main" queue card, its Start/Stop window fields,
+# the day chips, and the "Data cap" row are all rendered. It also
+# exercises the one schedule affordance that needs no real download:
+# the per-queue enable Switch (content-description "Schedule Main"),
+# toggled when Maestro can resolve that description.
+# DOES NOT PROVE: that a window actually fires at its start time
+# (that needs a clock advance / a real wait and is covered by the
+# engine's ScheduleDriver/SchedulerRunner unit tests, not by this
+# flow); that a schedule starts a download (no download exists in
+# this flow by design); or anything about the second seeded queue
+# ("Synchronization") — its card may sit below the fold, so only the
+# first card ("Main") is asserted.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and
+# re-establishes its own state (Settings tab → Queues → Scheduler);
+# it assumes nothing about any other flow. If it fails, flows 12-15
+# still run and report their own verdicts. See flow 01's header for
+# the continueOnFailure mechanism (Maestro default true; pinned in
+# `.maestro/config.yaml`).
+#
+# NAVIGATION (from source, not guessed):
+# - Bottom tab "Settings" (NeoDmApp.kt BottomBar NavItem).
+# - Settings row "Queues & schedule" → Queues route
+#   (MainActivity.kt handleNeoItemClick: "Queues & schedule" ->
+#   NeoDMDestination.Queues.route).
+# - Queues screen button "Scheduler" (QueueScreen.kt:
+#   stringResource(R.string.queue_scheduler) = "Scheduler") →
+#   Scheduler route (MainActivity.kt: onSchedulerClick navigates to
+#   NeoDMDestination.Scheduler.route).
+# - Pushed destinations replace the shell (MainActivity.kt: the
+#   NavHost hosts NeoDmApp only at the Downloads start destination),
+#   so the bottom bar is gone on this screen and Back pops the
+#   NavHost stack (this flow does not go back; it ends here).
+#
+# SELECTORS (from source, not guessed):
+# - "DOWNLOADS" — Settings section header (SettingsScreen.kt:
+#   SectionTitle("DOWNLOADS")).
+# - "New queue" — Queues screen create button (QueueScreen.kt:
+#   R.string.queue_create = "New queue").
+# - "Downloads run in a window, not at an exact minute." —
+#   Scheduler honest copy (strings.xml: scheduler_honest_copy,
+#   SchedulerScreen.kt).
+# - "Main" — seeded built-in queue (QueueEntity.MAIN_NAME = "Main",
+#   seeded by Migrations.kt; QueueRepository.kt).
+# - "Start" / "Stop" — window field labels (strings.xml:
+#   scheduler_start_label / scheduler_stop_label; placeholders
+#   "02:00" / "06:00").
+# - "Data cap" — cap row title (strings.xml: scheduler_data_cap).
+# - "Mon" — first day chip (SchedulerScreen.kt DayChip("Mon", ...)).
+# - "Schedule Main" — the enable Switch's content-description
+#   (SchedulerScreen.kt: R.string.scheduler_schedule_desc =
+#   "Schedule %1$s" with queueName "Main"). There is NO visible text
+#   for this Switch, so the toggle is attempted only inside a
+#   conditional runFlow (when: visible) — if Maestro cannot resolve
+#   a content-description selector on this build, the block is
+#   skipped and the flow still proves composition. Enabling the
+#   switch persists the window to Room and re-arms alarms
+#   (MainActivity.kt Scheduler onSave); it starts NO download.
+#
+# GAP (explicit, not a failure of this flow): no visible confirmation
+# text exists for enabling a schedule — the Switch flips state and
+# nothing else on screen changes — so this flow cannot assert the
+# save took; persistence is verified by the SchedulerEngine /
+# ScheduleDriver unit tests. A real timed firing is not drivable in
+# the emulator without advancing the clock.
+appId: com.dreamsofts.neodm
+name: 11 - Scheduler screen composes, enable a window
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "New queue"
+- tapOn:
+    text: "^Scheduler$"
+- extendedWaitUntil:
+    visible: "Downloads run in a window, not at an exact minute."
+    timeout: 30000
+- assertVisible: "Downloads run in a window, not at an exact minute."
+- assertVisible: "Main"
+- assertVisible: "Start"
+- assertVisible: "Stop"
+- assertVisible: "Data cap"
+- assertVisible: "Mon"
+# Enable the window for Main — the only schedule affordance that
+# needs no real download. Conditional: the Switch has no visible
+# text, only the "Schedule Main" content-description, so if the
+# selector does not resolve here the block is skipped and the flow
+# still passes on the composition asserts above.
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- assertVisible: "Main"
+- takeScreenshot: 11-scheduler

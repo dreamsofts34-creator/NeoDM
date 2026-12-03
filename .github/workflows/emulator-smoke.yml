@@ -1,0 +1,187 @@
+name: Emulator E2E test
+
+# v3: full E2E on an x86_64 emulator (API 29 — closest to the owner's
+# Poco M3, API 29-31): stage 1 launch checks (v1, kept) + stage 2
+# scripted Maestro flows (.maestro/01-launch-browser,
+# 02-open-website, 03-direct-download, 04-tab-survival, 05-search,
+# 06-tabs, 07-bookmarks-history, 08-downloads-manage,
+# 09-download-detail, 10-sniffer, 11-scheduler, 12-queues,
+# 13-storage, 14-settings, 15-help-diagnostics) — EVERY function of
+# the app, per the owner's scope expansion (2026-12-03 17:55 PKT).
+# CORE FIRST per the owner (2026-12-03 17:47 PKT): the app runs,
+# websites open, downloads work, multithreading works; battery
+# optimization is a separate later problem. Debugging is ON: full
+# logcat for the whole run + a logcat slice and screenshot per flow
+# + Maestro JUnit reports/screenshots, all uploaded with
+# if: always().
+#
+# OWNER RULE (2026-12-03 17:50 PKT) — NEVER fix-one-bug-and-retest:
+# this job NEVER fails fast. Every stage and every flow runs even if
+# an earlier one failed; each result is recorded and ONE aggregated
+# verdict is printed at the end, so the parent gets ONE complete bug
+# list per run and fixes ALL of them in one batch before rebuilding
+# and re-testing. Implementation: scripts/emulator-smoke.sh runs each
+# flow as its own `maestro test` invocation, captures the exit code,
+# and loops on — the upstream CLI has NO --continue-on-failure flag
+# (it exists only in third-party wrappers; upstream continues only
+# via a .maestro/config.yaml executionOrder block, which this lane
+# does not own), so the script does not depend on any such flag.
+# The only early exits are preconditions that make ALL testing
+# impossible (no APK built, emulator never booted).
+#
+# Purpose: catch launch/navigation crashes BEFORE an APK reaches the
+# owner — the 2026-12-03 NavHost "browser" start-destination crash
+# (IllegalArgumentException before the first frame) passed all unit
+# tests because no test composes the real NavHost. This job does.
+#
+# Separate from ci.yml on purpose: the full CI suite is long already,
+# and this job has different needs (KVM, emulator, adb, Maestro).
+# ci.yml is untouched by this workflow.
+#
+# ARM note (honest): our APK ships ARM libs only (arm64-v8a +
+# armeabi-v7a, no x86_64). On the x86_64 emulator it runs via ARM
+# translation — slower, but fine for launch and flow tests; flows get
+# generous timeouts (10 min each in the script). No x86_64 APK build
+# in v3 (out of scope); if the flows ever get too slow to be
+# meaningful, that is the next step, not more emulator tuning.
+#
+# What v3 still does NOT cover: no real device (Poco M3), no mobile
+# data, no battery or performance measurement, no WebView rendering
+# fidelity, no multithreading-under-load test. Battery optimization
+# stays a separate later problem per the owner's priority.
+#
+# v3 scope note: the flow count grew 4 → 15 (owner expansion
+# 2026-12-03 17:55 PKT), so the timeout grew with it — see the
+# arithmetic at `timeout-minutes` below.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  emulator-smoke:
+    runs-on: ubuntu-latest
+    # Timeout arithmetic (v3, 15 flows — recomputed from the v2 bound):
+    # build ~5-10 min + emulator boot ~1-3 min with KVM + stage 1
+    # ~2 min + 15 Maestro flows x ~2-4 min each under ARM translation
+    # (30-60 min) + artifacts ~1 min = ~39-76 min warm. The old
+    # 60-min timeout is now too tight (warm worst case alone is
+    # 76 min); 90 min is the smallest honest bound — it covers the
+    # 76-min warm worst case plus ~14 min headroom for a cold Gradle
+    # cache / slow boot, without jumping to a round 120. The first
+    # real v3 run measures the true total; revisit then.
+    timeout-minutes: 90
+    env:
+      # No telemetry from the Maestro CLI on CI.
+      MAESTRO_CLI_NO_ANALYTICS: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Same pattern as ci.yml: ubuntu-latest already ships an Android
+      # SDK at $ANDROID_HOME, so install the missing packages directly
+      # (no android-actions/setup-android — v3 targets the obsolete
+      # `tools` package and fails).
+      - name: Accept SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+
+      - name: Install Android SDK packages
+        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" "emulator" "system-images;android-29;google_apis;x86_64"
+
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      # Maestro CLI, installed with the documented method
+      # (curl https://get.maestro.mobile.dev | bash — verified against
+      # the official docs 2026-12-03). Pinned to 2.13.0 (latest per
+      # the official changelog, 2026-11-30) so CI does not silently
+      # move versions. Installed BEFORE the build so a tooling failure
+      # fails cheaply, before the 5-10 min Gradle build. The install
+      # script adds ~/.maestro/bin to PATH via the shell profile,
+      # which GitHub Actions steps do not source — so export it in
+      # this step AND append it to $GITHUB_PATH for later steps
+      # (including the emulator step, whose script calls maestro).
+      - name: Install Maestro CLI
+        env:
+          MAESTRO_VERSION: 2.13.0
+        run: |
+          curl -Ls "https://get.maestro.mobile.dev" | bash
+          export PATH="$HOME/.maestro/bin:$PATH"
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          maestro --version
+
+      # Debug APK is faster than release and the launch-crash class is
+      # build-type independent (a bad start destination crashes either).
+      # Debug builds are debuggable by default — no release build.
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Enable KVM (hardware acceleration for the emulator)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # Guarantees the if: always() upload below has something to
+      # upload even if the emulator step never starts (boot failure):
+      # the script overwrites results.txt and logcat.txt on a normal
+      # run (it truncates both at start).
+      - name: Prepare artifact directory
+        run: |
+          mkdir -p emulator-smoke
+          echo "emulator step did not run" > emulator-smoke/results.txt
+          : > emulator-smoke/logcat.txt
+
+      # The emulator only exists inside this step, so EVERYTHING that
+      # needs the device lives in the script it runs: stage 1 (adb
+      # launch checks) + stage 2 (Maestro flows, one invocation per
+      # flow, exit codes captured, no fail-fast) + full-logcat dump.
+      # A later workflow step could not reach adb at all — that is why
+      # Maestro is invoked inside scripts/emulator-smoke.sh, not as
+      # its own workflow step. The script prints ONE aggregated
+      # verdict (E2E PASS / E2E FAIL: <n> failure(s): <list>) and
+      # exits non-zero if anything failed, so the job fails loudly —
+      # but only after everything ran.
+      - name: Boot emulator and run E2E test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          # API 29: oldest supported, closest to the owner's Poco M3.
+          api-level: 29
+          target: google_apis
+          arch: x86_64
+          # Animations off: faster, less flaky launch timing.
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash scripts/emulator-smoke.sh
+
+      # Always upload — on success the screenshot shows what the app
+      # looked like at launch; on failure the logcat names the crash
+      # and the Maestro reports list every failed flow. One complete
+      # bug list per run: results.txt + per-flow logcat slices +
+      # Maestro JUnit reports/screenshots.
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-e2e
+          path: |
+            emulator-smoke/launch.png
+            emulator-smoke/logcat.txt
+            emulator-smoke/logcat-*.txt
+            emulator-smoke/results.txt
+            emulator-smoke/screenshot-after-*.png
+            emulator-smoke/maestro/

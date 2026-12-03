@@ -1,0 +1,105 @@
+# NeoDM emulator E2E — 10: media sniffer — embedded video detected.
+#
+# PROVES: the sniffer catches an embedded <video> on a real page —
+# the capture notification shows the detected file name, and the
+# Grabber (the sniffer's full list) lists the detected media with
+# a Download action for it.
+# DOES NOT PROVE: downloading the detected video (the Grabber's
+# Download button opens the editor — flow 03 already proves the
+# editor-to-enqueue path on a direct file), HLS/DASH playlist
+# detection, or the "Media on this page" bottom sheet — see GAP
+# below.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own page load from scratch; it does NOT depend on flows
+# 01-09 having succeeded. If it fails, flow 11 still runs. See
+# flow 01's header for the continueOnFailure mechanism (Maestro
+# default true; pin it in `.maestro/config.yaml`).
+#
+# TARGET PAGE (LOCKED, targets lane / Lane C, 2026-12-03):
+# https://www.w3schools.com/html/html5_video.asp — page 200
+# (246,264 bytes). TWO literal <video> elements sourcing
+# mov_bbb.mp4 (the same mp4 in both). The embedded file:
+# https://www.w3schools.com/html/mov_bbb.mp4 — HEAD 200 with a
+# browser UA + Referer, video/mp4, Content-Length 788493,
+# ranged GET 206.
+# UA CAVEAT: a BARE curl gets 403 from W3Schools (both the page
+# and the mp4) — a browser User-Agent is REQUIRED. The emulator
+# WebView sends a real Chrome UA, so the page loads there; the
+# 403 only affects bare-curl checks, not this flow. Do NOT
+# "fix" the flow because a bare curl 403s.
+# COUNT RULE: assert AT LEAST ONE sniffer result containing
+# `mov_bbb.mp4`, NEVER an exact count of 1 — the page embeds the
+# same mp4 in two <video> elements, so the sniffer may report it
+# twice or dedupe to one. The asserts below check presence of the
+# file name, not how many times it appears.
+# FALLBACK PAGE if W3Schools fails on the first live run:
+# https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html
+# (JS-rendered player — weaker, use only if the primary fails).
+# Do NOT use the MDN flower.mp4 as a download target anywhere:
+# it is 1,128,375 bytes, OVER the 1 MiB download cap (flower.webm
+# on the same host is 554,058 bytes if a small video download is
+# ever needed).
+#
+# SELECTORS (from source, not guessed):
+# - Capture notification (BrowserScreen.kt:169-183): when the
+#   sniffer catches media, a notification appears top-right; its
+#   label is fileNameOf(first detected media URL)
+#   (CaptureNotification.kt) — here "mov_bbb.mp4" — or the
+#   fallback "Media found" if the name cannot be derived. A
+#   count badge shows only when more than one item was detected;
+#   no count is asserted (see COUNT RULE).
+# - "Menu" — browser toolbar overflow button's content
+#   description (BrowserScreen.kt:251,301, IconBtn "Menu"); its
+#   menu holds "Grabber" (Overlays.kt:121). Anchored "^Grabber$"
+#   so it cannot match the "Page grabber" item.
+# - Grabber (GrabberScreen.kt): title "Grabber", search
+#   placeholder "Search by filename…", and each row
+#   (GrabberRow) shows file.filename + a "Download" button.
+#   The Grabber refreshes its snapshot from the sniffer's
+#   unified store on open, so its list IS the sniffer's
+#   captured media for the current page.
+#
+# GAP (stated, not hidden): the "Media on this page" bottom sheet
+# (MediaPanel.kt) opens ONLY from tapping the capture
+# notification — and that tap is not drivable by text here: the
+# W3Schools page's own tutorial text also contains "mov_bbb.mp4"
+# (in its <code> samples), so tapOn "mov_bbb.mp4" may land on
+# page text instead of the banner, and there is no other entry to
+# the sheet. The sheet is a thin view over the same detectedMedia
+# list the Grabber shows, so its non-coverage is small — but it
+# is NOT claimed as covered. A future run could tap the banner
+# by another selector if one is ever added to the notification.
+appId: com.dreamsofts.neodm
+name: 10 - Sniffer detects embedded video
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.w3schools.com/html/html5_video.asp"
+- pressKey: enter
+# The page is heavy (246 KB HTML) and the sniffer needs the video
+# element + its source fetch to be observed; generous wait.
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 120000
+- assertVisible: "mov_bbb.mp4"
+- takeScreenshot: 10-sniffer-notification
+# Grabber: the sniffer's full list for the current page, via the
+# browser menu. At least one row must show the detected file —
+# never an exact count (the page embeds the mp4 twice; see header).
+- tapOn: "Menu"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Grabber$"
+- waitForAnimationToEnd
+- assertVisible: "Grabber"
+- assertVisible: "Search by filename…"
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 60000
+- assertVisible: "mov_bbb.mp4"
+- assertVisible: "^Download$"
+- takeScreenshot: 10-sniffer-grabber

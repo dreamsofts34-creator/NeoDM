@@ -1,0 +1,176 @@
+# NeoDM emulator E2E — 06: multi-tab — open, switch, back/forward, close.
+#
+# PROVES: the tab model works end to end — a second tab opens from
+# the overflow menu, both tabs are switchable through the grid
+# switcher in both directions, the current tab's WebView history
+# goes back and forward through the toolbar buttons, and closing
+# one tab leaves the other tab's page intact.
+# DOES NOT PROVE: tab groups, incognito tabs, Recently-closed
+# restore, the back/forward HISTORY menu (long-press on Back /
+# Forward — no long-press command in the allowed Maestro set, see
+# gaps below), or tab persistence across a restart (clearState
+# launch; the switcher / close-all paths are not exercised here).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and opens
+# example.com itself; it does NOT depend on flows 01-05 having
+# succeeded. If it fails, flow 07 still runs. See flow 01's header
+# for the continueOnFailure mechanism (Maestro default true; pin it
+# in `.maestro/config.yaml`).
+#
+# SELECTORS (from source, not guessed):
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt; default engine Google (NeoState.kt).
+# - "Example Domain" — the <h1> of example.com, exposed through
+#   the WebView's accessibility tree (as in flow 02).
+# - "https://example.com" as the omnibox tap target ON A PAGE:
+#   on a page the omnibox field holds the URL (no placeholder is
+#   visible; the page variant's placeholder is "Search or type a
+#   URL", OmniboxBar.kt, shown only when the field is empty).
+#   Focus selects all (OmniboxBar.kt: "Select all on focus
+#   (Chrome-like: one tap replaces the URL)"), so inputText after
+#   the tap replaces the URL instead of appending. (The focus
+#   also opens the history dropdown — history now holds
+#   example.com — but typing replaces the selection and Enter
+#   submits the typed text, as in flow 02.)
+# - "Wikipedia" — the heading of https://www.wikipedia.org, the
+#   second page loaded in tab 1 so Back / Forward have somewhere
+#   to go (example.org would be useless here: its <h1> is also
+#   "Example Domain", indistinguishable from example.com).
+# - "^Menu$" — the toolbar overflow button: IconBtn(NeoIcon.Dots,
+#   "Menu") in BrowserScreen.kt (BrowserToolbar / NtpTopRow).
+#   Anchored because it is a contentDescription (no visible text)
+#   and "Menu" as a substring could match web-page text.
+# - "New tab" — the overflow menu's MenuItem text
+#   (Overlays.kt:103: MenuItem(NeoIcon.NewTab, "New tab") calls
+#   state.addTab(announce = true)). The new tab shows the NTP:
+#   the hero omnibox placeholder reappears.
+# - "^2$" / "^1$" — the tab-count button: TabCountButton
+#   (BrowserScreen.kt) renders ONLY the number as text
+#   (tabCountLabel: raw count, ":D" at 100+) with NO
+#   contentDescription and NO "Tabs" label, so the bare number is
+#   the only selector; anchored because it is the only bare "2"
+#   / "1" on screen at that point (NTP tiles are letters, the
+#   Discover entry is "Example Domain", the page text has no
+#   standalone digit). Tapping it opens the grid switcher
+#   (state.tabsOpen = true).
+# - "Example Domain" / "New tab" as switcher-card taps:
+#   TabCard (TabSwitcherScreen.kt) shows tab.title, falling back
+#   to "New tab" for a blank title, and tapping the card calls
+#   state.switchTab(tab.id). ("New tab" matches twice inside the
+#   same card — header title + placeholder body — but both are
+#   inside the one clickable card, so either match switches to
+#   that tab.)
+# - "^Back$" / "^Forward$" — the toolbar Back / Forward buttons:
+#   they have NO visible text, only contentDescriptions "Back" /
+#   "Forward" (BrowserScreen.kt: BrowserToolbar, shown only when
+#   state.canGoBack / canGoForward), driving state.goBack() /
+#   state.goForward(). Anchored so the substring cannot match
+#   web-page words such as "Background". (The overflow menu's
+#   round Back / Forward actions carry the same descriptions;
+#   the menu is closed at that point, so only the toolbar's
+#   buttons are visible.)
+# - "Close tab", index 1 — the card close X: IconBtn(NeoIcon.Close,
+#   "Close tab") on EVERY tab card (TabSwitcherScreen.kt), so the
+#   tap selects by index (0-based, per Maestro docs): index 1 is
+#   the second card, i.e. the NTP tab. closeTab() removes that
+#   tab; the switcher stays open, and tapping the remaining
+#   "Wikipedia" card returns to tab 1.
+#
+# KNOWN GAPS (driven by what the UI affords, not invented):
+# - The tab-count button has no contentDescription: "^2$"/"^1$"
+#   is the only selector, and it depends on no other bare digit
+#   being on screen at that moment.
+# - "Close tab" is shared by all cards: the close is selected by
+#   card index, which depends on the switcher's card order
+#   (tabs-list order).
+# - Back / Forward are contentDescription-only buttons; if Maestro
+#   ever stops matching contentDescriptions, these taps (and the
+#   "Menu" tap) are the first to break.
+# - The long-press back/forward history menu ("History" dialog,
+#   BrowserDialogs.kt) is NOT tested: the allowed command set for
+#   these flows has no long-press.
+appId: com.dreamsofts.neodm
+name: 06 - Multi-tab switch, back/forward, close
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Tab 1: example.com.
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# Tab 2: overflow menu -> "New tab" (NTP, placeholder reappears).
+- tapOn:
+    text: "^Menu$"
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+# Switcher -> tab 1 (card titled "Example Domain").
+- tapOn:
+    text: "^2$"
+- waitForAnimationToEnd
+- tapOn: "Example Domain"
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# Switcher -> tab 2 (card titled "New tab", the NTP).
+- tapOn:
+    text: "^2$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+# Back / Forward, in tab 1: switch to tab 1, load a second page
+# (Wikipedia), then Back returns to example.com and Forward
+# returns to Wikipedia.
+- tapOn:
+    text: "^2$"
+- waitForAnimationToEnd
+- tapOn: "Example Domain"
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- tapOn: "https://example.com"
+- inputText: "https://www.wikipedia.org"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 60000
+- assertVisible: "Wikipedia"
+- tapOn:
+    text: "^Back$"
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- tapOn:
+    text: "^Forward$"
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 60000
+- assertVisible: "Wikipedia"
+# Close tab 2 (second card's X) in the switcher; the remaining
+# tab still shows its page, and the count drops to 1.
+- tapOn:
+    text: "^2$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "Close tab"
+    index: 1
+- waitForAnimationToEnd
+- tapOn: "Wikipedia"
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 60000
+- assertVisible: "Wikipedia"
+- assertVisible:
+    text: "^1$"
+- takeScreenshot: 06-tabs

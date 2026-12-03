@@ -1,0 +1,85 @@
+# NeoDM emulator E2E — 13: Storage screen composes (empty state).
+#
+# PROVES: the Storage screen (Settings → "Download folder") composes
+# from a clean install — the "Storage" title, the "Downloads use 0 B"
+# total for an empty library, the "Download folder" section with its
+# "Default folder (Downloads)" value, the "Biggest files" section,
+# and the "Auto-delete old files (0)" action.
+# DOES NOT PROVE: storage accounting for real files (no completed
+# downloads exist in this flow's fresh install, so the total is 0
+# and the biggest-files list is empty), duplicate detection, or
+# auto-delete (its button is disabled with zero candidates and the
+# confirm dialog is never reached — auto-delete needs completed
+# downloads older than 30 days).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and
+# re-establishes its own state (Settings tab → Download folder); it
+# assumes nothing about any other flow. If it fails, flows 14-15
+# still run and report their own verdicts. See flow 01's header for
+# the continueOnFailure mechanism (Maestro default true; pinned in
+# `.maestro/config.yaml`).
+#
+# NAVIGATION (from source, not guessed):
+# - Bottom tab "Settings" (NeoDmApp.kt BottomBar NavItem).
+# - Settings row "Download folder" → Storage route
+#   (MainActivity.kt handleNeoItemClick: "Download folder" ->
+#   NeoDMDestination.Storage.route).
+# - Pushed destinations replace the shell (MainActivity.kt: the
+#   NavHost hosts NeoDmApp only at the Downloads start destination),
+#   so the bottom bar is gone on this screen.
+#
+# SELECTORS (from source, not guessed):
+# - "DOWNLOADS" — Settings section header (SettingsScreen.kt:
+#   SectionTitle("DOWNLOADS")).
+# - "Storage" — Storage screen title (StorageScreen.kt:
+#   R.string.storage_title = "Storage", headlineSmall).
+# - "Downloads use 0 B" — total line on a fresh install
+#   (StorageScreen.kt: R.string.storage_total_n = "Downloads use
+#   %1$s" with formatSize(0) = "0 B"; items are COMPLETED downloads
+#   from Room, of which a clearState launch has none).
+# - "Download folder" — folder section title (StorageScreen.kt:
+#   R.string.storage_folder_title = "Download folder"). The tap uses
+#   the anchored "^Download folder$" on the Settings list so it can
+#   only hit the row, not this screen's later header.
+# - "Default folder (Downloads)" — folder value when no SAF folder
+#   is granted (StorageScreen.kt: R.string.storage_folder_default).
+# - "Biggest files" — section title (StorageScreen.kt:
+#   R.string.storage_biggest = "Biggest files").
+# - "Auto-delete old files (0)" — action button with zero
+#   candidates (StorageScreen.kt: R.string.storage_autodelete_n =
+#   "Auto-delete old files (%1$d)"; candidates are completed
+#   downloads older than 30 days, AUTO_DELETE_AGE_MS).
+#
+# GAP (explicit, not a failure of this flow): the "Choose folder…"
+# button (StorageScreen.kt: R.string.storage_choose_folder) is
+# NEVER tapped here — it opens the system folder picker
+# (ActivityResultContracts.OpenDocumentTree), a SYSTEM UI Maestro
+# cannot drive meaningfully, and granting a folder would change the
+# download destination for the rest of the run. The picker, the
+# granted-folder display, and the "Clear" affordance are therefore
+# unproven by this flow.
+appId: com.dreamsofts.neodm
+name: 13 - Storage screen composes (empty state)
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+- tapOn:
+    text: "^Download folder$"
+- extendedWaitUntil:
+    visible: "Storage"
+    timeout: 30000
+- assertVisible: "Storage"
+- assertVisible: "Downloads use 0 B"
+- assertVisible: "Download folder"
+- assertVisible: "Default folder (Downloads)"
+- assertVisible: "Biggest files"
+- assertVisible: "Auto-delete old files (0)"
+- takeScreenshot: 13-storage

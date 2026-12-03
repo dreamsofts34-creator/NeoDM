@@ -1,0 +1,242 @@
+# NeoDM emulator E2E — 08: downloads list manage — queue of two,
+# pause / resume / remove (cancel) a download.
+#
+# PROVES: the Downloads list holds a queue of two real downloads,
+# the row actions work on a running row — pause flips it to
+# "Paused", resume flips it back to active — and removing one
+# entry (the UI's cancel path) takes only that row out of the list
+# while the other download stays.
+# DOES NOT PROVE: segmented / multithreaded throughput, resume
+# after kill, the long-press row menu, or categories — see GAPS
+# below. The 1 MB file proves manage actions on the list, not
+# throughput.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own downloads from scratch; it does NOT depend on flow 03
+# having succeeded. If it fails, flow 09 still runs. See flow 01's
+# header for the continueOnFailure mechanism (Maestro default true;
+# pin it in `.maestro/config.yaml`).
+#
+# TARGETS (locked, targets lane / Lane C, 2026-12-03):
+# - https://download.thinkbroadband.com/1MB.zip — HEAD 200,
+#   Content-Type application/zip, Accept-Ranges bytes,
+#   Content-Length 1048576 (1 MB), ranged GET 206. Same host as
+#   the verified 5MB.zip. Do NOT use speed.hetzner.de/1MB.bin —
+#   Lane C re-verified it UNREACHABLE from this network (curl
+#   exit 52, twice). Owner cap ~1 MB (2026-12-03 17:55 PKT).
+# - https://www.pdf995.com/samples/pdf.pdf — HEAD 200,
+#   Content-Type application/pdf, Content-Length 433994,
+#   ranged GET 206 (re-verified by this lane 2026-12-03).
+#   The proposed W3C dummy.pdf is 404 (re-confirmed) — do not
+#   use it. File name in asserts is `pdf.pdf`.
+# The second download is started from a NEW tab (browser menu >
+# "New tab") so the omnibox placeholder is fresh; both files are
+# small on purpose — this flow proves queue + manage actions, not
+# throughput.
+#
+# SELECTORS (from source, not guessed):
+# - Editor dialog: title "Download", confirm "Start"
+#   (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi: title
+#   "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
+#   Both handled exactly as in flow 03, once per download.
+# - "Menu" — browser toolbar overflow button's content
+#   description (BrowserScreen.kt:251,301, IconBtn "Menu");
+#   its menu holds "New tab" (Overlays.kt:103).
+# - Row action button (DownloadsScreen.kt, DownloadRow): the 38dp
+#   icon button at the row's right end calls toggleDownload().
+#   It has NO text — its content description is "Pause" while
+#   running and "Resume" while paused ("Done" when finished).
+#   Maestro matches content descriptions as well as visible text,
+#   so the taps below use anchored regex ("^Pause$", "^Resume$")
+#   against those descriptions. The pause tap hits the FIRST
+#   "Pause" match in the hierarchy (the topmost running row —
+#   with the default DATE sort that is the newest download, i.e.
+#   usually pdf.pdf); the flow proves the pause/resume mechanism
+#   on a running row, it does NOT claim a specific file was the
+#   one paused. If a future Maestro version stops matching content
+#   descriptions, the pause block is skipped by its `when:
+#   visible` guard and the flow still proves queue + remove.
+# - Row labels (DownloadsScreen.kt): running shows a live speed
+#   ("0.4 MB/s" — never asserted, it changes every second);
+#   paused shows "Paused"; finished shows "Done".
+# - Detail screen (DownloadDetailScreen.kt): "Remove" button while
+#   the download is NOT completed/failed/cancelled; tapping it
+#   asks first (askBeforeRemove defaults true, NeoState.kt:892):
+#   dialog title "Remove download?", body
+#   `Remove "1MB.zip" from the list?`, confirm "Remove"
+#   (NeoDmApp.kt). Removing a RUNNING download is the UI's cancel
+#   path — there is NO separate "Cancel" label anywhere in the
+#   app: the row menu has no cancel/delete, and the detail screen
+#   has only Pause/Resume + Remove. So "cancel" below = Remove
+#   while running.
+# - Overflow menu (DownloadsScreen.kt Header, "More" content
+#   description): "Remove finished" removes ALL finished rows —
+#   the fallback path when the 1 MB file finished before Remove.
+#   Note: in that path pdf.pdf is likely finished too, so it may
+#   be removed as well; the flow does NOT assert pdf.pdf survives
+#   in path B (only path A proves selective removal).
+# - Battery prompt "Keep downloads running" (UX-21) is dismissed
+#   with "Later" if it appears (see flow 03).
+#
+# TIMING RACE (stated, not hidden): small files can finish before
+# the Pause tap lands, especially on a fast emulator network. Both
+# the pause block and the detail-Remove branch are conditional
+# (`when: visible`), so the flow adapts instead of failing:
+# - Still running -> pause/resume exercised, then Remove cancels
+#   1MB.zip from the detail screen (path A, selective: pdf.pdf
+#   stays).
+# - Already finished -> pause block skipped, detail has no Remove
+#   button, the "Remove finished" overflow path removes the row
+#   (path B).
+# Either way the final assert is the same: "1MB.zip" is gone from
+# the list. If the pause block was skipped, pause/resume is
+# UNPROVEN by this run (the screenshot + log show which branch
+# ran); it is not faked as proven.
+#
+# GAPS (functions that exist in source but this flow cannot drive):
+# - Long-press row menu (Force start / Rename file / Properties /
+#   Move up / Move down / Schedule / Redownload ...) — opened by
+#   onLongClick (DownloadsScreen.kt RowMenuDialog). The allowed
+#   Maestro command set has no long-press, so the menu is
+#   undrivable here. Stated, not skipped silently.
+# - Categories screen (feature-downloads CategoriesScreen.kt):
+#   the route exists (NeoDMDestination.Categories) but NO shipped
+#   UI navigates to it — the debug nav row only offers
+#   Download / Health / Self heal, and there is no Categories
+#   entry in any menu. A download's category / queue position is
+#   also not rendered on the list row (row shows ext badge, name,
+#   segments, size, label only). So no category assert is possible
+#   from the UI, and queue ORDER (which row is first) is not
+#   asserted either — only that both rows are present. Stated,
+#   not invented.
+appId: com.dreamsofts.neodm
+name: 08 - Downloads manage - queue, pause, resume, remove
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# --- Download 1: 1MB.zip (same start as flow 03). ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://download.thinkbroadband.com/1MB.zip"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 60000
+- assertVisible: "1MB.zip"
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Download 2: pdf.pdf, from a NEW tab so the omnibox is fresh. ---
+- tapOn: "Menu"
+- waitForAnimationToEnd
+- tapOn: "New tab"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Downloads list: the queue of two. ---
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 120000
+- assertVisible: "1MB.zip"
+- assertVisible: "pdf.pdf"
+# Battery-optimization prompt ("Keep downloads running") — appears
+# at most once per session while a download runs. Dismissed with
+# "Later" if it shows up.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# PAUSE + RESUME — only while a row is still running (a row action
+# button's content description is "Pause" then). The tap hits the
+# first running row; see header. If both files already finished,
+# "Pause" is absent and this block is skipped; the remove branches
+# below still run.
+- runFlow:
+    when:
+      visible: "Pause"
+    commands:
+      - tapOn:
+          text: "^Pause$"
+          label: "Pause a running download (row action button)"
+      - waitForAnimationToEnd
+      - assertVisible: "Paused"
+      - tapOn:
+          text: "^Resume$"
+          label: "Resume the paused download (row action button)"
+      - waitForAnimationToEnd
+      - assertNotVisible: "Paused"
+# Open the detail screen for 1MB.zip: tapping a row navigates to it
+# (MainActivity.kt: Detail route via onDownloadClick).
+- tapOn: "1MB.zip"
+- waitForAnimationToEnd
+# CANCEL path A — 1MB.zip still active: detail shows "Remove".
+# Confirm the "Remove download?" dialog; removal navigates back
+# to the Downloads list (MainActivity.kt: "remove also navigates
+# back"). Selective: pdf.pdf must still be listed afterwards.
+- runFlow:
+    when:
+      visible: "Remove"
+    commands:
+      - tapOn: "Remove"
+      - waitForAnimationToEnd
+      - assertVisible: "Remove download?"
+      - tapOn:
+          text: "^Remove$"
+          label: "Confirm removal in the dialog"
+      - waitForAnimationToEnd
+      - assertNotVisible: "1MB.zip"
+      - assertVisible: "pdf.pdf"
+# CANCEL path B — 1MB.zip already finished: the detail screen has
+# no Remove button, so path A was skipped and the row is still on
+# the list. Go back, then clear it with the overflow menu's
+# "Remove finished" (removes ALL finished rows — pdf.pdf may go
+# too, so it is NOT asserted here). Runs only if the row is
+# still there.
+- runFlow:
+    when:
+      visible: "1MB.zip"
+    commands:
+      - tapOn:
+          text: "^Back$"
+          label: "Back from detail to the Downloads list"
+      - waitForAnimationToEnd
+      - tapOn: "More"
+      - waitForAnimationToEnd
+      - tapOn: "Remove finished"
+      - waitForAnimationToEnd
+# Final verdict: 1MB.zip is gone from the list either way.
+- assertNotVisible: "1MB.zip"
+- assertVisible: "Downloads"
+- takeScreenshot: 08-downloads-manage

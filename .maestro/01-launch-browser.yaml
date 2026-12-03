@@ -1,0 +1,38 @@
+# NeoDM emulator E2E — 01: launch, Browser home renders (no crash).
+#
+# PROVES: the app launches from a clean install and the Browser home
+# (the default tab) composes without crashing — the class of failure
+# that killed the 2026-12-03 rebuild on the owner's phone
+# (NavHost startDestination "browser" with no such route:
+# IllegalArgumentException before the first frame).
+# DOES NOT PROVE: any navigation, page load, or download behaviour
+# (flows 02-04 cover those); nor that the app survives a warm start
+# or a restored session (this is a cold, clearState launch).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and assumes
+# nothing about any other flow. If it fails, flows 02-04 still run
+# and report their own verdicts. Run-all behaviour is Maestro's
+# default: config `executionOrder.continueOnFailure` defaults to
+# `true` (docs.maestro.dev/reference/workspace-configuration.md) —
+# the workflow lane should pin it explicitly in
+# `.maestro/config.yaml` (continueOnFailure: true + flowsOrder)
+# rather than relying on the default. There is NO
+# `--continue-on-failure` flag on upstream `maestro test` (that flag
+# belongs to the third-party Maestro Deck wrapper, not Maestro CLI).
+#
+# SELECTORS (from source, not guessed):
+# - "Browser" — bottom-tab label, NeoDmApp.kt BottomBar/NavItem.
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt decorationBox; default engine is Google
+#   (NeoState.kt: `searchEngineId` defaults to "google").
+# - appId com.dreamsofts.neodm, launcher activity .MainActivity.
+appId: com.dreamsofts.neodm
+name: 01 - Launch, Browser home renders
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- assertVisible: "Browser"
+- assertVisible: "Search Google or type URL"
+- takeScreenshot: 01-launch-browser

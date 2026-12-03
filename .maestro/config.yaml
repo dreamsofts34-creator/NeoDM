@@ -1,0 +1,29 @@
+# NeoDM Maestro workspace config.
+#
+# OWNER RULE (2026-12-03 17:50 PKT) — NEVER fix-one-bug-and-retest:
+# the emulator job runs the FULL suite in one run and collects ALL
+# failures. This pins that rule explicitly rather than relying on the
+# default: `executionOrder.continueOnFailure` defaults to `true` in
+# upstream Maestro (docs.maestro.dev/reference/workspace-configuration:
+# "If false, Maestro stops the sequential execution immediately if a
+# Flow fails"), but an explicit `true` means a future default change
+# or a reader's doubt can never silently turn this job fail-fast.
+#
+# `flowsOrder` runs the flows in this exact order (filename without
+# .yaml) — v3 scope (owner expansion 2026-12-03 17:55 PKT): EVERY
+# function of the app, 15 flows. Launch the browser first, then open
+# a website, then run a direct download, then check tab survival,
+# then search, tabs, bookmarks/history, downloads management,
+# download detail, sniffer, scheduler, queues, storage, settings,
+# and help/diagnostics.
+#
+# There is NO --continue-on-failure CLI flag in upstream Maestro (it
+# belongs to a third-party wrapper) — do not add one to the workflow
+# call. Belt and braces: scripts/emulator-smoke.sh ALSO runs each
+# flow as its own `maestro test <file>` invocation and captures the
+# exit code, so the no-fail-fast guarantee holds even if this file is
+# ever removed or ignored.
+
+executionOrder:
+  continueOnFailure: true
+  flowsOrder: [01-launch-browser, 02-open-website, 03-direct-download, 04-tab-survival, 05-search, 06-tabs, 07-bookmarks-history, 08-downloads-manage, 09-download-detail, 10-sniffer, 11-scheduler, 12-queues, 13-storage, 14-settings, 15-help-diagnostics]

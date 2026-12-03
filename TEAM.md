@@ -126,3 +126,41 @@ Launch: saved workflow `project-neo-speckit-pipeline`, args
 `{ "feature": "...", "featureSlug": "..." }`. The workflow runs the teams in
 order, enforces the gates, and reports the final result (spec/plan/tasks
 paths + build/test outcome) back to the chat.
+
+## Standing teams (owner order 2026-12-03 17:58 PKT)
+
+Four permanent teams run in parallel, each with its own skills. The parent
+(main agent) manages them all: assigns work, merges results, runs VPS / push /
+CI, and delivers to the owner. Spec Kit pipeline teams above still run
+features; these four own the ongoing workstreams.
+
+### Development Team
+- **Job:** write and fix product code — implement features, fix bug batches
+  (ALL bugs in one batch, never one-by-one), keep proven fixes in the tree.
+- **Skills:** speckit implement, compose-ui-libraries, ui-ux-pro-max (design
+  quality), hallmark (pre-delivery gate), verification_gate_fix_rounds,
+  batch_delivery_verification.
+- **Rules:** code correctly the first time; delta testing only; no push / CI /
+  VPS (parent runs those); no SSH ever.
+
+### Testing Team
+- **Job:** verify — run the gates (unit / integration), verify CI results,
+  confirm fixes with proof (test counts from XML, never regex).
+- **Skills:** verification_gate_fix_rounds, batch_delivery_verification.
+- **Rules:** report only verified counts; a green-looking partial CI run is
+  not a full verdict; never claim a phone-only check from here.
+
+### Research Team
+- **Job:** research first, never guess — external facts, libraries, licences,
+  platform behaviour, ready-made options; sourced, never assumed.
+- **Skills:** browser deep research, graphify (codebase questions).
+- **Rules:** research only — no code changes, no pushes; every claim sourced.
+
+### Emulator Testing Team
+- **Job:** drive the real app on the CI emulator like a human — launch,
+  browse, download, every function; collect ALL bugs in one list per run (no
+  fail-fast); debug APK, debugging on, screenshots + logcat always.
+- **Skills:** emulator job (Maestro flows, adb, logcat),
+  batch_delivery_verification.
+- **Rules:** small test files only (~1 MB max); full-app coverage; one full
+  run → one complete bug list → dev team fixes all in one batch → re-test.

@@ -1,0 +1,159 @@
+# NeoDM emulator E2E — 15: Help + Diagnostics compose; Debug logs export.
+#
+# PROVES: the Help screen (Settings → "Keep downloads running")
+# composes — title "Help: downloads stop", the honest-limit line,
+# and the "Open battery settings" button — and the Diagnostics
+# screen (Settings → "Self-heal activity") composes — title
+# "Diagnostics", "No rebuilds" on a fresh install, the "Self-heal
+# activity" body with "No self-heal activity yet.", the "Export
+# diagnostics" buttons, and "What self-heal cannot fix". It then
+# drives the Debug logs export (Settings → "Debug logs" → "Save
+# .txt") and proves the in-app outcome: the "Saved to Downloads/…"
+# toast.
+# DOES NOT PROVE: the battery-settings intent (never tapped — it
+# leaves the app for the SYSTEM battery screen), either Diagnostics
+# "Export diagnostics" button (never tapped — see the gap below),
+# the exported log file's contents (only the toast is asserted, not
+# the file on disk), or the "Copy" / "Clear" debug-logs actions.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and
+# re-establishes its own state (Settings tab, then each screen from
+# the list); it assumes nothing about any other flow. See flow 01's
+# header for the continueOnFailure mechanism (Maestro default true;
+# pinned in `.maestro/config.yaml`).
+#
+# NAVIGATION (from source, not guessed):
+# - Bottom tab "Settings" (NeoDmApp.kt BottomBar NavItem).
+# - "Keep downloads running" → Help route, "Self-heal activity" →
+#   Diagnostics route (MainActivity.kt handleNeoItemClick).
+# - Back from a pushed destination pops the NavHost stack to the
+#   shell with navTab still Settings (the shell's BackHandler is not
+#   composed while a pushed destination is showing).
+# - "Debug logs" → in-app sub-page SubPage.DebugLogs (NeoDmApp.kt;
+#   SettingsScreen.kt). This flow ENDS on that sub-page so the last
+#   assert is stable.
+#
+# SELECTORS (from source, not guessed):
+# - "Help: downloads stop" — Help title (strings.xml: help_title,
+#   HelpScreen.kt).
+# - "NeoDM cannot keep itself alive" — start of the honest-limit
+#   line (strings.xml: help_honest_limit = "NeoDM cannot keep itself
+#   alive — Android may still stop downloads on some devices. These
+#   steps reduce that.").
+# - "Open battery settings" — Help button (strings.xml:
+#   help_open_battery). NEVER tapped: HelpScreen's
+#   onOpenBatterySettings starts the system battery-optimization
+#   settings intent (MainActivity.kt: ExactAlarmGuide
+#   .batterySettingsIntent()).
+# - "Diagnostics" — Diagnostics title (strings.xml:
+#   diagnostics_title, DiagnosticsScreen.kt).
+# - "No rebuilds" — rebuild line on a fresh install (strings.xml:
+#   diagnostics_no_rebuilds; Diagnostics.latestRebuildLine returns
+#   None with no HealLog entries).
+# - "Self-heal activity" — body title (SelfHealActivityScreen.kt)
+#   and the Settings row that opens this screen.
+# - "No self-heal activity yet." — body empty text
+#   (SelfHealActivityScreen.kt).
+# - "Export diagnostics" — asserted visible ONLY, never tapped
+#   (see gap below).
+# - "What self-heal cannot fix" — honest-limits card title
+#   (SelfHealActivityScreen.kt).
+# - "Debug logs" — RELIABILITY row AND the sub-page title
+#   (SettingsScreen.kt; DebugLogsScreen.kt).
+# - "Copy" / "Save .txt" / "Clear" — Debug logs action buttons
+#   (DebugLogsScreen.kt).
+#
+# DEBUG LOGS EXPORT — WHAT IT DOES, EXACTLY (researched, not
+# guessed): "Save .txt" (DebugLogsScreen.kt) builds the export text
+# (NeoLog.exportText: device header + the in-memory ring buffer's
+# last 500 lines) and calls LogFileSaver.saveTextToDownloads, which
+# writes it through MediaStore into the PUBLIC Downloads collection
+# as "neodm-logs-yyyyMMdd-HHmmss.txt" (NeoLog.logFileName, e.g.
+# "neodm-logs-20261203-180512.txt"). On success the app shows the
+# in-app toast "Saved to Downloads/<name>" (NeoState.toast; the
+# toast overlay auto-clears after 1800 ms — NeoDmApp.kt
+# LaunchedEffect delay(1800) — so the flow catches it with
+# extendedWaitUntil polling, not with a plain assert after the
+# fact). On MediaStore FAILURE only, the fallback is the SYSTEM
+# share sheet (LogFileSaver.shareText: ACTION_SEND chooser titled
+# with the file name) plus the toast "Sharing logs" — that branch
+# is NOT driven here, and if the emulator ever takes it this flow
+# fails honestly at the "Saved to Downloads/" wait instead of
+# wandering into the share sheet. No file picker, no permission
+# dialog, no upload: "Copy" puts the same export on the clipboard
+# ("Logs copied" toast) and "Clear" empties the buffer ("Logs
+# cleared" toast) — neither is tapped here.
+#
+# GAP (explicit, not a failure of this flow): the Diagnostics
+# screen carries TWO buttons with the identical label "Export
+# diagnostics" — the top one (DiagnosticsScreen.kt) opens the
+# SYSTEM share sheet (MainActivity.kt: ACTION_SEND text/plain,
+# chooser title "Share diagnostics"), and the body one
+# (SelfHealActivityScreen.kt) writes a redacted zip
+# ("neodm-diagnostics-<ms>.zip") to app-private storage and shows
+# "Saved to <absolute path>". Maestro tapOn matches the FIRST
+# "Export diagnostics", i.e. the share-sheet one, and the two cannot
+# be told apart by text — so neither is tapped here. The zip export
+# and the share-sheet export are therefore unproven by this flow;
+# the Debug logs "Save .txt" above is the one log export this flow
+# does prove.
+appId: com.dreamsofts.neodm
+name: 15 - Help and Diagnostics compose, Debug logs export
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+# Help screen (Settings -> "Keep downloads running").
+- tapOn:
+    text: "^Keep downloads running$"
+- extendedWaitUntil:
+    visible: "Help: downloads stop"
+    timeout: 30000
+- assertVisible: "Help: downloads stop"
+- assertVisible: "NeoDM cannot keep itself alive"
+- assertVisible: "Open battery settings"
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "Keep downloads running"
+# Diagnostics screen (Settings -> "Self-heal activity").
+- tapOn:
+    text: "^Self-heal activity$"
+- extendedWaitUntil:
+    visible: "Diagnostics"
+    timeout: 30000
+- assertVisible: "Diagnostics"
+- assertVisible: "No rebuilds"
+- assertVisible: "Self-heal activity"
+- assertVisible: "No self-heal activity yet."
+- assertVisible: "Export diagnostics"
+- assertVisible: "What self-heal cannot fix"
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "Self-heal activity"
+# Debug logs screen (Settings -> "Debug logs") and the Save .txt export.
+- tapOn: "Debug logs"
+- extendedWaitUntil:
+    visible: "Save .txt"
+    timeout: 15000
+- assertVisible: "Debug logs"
+- assertVisible: "Copy"
+- assertVisible: "Save .txt"
+- assertVisible: "Clear"
+- tapOn: "Save .txt"
+# In-app toast "Saved to Downloads/neodm-logs-<timestamp>.txt" —
+# it auto-clears after 1800 ms, so catch it with a polling wait,
+# not a plain assert. If the MediaStore write fails the app falls
+# back to the system share sheet + "Sharing logs" toast instead,
+# and this wait fails honestly rather than entering system UI.
+- extendedWaitUntil:
+    visible: "Saved to Downloads/"
+    timeout: 10000
+- assertVisible: "Save .txt"
+- takeScreenshot: 15-help-diagnostics

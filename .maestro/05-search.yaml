@@ -1,0 +1,61 @@
+# NeoDM emulator E2E — 05: omnibox search query resolves to a Google search.
+#
+# PROVES: typing a plain search query (not a URL) in the omnibox
+# resolves it through the default search engine — the query becomes
+# a Google search URL in the omnibox (`https://www.google.com/
+# search?q=example+domain`) and a Google page loads. This exercises
+# the query branch of the omnibox resolver (flow 02 only proves the
+# URL branch), the path that crashed on the owner's phone when
+# searching from the browser.
+# DOES NOT PROVE: result ranking or that any particular result is
+# listed (Google's results are not fixed text); nor that the
+# results page rendered past a Google consent / CAPTCHA wall — the
+# asserts below pass on the search URL + a Google page, and a wall
+# would still show "Google". A human / screenshot review of the
+# 05-search screenshot is the check for a wall, not this flow.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and assumes
+# nothing about flows 01-04. If it fails, flows 06-07 still run and
+# report their own verdicts. See flow 01's header for the
+# continueOnFailure mechanism (Maestro default true; pin it in
+# `.maestro/config.yaml`).
+#
+# SELECTORS (from source, not guessed):
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt: `else "Search ${state.searchEngineName()} or
+#   type URL"`; default engine is Google (NeoState.kt:
+#   `searchEngineId` defaults to "google").
+# - Query "example domain" — contains a space, so it is NOT a URL
+#   under the resolver rule (NeoState.kt, SearchEngines.
+#   looksLikeUrl: "A dot and no spaces is a URL"), and
+#   resolveInput() falls through to searchUrl(): Google template
+#   `https://www.google.com/search?q=$encoded`
+#   (NeoState.kt:590-597, proven by
+#   OmniboxTest.searchUrlSubstitutesTheQuery).
+# - "example+domain" — the URL-encoded query as it appears in the
+#   omnibox field once the search loads: on a page the omnibox
+#   field shows state.pageUrl (OmniboxBar.kt), i.e. the full search
+#   URL. Asserted as a substring (Maestro text matching is
+#   contains-based; flows 03-04 use ^...$ when exactness matters).
+# - "Google" — the loaded search page's own branding.
+# - Network suggestions are OFF by default (OmniboxBar.kt:
+#   searchSuggestEnabled), and a fresh clearState launch has no
+#   history, so no suggestion dropdown can swallow the Enter key.
+# - Page load waits up to 60 s (ARM translation on the x86_64
+#   emulator is slow; the APK is ARM-only).
+appId: com.dreamsofts.neodm
+name: 05 - Omnibox search query
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "example domain"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "example+domain"
+    timeout: 60000
+- assertVisible: "example+domain"
+- assertVisible: "Google"
+- takeScreenshot: 05-search

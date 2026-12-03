@@ -1,0 +1,98 @@
+# NeoDM emulator E2E — 12: Queues screen composes; create a queue.
+#
+# PROVES: the Queues screen (Settings → "Queues & schedule") composes
+# from a clean install — the "New queue" and "Scheduler" buttons and
+# the seeded "Main" queue row with its live "0 running" counts — and
+# that a queue can be created end to end with no real download: the
+# "New queue" dialog ("Queue name" field, "Save") creates
+# "E2E Test Queue", which then appears as a row.
+# DOES NOT PROVE: queue start/stop behaviour against a real download
+# (Start/Stop act on downloads; this flow has none by design), the
+# per-queue concurrency cap number ("Up to N at once" depends on the
+# device tier — LOW 4, MID/HIGH 8 — so no number is asserted), drag
+# reorder, rename/delete of the created queue, or the second seeded
+# queue ("Synchronization") — its card may sit below the fold, so
+# only the first row ("Main") is asserted.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and
+# re-establishes its own state (Settings tab → Queues); it assumes
+# nothing about any other flow. If it fails, flows 13-15 still run
+# and report their own verdicts. See flow 01's header for the
+# continueOnFailure mechanism (Maestro default true; pinned in
+# `.maestro/config.yaml`).
+#
+# NAVIGATION (from source, not guessed):
+# - Bottom tab "Settings" (NeoDmApp.kt BottomBar NavItem).
+# - Settings row "Queues & schedule" → Queues route
+#   (MainActivity.kt handleNeoItemClick: "Queues & schedule" ->
+#   NeoDMDestination.Queues.route).
+# - Pushed destinations replace the shell (MainActivity.kt: the
+#   NavHost hosts NeoDmApp only at the Downloads start destination),
+#   so the bottom bar is gone on this screen.
+#
+# SELECTORS (from source, not guessed):
+# - "DOWNLOADS" — Settings section header (SettingsScreen.kt:
+#   SectionTitle("DOWNLOADS")).
+# - "New queue" — create button AND the create dialog's title
+#   (QueueScreen.kt: R.string.queue_create / queue_create_title =
+#   "New queue"). The tap uses the anchored "^New queue$" while the
+#   dialog is closed, so it can only hit the button.
+# - "Scheduler" — Queues screen button to the Scheduler route
+#   (QueueScreen.kt: R.string.queue_scheduler = "Scheduler").
+# - "Main" — seeded built-in queue (QueueEntity.MAIN_NAME = "Main",
+#   seeded by Migrations.kt; QueueRepository.kt). "Synchronization"
+#   is the second seeded built-in (QueueEntity.SYNCHRONIZATION_NAME)
+#   but is not asserted (below-the-fold risk, see above).
+# - "0 running" — substring of the live counts line "0 running ·
+#   0 queued" on a fresh install (QueueScreen.kt: R.string
+#   .queue_counts = "%1$d running · %2$d queued").
+# - "Queue name" — the create dialog's text-field label
+#   (QueueScreen.kt: R.string.queue_name = "Queue name"); tapping
+#   it focuses the field, then inputText types the name.
+# - "^Save$" — the dialog confirm button (QueueScreen.kt:
+#   R.string.queue_save = "Save"); anchored so it cannot match any
+#   other "Save" text.
+# - "E2E Test Queue" — the queue created by this flow. It is found
+#   with tapOn (Maestro scrolls to it if the new third row is below
+#   the fold); tapping the row's name text is a no-op, then
+#   assertVisible proves it is on screen.
+#
+# NOTE: the created queue persists only in this flow's fresh
+# clearState install — every flow launches with clearState, so it
+# cannot pollute any other flow.
+appId: com.dreamsofts.neodm
+name: 12 - Queues screen composes, create a queue
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "New queue"
+- assertVisible: "Scheduler"
+- assertVisible: "Main"
+- assertVisible: "0 running"
+- tapOn:
+    text: "^New queue$"
+- extendedWaitUntil:
+    visible: "Queue name"
+    timeout: 15000
+- assertVisible: "Queue name"
+- tapOn: "Queue name"
+- inputText: "E2E Test Queue"
+- tapOn:
+    text: "^Save$"
+- waitForAnimationToEnd
+- tapOn: "E2E Test Queue"
+- assertVisible: "E2E Test Queue"
+- takeScreenshot: 12-queues

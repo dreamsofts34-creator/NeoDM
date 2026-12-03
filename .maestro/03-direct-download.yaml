@@ -1,0 +1,126 @@
+# NeoDM emulator E2E — 03: direct download, omnibox straight to the file.
+#
+# PROVES: the WebView DownloadListener hand-off works end to end —
+# navigating to a file URL opens the download editor, Start enqueues
+# the download, and the row appears in the Downloads list. This is
+# the B-3 path ("downloads never start, even from a direct link").
+# DOES NOT PROVE: 1 GiB / multithreaded / segmented downloads (a
+# separate item; engine harness tests cover segmentation), resume
+# after kill, blob/data-URI downloads, or the warn dialog appearing
+# on a real cellular connection (see below).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# the download from scratch; it does NOT depend on flow 02 having
+# succeeded. If it fails, flow 04 still runs. See flow 01's header
+# for the continueOnFailure mechanism (Maestro default true; pin it
+# in `.maestro/config.yaml`).
+#
+# TARGET: https://download.thinkbroadband.com/1MB.zip — verified
+# 200 OK, Content-Length 1048576 (1 MB), Content-Type
+# application/zip, Accept-Ranges: bytes (curl evidence in the lane
+# report, 2026-12-03 17:57 PKT). This REPLACES the 5MB.zip this
+# flow used before: owner scope expansion (2026-12-03 17:55 PKT)
+# caps download test files at ~1 MB — the 5 MB file exceeded it.
+# The 1 MB file proves the same thing (hand-off + enqueue), not
+# throughput; nothing about the hand-off depends on file size.
+# Chosen over speed.hetzner.de/1MB.bin (HEAD times out from this
+# network — the proxy CONNECT succeeds, then no response headers
+# arrive within 15 s; unreachable here) and the W3C dummy.pdf
+# (404). Same host as the verified 5MB.zip.
+#
+# TRIGGER: direct omnibox navigation to the file URL (no landing
+# page, no link tap). WebView cannot render application/zip, so it
+# fires DownloadListener.onDownloadStart — the documented entry to
+# the hand-off (DownloadHandoff.kt: "entry: the WebView's
+# DownloadListener form"). One step, no page to go stale.
+#
+# EXPECTED PATH (from source, not guessed):
+# 1. Editor dialog (default): skipDownloadEditorGlobal is false and
+#    no per-site flag is set, so decideSkipEditor() returns
+#    ShowEditor (DownloadHandoff.kt). Dialog title "Download",
+#    body shows "1MB.zip", confirm button "Start"
+#    (DownloadEditorDialog.kt — re-confirmed 2026-12-03: title
+#    "Download", confirm "Start", dismiss "Cancel").
+# 2. Warn dialog ONLY IF the active transport is not Wi-Fi:
+#    shouldWarnBeforeData = warnEnabled (default true) AND
+#    !activeIsWifi (NeoState.kt:4105-4106). Emulator network is
+#    UNVERIFIED (API 29 has no cellular transport per Android's
+#    emulator-networking doc, so it is Wi-Fi or Ethernet): the flow
+#    handles BOTH with the official conditional pattern
+#    (runFlow + when: visible — docs.maestro.dev/maestro-flows/
+#    flow-control-and-logic/conditions.md). If the dialog appears,
+#    its confirm "Download" is tapped (title "Use mobile data?",
+#    NeoDmApp.kt:372 — re-confirmed 2026-12-03); if it does not,
+#    the block is skipped and the flow continues. Either way the
+#    Downloads-list assert is the verdict. Taps use anchored regex
+#    ("^Download$", "^Start$", "^Downloads$") because plain
+#    "Download" would also match "Downloads" / "Downloading"
+#    elsewhere on screen.
+# 3. Storage permission: on API 29-32 the app requests
+#    WRITE_EXTERNAL_STORAGE before a start (AndroidManifest.xml),
+#    but Maestro's launchApp allows ALL permissions by default
+#    (docs.maestro.dev/reference/commands-available/launchapp.md),
+#    so no system dialog is expected.
+# 4. Battery prompt: while a download is running, the app may show
+#    the once-per-session "Keep downloads running" prompt
+#    (DownloadsScreen.kt, UX-21) if battery optimization is on.
+#    It is handled conditionally ("Later") so it can never block
+#    the list assert; on an emulator it usually never appears.
+# 5. Downloads row: the row shows the file NAME ("1MB.zip") in
+#    every state (DownloadsScreen.kt: DownloadRow renders d.name;
+#    the running label is a live speed like "0.4 MB/s", so the
+#    name — not the label — is asserted; a 1 MB file may even
+#    finish before we arrive, and the name is still there with
+#    label "Done"). Logcat fallback signal if the UI assert is
+#    ever ambiguous: `I/browser: Download hand-off: <url>` /
+#    `Download hand-off: editor for <url>` /
+#    `Download hand-off: direct start for <url>`
+#    (FulgurisBrowserHost.kt:2502,2622,2627; tag "browser").
+#
+# TIMEOUTS: editor wait 60 s, Downloads-list wait 120 s (ARM
+# translation on the x86_64 emulator is slow).
+appId: com.dreamsofts.neodm
+name: 03 - Direct download via omnibox
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://download.thinkbroadband.com/1MB.zip"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 60000
+- assertVisible: "1MB.zip"
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 120000
+- assertVisible: "1MB.zip"
+# Battery-optimization prompt ("Keep downloads running") — appears
+# at most once per session while a download runs, and only when the
+# app is not whitelisted. Dismissed with "Later" if it shows up.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+- assertVisible: "1MB.zip"
+- takeScreenshot: 03-direct-download

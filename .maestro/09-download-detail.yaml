@@ -1,0 +1,111 @@
+# NeoDM emulator E2E — 09: download detail screen.
+#
+# PROVES: tapping a Downloads row opens its detail screen and the
+# screen shows the download's real fields — file name, host, and
+# the progress total — read from the engine/row, never invented.
+# DOES NOT PROVE: pause/resume/remove from the detail screen
+# (flow 08 covers Remove; Pause/Resume buttons exist only while
+# the download is active, so their presence is timing-dependent
+# and not asserted here), hash rows (Expected/Verified hash appear
+# only when a hash is set — a plain 1MB.zip has none), or the
+# segment map (drawn, but it has no text to assert).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own download from scratch; it does NOT depend on flows 03
+# or 08 having succeeded. If it fails, flow 10 still runs. See
+# flow 01's header for the continueOnFailure mechanism (Maestro
+# default true; pin it in `.maestro/config.yaml`).
+#
+# TARGET: https://download.thinkbroadband.com/1MB.zip — verified
+# 200 OK, Content-Length 1048576 (1 MB), Content-Type
+# application/zip, Accept-Ranges: bytes (curl evidence in the lane
+# report, 2026-12-03 17:57 PKT). Owner cap ~1 MB (2026-12-03
+# 17:55 PKT); speed.hetzner.de/1MB.bin times out from this network.
+#
+# SELECTORS (from source, not guessed):
+# - Editor dialog: title "Download", confirm "Start"
+#   (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi: title
+#   "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
+#   Both handled exactly as in flow 03.
+# - Row tap opens detail: DownloadsScreen.kt DownloadRow is
+#   combinedClickable(onClick = onDownloadClick) and MainActivity
+#   navigates onDownloadClick to NeoDMDestination.Detail
+#   (MainActivity.kt:1163). The detail screen itself is
+#   DownloadDetailScreen.kt (feature-downloads).
+# - Detail fields asserted (strings from
+#   feature-downloads/src/main/res/values/strings.xml):
+#   "1MB.zip" — the file name, 25sp title row.
+#   "Host" — the DetailRow label (detail_host), value
+#   "download.thinkbroadband.com" (hostOf(row.url)).
+#   "1.0 MiB" — the progress total: progress text is
+#   "<downloaded> / <total> (<percent>%)" with formatBytes
+#   (DownloadFormat.kt: "%.1f %s", MiB units), and the server
+#   reports Content-Length 1048576, so the total renders
+#   "1.0 MiB". Depends on the total being known at open time —
+#   it is, from the enqueue probe; if the total were unknown the
+#   screen would show "<bytes> downloaded" instead.
+#   "Back" — the detail_back TextButton (top of the screen).
+# - NOT asserted (no fixed text exists to assert): the status
+#   line is the engine's status verbatim ("RUNNING" /
+#   "COMPLETED" / ...) — which one shows depends on whether the
+#   1 MB file finished before the row tap, so no value is safe
+#   to assert; the live speed ("1.2 MiB/s") changes every
+#   second; Pause/Resume/Remove buttons appear only for an
+#   active download (Remove is hidden once COMPLETED). All three
+#   are visible in the screenshot, which is the human check.
+# - Battery prompt "Keep downloads running" (UX-21) is dismissed
+#   with "Later" if it appears (see flow 03).
+appId: com.dreamsofts.neodm
+name: 09 - Download detail screen
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://download.thinkbroadband.com/1MB.zip"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 60000
+- assertVisible: "1MB.zip"
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 120000
+- assertVisible: "1MB.zip"
+# Battery-optimization prompt ("Keep downloads running") — appears
+# at most once per session while a download runs. Dismissed with
+# "Later" if it shows up.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# Open the detail screen by tapping the row.
+- tapOn: "1MB.zip"
+- extendedWaitUntil:
+    visible: "Host"
+    timeout: 30000
+- assertVisible: "1MB.zip"
+- assertVisible: "Host"
+- assertVisible: "download.thinkbroadband.com"
+- assertVisible: "1.0 MiB"
+- assertVisible: "^Back$"
+- takeScreenshot: 09-download-detail

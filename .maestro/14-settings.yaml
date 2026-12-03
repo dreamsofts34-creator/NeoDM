@@ -1,0 +1,125 @@
+# NeoDM emulator E2E — 14: Settings list composes; three sub-screens.
+#
+# PROVES: the Settings list (bottom tab "Settings") composes from a
+# clean install — the "Mobile data" card, the "DOWNLOADS" section and
+# its "Connections per file", "Speed limit" and "Pause on mobile
+# data" rows — and that three sub-screens reachable from it open and
+# compose: (1) "Queues & schedule" (Downloads sub-screen: "New
+# queue" button + "Main" row), (2) the "Search engine" picker dialog
+# (Browser sub-screen: "Google" and "DuckDuckGo" options), and (3)
+# "Debug logs" (Reliability sub-screen: "Copy", "Save .txt", "Clear"
+# buttons and the "Search logs" field). Back returns from the Queues
+# push to the Settings list.
+# DOES NOT PROVE: every Settings row (the list is long and
+# scrollable; rows below the fold are only reached here when a
+# sub-screen needs them — "Ad-blocker", "Mobile data", "About
+# NeoDM", "Site permissions" and the ADVANCED gesture rows are not
+# opened by this flow), that any toggle actually persists (toggles
+# are not flipped here — flipping "Pause on mobile data" or "Ad &
+# tracker blocker" would change download/network behaviour for the
+# rest of the run), or the Debug logs export itself (flow 15 drives
+# "Save .txt").
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and
+# re-establishes its own state (Settings tab, then each sub-screen
+# from the list); it assumes nothing about any other flow. If it
+# fails, flow 15 still runs and reports its own verdict. See flow
+# 01's header for the continueOnFailure mechanism (Maestro default
+# true; pinned in `.maestro/config.yaml`).
+#
+# NAVIGATION (from source, not guessed):
+# - Bottom tab "Settings" (NeoDmApp.kt BottomBar NavItem).
+# - "Queues & schedule" → Queues route (MainActivity.kt
+#   handleNeoItemClick). Back pops the NavHost stack to the shell
+#   with navTab still Settings (the shell's BackHandler is not
+#   composed while a pushed destination is showing, so the system
+#   Back falls through to the NavController's default pop).
+# - "Search engine" → in-list AlertDialog (SettingsScreen.kt:
+#   SearchEngineDialog), dismissed with its "Cancel" button.
+# - "Debug logs" → in-app sub-page SubPage.DebugLogs (NeoDmApp.kt;
+#   SettingsScreen.kt: state.subPage = SubPage.DebugLogs). This flow
+#   ENDS on that sub-page (no final Back) so the last assert is
+#   stable.
+# - There are NO separate "Downloads settings" or "Browser settings"
+#   sub-screens in this build: Downloads and Browser are SECTIONS of
+#   the one Settings list (SettingsScreen.kt SectionTitle("DOWNLOADS")
+#   / ("BROWSER")), and their sub-screens are the rows/dialogs
+#   exercised here. The other live SettingsScreen is the
+#   feature-downloads one (feature-downloads/.../ui/SettingsScreen.kt)
+#   — it is NOT hosted anywhere in MainActivity and is not what
+#   this flow tests.
+#
+# SELECTORS (from source, not guessed):
+# - "Mobile data" — top ExclusiveCard title (SettingsScreen.kt).
+# - "DOWNLOADS" — section header (SettingsScreen.kt).
+# - "Connections per file" / "Speed limit" / "Pause on mobile data"
+#   — DOWNLOADS rows (SettingsScreen.kt). No dialog is opened from
+#   them here.
+# - "New queue" / "Main" — Queues screen (QueueScreen.kt; "Main" is
+#   QueueEntity.MAIN_NAME, seeded by Migrations.kt).
+# - "Search engine" — BROWSER row (SettingsScreen.kt); the picker
+#   lists "Google", "Bing", "DuckDuckGo", "Brave Search", "Ecosia"
+#   (NeoState.kt searchEngineOptions; default id "google").
+# - "^Cancel$" — the picker dialog's dismiss button (anchored; the
+#   dialog title is also "Search engine", so the dialog is proven
+#   open by the "Google" option, not by its title).
+# - "Debug logs" — RELIABILITY row AND the sub-page title
+#   (SettingsScreen.kt; DebugLogsScreen.kt: Text("Debug logs")).
+# - "Copy" / "Save .txt" / "Clear" — Debug logs action buttons
+#   (DebugLogsScreen.kt); "Search logs" — its search field
+#   placeholder. Only the sub-page has "Save .txt", so that assert
+#   proves the navigation landed.
+#
+# NOTE on asserts: assertVisible does not scroll, so this flow only
+# asserts list rows that sit at the top of the list ("Mobile data"
+# through "Pause on mobile data"). Rows further down are reached
+# with tapOn, which scrolls to its target.
+appId: com.dreamsofts.neodm
+name: 14 - Settings list composes, three sub-screens
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "Mobile data"
+- assertVisible: "DOWNLOADS"
+- assertVisible: "Connections per file"
+- assertVisible: "Speed limit"
+- assertVisible: "Pause on mobile data"
+# Sub-screen 1: Queues & schedule (Downloads).
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "New queue"
+- assertVisible: "Main"
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "Queues & schedule"
+# Sub-screen 2: Search engine picker dialog (Browser).
+- tapOn: "Search engine"
+- extendedWaitUntil:
+    visible: "Google"
+    timeout: 15000
+- assertVisible: "Google"
+- assertVisible: "DuckDuckGo"
+- tapOn:
+    text: "^Cancel$"
+- waitForAnimationToEnd
+# Sub-screen 3: Debug logs (Reliability). Ends here; no final Back.
+- tapOn: "Debug logs"
+- extendedWaitUntil:
+    visible: "Save .txt"
+    timeout: 15000
+- assertVisible: "Debug logs"
+- assertVisible: "Copy"
+- assertVisible: "Save .txt"
+- assertVisible: "Clear"
+- assertVisible: "Search logs"
+- takeScreenshot: 14-settings

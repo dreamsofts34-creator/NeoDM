@@ -1,0 +1,127 @@
+# NeoDM emulator E2E — 07: bookmarks + history + new-tab page.
+#
+# PROVES: the library loop works end to end — a visited page can
+# be bookmarked from the overflow menu, the bookmark is listed in
+# the Bookmarks screen, the same visit is listed in the History
+# screen, and opening a new tab shows the new-tab page with its
+# omnibox, Incognito pill and shortcut row.
+# DOES NOT PROVE: bookmark persistence across a restart (every
+# flow launches clearState, so nothing here survives the flow);
+# bookmark edit / delete / folders; history search, range filter,
+# sort, limit or "Clear all"; history retention caps; or the
+# Discover feed listing the visit (the feed is history-derived,
+# but this flow does not assert its row — the History screen is
+# the direct proof).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and opens
+# example.com itself; it does NOT depend on flows 01-06 having
+# succeeded. See flow 01's header for the continueOnFailure
+# mechanism (Maestro default true; pin it in `.maestro/config.yaml`).
+#
+# SELECTORS (from source, not guessed):
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt; default engine Google (NeoState.kt).
+# - "Example Domain" — the <h1> of example.com, exposed through
+#   the WebView's accessibility tree (as in flow 02).
+# - "^Menu$" — the toolbar overflow button: IconBtn(NeoIcon.Dots,
+#   "Menu") in BrowserScreen.kt. Anchored: it is a
+#   contentDescription (no visible text) and "Menu" as a substring
+#   could match web-page text. (See flow 06's header for the
+#   contentDescription caveat.)
+# - "Bookmark this page" — the overflow menu's MenuItem text
+#   (Overlays.kt): calls state.toggleBookmarkCurrent(); a fresh
+#   page is not yet saved, so it saves it (toast "Bookmarked"
+#   is shown but NOT asserted — toasts are transient windows
+#   Maestro cannot reliably see; the Bookmarks screen is the
+#   proof instead). Title saved is the tab title "Example
+#   Domain" (NeoState.kt addBookmarkCurrent: tab title when not
+#   blank / not "New tab", else the host).
+# - "Bookmarks" — the overflow menu's MenuItem text
+#   (Overlays.kt:109) opening the Bookmarks screen
+#   (state.bookmarksOpen = true). The screen title is "Bookmarks"
+#   (BrowserLibrary.kt: LibraryScreen title). Its rows
+#   (LibraryRow) show the bookmark TITLE ("Example Domain") plus
+#   the HOST ("example.com", hostOf(url)) — both asserted.
+# - "^Close Bookmarks$" — the screen's close button:
+#   IconBtn(NeoIcon.Close, "Close $title") in LibraryScreen
+#   (BrowserLibrary.kt). Anchored: contentDescription only.
+# - "History" — the overflow menu's MenuItem text
+#   (Overlays.kt:110) opening the History screen
+#   (state.historyOpen = true). The visit is recorded on page
+#   finish (FulgurisBrowserHost.kt onPageFinished ->
+#   state.recordVisit(url, tab.title)), title "Example Domain",
+#   so the row shows "Example Domain" + host "example.com"
+#   (same LibraryRow layout as bookmarks). The screen title is
+#   "History" (BrowserLibrary.kt). No day-group header is
+#   asserted (its text is date text, locale-dependent).
+# - "^Close History$" — same LibraryScreen close button.
+# - "New tab" — the overflow menu's MenuItem text
+#   (Overlays.kt:103): state.addTab(announce = true); the new
+#   tab shows the NTP. NTP content asserted (BrowserScreen.kt,
+#   BrowserHomeContent): the hero omnibox placeholder
+#   "Search Google or type URL" again, the "Incognito" pill, and
+#   the shortcut row's "Add" tile (ShortcutRow). The logo
+#   ("neoDM", one annotated Text) is NOT asserted — its two
+#   spans may surface as separate accessibility nodes. The
+#   Discover feed is NOT asserted here either: with a visit in
+#   history it lists "Example Domain", but that duplicates the
+#   History-screen proof and its empty state ("No recent pages
+#   yet") no longer applies once a page has been visited.
+appId: com.dreamsofts.neodm
+name: 07 - Bookmarks, history, new-tab page
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Visit example.com.
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# Bookmark it from the overflow menu.
+- tapOn:
+    text: "^Menu$"
+- tapOn:
+    text: "^Bookmark this page$"
+- waitForAnimationToEnd
+# Bookmarks screen lists it (title + host).
+- tapOn:
+    text: "^Menu$"
+- tapOn:
+    text: "^Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Bookmarks"
+- assertVisible: "Example Domain"
+- assertVisible: "example.com"
+- tapOn:
+    text: "^Close Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Example Domain"
+# History screen lists the same visit (title + host).
+- tapOn:
+    text: "^Menu$"
+- tapOn:
+    text: "^History$"
+- waitForAnimationToEnd
+- assertVisible: "History"
+- assertVisible: "Example Domain"
+- assertVisible: "example.com"
+- tapOn:
+    text: "^Close History$"
+- waitForAnimationToEnd
+- assertVisible: "Example Domain"
+# New tab -> new-tab page content.
+- tapOn:
+    text: "^Menu$"
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- assertVisible: "Incognito"
+- assertVisible:
+    text: "^Add$"
+- takeScreenshot: 07-bookmarks-history
