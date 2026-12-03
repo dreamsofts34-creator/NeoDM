@@ -124,11 +124,15 @@ class WebViewSettingsApplier(
         target.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW)
         if (isIncognito) {
             // 1DM: domStorage = !f12931, where f12931 is the global
-            // block-images pref (the same field the reload path of
-            // step 15 reads: `!f12931` = loads-images-automatically).
-            // `!blockImages` is `loadImages`, so incognito DOM
-            // storage follows the images pref. databaseEnabled is
-            // always false in incognito; cache is never used.
+            // block-images pref — CONFIRMED by dexdump (1DM 20.0):
+            // `initializeSettings` reads `Li/w53;.ۦۢ�` (field@b160,
+            // SharedPreferences key "cb_images", default false),
+            // xors it and stores it as domStorageEnabled; the same
+            // field is the global fallback of the per-site
+            // `getBlockImages()` resolver. `!blockImages` is
+            // `loadImages`, so incognito DOM storage follows the
+            // images pref. databaseEnabled is always false in
+            // incognito; cache is never used.
             val blockImagesGlobal = !prefs.loadImages
             target.setDomStorageEnabled(!blockImagesGlobal)
             target.setDatabaseEnabled(false)
@@ -163,16 +167,25 @@ class WebViewSettingsApplier(
         val effectiveUrl = url?.takeIf { it.isNotBlank() } ?: target.currentUrl
         val domain = domainOf(effectiveUrl)
 
-        // Step 2: system autofill, from the password-manager pref
-        // (§17 — NeoDM has no separate autofill pref; the
-        // save-passwords pref is the closest, and the one 1DM's
-        // autofill flag maps to).
-        target.setSystemAutofillEnabled(prefs.savePasswordsEnabled)
+        // Step 2: system autofill, from its own pref (1DM's
+        // `system_autofill_enabled`, default true — a SEPARATE
+        // field from step 12's save-form-data pref `password`,
+        // default true; dexdump, 1DM 20.0, fields @b15c/@b189).
+        // The interface default keeps it following
+        // save-passwords until the host wires a real pref.
+        target.setSystemAutofillEnabled(prefs.autofillEnabled)
 
         // Steps 3–5: the outgoing request headers, built in order
         // (DNT, Save-Data, X-Requested-With) and synchronised to the
         // profile at step 5. GPC rides along (NeoDM addition).
-        val headers = computeHeadersMap()
+        // The XRW entry is the PER-NAVIGATION decision for the
+        // effective URL (1DM's `RequestedWithHeaderPolicy.
+        // applyForNavigation`, called from `loadUrl` and
+        // `handleRequestedWithAndLoadUrl` — the global
+        // `applyGlobal` is only the step-5 baseline inside
+        // `initializePreferences`; the per-navigation call is
+        // what a navigation actually sends).
+        val headers = computeHeadersMap(effectiveUrl)
         target.syncHeaders(headers)
 
         // Step 6: default text encoding, pref or "UTF-8".
@@ -208,11 +221,22 @@ class WebViewSettingsApplier(
         syncChromeClientHintHeaders(withHints, target.currentUserAgent, prefs.userAgent, desktop)
         target.syncHeaders(withHints)
 
-        // Step 12: save form data, unless incognito.
+        // Step 12: save form data, unless incognito — from the
+        // `password` pref (1DM field @b189, default true), NOT the
+        // step-2 autofill pref (see step 2).
         target.setSaveFormData(prefs.savePasswordsEnabled && !isIncognito)
 
         // Step 13: JavaScript — a blank/start URL is always
-        // enabled; otherwise the per-site setting.
+        // enabled; otherwise the per-site setting. (A14, corrected
+        // by dexdump, 1DM 20.0: the per-site resolver falls back
+        // to the GLOBAL pref `cb_javascript`, whose default is
+        // TRUE — the DECOMPILE's "default off" was wrong, and
+        // NeoDM's per-site default true already matches it.
+        // Nuance, NOT implemented: 1DM calls the resolver with
+        // `!reload`, so on a reload the global pref wins over the
+        // per-site row; NeoDM has no global JS pref, so there is
+        // nothing to prefer — the per-site value (default true)
+        // is used on reload too.)
         val javaScriptEnabled =
             if (effectiveUrl.isBlank() || isStartPageUrl(effectiveUrl)) true
             else domainSettings.javaScriptEnabled(domain)
@@ -249,15 +273,27 @@ class WebViewSettingsApplier(
         target.setJavaScriptCanOpenWindowsAutomatically(true)
 
         // Step 17: multiple windows (pop-ups) from the pref — with
-        // NeoDM's `!modifiesHeaders` guard (the navigation-map path
-        // broke page history; the guard stays).
+        // NeoDM's `!modifiesHeaders` guard. RECORDED DIVERGENCE
+        // (A4, dexdump, 1DM 20.0): 1DM sets this from the pref
+        // directly, with NO guard (`initializePreferences`
+        // offset 017d). The guard stays because it is load-bearing
+        // in NeoDM: on WebViews WITHOUT the custom-header /
+        // multi-profile features the headers ride the `loadUrl`
+        // map, and that path broke page history (#414/#743). On
+        // modern WebViews `requestHeaders` is cleared and the pref
+        // rules, exactly as in 1DM.
         target.setSupportMultipleWindows(prefs.popupsEnabled && !target.modifiesHeaders)
 
-        // Step 18: wide viewport + overview mode. 1DM has two prefs
-        // (f12920/f12926); NeoDM has one overview-mode pref, which
-        // drives both (the page-start desktop logic overrides the
-        // viewport afterwards, as in 1DM).
-        target.setUseWideViewPort(prefs.overviewModeEnabled)
+        // Step 18: wide viewport + overview mode. 1DM has two
+        // prefs (`wideViewPort`, field @b154, default true, and
+        // `overViewMode`, field @b15a, default true); NeoDM had
+        // one overview-mode pref driving both. The interface
+        // default keeps the wide viewport following overview mode
+        // until the host wires a real pref. (The page-start
+        // desktop logic in `WebPageClient` only ever forces the
+        // viewport true for desktop+custom-width now — it no
+        // longer clears the step-18 value, A5.)
+        target.setUseWideViewPort(prefs.wideViewportEnabled)
         target.setLoadWithOverviewMode(prefs.overviewModeEnabled)
 
         // Step 19: text zoom — the per-site value when the domain
@@ -311,14 +347,15 @@ class WebViewSettingsApplier(
             isDesktop = isDesktop,
         )
 
-    /** Steps 3–5 (+ GPC) as a map, before the step-11 hints are added. */
-    private fun computeHeadersMap(): MutableMap<String, String> {
+    /** Steps 3–5 (+ GPC) as a map, before the step-11 hints are added. The XRW entry is the per-navigation decision for [url] (C3). */
+    private fun computeHeadersMap(url: String): MutableMap<String, String> {
         val headers = LinkedHashMap<String, String>()
         if (prefs.doNotTrackEnabled) headers[HEADER_DNT] = "1"
         if (prefs.saveDataEnabled) headers[HEADER_SAVEDATA] = "1"
         if (prefs.gpcEnabled) headers[HEADER_GPC] = "1"
-        RequestedWithHeaderPolicy.applyGlobal(
+        RequestedWithHeaderPolicy.applyForNavigation(
             headers,
+            url,
             prefs.removeIdentifyingHeadersEnabled,
             configuredIdentity = null,
         )
@@ -412,9 +449,15 @@ class WebViewSettingsApplier(
         fun getClientHintPlatformValue(userAgent: String?): String {
             if (!userAgent.isNullOrEmpty()) {
                 if (userAgent.contains("Windows NT")) return "Windows"
+                // iOS before "Mac OS X" (fix 2026-12-03, re-audit
+                // R-7): a real iPhone/iPad UA contains "like Mac OS
+                // X", so checking Mac first read iOS as macOS in
+                // the sec-ch-ua-platform hint. Matches
+                // platformValueFromUa (utils/UserAgent.kt), which
+                // already checks iOS first.
+                if (userAgent.contains("iPhone") || userAgent.contains("iPad") || userAgent.contains("iPod")) return "iOS"
                 if (userAgent.contains("Macintosh") || userAgent.contains("Mac OS X")) return "macOS"
                 if (userAgent.contains("Android")) return "Android"
-                if (userAgent.contains("iPhone") || userAgent.contains("iPad") || userAgent.contains("iPod")) return "iOS"
                 if (userAgent.contains("Linux") || userAgent.contains("X11")) return "Linux"
             }
             return "Android"

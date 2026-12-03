@@ -95,9 +95,18 @@
          android:icon at all, so the launcher showed Android's default
          robot. Adaptive icon (mipmap-anydpi-v26) + legacy PNGs in the
          mipmap-* folders; the mark is the NeoDM "N" (vector). -->
+    <!-- Spec 025 §24 (2026-12-03): manifest flags matching 1DM —
+         largeHeap raises the heap ceiling only (the app uses what it
+         needs); a browser hosting WebView is exactly the case it
+         exists for. Tradeoff (not free): a larger heap can delay GC
+         and mask leaks — phone verdict (Poco M3) confirms it.
+         hardwareAccelerated defaults true at application level since
+         API 14, so declaring it is parity with no behaviour change. -->
     <application
         android:name=".NeoDMApplication"
         android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:largeHeap="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -144,13 +153,19 @@
             android:name=".MainActivity"
             android:exported="true"
             android:theme="@style/Theme.NeoDM.Splash"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|layoutDirection">
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|uiMode|screenSize|smallestScreenSize">
             <!-- Spec 022 (E-1): configChanges — a rotation must NOT
                  recreate this activity. The browser host (and its
                  WebViews) lives in the composition; a recreate would
                  destroy every tab's page and reload them all. Chrome
                  handles config changes the same way; the Compose UI
-                 adapts to the new configuration by recomposition. -->
+                 adapts to the new configuration by recomposition.
+                 Spec 025 gap fix (§24, 2026-12-03): the value is
+                 now exactly 1DM's set — the old value missed
+                 `keyboard` and `uiMode` (a dark/light change
+                 recreated the activity instead of being handled in
+                 place) and added `density|layoutDirection`, which
+                 1DM does not declare. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -259,6 +274,7 @@
         <activity
             android:name="com.dreamsofts.neodm.browser.BrowserActivity"
             android:exported="false"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|uiMode|screenSize|smallestScreenSize"
             android:process=":browser" />
 
         <!-- Spec 025 H (§15): the camera capture for a page's file

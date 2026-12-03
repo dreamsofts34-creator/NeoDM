@@ -741,23 +741,24 @@ private fun HlsKeysDialog(
 }
 
 /**
- * Downloads one Grabber file: a service-worker-served link is
- * prepared first (the SW bridge streams it when the download
- * starts — G1 consumes the prepared stream); a playlist opens
- * the extractor, like the media sheet; anything else opens the
- * download editor, whose Start button starts the download.
+ * Downloads one Grabber file: a playlist opens the extractor, like
+ * the media sheet; anything else opens the download editor, whose
+ * Start button starts the download. Spec 025 §4 (SW trigger fix
+ * 2026-12-03, R-1): the old flag-gated prepare is gone — the flag
+ * `servedByServiceWorker` could never be true on a first-seen link
+ * (nothing set it before the first prepare), so the worker-served
+ * download never prepared. The editor-open path prepares first now
+ * (the host checks the tab's bridge when the editor opens), so the
+ * Grabber just opens the editor with the capture's MIME/size.
  */
 private fun downloadGrabberFile(state: NeoState, host: FulgurisBrowserHost, file: RemoteFile) {
     val link = host.currentCapturedLinks().firstOrNull { it.url == file.url }
-    if (link != null && link.servedByServiceWorker) {
-        host.prepareServiceWorkerDownload(link)
-    }
     state.closeGrabber()
     if (file.type == com.dreamsofts.neodm.browser.MediaKind.PLAYLIST) {
         val open = state.onOpenExtractor
         if (open != null) open(file.url) else state.toast("Extractor is not available")
     } else {
-        state.openDownloadEditorForLink(file.url)
+        state.openDownloadEditorForLink(file.url, link?.mimeType, link?.sizeBytes)
     }
 }
 

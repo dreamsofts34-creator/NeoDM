@@ -5,6 +5,7 @@ import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.network.ProbeResult
+import java.io.OutputStream
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -35,6 +36,17 @@ interface DownloadEngine {
     suspend fun pause(id: Long)
     suspend fun resume(id: Long)
     suspend fun cancel(id: Long)
+
+    /**
+     * Spec 025 §10 (final re-audit F-1, 2026-12-03): holds a
+     * service-worker drain for [id] — the next worker start
+     * takes it (the `swDrains` map) and drains the worker's
+     * stream instead of fetching the URL over plain HTTP. The
+     * caller owns the drain until this call; after it, the
+     * engine owns it (a cancel closes a never-started drain).
+     * The default is a no-op (test doubles never hold one).
+     */
+    fun attachSwDrain(id: Long, drain: SwPreparedDrain) {}
 
     /**
      * Spec 025 G1 (UX-14, force start): starts a download
@@ -92,6 +104,44 @@ interface DownloadEngine {
 
     /** Summaries for every download, newest first. */
     fun observeAll(): Flow<List<DownloadSummary>>
+}
+
+/**
+ * A prepared service-worker download's byte source (spec 025 §4/§9,
+ * gap fix 2026-12-03 — the SW hand-off drain).
+ *
+ * The page's worker agreed to serve this URL, and the bytes only
+ * exist behind the worker — a plain HTTP fetch would 404 or return
+ * the wrong body. The hand-off carries the drain (not just the id)
+ * in the [EnqueueRequest], so the engine drains the worker's stream
+ * into the `.part` file instead of fetching the URL.
+ *
+ * The drain is single-use and single-start (the bridge's `Prepared`
+ * enforces it): the engine takes ownership at enqueue, drains it
+ * once in the worker, and closes it. A drain that is gone or fails
+ * falls back to the plain HTTP path — the SW stream is an
+ * optimisation, never a dead end. Implementations must never log
+ * the bytes and must close the underlying stream in `finally`.
+ */
+interface SwPreparedDrain {
+    /** The prepared stream's id (the hand-off's `preparedId`). */
+    val id: String
+    /**
+     * The expected total length in bytes (the bridge's `ready`
+     * length when known, else the prepare length); ≤ 0 = unknown.
+     */
+    val expectedLength: Long
+    /**
+     * Drains the stream into [out]; returns the bytes written.
+     * Throws on timeout, truncation, invalid chunks, or when
+     * [isCancelled] answers true (the engine maps that to a
+     * pause/cancel, never a failure). [onProgress] fires with the
+     * total bytes written so far (an `Int` — the bridge's progress
+     * callback shape; totals past 2 GiB saturate there).
+     */
+    fun drain(out: OutputStream, isCancelled: () -> Boolean, onProgress: (Int) -> Unit): Long
+    /** Releases the stream (the page is told first). Idempotent. */
+    fun close()
 }
 
 data class EnqueueRequest(
@@ -247,6 +297,59 @@ data class EnqueueRequest(
      * OFF). Stored on the row at enqueue.
      */
     val systemDownload: Boolean = false,
+    /**
+     * Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1 — the SW drain):
+     * the prepared service-worker stream for this URL (null = a
+     * normal HTTP download). The hand-off sets it when it consumed
+     * a `Prepared` for this URL; the engine drains it into the
+     * `.part` file instead of probing/fetching the URL, and takes
+     * ownership (drains once, closes it). A drain that fails falls
+     * back to the plain HTTP path. NOTE: equality includes the
+     * drain reference — two requests with different drains are not
+     * equal, and the drain is single-use (never re-enqueue the same
+     * request object after the engine took it).
+     */
+    val swPrepared: SwPreparedDrain? = null,
+    /**
+     * Spec 025 §9.1 (gap fix 2026-12-03, Gap 2 — session cookies):
+     * the WebView session's cookie value for this URL, as a
+     * `CharArray` (never a `String` field: a data class's
+     * `toString()` would print a String value into logs, and a
+     * cookie value must never reach a log, Room, or an IPC extra).
+     * The engine moves it into the [CredentialStore] at enqueue
+     * under a random `browser-cookie-<uuid>` alias, stores only
+     * that alias on the row (`cookieRef`), and wipes this array
+     * immediately after — the value never survives the enqueue.
+     * Null = no session cookie (an anonymous fetch, as before).
+     * When no credential store is wired the value is wiped and
+     * dropped, never faked — the download proceeds unauthenticated,
+     * exactly as it did before this fix.
+     */
+    val sessionCookie: CharArray? = null,
+    /**
+     * Spec 025 §9.1 (gap fix 2026-12-03, Gap 2 — page headers):
+     * the page's request headers for this URL (from the tab's
+     * request context, Batch B steps 16–17). Stored on the row as
+     * `additionalHeadersJson` and sent on the probe and every
+     * transfer request — the page saw these headers, so the
+     * download must too. The row's canonical Referer / User-Agent
+     * / Cookie win over same-name entries here (see
+     * [HeaderProfiles.headersFor]). Never carries a `Cookie` value
+     * the session cookie already supplies — a `Cookie` entry here
+     * is overwritten by the session cookie.
+     */
+    val additionalHeaders: Map<String, String> = emptyMap(),
+    /**
+     * Spec 025 §9 (gap fix 2026-12-03, Gap 17): the
+     * Content-Disposition the server sent for this download
+     * (from the WebView's `DownloadListener`). The engine uses it
+     * only as a filename fallback — when there is no
+     * [fileNameOverride] and the probe yields no filename, the
+     * `filename=` in this header names the file (the probe's own
+     * Content-Disposition still wins when it has one). Never
+     * logged, never stored on the row.
+     */
+    val contentDisposition: String? = null,
     /**
      * Phase 5.3 (FR-511/512, G-1, T114): the playlist segment list,
      * used only when [transferKind] is PLAYLIST. The engine writes

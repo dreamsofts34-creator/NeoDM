@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.dreamsofts.neodm.downloads.DownloadLinkImporter
 import com.dreamsofts.neodm.downloads.OemBatteryGuide
 import com.dreamsofts.neodm.downloads.PatternExpander
+import com.dreamsofts.neodm.downloads.ui.ScheduleDialog
 import com.dreamsofts.neodm.execution.ExactAlarmGuide
 import com.neodm.ui.components.*
 import com.neodm.ui.model.*
@@ -182,9 +183,21 @@ fun DownloadsScreen(
             onProperties = { onDownloadClick(d.id) },
             onRedownload = { state.redownload(d.id) },
             onRedownloadOptions = { state.openAddSheet(d.url) },
+            onSchedule = { state.openScheduleDialog(d) },
             onRefreshLink = { state.refreshLinkManually(d.id) },
             onMoveUp = { state.moveDownloadUp(d.id) },
             onMoveDown = { state.moveDownloadDown(d.id) },
+        )
+    }
+    // The per-download schedule dialog (UX-15, R-4): the row menu's
+    // "Schedule" opens the existing ScheduleDialog; Save persists +
+    // re-arms through the engine, Remove clears it.
+    state.scheduleDialog?.let { dialog ->
+        ScheduleDialog(
+            state = dialog,
+            onSave = { state.saveSchedule(it) },
+            onRemove = { state.removeSchedule(it) },
+            onDismiss = { state.closeScheduleDialog() },
         )
     }
     // The rename dialog (UX-14).
@@ -498,6 +511,7 @@ private fun RowMenuDialog(
     onProperties: () -> Unit,
     onRedownload: () -> Unit,
     onRedownloadOptions: () -> Unit,
+    onSchedule: () -> Unit,
     onRefreshLink: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -518,6 +532,7 @@ private fun RowMenuDialog(
                 RowMenuButton("Properties") { onDismiss(); onProperties() }
                 RowMenuButton("Redownload") { onDismiss(); onRedownload() }
                 RowMenuButton("Redownload with options") { onDismiss(); onRedownloadOptions() }
+                RowMenuButton("Schedule") { onDismiss(); onSchedule() }
                 if (linkExpired) {
                     RowMenuButton("Refresh link") { onDismiss(); onRefreshLink() }
                 }

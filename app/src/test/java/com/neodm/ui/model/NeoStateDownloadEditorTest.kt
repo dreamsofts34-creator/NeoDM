@@ -1,12 +1,17 @@
 package com.neodm.ui.model
 
+import com.dreamsofts.neodm.browser.BrowserDownloadInfo
 import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.engine.EnqueueRequest
+import com.dreamsofts.neodm.engine.SwPreparedDrain
 import com.neodm.ui.screens.defaultFolderFor
+import java.io.OutputStream
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,6 +26,17 @@ class NeoStateDownloadEditorTest {
     private class FakeEngine : NeoEngine {
         val captures = mutableListOf<EnqueueRequest>()
         var startedUrls = mutableListOf<String>()
+        /** A manual refresh confirm (`replaceUrlAndResume`) it was given. */
+        data class RefreshReplacement(
+            val id: Long,
+            val newUrl: String,
+            val fileName: String,
+            val folder: String?,
+            val swPrepared: SwPreparedDrain?,
+        )
+        val refreshReplacements = mutableListOf<RefreshReplacement>()
+        /** What `replaceUrlAndResume` answers (false = the row is gone). */
+        var replaceResult: Boolean = true
         override fun start(url: String) {
             startedUrls += url
         }
@@ -28,6 +44,16 @@ class NeoStateDownloadEditorTest {
         override fun resume(id: Long) {}
         override fun startCapture(request: EnqueueRequest) {
             captures += request
+        }
+        override suspend fun replaceUrlAndResume(
+            id: Long,
+            newUrl: String,
+            fileName: String,
+            folder: String?,
+            swPrepared: SwPreparedDrain?,
+        ): Boolean {
+            refreshReplacements += RefreshReplacement(id, newUrl, fileName, folder, swPrepared)
+            return replaceResult
         }
     }
 
@@ -58,6 +84,10 @@ class NeoStateDownloadEditorTest {
         // ad-block check for this one download.
         var lastAllowedBlockedDownload: String? = null
         override fun allowBlockedDownload(url: String) { lastAllowedBlockedDownload = url }
+        var lastLinkEditor: Triple<String, String?, Long?>? = null
+        override fun openLinkDownloadEditor(url: String, mimeType: String?, sizeBytes: Long?) {
+            lastLinkEditor = Triple(url, mimeType, sizeBytes)
+        }
         override fun closeEngineTab(engineTabId: String): Boolean = true
         override fun switchEngineTab(engineTabId: String): Boolean = true
         override fun openOrLoadUrl(url: String) {}
@@ -430,6 +460,35 @@ class NeoStateDownloadEditorTest {
     }
 
     @Test
+    fun `link download with a bridge delegates the editor open to the host (spec 025 SW trigger)`() {
+        val (state, _) = stateWithEngine()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        // The host prepares the SW drain first, then opens the
+        // editor — so the state hands the URL + capture over and
+        // does NOT set the target synchronously here.
+        state.openDownloadEditorForLink("https://cdn.example.com/song.mp3", "audio/mpeg", 4096L)
+        assertEquals(
+            Triple("https://cdn.example.com/song.mp3", "audio/mpeg", 4096L),
+            bridge.lastLinkEditor,
+        )
+        assertNull(state.downloadEditorTarget)
+    }
+
+    @Test
+    fun `media editor with a bridge delegates with the capture mime and size (spec 025 SW trigger)`() {
+        val (state, _) = stateWithEngine()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.openDownloadEditor(media())
+        assertEquals(
+            Triple("https://cdn.example.com/clip.mp4", "video/mp4", 12_000_000L),
+            bridge.lastLinkEditor,
+        )
+        assertNull(state.downloadEditorTarget)
+    }
+
+    @Test
     fun `link menu copy and share use the host hooks`() {
         val (state, _) = stateWithEngine()
         var copied: String? = null
@@ -451,5 +510,167 @@ class NeoStateDownloadEditorTest {
         assertEquals("Download/Pictures", defaultFolderFor("image/jpeg"))
         assertNull(defaultFolderFor("application/pdf"))
         assertNull(defaultFolderFor(null))
+    }
+
+    // ---- Spec 025 §4/§9 (gap fix 2026-12-03) ----
+
+    /** A fake SW drain (the Prepared the hand-off consumed). */
+    private class FakeDrain(override val id: String = "sw-test-1") : SwPreparedDrain {
+        override val expectedLength: Long = 1024L
+        var closes = 0
+        override fun drain(out: OutputStream, isCancelled: () -> Boolean, onProgress: (Int) -> Unit): Long = 0L
+        override fun close() {
+            closes++
+        }
+    }
+
+    /** A full hand-off info: a SW-served file with a captured session. */
+    private fun swInfo(drain: SwPreparedDrain) = BrowserDownloadInfo(
+        url = "https://cdn.example.com/clip.mp4",
+        fileName = "clip.mp4",
+        mimeType = "video/mp4",
+        contentLength = 1024L,
+        // Gap 17: the TAB's UA (a desktop UA for a desktop-mode
+        // tab) — the confirm must use THIS, never the global.
+        userAgent = "TabUA/2.0 (Desktop)",
+        referer = "https://example.com/watch",
+        refererOriginal = "https://example.com/watch",
+        contentDisposition = "attachment; filename=\"clip.mp4\"",
+        additionalHeaders = mapOf(
+            "X-Page-Header" to "page-value",
+            // Gap 2: a credential-bearing page header is stripped
+            // before the enqueue, never stored on the row.
+            "Cookie" to "stolen=1",
+        ),
+        cookies = "session=abc123",
+        isBlob = false,
+        isMagnet = false,
+        isOverlay = false,
+        isServiceWorker = true,
+        linkType = "video",
+        audioUrl = "https://cdn.example.com/clip-audio.m4a",
+        preparedId = drain.id,
+        refreshDownloadId = null,
+        systemDownload = false,
+        hidden = false,
+        folder = null,
+        swPrepared = drain,
+    )
+
+    @Test
+    fun `editor confirm carries the captured session - UA, cookie, headers, CD, drain`() {
+        val (state, engine) = stateWithEngine()
+        val drain = FakeDrain()
+        state.openDownloadEditorForInfo(swInfo(drain))
+        state.confirmDownloadEditor("clip.mp4", 4, "Download/Video")
+        assertEquals(1, engine.captures.size)
+        val request = engine.captures[0]
+        assertEquals("https://cdn.example.com/clip.mp4", request.url)
+        // Gap 17: the captured UA wins over the global (the global
+        // is "NeoDM/1.0 (Linux; Android)" — the current tab's UA).
+        assertEquals("TabUA/2.0 (Desktop)", request.userAgent)
+        // Gap 2: the session cookie travels as a CharArray (never a
+        // String — a data class's toString would print it), and the
+        // page header travels with the credential header stripped.
+        assertEquals("session=abc123", request.sessionCookie?.concatToString())
+        assertEquals(mapOf("X-Page-Header" to "page-value"), request.additionalHeaders)
+        assertFalse(request.toString().contains("abc123"))
+        // Gap 17: the listener's Content-Disposition travels too.
+        assertEquals("attachment; filename=\"clip.mp4\"", request.contentDisposition)
+        // Gap 1: the SW drain travels too — the engine drains the
+        // worker's stream instead of fetching over plain HTTP.
+        assertSame(drain, request.swPrepared)
+        assertEquals(com.dreamsofts.neodm.data.SourceType.SERVICE_WORKER, request.sourceType)
+        assertEquals("https://cdn.example.com/clip-audio.m4a", request.audioUri)
+        // The host's dismiss-guard: the confirmed drain's id is
+        // recorded before the editor closes.
+        assertEquals("sw-test-1", state.lastConfirmedSwPreparedId)
+    }
+
+    @Test
+    fun `direct start carries the captured session too`() {
+        val (state, engine) = stateWithEngine()
+        val drain = FakeDrain()
+        state.directStartDownload(swInfo(drain))
+        assertEquals(1, engine.captures.size)
+        val request = engine.captures[0]
+        assertEquals("TabUA/2.0 (Desktop)", request.userAgent)
+        assertEquals("session=abc123", request.sessionCookie?.concatToString())
+        assertEquals(mapOf("X-Page-Header" to "page-value"), request.additionalHeaders)
+        assertEquals("attachment; filename=\"clip.mp4\"", request.contentDisposition)
+        assertSame(drain, request.swPrepared)
+        assertEquals(com.dreamsofts.neodm.data.SourceType.SERVICE_WORKER, request.sourceType)
+        assertEquals("sw-test-1", state.lastConfirmedSwPreparedId)
+    }
+
+    @Test
+    fun `refresh confirm hands the sw drain to the engine and records its id`() = runTest {
+        // Spec 025 §10 (final re-audit F-1, 2026-12-03): the
+        // manual refresh editor's confirm replaces the URL on the
+        // SAME row and the resumed worker drains the worker's
+        // stream — the drain travels with the confirm, and its id
+        // is recorded before the editor closes so the host does
+        // not close a drain the engine now owns.
+        val (state, engine) = stateWithEngine()
+        val drain = FakeDrain()
+        state.openDownloadEditorForInfo(swInfo(drain).copy(refreshDownloadId = 7L))
+        val ok = state.confirmRefreshDownloadEditor("clip.mp4", null, null)
+        assertTrue(ok)
+        assertEquals(1, engine.refreshReplacements.size)
+        val replacement = engine.refreshReplacements[0]
+        assertEquals(7L, replacement.id)
+        assertEquals("https://cdn.example.com/clip.mp4", replacement.newUrl)
+        assertSame(drain, replacement.swPrepared)
+        assertEquals("sw-test-1", state.lastConfirmedSwPreparedId)
+        assertEquals("the engine owns the drain now — never closed here", 0, drain.closes)
+    }
+
+    @Test
+    fun `refresh confirm that fails closes the drain instead of leaking it`() = runTest {
+        // The row is gone: the engine never took the drain, so
+        // the confirm closes it here — a live page-side stream
+        // must never leak on a failed confirm.
+        val (state, engine) = stateWithEngine()
+        engine.replaceResult = false
+        val drain = FakeDrain()
+        state.openDownloadEditorForInfo(swInfo(drain).copy(refreshDownloadId = 7L))
+        val ok = state.confirmRefreshDownloadEditor("clip.mp4", null, null)
+        assertFalse(ok)
+        assertEquals(1, drain.closes)
+    }
+
+    @Test
+    fun `blocked download notice is preference-gated`() {
+        val (state, _) = stateWithEngine()
+        // Default ON: the notice shows.
+        assertTrue(state.showBlockedDownloadNotice)
+        state.showBlockedDownload("https://example.com/blocked.zip", "||example.com^")
+        assertEquals("https://example.com/blocked.zip", state.blockedDownloadUrl)
+        // OFF: the block stays silent — no snackbar at all.
+        state.showBlockedDownloadNotice = false
+        state.showBlockedDownload("https://example.com/other.zip", "||example.com^")
+        assertEquals("https://example.com/blocked.zip", state.blockedDownloadUrl)
+    }
+
+    @Test
+    fun `share and copy send the link info, not the bare URL`() {
+        val (state, _) = stateWithEngine()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.openDownloadEditorForInfo(swInfo(FakeDrain()))
+        state.shareEditorLink()
+        assertEquals(
+            "clip.mp4\nhttps://cdn.example.com/clip.mp4\nAudio: https://cdn.example.com/clip-audio.m4a\nFrom: https://example.com/watch",
+            bridge.lastSharedUrl,
+        )
+        assertEquals("clip.mp4", bridge.lastSharedTitle)
+        state.copyEditorLink()
+        assertEquals(
+            "clip.mp4\nhttps://cdn.example.com/clip.mp4\nAudio: https://cdn.example.com/clip-audio.m4a\nFrom: https://example.com/watch",
+            bridge.lastCopiedLink,
+        )
+        // The session cookie is never in the shared text.
+        assertFalse(bridge.lastSharedUrl?.contains("abc123") == true)
+        assertFalse(bridge.lastCopiedLink?.contains("abc123") == true)
     }
 }

@@ -11,6 +11,7 @@ import com.dreamsofts.neodm.browser.PermissionGrant
 import com.dreamsofts.neodm.browser.SitePermission
 import com.dreamsofts.neodm.browser.SitePermissionStore
 import com.dreamsofts.neodm.browser.SiteSettings
+import com.dreamsofts.neodm.browser.SiteSettingsResolver
 import com.dreamsofts.neodm.browser.SiteSettingsStore
 import com.dreamsofts.neodm.browser.canonicalPermissionHost
 import com.dreamsofts.neodm.browser.mergePermissionGrant
@@ -70,7 +71,15 @@ class BrowserPrefsStore(
         val all = loadSiteSettings()
         // Spec 025 H (P-2): the key is the canonical host, never a
         // full origin (same bug class as the permission store).
-        return all[canonicalPermissionHost(host)] ?: SiteSettings()
+        // Gap fix 2026-12-03 (B3): the lookup walks up to parent
+        // domains (`a.b.example.com` → `b.example.com` →
+        // `example.com`) — a setting stored for `example.com`
+        // applies to its subdomains, as 1DM's per-site resolution
+        // does. The live browsing path
+        // (`NeoDomainSettings.siteSettings`) still needs the same
+        // one-liner — it is a host-file edit, applied by the parent
+        // after F-HANDOFF lands.
+        return SiteSettingsResolver.resolve(canonicalPermissionHost(host), all)
     }
 
     override suspend fun set(host: String, settings: SiteSettings) {
@@ -111,6 +120,12 @@ class BrowserPrefsStore(
                     blockWebsite = row.optBoolean("blockWebsite", false),
                     blockImages = row.optBoolean("blockImages", false),
                     popupHandling = row.optInt("popupHandling", 0),
+                    // Spec 025 relay activation (2026-12-03, §3.1):
+                    // the per-site AJAX-override mode — bit 1 =
+                    // capture/log, bit 4 = relay. Reads as 1
+                    // (capture-only, today's behaviour) when an old
+                    // row lacks the key.
+                    ajaxOverrideMode = row.optInt("ajaxOverrideMode", 1),
                     // Spec 025 Batch F (§5 rows 22–24): capture on by
                     // default (1DM's m9076 default true); the new
                     // sniffer lists read as their defaults when an
@@ -159,6 +174,7 @@ class BrowserPrefsStore(
             row.put("blockWebsite", settings.blockWebsite)
             row.put("blockImages", settings.blockImages)
             row.put("popupHandling", settings.popupHandling)
+            row.put("ajaxOverrideMode", settings.ajaxOverrideMode)
             row.put("captureResources", settings.captureResources)
             row.put("cacheIFrameUrls", settings.cacheIFrameUrls)
             row.put("additionalContentTypes", settings.additionalContentTypes.joinToString(","))

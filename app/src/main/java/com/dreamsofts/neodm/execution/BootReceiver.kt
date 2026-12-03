@@ -40,6 +40,14 @@ class BootHandler(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val smartResume: (suspend () -> Unit)? = null,
     private val smartDownloadEnabled: (suspend () -> Boolean) = { false },
+    /**
+     * Spec 025 UX-15 (gap audit, 2026-12-03): the schedule re-arm
+     * seam — boot re-arms the exact alarm (or the fallback periodic
+     * tick) for the next schedule window WITHOUT evaluating: boot
+     * re-schedules, it never starts a download, so no runner runs
+     * here. With no seam wired the behaviour is exactly the old one.
+     */
+    private val rearmSchedules: (suspend () -> Unit)? = null,
 ) {
     /** Runs the boot work; [onDone] fires when it finishes (the receiver uses it to finish the broadcast). */
     fun onBoot(onDone: () -> Unit = {}) {
@@ -55,6 +63,17 @@ class BootHandler(
             if (smartResume != null && runCatching { smartDownloadEnabled() }.getOrDefault(false)) {
                 try {
                     smartResume()
+                } catch (_: Exception) {
+                    // The notification below still posts.
+                }
+            }
+            // Spec 025 UX-15 (gap audit, 2026-12-03): re-arm the
+            // schedule alarm / fallback tick for the next window —
+            // a re-schedule, never a start. A failed re-arm must not
+            // swallow the notification either.
+            if (rearmSchedules != null) {
+                try {
+                    rearmSchedules()
                 } catch (_: Exception) {
                     // The notification below still posts.
                 }

@@ -117,6 +117,38 @@ class FilterEngineAdBlockTest {
         assertEquals(ResourceTypeHint.IMAGE, adBlock.getResourceTypeHint("https://cdn.example.com/photo.png"))
     }
 
+    // Gap fix 2026-12-03 (Gap 4): the cosmetic-apply seam —
+    // the adapter forwards the page URL + the evaluate callback
+    // to the host's injector, and does nothing when the host
+    // never wired one (the default).
+    @Test
+    fun `applyCosmeticFilters forwards to the host injector`() {
+        var seenUrl: String? = null
+        val adBlock = FilterEngineAdBlock(
+            { true },
+            { _, _, _, _, _, _, _ -> NetworkDecision(blocked = false, response = null, rule = null) },
+            { _, _, _ -> null },
+            {},
+            ResourceTypeHintWaiter({ 0 }) { null },
+            applyCosmetics = { pageUrl, evaluate ->
+                seenUrl = pageUrl
+                evaluate("hide-ads-js")
+            },
+        )
+        var evaluated: String? = null
+        adBlock.applyCosmeticFilters("https://example.com/") { js -> evaluated = js }
+        assertEquals("https://example.com/", seenUrl)
+        assertEquals("hide-ads-js", evaluated)
+    }
+
+    @Test
+    fun `applyCosmeticFilters is a no-op when the host never wired it`() {
+        val adBlock = adapter()
+        var evaluated: String? = null
+        adBlock.applyCosmeticFilters("https://example.com/") { js -> evaluated = js }
+        assertNull(evaluated)
+    }
+
     @Test
     fun `hint waiter falls back to the extension hint before any compile`() {
         val waiter = ResourceTypeHintWaiter({ -1 }) { ResourceTypeHint.SCRIPT }
@@ -153,5 +185,63 @@ class FilterEngineAdBlockTest {
         val adBlock = adapter()
         adBlock.allowOnce("https://ads.example.com/")
         adBlock.whitelistSite("ads.example.com")
+    }
+
+    // Gap fix 2026-12-03 (Gap 12): the skip target with the real
+    // page URL — the 4-arg form prefers the host's
+    // `skipTargetWithPage` lambda; without it, the 3-arg lambda is
+    // the fallback (the URL as its own page, as before).
+    @Test
+    fun `skip target with page prefers the page-aware lambda`() {
+        var seenPageUrl: String? = null
+        val adBlock = FilterEngineAdBlock(
+            isBlockAdForPage = { true },
+            decide = { _, _, _, _, _, _, _ ->
+                NetworkDecision(blocked = false, response = null, rule = null)
+            },
+            skipTarget = { _, _, _ -> "https://fallback.example/" },
+            cacheCosmetics = {},
+            hintWaiter = ResourceTypeHintWaiter({ 0 }) { null },
+            skipTargetWithPage = { _, _, pageUrl, _ ->
+                seenPageUrl = pageUrl
+                "https://example.com/landing"
+            },
+        )
+        assertEquals(
+            "https://example.com/landing",
+            adBlock.getUrlSkipTarget("tab-1", "https://tracker.example.com/out", "https://news.example.com/", false),
+        )
+        assertEquals("https://news.example.com/", seenPageUrl)
+    }
+
+    @Test
+    fun `skip target with page falls back to the 3-arg lambda`() {
+        val adBlock = adapter(
+            skipTarget = { _, url, _ -> "https://fallback.example/?u=$url" },
+        )
+        assertEquals(
+            "https://fallback.example/?u=https://tracker.example.com/out",
+            adBlock.getUrlSkipTarget("tab-1", "https://tracker.example.com/out", "https://news.example.com/", false),
+        )
+    }
+
+    @Test
+    fun `skip target 3-arg form passes the url as its own page`() {
+        var seenPageUrl: String? = null
+        val adBlock = FilterEngineAdBlock(
+            isBlockAdForPage = { true },
+            decide = { _, _, _, _, _, _, _ ->
+                NetworkDecision(blocked = false, response = null, rule = null)
+            },
+            skipTarget = { _, _, _ -> null },
+            cacheCosmetics = {},
+            hintWaiter = ResourceTypeHintWaiter({ 0 }) { null },
+            skipTargetWithPage = { _, _, pageUrl, _ ->
+                seenPageUrl = pageUrl
+                null
+            },
+        )
+        adBlock.getUrlSkipTarget("tab-1", "https://tracker.example.com/out", false)
+        assertEquals("https://tracker.example.com/out", seenPageUrl)
     }
 }

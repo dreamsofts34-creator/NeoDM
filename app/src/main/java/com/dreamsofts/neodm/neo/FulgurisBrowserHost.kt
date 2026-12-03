@@ -53,6 +53,7 @@ import com.dreamsofts.neodm.browser.SnifferSiteSettings
 import com.dreamsofts.neodm.browser.PermissionGrant
 import com.dreamsofts.neodm.browser.SitePermission
 import com.dreamsofts.neodm.browser.SiteSettings
+import com.dreamsofts.neodm.browser.SiteSettingsResolver
 import com.dreamsofts.neodm.browser.adblock.AdBlockDecision
 import com.dreamsofts.neodm.browser.adblock.AdBlockEngineHolder
 import com.dreamsofts.neodm.browser.adblock.FilterResourceType
@@ -74,11 +75,13 @@ import com.dreamsofts.neodm.fulguris.adblock.PopupDecision
 import com.dreamsofts.neodm.fulguris.adblock.PopupHandling
 import com.dreamsofts.neodm.fulguris.adblock.PopupPolicy
 import com.dreamsofts.neodm.fulguris.adblock.ResourceTypeHintWaiter
+import com.dreamsofts.neodm.fulguris.pipeline.InterceptedResource
 import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
 import com.dreamsofts.neodm.fulguris.browser.SessionsManager
 import com.dreamsofts.neodm.fulguris.browser.TabModelFromBundle
 import com.dreamsofts.neodm.fulguris.browser.TabPreviewStore
 import com.dreamsofts.neodm.fulguris.browser.TabsManager
+import com.dreamsofts.neodm.fulguris.browser.formatTabCreateFailureDetail
 import com.dreamsofts.neodm.fulguris.constant.Uris
 import com.dreamsofts.neodm.fulguris.favicon.FaviconModel
 import com.dreamsofts.neodm.fulguris.ssl.SslState
@@ -98,6 +101,7 @@ import com.dreamsofts.neodm.fulguris.view.WebViewEx
 import com.dreamsofts.neodm.fulguris.view.webrtc.WebRtcPermissionsModel
 import com.dreamsofts.neodm.logging.LogTags
 import com.dreamsofts.neodm.logging.NeoLog
+import com.dreamsofts.neodm.runtime.SafeMode
 import com.dreamsofts.neodm.logging.WebViewSettingsSnapshot
 import com.neodm.ui.model.BrowserHostBridge
 import com.neodm.ui.model.BrowserTab
@@ -117,8 +121,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
+import java.io.OutputStream
 import java.util.UUID
 
 /**
@@ -202,6 +210,21 @@ class FulgurisBrowserHost(
      * never logged, never in a row.
      */
     val megaTokenStore: MegaTokenStore? = null,
+    /**
+     * Crash-loop guard (spec 025 §13): the app's crash-loop guard
+     * (injected by MainActivity — the Hilt @Singleton; null in
+     * tests — the guard then reads "no crash" and the marker is
+     * never touched). The host reads `lastStartCrashed` before the
+     * session restore (drop the tab that was current when the
+     * previous process died). Per-load marker (re-audit R1): every
+     * new main-frame navigation of the current tab re-arms the
+     * marker ([onPageStarted]) and every page finish clears it
+     * ([onPageFinished]) — a start is clean only once its latest
+     * load has finished, so a process death mid-load is always
+     * recorded as a crash on the next start, not just a death
+     * during the first load.
+     */
+    val safeMode: SafeMode? = null,
 ) : BrowserHostBridge, FulgurisHost {
 
     override val activityContext: Context = context
@@ -245,6 +268,16 @@ class FulgurisBrowserHost(
         scope = hostScope,
         onCaptured = { tabId, _ ->
             if (currentTabId?.toString() == tabId) refreshDetectedMedia()
+        },
+        // Spec 025 §4 (SW trigger fix 2026-12-03, R-1): the
+        // capture-time SW-servability predicate — a link is marked
+        // SW-servable at capture when it is the CURRENT tab's and
+        // the tab's worker can serve the URL (see
+        // [isWorkerServableUrl]). Captures for other tabs read
+        // false (conservative — the download-start trigger still
+        // prepares when that tab is current).
+        swServable = { tabId, url ->
+            tabId == currentTabId?.toString() && isWorkerServableUrl(url)
         },
     )
     /** Spec 025 Batch F (§6): the Grabber over the sniffer's store. */
@@ -301,7 +334,9 @@ class FulgurisBrowserHost(
             decision.toNetworkDecision(ScriptletCatalog::redirectResource)
         },
         skipTarget = { tabId, url, blocked -> adBlock.getUrlSkipTarget(tabId, url, blocked) },
+        skipTargetWithPage = { tabId, url, pageUrl, blocked -> adBlock.getUrlSkipTarget(tabId, url, pageUrl, blocked) },
         cacheCosmetics = { pageUrl -> adBlock.cosmetics.cacheCosmeticFiltersInfo(pageUrl) },
+        applyCosmetics = { pageUrl, evaluate -> adBlock.cosmetics.applyCosmeticFilters(pageUrl, evaluate) },
         hintWaiter = ResourceTypeHintWaiter(
             completedGeneration = { adBlock.engine.completedBaseGeneration },
             engineHintFor = { url -> adBlock.engine.hintFor(url, url)?.toResourceTypeHint() },
@@ -374,10 +409,23 @@ class FulgurisBrowserHost(
         state.adBlockController = adBlock
         // Spec 025 Batch G1 (§9): when the editor closes, the blob
         // it retained while open is released (the owner is dropped,
-        // the blob itself stays for the download to read).
+        // the blob itself stays for the download to read). Spec 025
+        // §4/§9 (gap fix 2026-12-03, Gap 1): a SW Prepared the
+        // editor held is closed too — but ONLY when the editor was
+        // dismissed without starting the download. A confirm hands
+        // the drain to the engine (NeoState records the confirmed
+        // prepared id in `lastConfirmedSwPreparedId` BEFORE closing
+        // the editor), so the close below must not kill a drain the
+        // engine now owns.
         state.onDownloadEditorClosed = {
             editorBlobUrl?.let { releaseBlobForEditor(it) }
             editorBlobUrl = null
+            editorSwPrepared?.let { drain ->
+                if (drain.id != state.lastConfirmedSwPreparedId) {
+                    runCatching { drain.close() }
+                }
+                editorSwPrepared = null
+            }
         }
     }
 
@@ -391,9 +439,28 @@ class FulgurisBrowserHost(
      */
     private suspend fun openEditor(info: BrowserDownloadInfo) {
         if (info.isBlob) retainBlobForEditor(info.url)
+        // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1): the editor
+        // holds the SW drain until it closes — a dismiss closes it
+        // (see onDownloadEditorClosed above), a confirm hands it to
+        // the engine through the editor target.
+        editorSwPrepared = info.swPrepared
         kotlinx.coroutines.delay(10)
         state.openDownloadEditorForInfo(info)
     }
+
+    /** The SW drain the open editor holds (null = no SW download in the editor). */
+    private var editorSwPrepared: com.dreamsofts.neodm.engine.SwPreparedDrain? = null
+
+    /**
+     * The blob-metadata reader (spec 025 §9.1, gap fix 2026-12-03,
+     * Gap 8): evaluates the registry script on the tab's WebView
+     * and returns the parsed metadata, or null. Null = the default
+     * (evaluate on the current tab's WebView, 3 s budget — a
+     * missing registry / dead WebView / timeout reads as "no
+     * metadata", never a failure). Tests set a fake reader; the
+     * production path never leaves this var set.
+     */
+    var blobMetadataReader: (suspend (WebPageTab?, String) -> DownloadHandoff.BlobMetadata?)? = null
 
     /** The blob URL the editor retained (null = none). */
     private var editorBlobUrl: String? = null
@@ -441,11 +508,15 @@ class FulgurisBrowserHost(
     private var pendingTransportTabId: Int? = null
 
     /**
-     * The blocked pop-up's transport + source domain (spec 021
-     * B-09), held until the user picks Show / Always allow in the
-     * snackbar, or dismisses it. The message can only be sent once.
+     * The blocked pop-ups' transports + source domains (spec 021
+     * B-09; Gap 13 / re-audit R-3 FIFO queue, 2026-12-03), held
+     * until the user picks Show / Always allow / Dismiss in the
+     * snackbar. A message can only be sent once. The old single
+     * slot let a second blocked pop-up overwrite the first; the
+     * queue holds every blocked pop-up in arrival order and the
+     * notice shows the head (with a count of the rest).
      */
-    private var pendingBlockedPopup: Pair<android.os.Message, String>? = null
+    private val pendingBlockedPopups = PendingPromptQueue<PendingBlockedPopup>()
 
     /** Clears the pending-transport state for [tab] once its destination has landed (or it is gone). */
     private fun clearPendingTransport(tab: WebPageTab) {
@@ -480,10 +551,24 @@ class FulgurisBrowserHost(
      */
     private val sessionPermissions = SessionPermissionOverrides()
 
-    private var pendingAskOpenTab: android.os.Message? = null
+    /**
+     * Audit C2 (2026-12-03): the ask-before-open-new-tab requests
+     * queue — the old single `pendingAskOpenTab` slot lost the
+     * first transport when a second `window.open` arrived while
+     * the first confirm was showing. One confirm shows at a time;
+     * answering it opens/drops the head and shows the next.
+     */
+    private val pendingAskOpenTabs = PendingPromptQueue<PendingAskOpenTab>()
     private var pendingHttpAuthResult: ((String?, String?) -> Unit)? = null
     private var pendingSslResult: ((Boolean) -> Unit)? = null
-    private var pendingJsResult: ((String?) -> Unit)? = null
+    /**
+     * Audit C1 (2026-12-03): the page JS dialogs queue — the old
+     * single `pendingJsResult` slot clobbered the first tab's
+     * dialog when a second tab's alert arrived, leaving the first
+     * page's `JsResult` unanswered. One dialog shows at a time;
+     * answering it completes the head and shows the next.
+     */
+    private val pendingJsDialogs = PendingPromptQueue<PendingJsDialog>()
     private var pendingFormResubmission: Pair<() -> Unit, () -> Unit>? = null
     private var pendingFileChooser: ValueCallback<Array<Uri>>? = null
     private var pendingLegacyFileChooser: ValueCallback<Uri>? = null
@@ -589,6 +674,12 @@ class FulgurisBrowserHost(
             // so only a reload changes what the page shows).
             val adBlockOffChanged =
                 domainSettings.siteSettings(host).adBlockerOff != settings.adBlockerOff
+            // Spec 025 F-SCRIPTS residual 2: the WebRTC leak guard is
+            // injected at document start, so a toggle change only
+            // reaches the page on a reload — same as the ad-block
+            // exemption above.
+            val webRtcLeakChanged =
+                domainSettings.siteSettings(host).blockWebRTCLeak != settings.blockWebRTCLeak
             domainSettings.refreshSiteSettings(host, settings)
             state.siteInfoSettings = settings
             currentTab()?.let { tab ->
@@ -597,7 +688,7 @@ class FulgurisBrowserHost(
                 // + reload, spec 021 A-04 — the server already
                 // served mobile HTML, so a UA swap alone changes
                 // nothing on screen). One reload covers both changes.
-                var needsReload = adBlockOffChanged
+                var needsReload = adBlockOffChanged || webRtcLeakChanged
                 if (tab.desktopMode != settings.desktopMode) {
                     tab.desktopMode = settings.desktopMode
                     needsReload = true
@@ -664,6 +755,13 @@ class FulgurisBrowserHost(
             if (saved.isNotEmpty() && !fulgurisHasSession) {
                 tabStoreImportPending = saved
             }
+            // Crash-loop guard (spec 025 §13): the previous process
+            // died before its startup marker was cleared
+            // (`SafeMode.lastStartCrashed`) — the tab that was
+            // current then is dropped from the restore instead of
+            // being re-loaded. Set before `setupTabs()`: the flag is
+            // consumed once by `initializeTabs()` inside it.
+            tabsManager.dropCrashedTabOnRestore = safeMode?.lastStartCrashed == true
             tabsManager.doOnceAfterInitialization { importTabStoreTabs() }
             tabsManager.setupTabs()
         }
@@ -729,7 +827,7 @@ class FulgurisBrowserHost(
         }
 
         fun siteSettings(host: String): SiteSettings =
-            siteSettings[canonicalPermissionHost(host)] ?: SiteSettings()
+            SiteSettingsResolver.resolve(canonicalPermissionHost(host), siteSettings)
 
         fun sitePermission(host: String, permission: SitePermission): PermissionGrant? =
             sitePermissions[canonicalPermissionHost(host)]?.get(permission)
@@ -824,6 +922,16 @@ class FulgurisBrowserHost(
         override fun getPopupOverrideMode(domain: String): Int =
             if (isPopupAllowed(domain)) 0 else 1
 
+        /**
+         * Spec 025 relay activation (§3.1): the AJAX override mode —
+         * bit 1 = capture/log, bit 4 = relay. The per-site mode is
+         * stored in [SiteSettings.ajaxOverrideMode] (default 1);
+         * an unset site reads 1, so production keeps capture-only
+         * behaviour until a site is set to 4/5 (Batch J owns the UI).
+         */
+        override fun getAjaxOverrideMode(domain: String): Int =
+            siteSettings(domain).ajaxOverrideMode
+
         override fun textZoom(domain: String): Int =
             siteSettings[canonicalPermissionHost(domain)]?.textZoom ?: (corePrefs.browserTextSize + 50)
 
@@ -894,6 +1002,14 @@ class FulgurisBrowserHost(
     companion object {
         /** The blob registry owner for the editor's retain (§9). */
         const val EDITOR_BLOB_OWNER: String = "download-editor"
+
+        /**
+         * The blob-metadata read budget (spec 025 §9.1, gap fix
+         * 2026-12-03, Gap 8): the registry script answers at once
+         * when the page holds the blob — 3 s is the whole budget,
+         * after which the hand-off proceeds without metadata.
+         */
+        const val BLOB_METADATA_TIMEOUT_MS: Long = 3_000L
 
         /** The pinned-shortcut action: open MainActivity at a browser URL. */
         const val ACTION_OPEN_BROWSER_URL: String = "com.dreamsofts.neodm.action.OPEN_BROWSER_URL"
@@ -996,7 +1112,7 @@ class FulgurisBrowserHost(
         if (tabsManager.size() == 0) {
             nextTabIncognito = false
             runCatching { tabsManager.newTab(HomePageInitializer(), show = true) }
-                .onFailure { state.showTabCreateFailed() }
+                .onFailure { ex -> state.showTabCreateFailed(formatTabCreateFailureDetail(ex)) }
         }
     }
 
@@ -1008,8 +1124,26 @@ class FulgurisBrowserHost(
         }
     }
 
+    /**
+     * Spec 025 H (§12) + audit A6/A7: the core's tab-creation
+     * failure hook — a restore / duplicate / import / recover path
+     * whose WebView construction threw. Shows the non-cancelable
+     * error dialog with the exception detail (error message +
+     * exception class); its dismiss closes the browser when zero
+     * tabs remain.
+     */
+    override fun onTabCreateFailed(detail: String?) {
+        state.showTabCreateFailed(detail)
+    }
+
     override fun closeBrowser() {
-        // Spec 025 H (§13): the crash card's "Close browser" action.
+        // Spec 025 H (§13) + audit A1: the crash card's "Close
+        // browser" action deletes the saved tabs BEFORE finishing
+        // (1DM's `deleteSavedTabs` semantics) — the old code just
+        // finished, and the next launch restored the crash-loop URL
+        // from the session file. The delete also arms the guard so
+        // no later save re-persists them.
+        tabsManager.deleteSavedTabs()
         (activityContext as? Activity)?.finish()
     }
 
@@ -1067,8 +1201,27 @@ class FulgurisBrowserHost(
         syncTabsToState()
     }
 
+    override fun rearmCrashMarker(tab: WebPageTab) {
+        if (tab == currentTab()) {
+            safeMode?.rearmMarker()
+        }
+    }
+
     override fun onPageStarted(tab: WebPageTab) {
         if (tab == currentTab()) {
+            // Crash-loop guard, per-load marker (spec 025 §13,
+            // re-audit R1): a new main-frame navigation re-arms the
+            // startup marker — the marker is cleared again on the
+            // finish below, so a process death at any point during
+            // this load is recorded as a crash on the next start.
+            // (The old one-shot marker only covered the first load
+            // of the start; a crash on a later navigation restored
+            // the crashing URL with lastStartCrashed == false.)
+            // N2 residual: the core already re-armed at the start
+            // of the client's onPageStarted (before its fallible
+            // work); this is the same idempotent re-arm, kept so
+            // the full start path still arms on its own.
+            rearmCrashMarker(tab)
             state.clearPageError()
             // Spec 023 (B-04): a navigation committing clears the
             // crash card — the reload recovered the tab.
@@ -1085,6 +1238,14 @@ class FulgurisBrowserHost(
         // session exclusion lifts (a later crash starts from zero).
         crashRetries.remove(tab.id)
         tab.excludeFromSession = false
+        // Crash-loop guard, per-load marker (spec 025 §13,
+        // re-audit R1): every page finish of the current tab clears
+        // the startup marker — the start is clean only once its
+        // latest load has finished. The next navigation re-arms it
+        // in onPageStarted above, so a crash during any load leaves
+        // the marker behind and the next start drops the crashing
+        // tab instead of re-loading it.
+        safeMode?.markCleanStartup()
         val url = tab.url
         if (url.isNotBlank() && !url.isHomeUri() && !url.isIncognitoUri()) {
             // Spec 021 A-02: the tab's incognito state gates the
@@ -1335,11 +1496,21 @@ class FulgurisBrowserHost(
         defaultValue: String,
         onResult: (String?) -> Unit,
     ) {
+        // Audit C1: the dialog queues — a second tab's alert while
+        // one is showing waits its turn instead of clobbering the
+        // first page's JsResult. Only the head's dialog shows.
+        if (pendingJsDialogs.enqueue(PendingJsDialog(kind, url, message, defaultValue, onResult))) {
+            showHeadJsDialog()
+        }
+    }
+
+    /** Shows the queued head's JS dialog (or nothing when the queue is empty). */
+    private fun showHeadJsDialog() {
+        val head = pendingJsDialogs.head() ?: return
         // Spec 021 A-14: the core routes the page's JS dialog here;
         // the themed BrowserJsDialog answers through answerJs*,
         // which invokes the pending result (the page's JsResult).
-        pendingJsResult = onResult
-        val jsKind = when (kind) {
+        val jsKind = when (head.kind) {
             "confirm" -> JsDialogKind.Confirm
             "prompt" -> JsDialogKind.Prompt
             // Before-unload is confirm-shaped (OK = leave, Cancel =
@@ -1348,14 +1519,20 @@ class FulgurisBrowserHost(
             "beforeunload" -> JsDialogKind.Confirm
             else -> JsDialogKind.Alert
         }
-        val host = runCatching { android.net.Uri.parse(url).host }.getOrNull()
-            ?.takeIf { it.isNotBlank() } ?: url
-        val text = if (kind == "beforeunload" && message.isBlank()) {
+        val host = runCatching { android.net.Uri.parse(head.url).host }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: head.url
+        val text = if (head.kind == "beforeunload" && head.message.isBlank()) {
             "Leave this site? Changes you made may not be saved."
         } else {
-            message
+            head.message
         }
-        state.showJsDialog(JsDialogInfo(jsKind, host, text, defaultValue))
+        state.showJsDialog(JsDialogInfo(jsKind, host, text, head.defaultValue))
+    }
+
+    /** Completes the head JS dialog's result and shows the next queued dialog, if any. */
+    private fun completeHeadJsDialog(value: String?) {
+        pendingJsDialogs.completeHead()?.onResult?.invoke(value)
+        showHeadJsDialog()
     }
 
     override fun showFormResubmissionDialog(
@@ -1639,8 +1816,14 @@ class FulgurisBrowserHost(
             // double gate); the user-initiated link menu never asks
             // (the user already chose it).
             if (domainSettings.askOpenTab(domain)) {
-                pendingAskOpenTab = resultMsg
-                state.showOpenTabConfirm(domain)
+                // Audit C2: the request queues — a second
+                // `window.open` while the first confirm is showing
+                // waits its turn instead of overwriting the first
+                // transport (the first tab never opened). Only the
+                // head's confirm shows.
+                if (pendingAskOpenTabs.enqueue(PendingAskOpenTab(resultMsg, domain))) {
+                    state.showOpenTabConfirm(domain)
+                }
                 return true
             }
             return openPopupTab(resultMsg)
@@ -1648,27 +1831,50 @@ class FulgurisBrowserHost(
         // Refused: a blocked pop-up is offered back instead of a
         // toast. The transport message is held (it can only be sent
         // once, by the tab that opens for it) until the user picks
-        // Show / Always allow, or the snackbar dismisses it. The
-        // notice carries the popup's URL (from the §3.4 token when
-        // known, else the opener's URL) so the user can judge it.
+        // Show / Always allow / Dismiss. A second blocked pop-up
+        // queues behind the first instead of overwriting it (Gap 13
+        // / R-3) — the notice shows the head plus a count of the
+        // rest. The notice carries the popup's URL (from the §3.4
+        // token when known, else the opener's URL) so the user can
+        // judge it.
         if (domain.isBlank()) {
             state.toast("Pop-up blocked")
             return false
         }
-        pendingBlockedPopup = resultMsg to domain
-        state.showBlockedPopup(domain, decision.noticeUrl)
+        pendingBlockedPopups.enqueue(PendingBlockedPopup(resultMsg, domain, decision.noticeUrl))
+        showNextBlockedPopupNotice()
         return false
     }
+
+    /**
+     * Spec 025 re-audit R3: the pop-up tab factory — [openPopupTab]
+     * creates its tab through this when it is set, so a test can
+     * fail tab creation (the production failure is a throwing
+     * system WebView, which cannot be produced on demand) without
+     * a device. Null (the default) means the real
+     * `tabsManager.newTab(...)` call.
+     */
+    internal var popupTabFactory: ((Message) -> WebPageTab)? = null
 
     /**
      * Opens the tab for a pop-up transport (spec 021 B-09 — the
      * gesture path and the blocked pop-up's "Show" share it).
      */
     private fun openPopupTab(resultMsg: Message): Boolean {
-        val tab = runCatching {
-            // After the parent, like Chrome — not at the end.
-            tabsManager.newTab(ResultMessageInitializer(resultMsg), NewTabPosition.AFTER_CURRENT_TAB)
-        }.getOrNull() ?: return false
+        val tab = try {
+            popupTabFactory?.invoke(resultMsg)
+                // After the parent, like Chrome — not at the end.
+                ?: tabsManager.newTab(ResultMessageInitializer(resultMsg), NewTabPosition.AFTER_CURRENT_TAB)
+        } catch (e: Throwable) {
+            // Spec 025 re-audit R3: a failed pop-up used to vanish
+            // silently — the WebView treats `false` as "no window
+            // created", so the user got no signal at all. Report it
+            // the same way as openTab / openTabInBackground (A6/A7):
+            // log + the non-cancelable tab-creation error dialog.
+            NeoLog.e(LogTags.BROWSER, "Pop-up tab creation failed: ${e.message} (${e.javaClass.simpleName})")
+            state.showTabCreateFailed(formatTabCreateFailureDetail(e))
+            return false
+        }
         // The destination URL has not landed yet (spec 020): the
         // transport stays pending until the tab's view is hosted, so
         // the UI shows the tab's page (not the NTP) while it is in
@@ -1683,9 +1889,22 @@ class FulgurisBrowserHost(
     }
 
     override fun showBlockedPopup(): Boolean {
-        val (resultMsg, _) = pendingBlockedPopup ?: return false
-        pendingBlockedPopup = null
-        return openPopupTab(resultMsg)
+        val head = pendingBlockedPopups.completeHead() ?: return false
+        val opened = openPopupTab(head.resultMsg)
+        // Acting on one surfaces the next queued pop-up (R-3).
+        showNextBlockedPopupNotice()
+        return opened
+    }
+
+    /**
+     * Shows the notice for the head of the blocked pop-up queue
+     * (Gap 13 / R-3) — the head's domain + URL, with a count of
+     * the pop-ups waiting behind it. No-op when the queue is empty.
+     */
+    private fun showNextBlockedPopupNotice() {
+        pendingBlockedPopups.head()?.let {
+            state.showBlockedPopup(it.domain, it.popupUrl, pendingBlockedPopups.size - 1)
+        }
     }
 
     /**
@@ -1771,6 +1990,11 @@ class FulgurisBrowserHost(
     override fun onServiceWorkerDownloadReady(prepared: ServiceWorkerDownloadBridge.Prepared) {
         pendingSwPrepared?.close()
         pendingSwPrepared = prepared
+        // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1): the worker
+        // validated this URL — mark the captured link SW-served, so
+        // the Grabber prepares it first on a later download instead
+        // of fetching over plain HTTP.
+        currentTab()?.id?.toString()?.let { sniffer.markServedByServiceWorker(it, prepared.url) }
         NeoLog.i(LogTags.BROWSER, "Service-worker download ready: ${NeoLog.sanitizeUrl(prepared.url)}")
     }
 
@@ -1781,9 +2005,28 @@ class FulgurisBrowserHost(
     var pendingSwPrepared: ServiceWorkerDownloadBridge.Prepared? = null
         private set
 
+    /** Peeks at the pending service-worker download without taking it (Gap 16 — see below). */
+    fun peekPendingSwPrepared(): ServiceWorkerDownloadBridge.Prepared? = pendingSwPrepared
+
     /** Takes (and clears) the pending service-worker download, if any. */
     fun takePendingSwPrepared(): ServiceWorkerDownloadBridge.Prepared? {
         val prepared = pendingSwPrepared
+        pendingSwPrepared = null
+        return prepared
+    }
+
+    /**
+     * Spec 025 §4/§9 (gap fix 2026-12-03, Gap 16): takes the
+     * pending service-worker download ONLY when it is for [url].
+     * A Prepared for a different URL is left alone for its own
+     * capture — the old shape (take unconditionally, then drop on
+     * a URL mismatch) discarded it, and a discarded Prepared is a
+     * leaked page-side stream whose download can never drain. A
+     * taken Prepared is the caller's to drain or close.
+     */
+    fun takePendingSwPreparedFor(url: String): ServiceWorkerDownloadBridge.Prepared? {
+        val prepared = pendingSwPrepared ?: return null
+        if (prepared.url != url) return null
         pendingSwPrepared = null
         return prepared
     }
@@ -1798,8 +2041,99 @@ class FulgurisBrowserHost(
      */
     fun prepareServiceWorkerDownload(link: com.dreamsofts.neodm.browser.CapturedLink): Boolean {
         val tab = currentTab() ?: return false
-        return sniffer.prepareServiceWorkerDownload(tab.serviceWorkerBridge, link) { prepared ->
+        return sniffer.prepareServiceWorkerDownload(tab.serviceWorkerBridge, link, tabId = tab.id.toString()) { prepared ->
             onServiceWorkerDownloadReady(prepared)
+        }
+    }
+
+    /**
+     * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): true when the
+     * current tab's worker CAN serve [url] — the bridge's own
+     * design, not a guess. The page-side `prepare` only succeeds
+     * same-origin with a controlling worker (its `fetch` is
+     * `same-origin`, and a registration whose active worker is not
+     * the page's controller answers `context` instead of `ready`);
+     * so "installed + controlled + same origin as the tab's
+     * document" is exactly the set of URLs the worker can serve.
+     * A URL outside that set is never attempted speculatively: a
+     * `context` answer would re-issue the prepare in a DirectContext
+     * — a hidden-WebView load per download — and an installed bridge
+     * with no worker at all would burn the whole 8 s deadline on
+     * every download. Those paths stay available to prepares that
+     * are explicitly requested (a link already flagged SW-served, a
+     * retry), never to the trigger.
+     */
+    fun isWorkerServableUrl(url: String): Boolean {
+        val bridge = currentTab()?.serviceWorkerBridge ?: return false
+        if (!bridge.isInstalled || !bridge.controlled) return false
+        val docOrigin = bridge.origin?.let { ServiceWorkerDownloadBridge.originOf(it) } ?: return false
+        val urlOrigin = ServiceWorkerDownloadBridge.originOf(url) ?: return false
+        return urlOrigin == docOrigin
+    }
+
+    /**
+     * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): the trigger —
+     * prepares the SW drain for a FIRST download of a worker-served
+     * URL, with no prior prepare and no flag. Takes an already
+     * pending Prepared for [url] first (a Grabber prepare, a retry);
+     * else, when the tab's worker can serve the URL (see
+     * [isWorkerServableUrl]), starts the prepare and awaits the
+     * ready callback — bounded by the bridge's own 8 s prepare
+     * deadline (plus a small hop slack), and failing fast when the
+     * in-flight prepare closes without ready (fallback / error /
+     * the bridge's own timeout — the active count drops back to
+     * its baseline). Any other outcome — no bridge, not servable,
+     * failed or timed-out prepare — returns null and the caller
+     * falls back to plain HTTP; a failed prepare never blocks a
+     * download. The returned Prepared is the caller's to drain or
+     * close (the editor holds it; a dismiss closes it).
+     */
+    suspend fun prepareSwForDownload(
+        url: String,
+        mimeType: String?,
+        sizeBytes: Long?,
+    ): ServiceWorkerDownloadBridge.Prepared? {
+        takePendingSwPreparedFor(url)?.let { return it }
+        val tab = currentTab() ?: return null
+        val bridge = tab.serviceWorkerBridge ?: return null
+        if (!isWorkerServableUrl(url)) return null
+        // The stored capture carries the true kind/MIME/size; a
+        // first-seen URL builds a minimal link (the prepare reads
+        // only url/MIME/size — the kind never reaches the bridge).
+        val stored = currentCapturedLinks().firstOrNull { it.url == url }
+        val link = stored ?: com.dreamsofts.neodm.browser.CapturedLink(
+            url = url,
+            pageUrl = tab.url.orEmpty(),
+            kind = kindForSwPrepare(url, mimeType),
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            filename = com.dreamsofts.neodm.fulguris.documentstart.MediaUrlClassifier.deriveFilename(url, null, mimeType),
+            origin = com.dreamsofts.neodm.browser.CaptureOrigin.INTERCEPT,
+        )
+        // The prepare adds exactly one in-flight entry (a Prepared,
+        // or a DirectContext while it bootstraps); when it closes
+        // without ready, the count drops back — the fail-fast signal.
+        val baseline = bridge.activeCount()
+        if (!prepareServiceWorkerDownload(link)) return null
+        val deadline = System.currentTimeMillis() + ServiceWorkerDownloadBridge.PREPARE_TIMEOUT_MS + 500L
+        while (System.currentTimeMillis() < deadline) {
+            takePendingSwPreparedFor(url)?.let { return it }
+            if (bridge.activeCount() <= baseline) return null
+            kotlinx.coroutines.delay(50)
+        }
+        return null
+    }
+
+    /** The kind for a synthetic prepare link (MIME first, extension second — the prepare ignores it). */
+    private fun kindForSwPrepare(url: String, mimeType: String?): com.dreamsofts.neodm.browser.MediaKind {
+        val mime = mimeType?.substringBefore(";")?.trim()?.lowercase().orEmpty()
+        return when {
+            mime.startsWith("video/") -> com.dreamsofts.neodm.browser.MediaKind.VIDEO
+            mime.startsWith("audio/") -> com.dreamsofts.neodm.browser.MediaKind.AUDIO
+            mime == "application/vnd.apple.mpegurl" || mime == "application/dash+xml" ||
+                url.substringBefore("?").lowercase().endsWith(".m3u8") ||
+                url.substringBefore("?").lowercase().endsWith(".mpd") -> com.dreamsofts.neodm.browser.MediaKind.PLAYLIST
+            else -> com.dreamsofts.neodm.browser.MediaKind.FILE
         }
     }
 
@@ -1870,10 +2204,45 @@ class FulgurisBrowserHost(
      * (the host's `startCapture` runs roaming / cap / warn): the
      * multi-link (UX-24) or multi-post (UX-25) requests the
      * repository built.
+     *
+     * Spec 025 §4 (SW multi-select fix 2026-12-03, R-1 residual):
+     * the multi-select direct start used to bypass both the
+     * hand-off and the editor, so a worker-served URL fetched
+     * over plain HTTP. Each request is now prepared per-link at
+     * enqueue time, through the same [prepareSwForDownload]
+     * trigger the single-link path uses: a link the tab's worker
+     * can serve (installed + controlling + same-origin — the
+     * capture-time `servedByServiceWorker` mark is that same
+     * servability, recorded at capture; the live predicate is
+     * the gate, so a stale mark never prepares) gets its drain
+     * attached to the request copy (`swPrepared` +
+     * `SERVICE_WORKER` source) before the gates run, and the
+     * engine drains the worker's stream instead of fetching over
+     * HTTP. A non-servable link returns null immediately with no
+     * prepare attempted, so its behaviour is unchanged. The
+     * prepares run SEQUENTIALLY — the pending-Prepared slot is
+     * single, so concurrent prepares would clobber each other —
+     * each bounded by the 8 s prepare deadline; a failed /
+     * timed-out prepare falls back to the plain HTTP request,
+     * never blocking or dropping the download. A request the
+     * gates park (warn / storage) carries its drain with it and
+     * the engine takes it on confirm; a request the gates drop
+     * closes its drain (see `NeoState.startCapture`).
      */
     fun startGrabberDownloads(requests: List<com.dreamsofts.neodm.engine.EnqueueRequest>) {
-        for (request in requests) {
-            state.startCapture(request)
+        hostScope.launch {
+            for (request in requests) {
+                val prepared = prepareSwForDownload(request.url, null, null)
+                val start = if (prepared != null) {
+                    request.copy(
+                        swPrepared = PreparedSwDrain(prepared),
+                        sourceType = com.dreamsofts.neodm.data.SourceType.SERVICE_WORKER,
+                    )
+                } else {
+                    request
+                }
+                state.startCapture(start)
+            }
         }
     }
 
@@ -1938,30 +2307,36 @@ class FulgurisBrowserHost(
     /**
      * Spec 025 H (§15): the ask-before-open-new-tab answer — the
      * held transport opens the tab only on Allow; on Deny (or a
-     * dismiss) it is dropped and the tab never opens.
+     * dismiss) it is dropped and the tab never opens. Audit C2:
+     * the head completes and the next queued confirm shows.
      */
     override fun answerOpenTabConfirm(allow: Boolean) {
-        val resultMsg = pendingAskOpenTab
-        pendingAskOpenTab = null
-        if (allow && resultMsg != null) openPopupTab(resultMsg)
+        val head = pendingAskOpenTabs.completeHead()
+        if (allow && head != null) openPopupTab(head.resultMsg)
+        pendingAskOpenTabs.head()?.let { state.showOpenTabConfirm(it.domain) }
     }
 
     override fun allowPopupsForSite(): Boolean {
-        val (resultMsg, domain) = pendingBlockedPopup ?: return false
-        pendingBlockedPopup = null
+        val head = pendingBlockedPopups.completeHead() ?: return false
         // Persist the per-site exception (the same apply-then-persist
         // shape as onSiteSettingsChanged), then open the pop-up. Both
         // the boolean exception and the three-state policy are set to
         // ALLOW so they agree (spec 025 Batch C, §8).
-        val settings = domainSettings.siteSettings(domain)
+        val settings = domainSettings.siteSettings(head.domain)
             .copy(popupsAllowed = true, popupHandling = 1)
-        domainSettings.refreshSiteSettings(domain, settings)
-        hostScope.launch { prefsStore.set(domain, settings) }
-        return openPopupTab(resultMsg)
+        domainSettings.refreshSiteSettings(head.domain, settings)
+        hostScope.launch { prefsStore.set(head.domain, settings) }
+        val opened = openPopupTab(head.resultMsg)
+        // Acting on one surfaces the next queued pop-up (R-3).
+        showNextBlockedPopupNotice()
+        return opened
     }
 
     override fun dismissBlockedPopup() {
-        pendingBlockedPopup = null
+        // Dismissing drops only the head — the next queued pop-up
+        // (if any) surfaces in the notice (R-3).
+        pendingBlockedPopups.completeHead()
+        showNextBlockedPopupNotice()
     }
 
     /**
@@ -1990,6 +2365,54 @@ class FulgurisBrowserHost(
         hostScope.launch { openEditor(info) }
     }
 
+    /**
+     * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): opens the
+     * download editor for a link the user picked (Grabber / media
+     * sheet / long-press menu — the [BrowserHostBridge] entry).
+     * The SW drain is prepared FIRST, while the user still has
+     * nothing on screen: when the tab's worker can serve the URL,
+     * the prepare runs (bounded by the bridge's 8 s deadline) and
+     * the editor opens with the drain attached — the confirm hands
+     * it to the engine, a dismiss closes it (the same hold the
+     * hand-off's [openEditor] already implements). A failed /
+     * timed-out prepare, or a URL the worker cannot serve, opens
+     * the plain editor (HTTP fallback) — the gate never delays a
+     * plain download, and the editor never opens twice (the whole
+     * open happens once, after the prepare resolves).
+     * The session travels with the info (tab UA, referer, the
+     * session cookie, the page's request headers) — the same
+     * identity the listener hand-off builds in [buildDownloadInfo]
+     * (Gap 2 / Gap 17), so a login-protected capture enqueues with
+     * its session instead of 403ing.
+     */
+    override fun openLinkDownloadEditor(url: String, mimeType: String?, sizeBytes: Long?) {
+        hostScope.launch {
+            // The download's tab, captured BEFORE the prepare: the
+            // user may switch tabs while the prepare awaits, and
+            // the info (referer / UA / cookie) belongs to the page
+            // the link came from, not the tab current afterwards.
+            val tab = currentTab()
+            val prepared = prepareSwForDownload(url, mimeType, sizeBytes)
+            val info = DownloadInfoBuilder()
+                .setUri(url)
+                .setFileName(null)
+                .setContentType(mimeType)
+                .setLength(sizeBytes ?: -1L)
+                .setUserAgent(tab?.userAgent)
+                .setReferer(tab?.url)
+                .setRefererOriginal(tab?.url)
+                .setAdditionalHeaders(tab?.requestContext?.headersFor(url).orEmpty())
+                .setCookies(tab?.let { cookiesForTab(it, url) })
+                .setType(DownloadHandoff.deriveLinkType(url, mimeType))
+                .setServiceWorker(prepared != null)
+                .setPreparedId(prepared?.id)
+                .setSwPrepared(prepared?.let { PreparedSwDrain(it) })
+                .build()
+            NeoLog.i(LogTags.BROWSER, "Link editor for ${NeoLog.sanitizeUrl(url)} (sw=${prepared != null})")
+            openEditor(info)
+        }
+    }
+
     override fun onCloseWindow(tab: WebPageTab) {
         val position = tabsManager.indexOfTab(tab)
         if (position >= 0) deleteTabAt(position)
@@ -2008,15 +2431,20 @@ class FulgurisBrowserHost(
      * Spec 025 Batch G1 (§9): the download hand-off — 1DM's
      * `onDownloadStartResolved` re-implemented in NeoDM's own code.
      * Order (the §9 checklist, line by line):
-     * 1. The SW Prepared (Batch E): a prepared stream for THIS url
-     *    becomes the download's source (`isServiceWorker`); a
-     *    Prepared for a different url is left alone for its own
-     *    capture (Batch E's one-slot rule closes the previous one
-     *    when a new one arrives — never close it here).
-     * 2. The refresh session (§10): a capture from a referer tab
-     *    opened for a refresh — the ad-block check still gates it,
-     *    then the auto path feeds the engine silently and the manual
-     *    path opens the editor pre-filled.
+     * 1. The refresh session (§10) first — a refresh capture
+     *    re-probes through the engine and any Prepared is closed,
+     *    so no prepare is attempted for it.
+     * 2. The SW Prepared (Batch E): the trigger (SW trigger fix
+     *    2026-12-03, R-1) — a prepared stream for THIS url is taken,
+     *    else the prepare runs FIRST when the tab's worker can
+     *    serve the URL (installed + controlling + same-origin,
+     *    bounded by the 8 s prepare deadline; a failed / timed-out
+     *    prepare falls back to HTTP). The drain rides the
+     *    `DownloadInfo` into the `EnqueueRequest` (Gap 1), so the
+     *    engine drains the worker's stream instead of fetching over
+     *    plain HTTP. A Prepared for a different url is left alone
+     *    for its own capture (Gap 16 — take-for-url, never
+     *    take-and-drop).
      * 3. The ad-block check (§9.1): `getDownloadResponse` on a
      *    background thread, the same call the pipeline uses. Blocked
      *    → the 3000 ms SnackBar with action (the Prepared is closed
@@ -2024,7 +2452,10 @@ class FulgurisBrowserHost(
      *    rule redirects the request to a stub resource, not the
      *    file — the download must not proceed to the original URL).
      *    An exception → the Prepared is closed and the user is
-     *    told (a toast), never a silent drop.
+     *    told (a toast), never a silent drop. After Allowed: the
+     *    resource-list snapshot is restored (Gap 9) and, for a
+     *    blob download, the registry metadata is evaluated (Gap 8
+     *    — an unsafe extension refuses the download).
      * 4. The `DownloadInfo` builder: referer + headers from the
      *    tab's request context (Batch B steps 16–17), cookies from
      *    the WebView session, the link type, and the SW Prepared's
@@ -2042,15 +2473,33 @@ class FulgurisBrowserHost(
         val tabId = tab?.id?.toString().orEmpty()
         val referer = request.referer ?: tab?.url
         NeoLog.i(LogTags.BROWSER, "Download hand-off: ${NeoLog.sanitizeUrl(request.url)}")
-        // 1. The SW Prepared for THIS url (Batch E's partial #2).
-        val prepared = takePendingSwPrepared()?.takeIf { it.url == request.url }
-        // 2. The refresh session (§10) — the ad-block check gates it
-        //    first (a blocked fresh link never becomes the row's URL).
+        // 1. The refresh session (§10) FIRST — a refresh capture
+        //    re-probes its fresh URL through the engine. The
+        //    refresh path prepares through its own trigger inside
+        //    [resolveRefreshCapture] (final re-audit F-1, 2026-12-03),
+        //    so a worker-served fresh URL drains instead of fetching
+        //    over plain HTTP.
         val session = refreshCoordinator?.sessionForTab(tabId)
         if (session != null) {
-            resolveRefreshCapture(request, tabId, session, prepared)
+            resolveRefreshCapture(request, tabId, session, takePendingSwPreparedFor(request.url))
             return
         }
+        // 2. The SW Prepared for THIS url (SW trigger fix 2026-12-03,
+        //    R-1): take an already-prepared stream, else prepare
+        //    FIRST when the tab's worker can serve the URL — the
+        //    trigger that was dead (the flag could never be true on
+        //    a first download, so no prepare ever ran and every
+        //    worker-served download fetched over plain HTTP). A
+        //    failed / timed-out prepare returns null and the
+        //    hand-off falls back to HTTP, exactly as before.
+        //    Gap 16 (2026-12-03): take-for-url — a Prepared for a
+        //    different url stays pending for its own capture instead
+        //    of being taken and dropped here.
+        val prepared = prepareSwForDownload(
+            request.url,
+            request.mimeType,
+            request.contentLength.takeIf { it > 0 },
+        )
         // 3. The ad-block check (§9.1) — background thread. SKIPPED
         //    for a pre-vetted SW Prepared (§9: a DownloadInfo already
         //    exists on the view — the SW bridge already fetched and
@@ -2098,8 +2547,28 @@ class FulgurisBrowserHost(
             }
             AdBlockDecision.Allowed -> { /* proceed */ }
         }
+        // 3b. The resource-list restore (§9.1, gap fix 2026-12-03,
+        // Gap 9): the download is confirmed (the check passed), so
+        // the snapshot the download's own navigation cleared comes
+        // back, with the download record kept. The guarded restore
+        // no-ops when the page's resources are still live.
+        restoreResourceListAfterDownloadConfirm(tab, request, referer)
+        // 3c. The blob metadata (§9.1, gap fix 2026-12-03, Gap 8):
+        // a blob download evaluates the page's registry FIRST, so
+        // the editor shows the registry's filename / MIME / size
+        // (a real `File` keeps its name) instead of the listener's
+        // guess. An unsafe extension (an installer, a script, a
+        // package) is never offered — the hand-off toasts instead.
+        // Non-blob downloads skip this (no registry read).
+        val blobMetadata = if (request.isBlob) fetchBlobMetadata(tab, request.url) else null
+        if (blobMetadata != null && !DownloadHandoff.isSafeBlobExtension(blobMetadata.extension)) {
+            prepared?.close()
+            NeoLog.i(LogTags.BROWSER, "Blob download refused (unsafe extension): ${NeoLog.sanitizeUrl(request.url)}")
+            state.toast("This file type cannot be downloaded")
+            return
+        }
         // 4. The DownloadInfo.
-        val info = buildDownloadInfo(request, tab, referer, prepared)
+        val info = buildDownloadInfo(request, tab, referer, prepared, blobMetadata)
         // 5. The skip-editor decision.
         val perSiteSkip = perSiteSkipEditor(referer)
         val skipDecision = DownloadHandoff.decideSkipEditor(
@@ -2122,6 +2591,47 @@ class FulgurisBrowserHost(
     }
 
     /**
+     * Spec 025 §10 (final re-audit F-1, 2026-12-03): a refresh
+     * drain that closes its referer tab when the stream ends. The
+     * drain's chunks are pulled through the referer tab's page
+     * (the worker's fetch + the page-side pull loop) — closing
+     * the tab destroys the tab's bridge, which closes every
+     * active Prepared. The §10 "tab closes" step therefore cannot
+     * run at capture time for a worker-served refresh: the tab
+     * must live exactly as long as the drain. The engine closes
+     * the drain when its run ends (success, failure, cancel —
+     * `runServiceWorker`'s finally, `cancel()` for a
+     * never-started drain) and the editor closes it on dismiss,
+     * so closing the tab here covers every terminal state. Both
+     * halves are idempotent (a `Prepared` closes once; a gone
+     * tab is a no-op lookup), so a double close is harmless. The
+     * close is posted to [hostScope] (Main) — the engine calls
+     * `close()` from a worker thread, and tab teardown touches
+     * UI state.
+     */
+    private class RefreshSwDrain(
+        private val delegate: com.dreamsofts.neodm.engine.SwPreparedDrain,
+        private val tabId: String,
+        private val closeTab: (String) -> Unit,
+    ) : com.dreamsofts.neodm.engine.SwPreparedDrain {
+        override val id: String get() = delegate.id
+        override val expectedLength: Long get() = delegate.expectedLength
+        override fun drain(
+            out: OutputStream,
+            isCancelled: () -> Boolean,
+            onProgress: (Int) -> Unit,
+        ): Long = delegate.drain(out, isCancelled, onProgress)
+
+        override fun close() {
+            try {
+                delegate.close()
+            } finally {
+                closeTab(tabId)
+            }
+        }
+    }
+
+    /**
      * Spec 025 Batch G1 (§10): a capture from a referer tab opened
      * for a refresh. The ad-block check gates it first (a blocked
      * fresh link never becomes the row's URL — the session is
@@ -2133,14 +2643,36 @@ class FulgurisBrowserHost(
      * - MANUAL: the editor opens pre-filled (old folder/filename,
      *   NEW url) and the tab closes — the confirm replaces the URL
      *   on the same row and resumes.
+     *
+     * Spec 025 §10 (final re-audit F-1, 2026-12-03): the refresh
+     * path prepares too — a leftover Prepared for this URL wins,
+     * else the same [prepareSwForDownload] trigger prepares
+     * against the refresh tab (installed + controlled +
+     * same-origin, 8 s deadline, fail-fast, HTTP fallback on
+     * failure/timeout — never blocks or drops the refresh). The
+     * drain rides the capture: AUTO feeds it to the engine
+     * (`CapturedDownload.swPrepared` → `RefreshedLink.swPrepared`
+     * → `swDrains`), MANUAL carries it in the editor info
+     * (`DownloadRefresh.buildRefreshInfo`). A Prepared that is
+     * NOT carried — check error, blocked, or no session left to
+     * consume the capture — is closed here, exactly once.
      */
     private suspend fun resolveRefreshCapture(
         request: BrowserDownloadRequest,
         tabId: String,
         session: BrowserRefreshCoordinator.RefreshSession,
-        prepared: ServiceWorkerDownloadBridge.Prepared?,
+        incomingPrepared: ServiceWorkerDownloadBridge.Prepared?,
     ) {
         val coordinator = refreshCoordinator ?: return
+        // F-1: prepare for the REFRESHED url, on the refresh tab
+        // (the tab that re-captured it — currentTab() is that tab:
+        // the session was found by its id). A failed / timed-out
+        // prepare returns null and the refresh falls back to HTTP.
+        val prepared = incomingPrepared ?: prepareSwForDownload(
+            request.url,
+            request.mimeType,
+            request.contentLength.takeIf { it > 0 },
+        )
         val referer = request.referer ?: currentTab()?.url
         val isBlockAd = adBlock.isBlockAd(referer ?: request.url)
         val decision = try {
@@ -2174,16 +2706,44 @@ class FulgurisBrowserHost(
         val captured = com.dreamsofts.neodm.browser.CapturedDownload(
             url = request.url,
             userAgent = request.userAgent,
-            contentDisposition = null,
+            // Gap 17 (2026-12-03): the listener's Content-Disposition
+            // travels with the capture — the refresh validation
+            // derives the fresh file's name from it.
+            contentDisposition = request.contentDisposition,
             mimeType = request.mimeType,
             contentLength = request.contentLength.takeIf { it >= 0 },
+            // F-1 (2026-12-03): the drain rides the capture — AUTO
+            // feeds it to the engine, MANUAL carries it in the
+            // editor info. Null = a plain HTTP refresh. The drain
+            // is a [RefreshSwDrain]: the tab that serves it stays
+            // open until the drain ends (closing it now would
+            // destroy the tab's bridge and kill the stream).
+            swPrepared = prepared?.let {
+                RefreshSwDrain(PreparedSwDrain(it), tabId) { id ->
+                    hostScope.launch { closeTabById(id) }
+                }
+            },
         )
+        // Gap 9 (2026-12-03): a refresh capture confirms the same
+        // way — the referer tab's snapshot comes back with the
+        // capture record kept (guarded: no-op when live).
+        restoreResourceListAfterDownloadConfirm(currentTab(), request, referer)
         val consumed = coordinator.onCapture(tabId, captured)
-        prepared?.close()
-        if (consumed == null) return
+        // F-1: the Prepared is owned by whoever consumed the
+        // capture now (the engine, or the editor via
+        // buildRefreshInfo) — it must NOT be closed here. Only a
+        // capture NO session consumed still owns it here: close it
+        // so the page-side stream never leaks.
+        if (consumed == null) {
+            prepared?.close()
+            return
+        }
         if (consumed.auto) {
             NeoLog.i(LogTags.BROWSER, "Refresh capture fed the engine: ${NeoLog.sanitizeUrl(request.url)}")
-            closeTabById(tabId)
+            // F-1: a worker-served capture keeps its tab until the
+            // drain ends (the RefreshSwDrain closes it); a plain
+            // capture closes the tab now, as before.
+            if (prepared == null) closeTabById(tabId)
             return
         }
         // Manual: the editor pre-filled (old folder/filename, NEW
@@ -2195,7 +2755,11 @@ class FulgurisBrowserHost(
         )
         NeoLog.i(LogTags.BROWSER, "Refresh capture: editor for ${NeoLog.sanitizeUrl(request.url)}")
         openEditor(refreshInfo)
-        closeTabById(tabId)
+        // F-1: same as AUTO — the editor holds the drain, and the
+        // RefreshSwDrain closes the tab when the drain ends
+        // (confirm → the engine closes it, dismiss → the editor
+        // closes it). A plain capture closes the tab now.
+        if (prepared == null) closeTabById(tabId)
     }
 
     /** Builds the hand-off's `DownloadInfo` from the request + the tab's session. */
@@ -2204,27 +2768,114 @@ class FulgurisBrowserHost(
         tab: WebPageTab?,
         referer: String?,
         prepared: ServiceWorkerDownloadBridge.Prepared?,
+        /**
+         * The blob registry's metadata for this URL (gap fix
+         * 2026-12-03, Gap 8): its filename / MIME / size win over
+         * the listener's guess. Null = no registry entry (or not a
+         * blob download) — the listener's values stand.
+         */
+        blobMetadata: DownloadHandoff.BlobMetadata? = null,
     ): BrowserDownloadInfo {
         val context = tab?.requestContext
         val headers = context?.headersFor(request.url).orEmpty()
         val contextReferer = context?.refererFor(request.url)?.referer
         return DownloadInfoBuilder()
             .setUri(request.url)
-            .setFileName(request.filename)
-            .setContentType(request.mimeType)
-            .setLength(request.contentLength)
+            .setFileName(DownloadHandoff.resolveBlobFileName(blobMetadata, request.filename))
+            .setContentType(DownloadHandoff.resolveBlobMimeType(blobMetadata, request.mimeType))
+            .setLength(DownloadHandoff.resolveBlobContentLength(blobMetadata, request.contentLength))
             .setUserAgent(request.userAgent)
             .setReferer(contextReferer ?: referer)
             .setRefererOriginal(referer)
             .setAdditionalHeaders(headers)
             .setCookies(request.cookies)
+            // Gap 17 (2026-12-03): the listener's Content-Disposition
+            // travels with the info — the editor carries it into the
+            // enqueue (the engine's filename fallback).
+            .setContentDisposition(request.contentDisposition)
             .setBlob(request.isBlob)
             .setMagnet(DownloadHandoff.isMagnetUri(request.url))
             .setOverlay(false)
             .setServiceWorker(prepared != null)
             .setType(DownloadHandoff.deriveLinkType(request.url, request.mimeType))
             .setPreparedId(prepared?.id)
+            // Gap 1 (2026-12-03): the Prepared itself, not just its
+            // id — the editor / direct start passes this drain into
+            // the EnqueueRequest, so the engine drains the worker's
+            // stream instead of fetching the URL over plain HTTP.
+            .setSwPrepared(prepared?.let { PreparedSwDrain(it) })
             .build()
+    }
+
+    /**
+     * Spec 025 §9.1 (gap fix 2026-12-03, Gap 8): reads a blob's
+     * metadata from the page's registry (`window.__ndm_blobs`) —
+     * the `evaluateBlobMetadata` step the hand-off never ran. The
+     * reader seam (tests) wins; otherwise the registry script is
+     * evaluated on the tab's WebView with a 3 s budget. Any
+     * failure — no WebView, no registry, a timeout, a bad result —
+     * reads as "no metadata" (the hand-off proceeds with the
+     * listener's filename / MIME / length); only an UNSAFE
+     * extension (see the caller) aborts the download. Runs on the
+     * UI thread (hostScope is Main) — `evaluateJavascript`
+     * requires it.
+     */
+    private suspend fun fetchBlobMetadata(
+        tab: WebPageTab?,
+        url: String,
+    ): DownloadHandoff.BlobMetadata? {
+        blobMetadataReader?.let { reader ->
+            return runCatching { reader(tab, url) }.getOrNull()
+        }
+        val webView = tab?.webView ?: return null
+        val script = DownloadHandoff.buildBlobMetadataScript(url)
+        val raw = withTimeoutOrNull(BLOB_METADATA_TIMEOUT_MS) {
+            // F-TABS-CRASH cross-lane unblock (2026-12-03): the
+            // type argument is required — without it the compiler
+            // infers the coroutine's result as Nothing? (the only
+            // constraints are the `resume(String?)` inside the JS
+            // callback and the outer `parseBlobMetadataResult`
+            // use) and the build fails. Behaviour-neutral: the
+            // resumed value is the unwrapped JS string (or null).
+            suspendCancellableCoroutine<String?> { cont ->
+                webView.evaluateJavascript(script) { value ->
+                    if (cont.isActive) cont.resume(DownloadHandoff.unwrapJsStringResult(value))
+                }
+            }
+        } ?: return null
+        return runCatching { DownloadHandoff.parseBlobMetadataResult(raw) }.getOrNull()
+    }
+
+    /**
+     * Spec 025 §9.1 (gap fix 2026-12-03, Gap 9): restores the
+     * tab's resource-list snapshot after a download is confirmed
+     * (the ad-block check passed) — the download's own navigation
+     * cleared the list, and the restore brings the page's
+     * resources back with the download record kept. The guarded
+     * restore no-ops when the page's resources are still live, so
+     * this is safe to call for every confirmed download (and for a
+     * refresh capture, which confirms the same way).
+     */
+    private fun restoreResourceListAfterDownloadConfirm(
+        tab: WebPageTab?,
+        request: BrowserDownloadRequest,
+        referer: String?,
+    ) {
+        val list = tab?.resourceList ?: return
+        val record = (list.resources + list.lastResources)
+            .firstOrNull { it.url == request.url }
+            ?: InterceptedResource(
+                url = request.url,
+                method = "GET",
+                pageUrl = referer ?: "",
+                typeHint = ResourceTypeHint.fromUrl(request.url),
+                isSubdocument = false,
+                isMainFrame = false,
+                blocked = false,
+                rule = null,
+                response = null,
+            )
+        list.restoreAfterDownloadConfirmIfCleared(record)
     }
 
     /**
@@ -2253,7 +2904,7 @@ class FulgurisBrowserHost(
         val tab = try {
             tabsManager.newTab(UrlInitializer(refererUrl), NewTabPosition.START_OF_TAB_LIST)
         } catch (e: Throwable) {
-            state.showTabCreateFailed()
+            state.showTabCreateFailed(formatTabCreateFailureDetail(e))
             return null
         }
         refreshAttachments[tab.id.toString()] = info
@@ -2393,7 +3044,7 @@ class FulgurisBrowserHost(
             // error dialog; its dismiss closes the browser when zero
             // tabs remain. The placeholder mirrors the
             // incognito-unavailable path above.
-            state.showTabCreateFailed()
+            state.showTabCreateFailed(formatTabCreateFailureDetail(e))
             return BrowserTab(nextLocalId++, "New tab")
         }
         nextTabIncognito = false
@@ -2419,7 +3070,7 @@ class FulgurisBrowserHost(
         val tab = try {
             tabsManager.newTab(initializer, NewTabPosition.AFTER_CURRENT_TAB)
         } catch (e: Throwable) {
-            state.showTabCreateFailed()
+            state.showTabCreateFailed(formatTabCreateFailureDetail(e))
             return BrowserTab(nextLocalId++, "New tab")
         }
         nextTabIncognito = false
@@ -2657,8 +3308,14 @@ class FulgurisBrowserHost(
             // during the retried load must not restore the
             // crash-loop URL), and the card's one-card guard lifts
             // (the reload dismissed the card; a later crash may show
-            // it again).
+            // it again). The exclusion is saved NOW (1DM's `delete
+            // from browser_tab_urls where tab_id = ?` on retry):
+            // the next save is deduped on the tab snapshot, which
+            // does not carry the flag, so waiting for it would leave
+            // the tab in the session file until some other tab
+            // change happens to force a save.
             tab.excludeFromSession = true
+            tabsManager.saveState()
             crashCardShowing.set(false)
             val position = tabsManager.indexOfTab(tab)
             if (position >= 0) tabsManager.tabChanged(position, false, false)
@@ -2672,6 +3329,7 @@ class FulgurisBrowserHost(
             // common recovery; this is the defensive live-WebView
             // case (a renderer that died without refreezing).
             tab.excludeFromSession = true
+            tabsManager.saveState()
             crashCardShowing.set(false)
             tab.reinitWebViewOnCrash(tab.url)
             clearCrashCard()
@@ -2707,18 +3365,25 @@ class FulgurisBrowserHost(
         val entry = if (engineTabId == null) recentlyClosed.firstOrNull()
             else recentlyClosed.firstOrNull { it.tabId.toString() == engineTabId }
         if (entry == null) return null
-        recentlyClosed.remove(entry)
-        // Spec 022 (E-5): a restart-restored entry has no WebView state
-        // (empty Bundle) — re-open its URL fresh instead of a blank tab.
-        val tab = if (entry.bundle.isEmpty) {
-            tabsManager.newTab(UrlInitializer(entry.url), show = true)
-        } else {
-            val model = TabModelFromBundle(
-                entry.bundle,
-                faviconModel.createDefaultBitmapForTitle(entry.title),
-            )
-            tabsManager.newTab(FreezableBundleInitializer(model), show = true)
+        // Audit A6: the restore had no failure path — a throwing
+        // WebView constructor propagated uncaught. The entry is
+        // removed only after the tab is created, so a failed
+        // restore keeps it for a retry instead of losing it.
+        val tab = try {
+            if (entry.bundle.isEmpty) {
+                tabsManager.newTab(UrlInitializer(entry.url), show = true)
+            } else {
+                val model = TabModelFromBundle(
+                    entry.bundle,
+                    faviconModel.createDefaultBitmapForTitle(entry.title),
+                )
+                tabsManager.newTab(FreezableBundleInitializer(model), show = true)
+            }
+        } catch (ex: Throwable) {
+            state.showTabCreateFailed(formatTabCreateFailureDetail(ex))
+            return null
         }
+        recentlyClosed.remove(entry)
         syncTabsToState()
         syncRecentlyClosed()
         return toUiTab(tab)
@@ -2761,7 +3426,16 @@ class FulgurisBrowserHost(
         // carry over. A failed copy never breaks the duplicate — the
         // copy still opens with its (correct) current page.
         nextTabIncognito = tab.isIncognito
-        val copy = tabsManager.newTab(UrlInitializer(url), NewTabPosition.AFTER_CURRENT_TAB)
+        // Audit A6: the duplicate had no failure path — a throwing
+        // WebView constructor propagated uncaught. The dialog is
+        // the 1DM failure surface (with the exception detail, A7).
+        val copy = try {
+            tabsManager.newTab(UrlInitializer(url), NewTabPosition.AFTER_CURRENT_TAB)
+        } catch (ex: Throwable) {
+            nextTabIncognito = false
+            state.showTabCreateFailed(formatTabCreateFailureDetail(ex))
+            return null
+        }
         nextTabIncognito = false
         runCatching {
             val bundle = Bundle()
@@ -3050,19 +3724,17 @@ class FulgurisBrowserHost(
 
     override fun answerJsAlert() {
         // Spec 021 A-14: the themed dialog answered — confirm the
-        // page's JsResult (an alert has no Cancel).
-        pendingJsResult?.invoke("")
-        pendingJsResult = null
+        // page's JsResult (an alert has no Cancel). Audit C1: the
+        // head completes and the next queued dialog shows.
+        completeHeadJsDialog("")
     }
 
     override fun answerJsConfirm(confirmed: Boolean) {
-        pendingJsResult?.invoke(if (confirmed) "" else null)
-        pendingJsResult = null
+        completeHeadJsDialog(if (confirmed) "" else null)
     }
 
     override fun answerJsPrompt(value: String?) {
-        pendingJsResult?.invoke(value)
-        pendingJsResult = null
+        completeHeadJsDialog(value)
     }
 
     override fun answerHttpAuth(username: String?, password: String?) {
@@ -3442,12 +4114,23 @@ class FulgurisBrowserHost(
             return
         }
         // AFTER_CURRENT_TAB inserts after the current tab, so import
-        // in reverse to keep the saved order.
+        // in reverse to keep the saved order. Audit A6: each import
+        // had no failure path — one throwing WebView constructor
+        // aborted the whole import uncaught. A failed tab shows the
+        // dialog (once, with the first failure's detail) and the
+        // remaining tabs still import.
+        var firstFailure: Throwable? = null
         for (persisted in saved.asReversed()) {
             if (!shouldImportPersistedTab(persisted.profile, persisted.url, saved.size)) continue
-            val tab = tabsManager.newTab(UrlInitializer(persisted.url), show = false)
-            persisted.groupId?.let { tabGroups[tab.id] = it }
+            try {
+                val tab = tabsManager.newTab(UrlInitializer(persisted.url), show = false)
+                persisted.groupId?.let { tabGroups[tab.id] = it }
+            } catch (ex: Throwable) {
+                if (firstFailure == null) firstFailure = ex
+                NeoLog.i(LogTags.BROWSER, "Failed to import tab ${NeoLog.sanitizeUrl(persisted.url)}: ${ex.message}")
+            }
         }
+        firstFailure?.let { state.showTabCreateFailed(formatTabCreateFailureDetail(it)) }
         hostScope.launch { tabStore.save(emptyList()) }
         syncTabsToState()
     }

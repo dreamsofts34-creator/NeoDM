@@ -373,6 +373,17 @@ interface EngineSettings {
     suspend fun setSkipDownloadEditorGlobal(enabled: Boolean)
 
     /**
+     * Spec 025 §4/§9 (gap fix 2026-12-03, Gap 14): the
+     * blocked-download notice preference — when true, the
+     * ad-blocker's 3000 ms snackbar shows for a blocked download
+     * (1DM's `m9176(2)` gate). When false the block is silent.
+     * Default true: the notice shows.
+     */
+    val showBlockedDownloadNotice: Flow<Boolean>
+
+    suspend fun setShowBlockedDownloadNotice(enabled: Boolean)
+
+    /**
      * Spec 025 Batch G1 (UX-10): show the aggregate download
      * progress at the bottom of the Downloads list. Default false.
      */
@@ -904,6 +915,13 @@ class DataStoreEngineSettings(
         dataStore.edit { preferences -> preferences[SKIP_DOWNLOAD_EDITOR_GLOBAL_KEY] = enabled }
     }
 
+    override val showBlockedDownloadNotice: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[SHOW_BLOCKED_DOWNLOAD_NOTICE_KEY] ?: true }
+
+    override suspend fun setShowBlockedDownloadNotice(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[SHOW_BLOCKED_DOWNLOAD_NOTICE_KEY] = enabled }
+    }
+
     override val showDownloadProgressAtBottom: Flow<Boolean> =
         dataStore.data.map { preferences -> preferences[SHOW_DOWNLOAD_PROGRESS_AT_BOTTOM_KEY] ?: false }
 
@@ -1068,6 +1086,7 @@ class DataStoreEngineSettings(
         val ASK_BEFORE_REMOVE_KEY = booleanPreferencesKey("ask_before_remove")
         // Spec 025 Batch G1 keys.
         val SKIP_DOWNLOAD_EDITOR_GLOBAL_KEY = booleanPreferencesKey("skip_download_editor_global")
+        val SHOW_BLOCKED_DOWNLOAD_NOTICE_KEY = booleanPreferencesKey("show_blocked_download_notice")
         val SHOW_DOWNLOAD_PROGRESS_AT_BOTTOM_KEY = booleanPreferencesKey("show_download_progress_at_bottom")
         val SHOW_FLOATING_DOWNLOAD_BUTTON_KEY = booleanPreferencesKey("show_floating_download_button")
         val BATTERY_PROMPT_DISMISSED_KEY = booleanPreferencesKey("battery_prompt_dismissed")

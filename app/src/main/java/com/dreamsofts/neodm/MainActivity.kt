@@ -100,6 +100,7 @@ import com.dreamsofts.neodm.downloads.ui.StorageScreen
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DuplicateCheck
 import com.dreamsofts.neodm.execution.ExactAlarmGuide
+import com.dreamsofts.neodm.execution.ScheduleDriver
 import com.dreamsofts.neodm.neo.BookmarkStore
 import com.dreamsofts.neodm.neo.HistoryStore
 import com.dreamsofts.neodm.neo.FulgurisBrowserHost
@@ -260,6 +261,18 @@ class MainActivity : FragmentActivity() {
     lateinit var queueRepository: QueueRepository
 
     /**
+     * Spec 025 UX-15: the schedule driver — the queue scheduler
+     * save path re-arms the alarm / fallback tick after persisting,
+     * so a queue schedule saved while the service is dead and the
+     * exact-alarm grant is missing is picked up without waiting for
+     * the next service start or boot. Same Hilt field-injection
+     * access path as `DownloadService` (the driver is a
+     * `@Singleton` binding in `AppModule`).
+     */
+    @Inject
+    lateinit var scheduleDriver: ScheduleDriver
+
+    /**
      * Phase 3.9 (T066) + 3.12 (T081/T084): cross-intent state, read
      * inside setContent. `pendingShareUrl` is the URL a share intent
      * (or the Add shortcut) handed in; `openAddRequested` opens the
@@ -311,6 +324,12 @@ class MainActivity : FragmentActivity() {
      * Null = a plain browser URL (a shortcut / an external link).
      */
     private var pendingRefreshDownloadId by mutableStateOf<Long?>(null)
+
+    /** Spec 025 §4/§9 (gap fix 2026-12-03, Gap 15): the batch — the
+     *  expired-download ids a batch launch intent carries (see
+     *  `LinkExpiredNotifier.parseBatch`). Null = no batch pending (a
+     *  single-item tap uses `pendingRefreshDownloadId` instead). */
+    private var pendingRefreshDownloadIds by mutableStateOf<List<Long>?>(null)
 
     /**
      * Spec 015 (§4): the voice search recognizer (the omnibox mic).
@@ -611,6 +630,7 @@ class MainActivity : FragmentActivity() {
         if (referrer.isNullOrBlank()) return
         pendingRefreshDownloadId = intent.getLongExtra(LinkExpiredNotifier.EXTRA_DOWNLOAD_ID, -1L)
             .takeIf { it >= 0 }
+        pendingRefreshDownloadIds = LinkExpiredNotifier.parseBatch(intent).takeIf { it.isNotEmpty() }
         pendingBrowserUrl = referrer
     }
 
@@ -657,7 +677,17 @@ class MainActivity : FragmentActivity() {
                 // the real engine, never demo mode (NeoState is built
                 // with the engine, so no sample downloads ever appear).
                 val neoViewModel: NeoViewModel = viewModel(
-                    factory = NeoViewModelFactory(downloadCommands, refreshCoordinator),
+                    factory = NeoViewModelFactory(
+                        downloadCommands,
+                        refreshCoordinator,
+                        // Spec 025 UX-15 (R-4): the per-download
+                        // schedule save-path re-arm — the same
+                        // `scheduleDriver.rearmAlarms()` the queue
+                        // SchedulerScreen save calls. Best-effort
+                        // inside the ViewModel; evaluates nothing,
+                        // so no download starts on save.
+                        rearmSchedules = { scheduleDriver.rearmAlarms() },
+                    ),
                 )
                 val neoState = neoViewModel.ui
                 neoStateRef = neoState
@@ -741,6 +771,11 @@ class MainActivity : FragmentActivity() {
                         hlsAesKeyStore = hlsAesKeyStore,
                         refreshCoordinator = refreshCoordinator,
                         megaTokenStore = megaTokenStore,
+                        // Crash-loop guard (spec 025 §13): the host
+                        // reads `lastStartCrashed` before the session
+                        // restore and clears the startup marker on
+                        // the first page finish.
+                        safeMode = safeMode,
                     )
                 }
                 LaunchedEffect(browserHost) {
@@ -942,7 +977,19 @@ class MainActivity : FragmentActivity() {
                         navController.navigateToBottomTab(NeoDMDestination.Browser)
                     }
                     val refreshId = pendingRefreshDownloadId
-                    if (refreshId != null) {
+                    val refreshIds = pendingRefreshDownloadIds
+                    if (refreshIds != null) {
+                        uiScope.launch {
+                            val rows = refreshIds.mapNotNull { id ->
+                                runCatching { downloadCommands.get(id) }.getOrNull()
+                            }
+                            if (rows.isNotEmpty()) {
+                                refreshCoordinator.openRefreshTabsForBatch(rows)
+                            } else {
+                                neoState.openUrl(url)
+                            }
+                        }
+                    } else if (refreshId != null) {
                         uiScope.launch {
                             val row = runCatching { downloadCommands.get(refreshId) }.getOrNull()
                             if (row != null) {
@@ -956,6 +1003,7 @@ class MainActivity : FragmentActivity() {
                     }
                     pendingBrowserUrl = null
                     pendingRefreshDownloadId = null
+                    pendingRefreshDownloadIds = null
                 }
                 // Phase 3.12 (T084): the widget trigger — the engine's
                 // own list flow drives it (event-driven); the updater
@@ -1299,6 +1347,21 @@ class MainActivity : FragmentActivity() {
                                                     capHours = schedule.capHours,
                                                 ),
                                             )
+                                            // Spec 025 UX-15: re-arm
+                                            // after the save — the
+                                            // re-arm reads the stored
+                                            // rows for the next window
+                                            // start, so it must see
+                                            // the update. Best-effort
+                                            // (runCatching) so a
+                                            // throwing re-arm can't
+                                            // break the save; the next
+                                            // service start or boot
+                                            // re-arms instead.
+                                            // `rearmAlarms()` evaluates
+                                            // nothing, so no download
+                                            // starts on save.
+                                            runCatching { scheduleDriver.rearmAlarms() }
                                         }
                                     },
                                     onExactAlarmGuide = {

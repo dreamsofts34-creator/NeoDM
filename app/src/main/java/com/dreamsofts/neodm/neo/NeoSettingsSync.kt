@@ -296,6 +296,10 @@ fun CoroutineScope.collectNeoSettingsSync(
     // Spec 025 Batch G1: the hand-off / UX settings.
     var lastSkipDownloadEditorGlobal = false
     var skipDownloadEditorGlobalLoaded = false
+    // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 14): the
+    // blocked-download notice preference.
+    var lastShowBlockedDownloadNotice = true
+    var showBlockedDownloadNoticeLoaded = false
     var lastShowDownloadProgressAtBottom = false
     var showDownloadProgressAtBottomLoaded = false
     var lastShowFloatingDownloadButton = false
@@ -509,6 +513,15 @@ fun CoroutineScope.collectNeoSettingsSync(
             state.skipDownloadEditorGlobal = enabled
             lastSkipDownloadEditorGlobal = enabled
             skipDownloadEditorGlobalLoaded = true
+        }
+    }
+    // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 14): the
+    // blocked-download notice preference loads the same way.
+    launch {
+        settings.showBlockedDownloadNotice.collect { enabled ->
+            state.showBlockedDownloadNotice = enabled
+            lastShowBlockedDownloadNotice = enabled
+            showBlockedDownloadNoticeLoaded = true
         }
     }
     launch {
@@ -775,6 +788,13 @@ fun CoroutineScope.collectNeoSettingsSync(
             if (!skipDownloadEditorGlobalLoaded || enabled == lastSkipDownloadEditorGlobal) return@collect
             lastSkipDownloadEditorGlobal = enabled
             settings.setSkipDownloadEditorGlobal(enabled)
+        }
+    }
+    launch {
+        snapshotFlow { state.showBlockedDownloadNotice }.collect { enabled ->
+            if (!showBlockedDownloadNoticeLoaded || enabled == lastShowBlockedDownloadNotice) return@collect
+            lastShowBlockedDownloadNotice = enabled
+            settings.setShowBlockedDownloadNotice(enabled)
         }
     }
     launch {

@@ -4,6 +4,7 @@ import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
+import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicReference
 
@@ -26,24 +27,37 @@ import java.util.concurrent.atomic.AtomicReference
  * 4. Current page URL blank → no processing.
  * 5. Localhost remapping + static check again.
  * 6. New main-frame navigation: clear the resource list (snapshot
- *    first), per-site settings, `blockWebsite` → block page.
+ *    first), per-site settings, `blockWebsite` → block page, then
+ *    the `httpsEverywhere` upgrade (main-frame `http:` → `https:`
+ *    self-redirect when the site opts in).
  * 7. XHR-consumed marker / localhost flag.
  * 8. `isBlockAd(pageUrl)` — ad-blocking on for this page?
  * 9. Subdocument (iframe) marker.
  * 10. User-script API document generation (Batch K2; -1 until then).
  * 11. Resource-type hint when ad-block is on (async waiter: Batch C).
+ *    The document-reported hint is awaited first (bounded, 200 ms —
+ *    1DM's `DocumentResourceHints.await`): the hints script may not
+ *    have reported yet for a fresh document.
  * 12. The engine call (`getNetworkResponse`).
  * 13. Loadurl/skip rule, main-frame only (Batch C owns the rules;
  *    the mechanism + redirect answer are Batch B) — the answer is
  *    the self-redirecting skip page (`skipResponse`), never a 302:
- *    `WebResourceResponse` forbids 3xx status codes.
+ *    `WebResourceResponse` forbids 3xx status codes. The skip
+ *    target is resolved with the page the navigation came FROM
+ *    (1DM's delegate looks the tab's document request up — it
+ *    never passes the request URL as its own page).
  * 14. Record the resource; blocked → own response / block page /
  *    notify path (noopframe for subdocuments, CORS empty text/plain
  *    otherwise).
  * 15. Cache cosmetic filters (Batch C).
  * 16. Referer recording (only when non-empty).
  * 17. GET header cache (removed when empty).
- * 18. Relay (Batch K4) or pass-through null.
+ * 18. Relay (§3.1 transport) or pass-through null: a
+ *    relay-marked request — an XHR/fetch the AJAX script's relay
+ *    object registered through the JsBridge — is answered with
+ *    the native relay's response; anything else passes through.
+ *    (K4's VPN/DNS relay decision is a separate, not-started row;
+ *    the §3.1 transport does not route through a VPN.)
  *
  * The hard ordering rule: the SW probe is step 1 and the engine
  * call comes before the resource recording — otherwise SW downloads
@@ -72,7 +86,49 @@ class RequestPipeline(
     private val localhostProcessor: LocalhostProcessor = NoOpLocalhostProcessor,
     /** Step 10: the user-script API document generation (-1 until Batch K2). */
     private val userScriptDocumentGeneration: () -> Int = { -1 },
-    /** Step 18: the relay (null until Batch K4). */
+    /**
+     * Step 11: the §3.5 reported-hints store (gap fix 2026-12-03,
+     * B2) — the hint for a URL the hints script reported (a
+     * script/stylesheet whose extension does not reveal its
+     * type). Consulted before the engine's hint: a reported hint
+     * is page-observed truth for that URL. Null until the tab's
+     * client binds its store.
+     */
+    private val reportedHintFor: (String) -> ResourceTypeHint? = { null },
+    /**
+     * Step 11: the BOUNDED await for a document-reported hint
+     * (gap fix 2026-12-03, B5 — 1DM's
+     * `DocumentResourceHints.await`: up to 200 ms, polling every
+     * 20 ms, aborted when the document moves on). The hints script
+     * runs at document start, AFTER the first subresource
+     * intercepts can arrive — a plain read would miss a script the
+     * page is about to report. The await is only consulted when
+     * ad-blocking is on for the page (the hint feeds the engine
+     * decide); a null result falls back to the engine hint. Null
+     * until the tab's client binds its store.
+     */
+    private val awaitReportedHint: ((String, Long) -> ResourceTypeHint?)? = null,
+    /**
+     * Step 6: the `httpsEverywhere` upgrade (gap fix 2026-12-03,
+     * B2 — FEATURE_MAP §28: the per-site flag the pipeline never
+     * consulted). True when the page's site wants `http:` upgraded
+     * to `https:`; the pipeline answers a new main-frame `http:`
+     * navigation with the self-redirecting skip page to the
+     * `https:` URL. (1DM 20.0's own accessor has no call sites in
+     * the shipped APK — dead there; this implements the §28 design
+     * the accessor exists for.)
+     */
+    private val httpsEverywhereForPage: (String) -> Boolean = { false },
+    /**
+     * Step 18: the §3.1 relay transport (gap fix 2026-12-03,
+     * F-RELAY — the tab's client passes its
+     * `com.dreamsofts.neodm.fulguris.documentstart.WebResourceRelay`'s
+     * `serve` here). Serves a relay-marked request with the
+     * native relay's response, or null to pass through. This is
+     * the AJAX relay transport, NOT K4's VPN relay (a separate,
+     * not-started row — nothing here routes through a VPN or
+     * touches DNS).
+     */
     private val relay: (WebResourceRequest) -> WebResourceResponse? = { null },
     /** Step 6: the client updates its target URL + load timers here. */
     private val onMainFrameNavigation: (String) -> Unit = {},
@@ -105,8 +161,27 @@ class RequestPipeline(
      * page URL (the view's URL as the client knows it — set by
      * `loadUrl` and by the step 6 callback). Returns the response to
      * answer with, or null to let the WebView load normally.
+     *
+     * Fail-open (crash fix, spec 025 §13): the pipeline runs on the
+     * WebView's network threads, where an uncaught throw kills the
+     * whole app process — a single throwing step (engine, probe,
+     * sniffer hook, block page) must never do that. Any throw in the
+     * steps is logged and answered with null (the WebView loads the
+     * request normally), so a bad rule or a bad list can only
+     * fail-open, never crash the browser. Step 2 already swallowed
+     * its own errors; this is the same rule for the whole chain.
      */
     fun intercept(request: WebResourceRequest, pageUrl: String): WebResourceResponse? {
+        return try {
+            interceptUnsafe(request, pageUrl)
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "RequestPipeline: intercept failed open for ${request.url}")
+            null
+        }
+    }
+
+    /** The 18 steps, unguarded — [intercept] is the fail-open entry point. */
+    private fun interceptUnsafe(request: WebResourceRequest, pageUrl: String): WebResourceResponse? {
         // Step 1: the SW probe answers first.
         swProbe(request)?.let { return it }
         // Step 2: the one-shot page-start callback.
@@ -134,6 +209,16 @@ class RequestPipeline(
             if (blockWebsiteForPage(effectivePageUrl)) {
                 return blockPageResponse(rule = BLOCK_WEBSITE_RULE, url = processedUrl)
             }
+            // Gap fix 2026-12-03 (B2): the httpsEverywhere
+            // upgrade — a new main-frame `http:` navigation for a
+            // site that opts in is answered with the
+            // self-redirecting skip page to the `https:` URL (the
+            // same mechanism as step 13: a 302 is forbidden, and
+            // `location.replace` adds no history entry).
+            // Localhost-processed URLs are never upgraded.
+            if (!localhost.processed && httpsEverywhereForPage(effectivePageUrl)) {
+                upgradeToHttps(processedUrl)?.let { return skipResponse(it) }
+            }
         }
         // Step 7: XHR-consumed marker (once) / localhost flag.
         val xhrConsumedFlag = xhrConsumed.consumeAndGet(processedUrl, request.method) ||
@@ -142,12 +227,30 @@ class RequestPipeline(
         val isBlockAd = networkAdBlock.isBlockAd(effectivePageUrl)
         // Step 9: subdocument (iframe) marker.
         val isSubdocument = isSubdocumentRequest(request, xhrConsumedFlag)
-        // Step 10: user-script API document generation (Batch K2).
+        // Step 10: user-script API document generation (gap fix
+        // 2026-12-03, B2 — LIVE now: the tab's client owns a
+        // DocumentGeneration, bumped on every main-frame
+        // navigation; -1 only before the first document).
         val documentGeneration = userScriptDocumentGeneration()
         // Step 11: the resource-type hint when ad-block is on. The
         // async ResourceTypeHintWaiter (generation >= 0) is Batch C —
-        // it needs the engine's generation counter.
-        val hint = if (isBlockAd) networkAdBlock.getResourceTypeHint(processedUrl) else null
+        // it needs the engine's generation counter. The §3.5
+        // reported hints are consulted FIRST (gap fix 2026-12-03,
+        // B2): a URL the hints script reported as a script or a
+        // stylesheet keeps that type even when its extension says
+        // nothing — and even when ad-blocking is off, because the
+        // hint is about the TYPE, not about blocking. When ad-block
+        // is on and nothing was reported yet, the await (gap fix
+        // 2026-12-03, B5) waits boundedly for the fresh document's
+        // script to report — the first subresource intercepts can
+        // arrive before the document-start script runs.
+        val hint = reportedHintFor(processedUrl)
+            ?: if (isBlockAd) {
+                awaitReportedHint?.invoke(processedUrl, documentGeneration.toLong())
+                    ?: networkAdBlock.getResourceTypeHint(processedUrl)
+            } else {
+                null
+            }
         // Step 12: the engine call. The tab id travels with it (Batch
         // C) so the engine can record the block on the tab's page
         // state (§7.5 counter).
@@ -163,8 +266,21 @@ class RequestPipeline(
         // Step 13: loadurl/skip — new main-frame navigations only,
         // ad-block on. A non-null target answers the navigation with
         // the self-redirecting skip page: the ad redirect never loads.
+        // Gap fix 2026-12-03 (Gap 12): the skip target is resolved
+        // with the page the navigation came FROM — the [pageUrl]
+        // parameter, the tab's URL as the client knew it when the
+        // intercept started — NOT the destination. 1DM's
+        // `AdBlock.getUrlSkipTarget` looks the tab's document
+        // request up in its delegate's page state (the page being
+        // left); passing the request URL as its own page made
+        // third-party and domain-restricted skip rules
+        // unmatchable (a URL is never third-party to itself).
+        // For a typed URL / reload the parameter IS the
+        // destination (loadUrl set it first), so nothing changes
+        // there; for a link click it is the source page — which
+        // is exactly the context the skip rules match against.
         if (isNewNavigation && isBlockAd) {
-            networkAdBlock.getUrlSkipTarget(tabId, processedUrl, decision.blocked)?.let { target ->
+            networkAdBlock.getUrlSkipTarget(tabId, processedUrl, pageUrl, decision.blocked)?.let { target ->
                 urlSkipPage = processedUrl
                 return skipResponse(target)
             }
@@ -218,7 +334,7 @@ class RequestPipeline(
         if (request.method.equals("GET", ignoreCase = true)) {
             requestContext.cacheHeaders(processedUrl, request.requestHeaders)
         }
-        // Step 18: relay (Batch K4) or pass-through.
+        // Step 18: the §3.1 relay transport (or pass-through).
         return relay(request)
     }
 
@@ -266,18 +382,69 @@ class RequestPipeline(
     }
 
     /**
-     * Step 9: is this an iframe/subdocument load? A non-main-frame
-     * request that is not XHR-consumed and asks for (or looks like)
-     * an HTML document. 1DM's `isPlatformHtmlSubDocumentRequest`
-     * internals are undecoded (§28.2); the Accept header + extension
-     * is the observable approximation, documented as best-effort.
+     * Step 9: is this an iframe/subdocument load? A real subdocument
+     * navigation and a fetch/XHR for an HTML resource look identical
+     * to the old heuristic — both send `Accept: text/html` and both
+     * can carry an `.html` URL — so the classification is decided
+     * in this order (fix 2026-12-03, audit A9 / re-audit R-2):
+     *
+     * 1. The platform destination, `Sec-Fetch-Dest` (Fetch Metadata;
+     *    Chromium stamps it on every request and it reaches
+     *    `shouldInterceptRequest` in the request headers — a
+     *    Chromium bug log shows `Sec-Purpose` arriving the same way,
+     *    and the header map is the full request header set).
+     *    `iframe` / `frame` / `nested-document` is a nested browsing
+     *    context (a real subdocument); any other present value —
+     *    `empty` for fetch()/XHR, `document` for a navigation,
+     *    `script` / `image` / `worker` / … — is definitively NOT
+     *    one, whatever the Accept header says. This is the fix: a
+     *    worker fetch, a fetch issued before the §3.1 script
+     *    installs, or a prefetch-style HTML fetch no longer reads
+     *    as an iframe, so a blocked one is answered with the CORS
+     *    empty `text/plain` (step 14) instead of `noopframe`, and a
+     *    non-blocked one is no longer recorded/typed as DOCUMENT.
+     * 2. `Sec-Fetch-Mode` when the destination is absent: `navigate`
+     *    is a (sub)document navigation; fetch/XHR use `cors` /
+     *    `no-cors` / `same-origin`.
+     * 3. The legacy fallback when neither Fetch Metadata header is
+     *    present (older WebViews): Accept `text/html` or a DOCUMENT
+     *    extension. Still best-effort there — without the platform
+     *    signal a `text/html` fetch cannot be told apart — but no
+     *    worse than before, and modern WebViews always stamp the
+     *    destination.
+     *
+     * The method is deliberately NOT consulted: a form POST targeted
+     * at an iframe is a genuine subdocument load.
+     *
+     * 1DM's `isPlatformHtmlSubDocumentRequest` internals are
+     * undecoded (§28.2); this is the behavioural equivalent — the
+     * platform's own destination, which is what 1DM's name
+     * ("Platform") points at.
      */
     fun isSubdocumentRequest(request: WebResourceRequest, xhrConsumedFlag: Boolean): Boolean {
         if (request.isForMainFrame) return false
         if (xhrConsumedFlag) return false
+        when (requestHeader(request, HEADER_SEC_FETCH_DEST)?.trim()?.lowercase()) {
+            "iframe", "frame", "nested-document" -> return true
+            null -> { /* No platform destination: try the mode, then the legacy heuristic. */ }
+            else -> return false
+        }
+        when (requestHeader(request, HEADER_SEC_FETCH_MODE)?.trim()?.lowercase()) {
+            "navigate" -> return true
+            null -> { /* Fall through to the legacy heuristic. */ }
+            else -> return false
+        }
         val accept = requestHeader(request, "Accept")
         if (accept != null && "text/html" in accept.lowercase()) return true
         return ResourceTypeHint.fromUrl(request.url.toString()) == ResourceTypeHint.DOCUMENT
+    }
+
+    /** Step 6: the `https:` URL for [url] when it is `http:`, or null (B2). Scheme swap only — host, path, query and fragment are preserved. */
+    fun upgradeToHttps(url: String): String? {
+        if (url.length > HTTP_SCHEME.length && url.regionMatches(0, HTTP_SCHEME, 0, HTTP_SCHEME.length, ignoreCase = true)) {
+            return HTTPS_SCHEME + url.substring(HTTP_SCHEME.length)
+        }
+        return null
     }
 
     /** Step 13: answer a navigation with the skip response for [target]. */
@@ -393,8 +560,20 @@ class RequestPipeline(
         /** The rule name when the engine blocked without naming one. */
         const val DEFAULT_BLOCK_RULE: String = "ad-block"
 
+        /** The `Sec-Fetch-Dest` request header name (step 9 destination). */
+        const val HEADER_SEC_FETCH_DEST: String = "Sec-Fetch-Dest"
+
+        /** The `Sec-Fetch-Mode` request header name (step 9 destination fallback). */
+        const val HEADER_SEC_FETCH_MODE: String = "Sec-Fetch-Mode"
+
         /** The Referer header name. */
         const val HEADER_REFERER: String = "Referer"
+
+        /** The `http://` scheme prefix (step 6 upgrade). */
+        const val HTTP_SCHEME: String = "http://"
+
+        /** The `https://` scheme prefix (step 6 upgrade). */
+        const val HTTPS_SCHEME: String = "https://"
 
         /**
          * 1DM's URL normalisation for equality (`i.oj7.m7380`):

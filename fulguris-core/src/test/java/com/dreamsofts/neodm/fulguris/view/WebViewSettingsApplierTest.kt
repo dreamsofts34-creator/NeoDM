@@ -35,7 +35,7 @@ class WebViewSettingsApplierTest {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     }
 
-    private class FakePrefs : FulgurisCorePreferences {
+    private open class FakePrefs : FulgurisCorePreferences {
         override val homepage: String = "fulguris://home"
         override var userAgent: String = MOBILE_UA
         override var desktopUserAgent: String = DESKTOP_UA
@@ -364,6 +364,54 @@ class WebViewSettingsApplierTest {
         assertEquals(1, target.metadataCalls)
     }
 
+    @Test
+    fun `step 2 autofill and step 12 save-form-data are separate prefs (A7)`() {
+        // 1DM has two prefs (`system_autofill_enabled` for step 2,
+        // `password` for step 12); NeoDM collapsed them. Turning
+        // autofill off must not turn save-form-data off.
+        val prefs = object : FakePrefs() {
+            override val autofillEnabled: Boolean = false
+        }
+        val target = RecordingTarget()
+        applier(prefs = prefs).applyPreferences(target, "https://example.com/", reload = false)
+        assertEquals(false, target.values["autofill"])
+        assertEquals(true, target.values["saveFormData"])
+    }
+
+    @Test
+    fun `step 2 autofill follows save-passwords until a real pref lands (A7 default)`() {
+        // The interface default: a prefs implementation that does
+        // not override `autofillEnabled` gets save-passwords.
+        val prefs = FakePrefs().also { it.savePasswordsEnabled = false }
+        val target = RecordingTarget()
+        applier(prefs = prefs).applyPreferences(target, "https://example.com/", reload = false)
+        assertEquals(false, target.values["autofill"])
+        assertEquals(false, target.values["saveFormData"])
+    }
+
+    @Test
+    fun `step 18 wide viewport and overview mode are separate prefs`() {
+        // 1DM has two prefs (`wideViewPort` and `overViewMode`);
+        // NeoDM collapsed them. Turning the viewport off must not
+        // turn overview mode off.
+        val prefs = object : FakePrefs() {
+            override val wideViewportEnabled: Boolean = false
+        }
+        val target = RecordingTarget()
+        applier(prefs = prefs).applyPreferences(target, "https://example.com/", reload = false)
+        assertEquals(false, target.values["wideViewport"])
+        assertEquals(true, target.values["overview"])
+    }
+
+    @Test
+    fun `step 18 wide viewport follows overview mode until a real pref lands`() {
+        val prefs = FakePrefs().also { it.overviewModeEnabled = false }
+        val target = RecordingTarget()
+        applier(prefs = prefs).applyPreferences(target, "https://example.com/", reload = false)
+        assertEquals(false, target.values["wideViewport"])
+        assertEquals(false, target.values["overview"])
+    }
+
     // ---- headers (steps 3-5 + GPC + step 11) ----
 
     @Test
@@ -399,6 +447,34 @@ class WebViewSettingsApplierTest {
         assertEquals("\"Android\"", second["sec-ch-ua-platform"])
         assertTrue(second["sec-ch-ua"]!!.contains("\"Chromium\";v=\"126\""))
         assertTrue(second["sec-ch-ua"]!!.contains("\"Google Chrome\";v=\"126\""))
+    }
+
+    @Test
+    fun `headers kissanime is stripped even when removal is off (C3)`() {
+        // 1DM's per-navigation decision: `kissanime.ru` is stripped
+        // even when header removal is off (the site breaks under
+        // the opposite rule). The global decision would have left
+        // the header alone.
+        val target = RecordingTarget()
+        applier().applyPreferences(target, "https://www.kissanime.ru/page", reload = false)
+        val first = target.syncedHeaders[0]
+        assertEquals("", first["X-Requested-With"])
+        // ... and the hints follow (XRW is managed).
+        assertTrue(target.syncedHeaders[1].containsKey("sec-ch-ua"))
+    }
+
+    @Test
+    fun `headers sport5 keeps its identity when removal is on (C3)`() {
+        // 1DM's per-navigation decision: `sport5.co.*` keeps its
+        // configured identity even when removal is on. With no
+        // configured identity that means the header is left alone
+        // (no entry), so the hints are removed too.
+        val prefs = FakePrefs().also { it.removeIdentifyingHeadersEnabled = true }
+        val target = RecordingTarget()
+        applier(prefs = prefs).applyPreferences(target, "https://www.sport5.co.il/page", reload = false)
+        val first = target.syncedHeaders[0]
+        assertFalse(first.containsKey("X-Requested-With"))
+        assertFalse(target.syncedHeaders[1].containsKey("sec-ch-ua"))
     }
 
     @Test
@@ -480,12 +556,15 @@ class WebViewSettingsApplierTest {
         assertEquals("macOS", f("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Chrome/126"))
         assertEquals("macOS", f("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15"))
         assertEquals("Android", f(MOBILE_UA))
-        // 1DM checks "Mac OS X" before "iPhone", so a real iPhone
-        // UA (which contains "like Mac OS X") reports "macOS" —
-        // the "iOS" branch only fires without that fragment.
-        assertEquals("macOS", f("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"))
+        // iPhone/iPad/iPod tokens are checked BEFORE "Mac OS X"
+        // (fix 2026-12-03, re-audit R-7): a real iOS UA contains
+        // "like Mac OS X", so checking Mac first read iOS as macOS
+        // in the sec-ch-ua-platform hint. Matches
+        // platformValueFromUa (utils/UserAgent.kt).
+        assertEquals("iOS", f("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"))
         assertEquals("iOS", f("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) AppleWebKit/605.1.15"))
         assertEquals("iOS", f("Mozilla/5.0 (iPad; CPU OS 17_0) AppleWebKit/605.1.15"))
+        assertEquals("iOS", f("Mozilla/5.0 (iPod touch; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"))
         assertEquals("Linux", f(DESKTOP_UA))
         assertEquals("Android", f(null))
         assertEquals("Android", f(""))

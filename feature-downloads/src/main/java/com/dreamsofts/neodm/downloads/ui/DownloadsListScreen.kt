@@ -92,6 +92,9 @@ fun DownloadsListScreen(
     val branch by viewModel.branch.collectAsState()
     val sort by viewModel.sort.collectAsState()
     val filter by viewModel.filter.collectAsState()
+    // Spec 025 §26 (`hidden`): the "Show hidden" toggle — hidden
+    // rows are excluded from the list unless this is on.
+    val showHidden by viewModel.showHidden.collectAsState()
     val rows by viewModel.rows.collectAsState()
     val queueNames by viewModel.queueNames.collectAsState()
     val aggregateBytesPerSecond by viewModel.aggregateBytesPerSecond.collectAsState()
@@ -196,6 +199,22 @@ fun DownloadsListScreen(
                 }
                 SortMenu(sort = sort, onSort = viewModel::setSort)
             }
+            // Spec 025 §26 (`hidden`): hidden downloads are excluded
+            // from the list unless this is on — the only way to find
+            // a hidden row again (and un-hide it from its editor).
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = showHidden,
+                    onClick = { viewModel.setShowHidden(!showHidden) },
+                    label = { Text(text = "Show hidden") },
+                    modifier = Modifier.testTag("show-hidden-chip"),
+                )
+            }
             // Bulk actions (Phase 3.8, T061): whole-branch mode over the
             // listed rows; there is no multi-select yet, so the bar's
             // Clear button is hidden (it only shows with a selection).
@@ -247,6 +266,7 @@ fun DownloadsListScreen(
                                 row = item.row,
                                 onClick = { onDownloadClick(item.row.id) },
                                 onRefresh = { viewModel.refresh(item.row.id) },
+                                onRedownload = { viewModel.redownload(item.row.id) },
                                 onSchedule = { viewModel.openScheduleDialog(item.row) },
                                 onDecrypt = { decryptTarget = item.row },
                                 onMerge = { force -> viewModel.mergeSplitFiles(item.row.id, force) },
@@ -417,6 +437,8 @@ private fun DownloadRow(
     row: DownloadsListViewModel.RowUi,
     onClick: () -> Unit,
     onRefresh: () -> Unit,
+    /** Spec 025 §26 (`fileMissing`): re-downloads a row whose published file is gone. */
+    onRedownload: () -> Unit,
     /** Spec 025 UX-15: the row menu's "Schedule…" (every row). */
     onSchedule: () -> Unit,
     /** Spec 025 UX-16: the row menu's "Decrypt file…" (finished rows). */
@@ -480,6 +502,40 @@ private fun DownloadRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("scheduled-indicator"),
                     )
+                }
+                // Spec 025 §26 (`hidden`): the marker — shown only
+                // while "Show hidden" is on, so a hidden row can be
+                // told apart from a visible one in the same list.
+                if (row.hidden) {
+                    Text(
+                        text = "Hidden",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("hidden-indicator"),
+                    )
+                }
+                // Spec 025 §26 (`fileMissing`): the published file
+                // was deleted outside the app — the row says so in
+                // the error colour with a Re-download action (the
+                // plain redownload — same URL, same name), not a
+                // generic error.
+                if (row.fileMissing) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.testTag("file-missing-indicator"),
+                    ) {
+                        Text(
+                            text = "File missing",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRedownload) {
+                            Text(text = "Re-download")
+                        }
+                    }
                 }
                 // Phase 6.4 (T044, FR-647): the link-health indicator.
                 // HEALTHY shows nothing (no noise for a live link);

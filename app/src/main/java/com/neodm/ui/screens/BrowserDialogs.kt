@@ -149,10 +149,22 @@ fun TabCreateFailedDialog(state: NeoState) {
         onDismissRequest = {},
         title = { Text("Couldn't open tab", fontWeight = FontWeight.Bold) },
         text = {
-            Text(
-                "The tab couldn't be created. Try again, or close the browser.",
-                color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
-            )
+            Column {
+                Text(
+                    "The tab couldn't be created. Try again, or close the browser.",
+                    color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
+                )
+                // Audit A7: 1DM's dialog content is the error message
+                // + the exception class — shown when the failure
+                // carried one, so the user (and Debug logs) can tell
+                // a broken WebView from a corrupt session.
+                state.tabCreateFailedDetail?.let { detail ->
+                    Text(
+                        detail,
+                        color = c.mute, fontSize = 12.sp, lineHeight = 17.sp,
+                    )
+                }
+            }
         },
         confirmButton = {
             TextButton(onClick = { state.dismissTabCreateFailed() }) {

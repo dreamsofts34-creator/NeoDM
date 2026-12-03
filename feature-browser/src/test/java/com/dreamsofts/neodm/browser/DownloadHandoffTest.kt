@@ -190,4 +190,93 @@ class DownloadHandoffTest {
             .build()
         assertEquals("invoice.pdf", info.fileName)
     }
+
+    // ---- Spec 025 §4/§9 (gap fix 2026-12-03) ----
+
+    @Test
+    fun unwrapJsStringResultDecodesTheEvaluateCallback() {
+        // WebView wraps a JS string result in a JSON literal.
+        assertEquals(
+            "{\"fileName\":\"clip.mp4\"}",
+            DownloadHandoff.unwrapJsStringResult("\"{\\\"fileName\\\":\\\"clip.mp4\\\"}\""),
+        )
+        assertEquals("{\"a\":1}", DownloadHandoff.unwrapJsStringResult("{\"a\":1}"))
+        assertNull(DownloadHandoff.unwrapJsStringResult(null))
+        assertNull(DownloadHandoff.unwrapJsStringResult("null"))
+        assertNull(DownloadHandoff.unwrapJsStringResult("undefined"))
+        assertNull(DownloadHandoff.unwrapJsStringResult("  "))
+        // A QUOTED "null" is a real string result (the registry
+        // returned the string "null") — it decodes, and the parser
+        // below turns it into no metadata.
+        assertEquals("null", DownloadHandoff.unwrapJsStringResult("\"null\""))
+        assertNull(DownloadHandoff.parseBlobMetadataResult("null"))
+    }
+
+    @Test
+    fun unwrapJsStringResultRoundTripsThroughParse() {
+        // The hand-off's real path: unwrap, then parse the registry JSON.
+        val raw = DownloadHandoff.unwrapJsStringResult(
+            "\"{\\\"fileName\\\":\\\"clip.mp4\\\",\\\"mimeType\\\":\\\"video/mp4\\\",\\\"size\\\":12345}\"",
+        )
+        val metadata = DownloadHandoff.parseBlobMetadataResult(raw)
+        assertEquals("clip.mp4", metadata?.fileName)
+        assertEquals("video/mp4", metadata?.mimeType)
+        assertEquals(12345L, metadata?.size)
+    }
+
+    @Test
+    fun stripSensitiveHeadersDropsCredentialsCaseInsensitively() {
+        val stripped = DownloadHandoff.stripSensitiveHeaders(
+            mapOf(
+                "X-Page-Header" to "keep-me",
+                "Referer" to "https://example.com/",
+                "Cookie" to "session=secret",
+                "COOKIE2" to "other=secret",
+                "Authorization" to "Basic xyz",
+                "Proxy-Authorization" to "Basic xyz",
+            ),
+        )
+        assertEquals(
+            mapOf("X-Page-Header" to "keep-me", "Referer" to "https://example.com/"),
+            stripped,
+        )
+        assertTrue(DownloadHandoff.stripSensitiveHeaders(emptyMap()).isEmpty())
+    }
+
+    @Test
+    fun formatLinkInfoIncludesNameUrlAudioAndReferer() {
+        assertEquals(
+            "clip.mp4\nhttps://example.com/clip.mp4\nAudio: https://example.com/clip-audio.mp4\nFrom: https://example.com/watch",
+            DownloadHandoff.formatLinkInfo(
+                fileName = "clip.mp4",
+                url = "https://example.com/clip.mp4",
+                audioUrl = "https://example.com/clip-audio.mp4",
+                referer = "https://example.com/watch",
+            ),
+        )
+    }
+
+    @Test
+    fun formatLinkInfoDedupesIdenticalLegs() {
+        // No audio line when the audio leg IS the URL; no From line
+        // when the referer IS the URL; the name falls back to the URL.
+        assertEquals(
+            "https://example.com/file.bin\nhttps://example.com/file.bin",
+            DownloadHandoff.formatLinkInfo(
+                fileName = "  ",
+                url = "https://example.com/file.bin",
+                audioUrl = "https://example.com/file.bin",
+                referer = "https://example.com/file.bin",
+            ),
+        )
+        assertEquals(
+            "file.bin\nhttps://example.com/file.bin",
+            DownloadHandoff.formatLinkInfo(
+                fileName = "file.bin",
+                url = "https://example.com/file.bin",
+                audioUrl = null,
+                referer = null,
+            ),
+        )
+    }
 }

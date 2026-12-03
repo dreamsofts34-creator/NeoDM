@@ -50,6 +50,25 @@ object HeaderProfiles {
         credentialStore: CredentialStore?,
     ): Map<String, String> {
         val headers = LinkedHashMap<String, String>()
+        // Spec 025 §9.1 (gap fix 2026-12-03, Gap 2): the page's
+        // request headers for this URL (the row's
+        // `additionalHeadersJson`, stored at enqueue) go in FIRST —
+        // the page saw these headers, so the download sends them.
+        // The row's canonical values below overwrite same-name
+        // entries (a stale page `Referer` / `User-Agent` / `Cookie`
+        // never beats the hand-off's own values). Credential-bearing
+        // headers are NEVER taken from the stored map — the session
+        // cookie travels only via the row's `cookieRef` (resolved
+        // from the credential store below) and site auth only via
+        // the site rule; a `Cookie` / `Authorization` entry in the
+        // stored JSON is dropped, never sent (defence in depth —
+        // the hand-off strips them before storing, see
+        // `DownloadHandoff.stripSensitiveHeaders`).
+        for ((name, value) in decodeAdditionalHeaders(row.additionalHeadersJson)) {
+            if (name.isBlank() || value.isBlank()) continue
+            if (name.lowercase() in SENSITIVE_HEADER_NAMES) continue
+            headers[name] = value
+        }
         val referrer = row.referrer?.takeIf { it.isNotBlank() }
         if (referrer != null) headers["Referer"] = referrer
         val userAgent = row.userAgent?.takeIf { it.isNotBlank() }
@@ -94,4 +113,116 @@ object HeaderProfiles {
 
     /** The host of [url], or null when unparseable. */
     fun hostOf(url: String): String? = SiteRuleEvaluator.hostOf(url)
+
+    /**
+     * Header names that never travel in the stored page-header map
+     * (spec 025 §9.1, gap fix 2026-12-03, Gap 2): a credential
+     * value must never be stored in Room — the session cookie goes
+     * through the credential store (`cookieRef`) and site auth
+     * through the site rule, never through `additionalHeadersJson`.
+     */
+    val SENSITIVE_HEADER_NAMES: Set<String> = setOf(
+        "cookie", "cookie2", "authorization", "proxy-authorization",
+    )
+
+    /**
+     * Encodes the page's request headers as the row's
+     * `additionalHeadersJson` (a flat JSON object, insertion order
+     * kept). Own minimal codec — no `org.json` on the engine's JVM
+     * unit tests. Keys/values are JSON string-escaped; a blank name
+     * or value is dropped, never stored.
+     */
+    fun encodeAdditionalHeaders(headers: Map<String, String>): String? {
+        val clean = headers.entries
+            .filter { it.key.isNotBlank() && it.value.isNotBlank() }
+        if (clean.isEmpty()) return null
+        return buildString {
+            append('{')
+            clean.forEachIndexed { index, (name, value) ->
+                if (index > 0) append(',')
+                append(jsonString(name))
+                append(':')
+                append(jsonString(value))
+            }
+            append('}')
+        }
+    }
+
+    /**
+     * Decodes the row's `additionalHeadersJson` back to a map.
+     * Null / blank / malformed input decodes to empty — a corrupt
+     * header blob never breaks a request (the canonical headers
+     * still apply). Duplicate names keep the last value.
+     */
+    fun decodeAdditionalHeaders(json: String?): Map<String, String> {
+        val raw = json?.trim().orEmpty()
+        if (raw.isEmpty() || raw == "null") return emptyMap()
+        if (!raw.startsWith("{") || !raw.endsWith("}")) return emptyMap()
+        val body = raw.substring(1, raw.length - 1)
+        if (body.isBlank()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        var i = 0
+        fun readString(): String? {
+            while (i < body.length && body[i].isWhitespace()) i++
+            if (i >= body.length || body[i] != '"') return null
+            i++
+            val sb = StringBuilder()
+            while (i < body.length) {
+                val ch = body[i++]
+                when {
+                    ch == '\\' && i < body.length -> {
+                        when (val esc = body[i++]) {
+                            '"' -> sb.append('"')
+                            '\\' -> sb.append('\\')
+                            '/' -> sb.append('/')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'u' -> {
+                                if (i + 4 <= body.length) {
+                                    sb.append(body.substring(i, i + 4).toIntOrNull(16)?.toChar() ?: '?')
+                                    i += 4
+                                }
+                            }
+                            else -> sb.append(esc)
+                        }
+                    }
+                    ch == '"' -> return sb.toString()
+                    else -> sb.append(ch)
+                }
+            }
+            return null
+        }
+        while (i < body.length) {
+            val name = readString() ?: break
+            while (i < body.length && body[i].isWhitespace()) i++
+            if (i >= body.length || body[i] != ':') break
+            i++
+            val value = readString() ?: break
+            out[name] = value
+            while (i < body.length && body[i].isWhitespace()) i++
+            if (i < body.length && body[i] == ',') i++
+        }
+        return out
+    }
+
+    /** JSON-encodes one string (quotes + backslashes + controls). */
+    private fun jsonString(value: String): String {
+        val out = StringBuilder("\"")
+        for (ch in value) {
+            when (ch) {
+                '"' -> out.append("\\\"")
+                '\\' -> out.append("\\\\")
+                '\n' -> out.append("\\n")
+                '\r' -> out.append("\\r")
+                '\t' -> out.append("\\t")
+                '\b' -> out.append("\\b")
+                '\u000C' -> out.append("\\f")
+                else -> if (ch.code < 0x20) out.append("\\u%04x".format(ch.code)) else out.append(ch)
+            }
+        }
+        return out.append('"').toString()
+    }
 }

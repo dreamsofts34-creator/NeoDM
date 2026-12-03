@@ -76,15 +76,39 @@ interface DomainSettings {
 
     /**
      * Spec 025 Batch D (§3): the AJAX/fetch override mode for this
-     * domain (1DM's `getAjaxOverrideMode()`): 0 = off (leave XHR and
-     * fetch alone), 1 = capture/log (record every request and its
-     * response in the tab's resource list, and ask the ad-blocker
-     * whether the connection may proceed — the default, because the
-     * media sniffer needs capture ON to see anything), 2 = block
-     * (neuter every XHR/fetch call). The install of the AJAX script
-     * is gated by this mode, not by the Batch F `captureResources`
-     * listing flag (that flag decides whether the Grabber SHOWS the
-     * resources, not whether they are recorded).
+     * domain (1DM's `getAjaxOverrideMode()`): a bitmask — bit 1 =
+     * capture/log (record every request and its response in the
+     * tab's resource list, and ask the ad-blocker whether the
+     * connection may proceed), bit 4 = relay (the document-start
+     * script creates `window.__ndmWebResourceRelay` and
+     * relay-eligible requests go through the native
+     * `WebResourceRelay`, Batch F-RELAY). Bit 2 is unused by
+     * NeoDM's AJAX script — the old KDoc's "2 = block" was never
+     * implemented (neutering is driven by the
+     * `isAjaxConnectionAllowed` allow check, not by the mode).
+     * Default 1 — capture-only, because the media sniffer needs
+     * capture ON to see anything.
+     *
+     * Backing (relay activation, 2026-12-03): implementations
+     * backed by the per-site store read the stored
+     * `SiteSettings.ajaxOverrideMode` for the domain — 1 when the
+     * site has no record, so a site with no record behaves exactly
+     * as before this lane. This interface default (1) is the
+     * fallback for implementations without a store. The production
+     * host override is one line:
+     * `override fun getAjaxOverrideMode(domain: String): Int =
+     * siteSettings(domain).ajaxOverrideMode`.
+     *
+     * 1DM divergence (documented, not silent): 1DM computes this
+     * mode per URL instead of storing it — its
+     * `JSInterface.getAjaxOverrideMode` (smali) returns 0 when the
+     * per-URL capture gate fails / the URL is a DDOS-check URL, 1
+     * or 3 (a global flag adds bit 2) otherwise, and ORs bit 4
+     * when a relay-eligibility predicate matches the URL. No
+     * per-site ajax-mode field exists in 1DM's
+     * `WebsiteSettingsInfo`. NeoDM stores the mode per site; this
+     * field is the setter path that makes bit 4 reachable. The
+     * per-site UI is Batch J (Beta.7).
      */
     fun getAjaxOverrideMode(domain: String): Int = 1
 

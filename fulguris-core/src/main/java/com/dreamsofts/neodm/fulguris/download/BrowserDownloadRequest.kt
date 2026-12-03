@@ -38,5 +38,10 @@ data class BrowserDownloadRequest(
      *  extension, the corrected filename (same name, right
      *  extension). The host's download dialog offers it as
      *  "Download as". Null when there is no mismatch. */
-    val correctedFilename: String? = null
+    val correctedFilename: String? = null,
+    /** The raw Content-Disposition header the server sent (gap fix
+     *  2026-12-03, Gap 17): the hand-off carries it through the
+     *  editor into the enqueue, where the engine uses its filename
+     *  when the probe yields none. Null when the server sent none. */
+    val contentDisposition: String? = null
 )

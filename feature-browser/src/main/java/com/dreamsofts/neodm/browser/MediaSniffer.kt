@@ -128,6 +128,20 @@ class MediaSniffer(
     private val scope: CoroutineScope? = null,
     /** Called (tabId, link) whenever a NEW link is captured, so the host can refresh the sheet. */
     private val onCaptured: ((String, CapturedLink) -> Unit)? = null,
+    /**
+     * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): true when the
+     * tab's worker CAN serve a URL (installed + controlling +
+     * same-origin with the tab's document). The sniffer cannot see
+     * the tab's bridge — the host supplies this predicate — so a
+     * link is marked SW-servable at capture time instead of only
+     * after a prepare succeeds (the old shape could never mark a
+     * first-seen link, so the Grabber never prepared it). Null = no
+     * capture-time marking (the mark-after-prepare path still runs).
+     * The predicate never throws into capture: a false answer just
+     * leaves the flag clear, and the download-start trigger still
+     * prepares when the download starts.
+     */
+    private val swServable: ((tabId: String, url: String) -> Boolean)? = null,
 ) {
 
     /** Extension (lower-case, no dot) → (kind, MIME type). Precomputed once. */
@@ -268,12 +282,25 @@ class MediaSniffer(
         synchronized(tabs) {
             val list = tabs.getOrPut(tabId) { mutableListOf() }
             val existing = list.indexOfFirst { it.url == link.url }
+            val merged = if (existing >= 0) {
+                list[existing].upgradeWith(link)
+            } else {
+                link
+            }
+            // Spec 025 §4 (SW trigger fix 2026-12-03, R-1): the
+            // flag means the worker CAN serve the URL, not that it
+            // HAS — mark it at capture time when the tab's worker
+            // can serve it, so a first-seen link is SW-servable on
+            // first sight. A link already marked stays marked.
+            stored = if (!merged.servedByServiceWorker && isSwServable(tabId, merged.url)) {
+                merged.copy(origin = CaptureOrigin.SERVICE_WORKER, servedByServiceWorker = true)
+            } else {
+                merged
+            }
             if (existing >= 0) {
-                stored = list[existing].upgradeWith(link)
                 list[existing] = stored
                 isNew = false
             } else {
-                stored = link
                 list += stored
                 isNew = true
             }
@@ -338,6 +365,17 @@ class MediaSniffer(
         mime: String? = null,
         domain: String? = null,
     ): MediaKind? {
+        // Audit Gap 5 (2026-12-03): stream fragments (`.ts` /
+        // `.m4s`) are NEVER listed individually — 1DM returns early
+        // on them in step (g) and muxes them later from the
+        // playlist. The old code had no fragment check here at all
+        // (only the JsBridge step-7 path and the prober filtered
+        // them), so an intercept record whose type hint was MEDIA
+        // (the pipeline maps `.ts`/`.m4s` to MEDIA) or whose MIME
+        // was `video/mp2t` leaked into the media sheet / Grabber as
+        // a "video". The guard is FIRST: no extension, MIME, or
+        // hint can rescue a fragment.
+        if (MediaUrlClassifier.extensionOf(url) in MediaUrlClassifier.FRAGMENT_EXTENSIONS) return null
         val ext = MediaUrlClassifier.extensionOf(url)
         if (ext.isNotEmpty()) {
             if (ext in MediaUrlClassifier.PLAYLIST_EXTENSIONS) return MediaKind.PLAYLIST
@@ -392,7 +430,13 @@ class MediaSniffer(
     }
 
     private inner class TabCaptureSink(private val tabId: String) : MediaCaptureSink {
-        override fun onPlaylistFound(url: String, body: String?, mime: String, topDocUrl: String) {
+        override fun onPlaylistFound(
+            url: String,
+            body: String?,
+            mime: String,
+            topDocUrl: String,
+            requestHeaders: Map<String, String>,
+        ) {
             try {
                 val link = CapturedLink(
                     url = url,
@@ -402,6 +446,7 @@ class MediaSniffer(
                     sizeBytes = null,
                     filename = MediaUrlClassifier.deriveFilename(url, null, mime),
                     origin = CaptureOrigin.AJAX,
+                    headers = requestHeaders,
                     durationMs = parsePlaylistDurationMs(body),
                 )
                 addCapturedLink(tabId, link)
@@ -416,6 +461,7 @@ class MediaSniffer(
             mime: String,
             contentLength: Long?,
             topDocUrl: String,
+            requestHeaders: Map<String, String>,
         ) {
             try {
                 val domain = hostOf(topDocUrl)
@@ -428,6 +474,7 @@ class MediaSniffer(
                     sizeBytes = contentLength,
                     filename = filename,
                     origin = CaptureOrigin.AJAX,
+                    headers = requestHeaders,
                 )
                 addCapturedLink(tabId, link)
             } catch (_: Exception) {
@@ -541,9 +588,54 @@ class MediaSniffer(
      * so a SW-served link that cannot be prepared degrades to the
      * normal path instead of a dead download.
      */
+    /**
+     * The capture-time SW-servability predicate, or false when unset
+     * (never throws into capture — a throwing predicate reads as
+     * "not servable"; the download-start trigger still prepares).
+     */
+    private fun isSwServable(tabId: String, url: String): Boolean =
+        runCatching { swServable?.invoke(tabId, url) }.getOrNull() == true
+
+    /**
+     * Marks a captured link as served by the page's service worker
+     * (spec 025 §4/§9, gap fix 2026-12-03, Gap 1): the flag
+     * `CapturedLink.servedByServiceWorker` had no producer — a
+     * link whose bytes only exist behind the worker was never
+     * marked, so the Grabber never prepared it and the hand-off
+     * never drained it. No-op when the tab has no stored link for
+     * the URL (the hand-off path does not need the flag — it
+     * carries the `Prepared` directly). The merge keeps the
+     * stored entry's other fields (a later capture upgrades).
+     * (SW trigger fix 2026-12-03, R-1: links are ALSO marked at
+     * capture time when the tab's worker CAN serve them — see
+     * [isSwServable] — so this is now the confirmation of a
+     * successful prepare, not the flag's only producer.)
+     */
+    fun markServedByServiceWorker(tabId: String, url: String) {
+        val stored = synchronized(tabs) {
+            tabs[tabId]?.firstOrNull { it.url == url }
+        } ?: return
+        if (stored.servedByServiceWorker) return
+        addCapturedLink(
+            tabId,
+            stored.copy(origin = CaptureOrigin.SERVICE_WORKER, servedByServiceWorker = true),
+        )
+    }
+
     fun prepareServiceWorkerDownload(
         bridge: ServiceWorkerDownloadBridge?,
         link: CapturedLink,
+        /**
+         * The tab the link was captured on (gap fix 2026-12-03,
+         * Gap 1): when the worker validates the prepare, the
+         * stored link is marked SW-served (see
+         * [markServedByServiceWorker]) so a later Grabber download
+         * of the same link prepares first instead of fetching over
+         * plain HTTP. Blank = unknown tab (no marking; the prepare
+         * itself still runs). Kept BEFORE [onReady] so the callback
+         * stays the trailing lambda at every call site.
+         */
+        tabId: String = "",
         onReady: (ServiceWorkerDownloadBridge.Prepared) -> Unit,
     ): Boolean {
         if (bridge == null || !bridge.isInstalled) return false
@@ -552,7 +644,10 @@ class MediaSniffer(
             link.mimeType,
             null,
             link.sizeBytes ?: -1L,
-            onReady,
+            { prepared ->
+                if (tabId.isNotBlank()) markServedByServiceWorker(tabId, link.url)
+                onReady(prepared)
+            },
         )
         return true
     }

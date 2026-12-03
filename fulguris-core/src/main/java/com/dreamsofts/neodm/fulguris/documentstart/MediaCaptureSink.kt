@@ -20,14 +20,25 @@ interface MediaCaptureSink {
      * URL is a playlist (`.m3u8`/`.mpd`, a playlist MIME, a
      * `#EXTM3U` body, or a null/short body). [body] may be null
      * (the sink probes the URL itself in that case).
+     * [requestHeaders] are the page's captured request headers for
+     * the response (gap fix 2026-12-03, Gap 6 — the bridge used to
+     * drop them; the Connect probe sends them) — empty when the
+     * input had none.
      */
-    fun onPlaylistFound(url: String, body: String?, mime: String, topDocUrl: String) {}
+    fun onPlaylistFound(
+        url: String,
+        body: String?,
+        mime: String,
+        topDocUrl: String,
+        requestHeaders: Map<String, String> = emptyMap(),
+    ) {}
 
     /**
      * A standalone media/downloadable link (the `Connect` task,
      * AJAX flag, no m3u8): a file the user can download. Fragments
      * (`.ts`/`.m4s`) are NEVER reported here — they are muxed
-     * later from the playlist.
+     * later from the playlist. [requestHeaders] are the page's
+     * captured request headers (gap fix 2026-12-03, Gap 6).
      */
     fun onMediaLinkFound(
         url: String,
@@ -35,6 +46,7 @@ interface MediaCaptureSink {
         mime: String,
         contentLength: Long?,
         topDocUrl: String,
+        requestHeaders: Map<String, String> = emptyMap(),
     ) {
     }
 

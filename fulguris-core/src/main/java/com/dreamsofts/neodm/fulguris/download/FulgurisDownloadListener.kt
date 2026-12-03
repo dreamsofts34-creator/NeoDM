@@ -184,7 +184,11 @@ class FulgurisDownloadListener(
                     null
                 },
                 isBlob = url.startsWith("blob:"),
-                correctedFilename = if (hasMismatch) correctedFilename else null
+                correctedFilename = if (hasMismatch) correctedFilename else null,
+                // Spec 025 §9 (gap fix 2026-12-03, Gap 17): the raw
+                // header travels with the request — the hand-off
+                // carries it through the editor into the enqueue.
+                contentDisposition = contentDisposition,
             )
         )
     }

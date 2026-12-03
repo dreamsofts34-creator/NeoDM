@@ -305,11 +305,17 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                             state.openUrl(videoUrl)
                             state.closeDownloadEditor()
                         })
+                        // Spec 025 §9 (gap fix 2026-12-03, Gap 18):
+                        // share / copy the full link info (filename +
+                        // URL + audio leg + referrer) — the same
+                        // context the row itself carries — instead of
+                        // the bare URL. Cookies / auth headers are
+                        // never shared (session secrets).
                         FolderChip("Share", false, onClick = {
-                            state.browserBridge?.shareUrl(videoUrl, name)
+                            state.shareEditorLink()
                         })
                         FolderChip("Copy link", false, onClick = {
-                            state.browserBridge?.copyLink(videoUrl)
+                            state.copyEditorLink()
                             state.toast("Link copied")
                         })
                     }

@@ -1,5 +1,6 @@
 package com.dreamsofts.neodm.browser
 
+import com.dreamsofts.neodm.engine.SwPreparedDrain
 import com.dreamsofts.neodm.fulguris.documentstart.MediaUrlClassifier
 
 /**
@@ -270,6 +271,101 @@ object DownloadHandoff {
     fun refererAnyForRefresh(referrer: String?, refererOriginal: String?): String? =
         referrer?.takeIf { it.isNotBlank() } ?: refererOriginal?.takeIf { it.isNotBlank() }
 
+    /**
+     * Unwraps a `WebView.evaluateJavascript` callback value
+     * (spec 025 §9.1, gap fix 2026-12-03, Gap 8 — blob metadata).
+     * The callback hands back the result JSON-encoded: a script
+     * that returns a JSON string arrives as a quoted, escaped
+     * JSON string literal (`"{\"fileName\":...}"`), `null` arrives
+     * as the string `"null"`, and a missing page value arrives as
+     * Java `null`. This decodes the outer literal back to the raw
+     * JSON the script produced (or null when there is none) — the
+     * caller then parses it with [parseBlobMetadataResult]. A
+     * value that is not a quoted literal passes through unchanged
+     * (a script returning a bare object literal is already raw).
+     */
+    fun unwrapJsStringResult(value: String?): String? {
+        if (value == null) return null
+        val raw = value.trim()
+        if (raw.isEmpty() || raw == "null" || raw == "undefined") return null
+        if (!raw.startsWith("\"")) return raw
+        val out = StringBuilder()
+        var i = 1
+        while (i < raw.length) {
+            val ch = raw[i++]
+            when {
+                ch == '\\' && i < raw.length -> {
+                    when (val esc = raw[i++]) {
+                        '"' -> out.append('"')
+                        '\\' -> out.append('\\')
+                        '/' -> out.append('/')
+                        'n' -> out.append('\n')
+                        'r' -> out.append('\r')
+                        't' -> out.append('\t')
+                        'b' -> out.append('\b')
+                        'f' -> out.append('\u000C')
+                        'u' -> {
+                            if (i + 4 <= raw.length) {
+                                out.append(raw.substring(i, i + 4).toIntOrNull(16)?.toChar() ?: '?')
+                                i += 4
+                            }
+                        }
+                        else -> out.append(esc)
+                    }
+                }
+                ch == '"' -> return out.toString()
+                else -> out.append(ch)
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * Drops credential-bearing headers from a page-header map
+     * (spec 025 §9.1, gap fix 2026-12-03, Gap 2): a `Cookie` /
+     * `Authorization` value must never be stored on the row
+     * (`additionalHeadersJson`) — the session cookie travels only
+     * via the credential-store alias, site auth only via the site
+     * rule. Case-insensitive names. The engine drops them again on
+     * the read side (defence in depth).
+     */
+    fun stripSensitiveHeaders(headers: Map<String, String>): Map<String, String> {
+        if (headers.isEmpty()) return headers
+        return headers.filterKeys { it.lowercase() !in SENSITIVE_HEADER_NAMES }
+    }
+
+    /** Header names [stripSensitiveHeaders] drops (lower-cased). */
+    val SENSITIVE_HEADER_NAMES: Set<String> = setOf(
+        "cookie", "cookie2", "authorization", "proxy-authorization",
+    )
+
+    /**
+     * The editor's Share / Copy text (spec 025 §9, gap fix
+     * 2026-12-03, Gap 18): the FULL link info, not the bare URL —
+     * the file name, the link itself, the audio leg when there is
+     * one, and the page it came from (the referer — the headers
+     * context). Session cookies and auth headers are deliberately
+     * NOT included: they are session secrets, and sharing them
+     * would hand the recipient the user's login.
+     */
+    fun formatLinkInfo(
+        fileName: String,
+        url: String,
+        audioUrl: String?,
+        referer: String?,
+    ): String {
+        val lines = ArrayList<String>()
+        val name = fileName.trim().ifBlank { url.trim() }
+        if (name.isNotBlank()) lines += name
+        val cleanUrl = url.trim()
+        if (cleanUrl.isNotBlank()) lines += cleanUrl
+        val cleanAudio = audioUrl?.trim().orEmpty()
+        if (cleanAudio.isNotBlank() && cleanAudio != cleanUrl) lines += "Audio: $cleanAudio"
+        val cleanReferer = referer?.trim().orEmpty()
+        if (cleanReferer.isNotBlank() && cleanReferer != cleanUrl) lines += "From: $cleanReferer"
+        return lines.joinToString("\n")
+    }
+
     /** JSON-encodes one string (quotes + backslashes + controls). */
     fun jsonEncode(value: String): String {
         val out = StringBuilder("\"")
@@ -350,6 +446,15 @@ data class BrowserDownloadInfo(
     /** The SW Prepared's id (the stream the editor's download
      *  drains) — null unless [isServiceWorker]. */
     val preparedId: String?,
+    /**
+     * Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1 — the SW drain):
+     * the prepared service-worker stream itself (not just its id).
+     * The hand-off consumed a `Prepared` for this URL; the editor /
+     * direct start passes this drain into the `EnqueueRequest`, so
+     * the engine drains the worker's stream instead of fetching
+     * the URL over plain HTTP. Null unless [isServiceWorker].
+     */
+    val swPrepared: SwPreparedDrain? = null,
     /** The download row being refreshed (the editor's confirm
      *  replaces this row's URL instead of enqueuing) — null
      *  unless this info came from a refresh attachment. */
@@ -390,6 +495,7 @@ class DownloadInfoBuilder {
     private var linkType: String? = null
     private var audioUrl: String? = null
     private var preparedId: String? = null
+    private var swPrepared: SwPreparedDrain? = null
     private var refreshDownloadId: Long? = null
     private var systemDownload: Boolean = false
     private var hidden: Boolean = false
@@ -412,6 +518,7 @@ class DownloadInfoBuilder {
     fun setType(linkType: String?) = apply { this.linkType = linkType }
     fun setAudioUrl(audioUrl: String?) = apply { this.audioUrl = audioUrl }
     fun setPreparedId(preparedId: String?) = apply { this.preparedId = preparedId }
+    fun setSwPrepared(swPrepared: SwPreparedDrain?) = apply { this.swPrepared = swPrepared }
     fun setRefreshDownloadId(refreshDownloadId: Long?) = apply { this.refreshDownloadId = refreshDownloadId }
     fun setSystemDownload(systemDownload: Boolean) = apply { this.systemDownload = systemDownload }
     fun setHidden(hidden: Boolean) = apply { this.hidden = hidden }
@@ -438,6 +545,7 @@ class DownloadInfoBuilder {
             linkType = linkType ?: DownloadHandoff.deriveLinkType(url, mimeType),
             audioUrl = audioUrl,
             preparedId = preparedId,
+            swPrepared = swPrepared,
             refreshDownloadId = refreshDownloadId,
             systemDownload = systemDownload,
             hidden = hidden,

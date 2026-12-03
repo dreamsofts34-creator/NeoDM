@@ -68,6 +68,20 @@ class SafeMode(
     )
 
     /**
+     * True when the previous process start crashed — i.e. its
+     * "starting" marker was still present when [onProcessStart] ran
+     * (crash fix, spec 025 §13). The browser host reads this at
+     * startup: on a crash-flagged start the tab that was current
+     * when the process died is dropped from the restored session
+     * instead of being re-loaded, so a crashing URL can never loop
+     * the app on open. Set by [onProcessStart] only; a clean start
+     * (marker deleted by [markCleanStartup]) reads false.
+     */
+    @Volatile
+    var lastStartCrashed: Boolean = false
+        private set
+
+    /**
      * Called once per process start, before any module starts. If the
      * marker from the previous start is still present, that start
      * crashed: its instant is recorded. When the window count reaches
@@ -84,6 +98,7 @@ class SafeMode(
     fun onProcessStart(): StartOutcome {
         val now = clockMs()
         val crashedLastStart = markerFile.exists()
+        lastStartCrashed = crashedLastStart
         if (crashedLastStart) {
             recordCrash(now)
         }
@@ -107,9 +122,29 @@ class SafeMode(
      * the first engine ready): deletes the "starting" marker, so the
      * next start knows this one did not crash. A process that dies
      * before this call leaves the marker behind — by design.
+     *
+     * The browser host calls this on EVERY page finish of the
+     * current tab, not just the first (see [rearmMarker]): a start
+     * is clean only once its latest load has finished.
      */
     fun markCleanStartup() {
         runCatching { markerFile.delete() }
+    }
+
+    /**
+     * Re-arms the "starting" marker for a new main-frame navigation
+     * (spec 025 re-audit R1, §13): the marker is written at process
+     * start ([onProcessStart]) and cleared on every page finish
+     * ([markCleanStartup]); a navigation that starts after a finish
+     * must write it again, or a process death mid-load leaves the
+     * next start reading clean and restores the crashing URL — the
+     * crash loop the one-shot marker could not catch. The file
+     * format is unchanged (one epoch-ms line, the same write
+     * [onProcessStart] makes); best effort, like the other writes.
+     * Idempotent — re-arming an already-present marker rewrites it.
+     */
+    fun rearmMarker() {
+        runCatching { markerFile.writeText(clockMs().toString()) }
     }
 
     /** True while Safe Mode is active (the file exists). */

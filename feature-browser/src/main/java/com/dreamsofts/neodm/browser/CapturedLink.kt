@@ -18,10 +18,13 @@ package com.dreamsofts.neodm.browser
  * of duplicating it).
  *
  * @param origin which input found the link.
- * @param servedByServiceWorker true when the link's bytes come
- *  through the page's service worker (the SW bridge prepared it) —
- *  the normal HTTP fetch would 404 or return the wrong body, so the
- *  download hand-off (Batch G1) drains the bridge instead.
+ * @param servedByServiceWorker true when the link's bytes CAN come
+ *  through the page's service worker — the tab's worker is installed
+ *  and controlling, and the URL is same-origin with the page — so
+ *  the download hand-off prepares it through the bridge instead of
+ *  fetching over plain HTTP (which would 404 or return the wrong
+ *  body). Set at capture time when the worker can serve the URL, or
+ *  when a prepare succeeds; the mark is sticky through merges.
  * @param headers the captured request headers (from the AJAX input),
  *  for the Connect probe — empty when the input had none.
  * @param durationMs media duration in ms, when known (a playlist's

@@ -60,11 +60,41 @@ interface NetworkAdBlock {
      * Step 13: the loadurl/skip target for a main-frame navigation,
      * or null when no skip rule matches. [blocked] is the step 12
      * decision's blocked flag (false when there was no decision).
+     * The 3-arg shape is kept for the host lambda until it switches
+     * to the 4-arg form; it passes the URL as its own page (the old
+     * behaviour — third-party / domain-restricted skip rules cannot
+     * match that way).
      */
     fun getUrlSkipTarget(tabId: String, url: String, blocked: Boolean): String?
 
+    /**
+     * Step 13 with the REAL page URL (gap fix 2026-12-03, Gap 12):
+     * 1DM's `AdBlock.getUrlSkipTarget` resolves the skip against
+     * the tab's document request (its delegate's page state), never
+     * against the request URL as its own page. The default delegates
+     * to the 3-arg overload, so existing fakes keep working — only
+     * the real adapter overrides this. The pipeline always calls
+     * this form.
+     */
+    fun getUrlSkipTarget(tabId: String, url: String, pageUrl: String, blocked: Boolean): String? =
+        getUrlSkipTarget(tabId, url, blocked)
+
     /** Step 15: cache the cosmetic filters for a page (no-op until Batch C). */
     fun cacheCosmeticFiltersInfo(pageUrl: String)
+
+    /**
+     * Gap fix 2026-12-03 (Gap 4): APPLY the cosmetic filters for
+     * a page — inject the hiding CSS/JS through
+     * [evaluateJavascript] (the caller passes
+     * `webView.evaluateJavascript`). Until this method existed,
+     * the filters were only computed and cached (step 15) and
+     * never injected: `CosmeticFilters.applyCosmeticFilters` had
+     * zero production callers. The default is a no-op so existing
+     * fakes keep working — only the real engine overrides it. The
+     * caller (the client's `onPageFinished`) invokes this once per
+     * fully-loaded page, only when [isBlockAd] is true for it.
+     */
+    fun applyCosmeticFilters(pageUrl: String, evaluateJavascript: (String) -> Unit) = Unit
 
     /**
      * §7.5 block-page action — allow this URL once: a session-only

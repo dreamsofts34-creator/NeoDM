@@ -8,9 +8,12 @@ import com.dreamsofts.neodm.automation.DownloadCommands
 import com.dreamsofts.neodm.automation.FileOpResult
 import com.dreamsofts.neodm.downloads.DownloadLinkExporter
 import com.dreamsofts.neodm.browser.DownloadRefresh
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
+import com.dreamsofts.neodm.engine.SwPreparedDrain
+import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModel
 import com.dreamsofts.neodm.downloads.ui.fileOpMessageFor
 import com.dreamsofts.neodm.logging.LogTags
 import com.dreamsofts.neodm.logging.NeoLog
@@ -54,6 +57,17 @@ class NeoViewModel(
      * then toasts that it is unavailable instead of crashing).
      */
     private val refreshCoordinator: BrowserRefreshCoordinator? = null,
+    /**
+     * Spec 025 UX-15 (R-4, 2026-12-03): the schedule re-arm seam —
+     * same shape as `DownloadsListViewModel.rearmSchedules` (and
+     * `BootHandler.rearmSchedules`): saving or removing a schedule
+     * re-arms the exact alarm (or the WorkManager fallback tick)
+     * for the next window WITHOUT evaluating, so a schedule saved
+     * while the service is dead and the exact-alarm grant is missing
+     * is picked up immediately. MainActivity wires this to
+     * `scheduleDriver.rearmAlarms()`; null keeps the old behaviour.
+     */
+    private val rearmSchedules: (suspend () -> Unit)? = null,
 ) : ViewModel(), NeoEngine {
 
     /** The UI state, built on this real engine — never demo mode. */
@@ -168,9 +182,10 @@ class NeoViewModel(
         newUrl: String,
         fileName: String,
         folder: String?,
+        swPrepared: SwPreparedDrain?,
     ): Boolean {
         return runCatching {
-            downloadCommands.replaceUrlAndResume(id, newUrl, fileName, folder)
+            downloadCommands.replaceUrlAndResume(id, newUrl, fileName, folder, swPrepared)
         }.onFailure {
             NeoLog.e(LogTags.DOWNLOAD, "Could not refresh download $id: ${it.message}")
             ui.toast("Could not refresh the download")
@@ -288,6 +303,65 @@ class NeoViewModel(
             }
             val tabId = coordinator.openRefreshTabManually(row)
             if (tabId == null) ui.toast("Could not open the referrer page")
+        }
+    }
+
+    // ---- Spec 025 UX-15 (R-4, 2026-12-03): per-download scheduling ----
+    // The v2 row menu's "Schedule" — the same persist + re-arm the
+    // old DownloadsListViewModel.saveSchedule performs, through this
+    // ViewModel instead of that unhosted one. A failed persist
+    // toasts and leaves the dialog open (retryable); a failed
+    // re-arm never breaks the save (the next service start or boot
+    // re-arms instead).
+
+    override fun openScheduleDialog(id: Long, fileName: String) {
+        viewModelScope.launch {
+            val schedule = runCatching { downloadCommands.getSchedule(id) }.getOrNull()
+            ui.showScheduleDialog(
+                DownloadsListViewModel.ScheduleDialogState(
+                    downloadId = id,
+                    fileName = fileName,
+                    schedule = schedule,
+                ),
+            )
+        }
+    }
+
+    override fun saveSchedule(schedule: DownloadScheduleEntity) {
+        viewModelScope.launch {
+            val saved = runCatching { downloadCommands.setSchedule(schedule) }
+                .onFailure {
+                    NeoLog.e(LogTags.DOWNLOAD, "Could not save schedule for ${schedule.downloadId}: ${it.message}")
+                    ui.toast("Could not save the schedule")
+                }.isSuccess
+            if (saved) {
+                rearmSchedulesBestEffort()
+                ui.closeScheduleDialog()
+            }
+        }
+    }
+
+    override fun removeSchedule(downloadId: Long) {
+        viewModelScope.launch {
+            val removed = runCatching { downloadCommands.clearSchedule(downloadId) }
+                .onFailure {
+                    NeoLog.e(LogTags.DOWNLOAD, "Could not remove schedule for $downloadId: ${it.message}")
+                    ui.toast("Could not remove the schedule")
+                }.isSuccess
+            if (removed) {
+                rearmSchedulesBestEffort()
+                ui.closeScheduleDialog()
+            }
+        }
+    }
+
+    private suspend fun rearmSchedulesBestEffort() {
+        if (rearmSchedules == null) return
+        try {
+            rearmSchedules()
+        } catch (_: Exception) {
+            // The schedule change is saved; the next service start
+            // or boot re-arms.
         }
     }
 
@@ -417,12 +491,14 @@ class NeoViewModelFactory(
      * (MainActivity passes it; null in tests).
      */
     private val refreshCoordinator: BrowserRefreshCoordinator? = null,
+    /** Spec 025 UX-15 (R-4): passed through to the ViewModel — see its KDoc. */
+    private val rearmSchedules: (suspend () -> Unit)? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         require(modelClass == NeoViewModel::class.java) {
             "NeoViewModelFactory only creates NeoViewModel"
         }
-        return NeoViewModel(commands, refreshCoordinator) as T
+        return NeoViewModel(commands, refreshCoordinator, rearmSchedules) as T
     }
 }

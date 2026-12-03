@@ -7,9 +7,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import com.dreamsofts.neodm.browser.DownloadHandoff
 import com.dreamsofts.neodm.browser.adblock.AdBlockController
+import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.SourceType
+import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModel
 import com.dreamsofts.neodm.engine.EnqueueRequest
+import com.dreamsofts.neodm.engine.SwPreparedDrain
 import com.dreamsofts.neodm.fulguris.AppLaunchOption
 import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
 import com.dreamsofts.neodm.logging.LogTags
@@ -189,12 +193,28 @@ data class DownloadEditorTarget(
     val additionalHeaders: Map<String, String> = emptyMap(),
     val cookies: String? = null,
     val linkType: String? = null,
+    /**
+     * Spec 025 §9 (gap fix 2026-12-03, Gap 17): the user-agent the
+     * browser captured for this download (the tab's UA — a desktop
+     * UA for a desktop-mode tab). The confirm uses THIS, never the
+     * global `browserUserAgent` (which is the CURRENT tab's UA and
+     * may have changed since the capture).
+     */
+    val userAgent: String? = null,
     /** True when the source is the service-worker bridge stream. */
     val isServiceWorker: Boolean = false,
     /** True when the URL is a `magnet:` URI (torrent — not available yet, the editor says so). */
     val isMagnet: Boolean = false,
     /** The SW Prepared's id (the stream the download drains) — null unless [isServiceWorker]. */
     val preparedId: String? = null,
+    /**
+     * Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1 — the SW drain):
+     * the prepared service-worker stream itself. The confirm passes
+     * it into the `EnqueueRequest`, so the engine drains the
+     * worker's stream instead of fetching the URL over plain HTTP.
+     * Null unless [isServiceWorker].
+     */
+    val swPrepared: SwPreparedDrain? = null,
     /**
      * Spec 025 Batch G1 (§10): the download row being refreshed —
      * the confirm replaces this row's URL instead of enqueuing.
@@ -414,7 +434,7 @@ interface BrowserHostBridge {
     /** Persists a per-site pop-up exception for the held pop-up's site and opens it (spec 021 B-09). */
     fun allowPopupsForSite(): Boolean
 
-    /** Drops the held blocked pop-up (the snackbar's auto-dismiss). */
+    /** Drops the head held blocked pop-up (the snackbar's Dismiss). */
     fun dismissBlockedPopup()
 
     /**
@@ -423,6 +443,22 @@ interface BrowserHostBridge {
      * "Allow" — the user's explicit override for this one download).
      */
     fun allowBlockedDownload(url: String)
+
+    /**
+     * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): opens the
+     * download editor for a link the user picked (Grabber / media
+     * sheet / long-press menu). The host prepares the SW drain
+     * FIRST when the tab's worker can serve the URL (installed +
+     * controlling + same-origin, bounded by the bridge's 8 s
+     * prepare deadline) and the editor opens with the drain
+     * attached — a failed / timed-out prepare opens the plain
+     * editor instead (HTTP fallback). Async: the editor opens once
+     * the prepare resolves (or immediately when the worker cannot
+     * serve the URL — the gate never delays a plain download).
+     * [mimeType] / [sizeBytes] are the capture's, when known (they
+     * tighten the prepare's `ready` validation); null = unknown.
+     */
+    fun openLinkDownloadEditor(url: String, mimeType: String?, sizeBytes: Long?)
 
     /**
      * Starts the hide-element picker on the current tab's page
@@ -604,12 +640,19 @@ interface NeoEngine {
      * replaces the URL on the SAME row and resumes it. The default
      * is false (no row replaced), so existing implementors keep
      * working.
+     *
+     * Spec 025 §10 (final re-audit F-1, 2026-12-03): [swPrepared]
+     * is the service-worker drain for a worker-served refreshed
+     * link — the engine holds it and the resumed worker drains it
+     * instead of fetching over HTTP. Null = a plain HTTP refresh.
+     * The default drops it (a test double never holds one).
      */
     suspend fun replaceUrlAndResume(
         id: Long,
         newUrl: String,
         fileName: String,
         folder: String?,
+        swPrepared: SwPreparedDrain? = null,
     ): Boolean = false
 
     /**
@@ -631,6 +674,16 @@ interface NeoEngine {
     fun redownload(id: Long) {}
     /** The manual "Refresh link" (§10): opens the referer tab with the row's DownloadInfo attached. */
     fun refreshLinkManually(id: Long) {}
+    /**
+     * Spec 025 UX-15 (R-4, 2026-12-03): per-download scheduling in
+     * the v2 list. The row menu's "Schedule" opens the dialog (the
+     * engine loads the row's current schedule first); Save persists
+     * + re-arms the scheduler; Remove clears it. Defaults are
+     * no-ops, so existing implementors keep working.
+     */
+    fun openScheduleDialog(id: Long, fileName: String) {}
+    fun saveSchedule(schedule: DownloadScheduleEntity) {}
+    fun removeSchedule(downloadId: Long) {}
     fun pauseAll() {}
     fun resumeAll() {}
     /**
@@ -839,6 +892,8 @@ class NeoState(private val engine: NeoEngine? = null) {
     var askBeforeRemove by mutableStateOf(true)
     /** Spec 025 Batch G1 (§9): the global skip-editor preference — a browser download starts directly without the editor. */
     var skipDownloadEditorGlobal by mutableStateOf(false)
+    /** Spec 025 §4/§9 (gap fix 2026-12-03, Gap 14): the blocked-download notice preference — the ad-blocker's 3000 ms snackbar shows only when this is on (1DM's `m9176(2)` gate). Default true. */
+    var showBlockedDownloadNotice by mutableStateOf(true)
     /** Spec 025 Batch G1 (UX-10): show the aggregate progress at the bottom of the Downloads list. */
     var showDownloadProgressAtBottom by mutableStateOf(false)
     /** Spec 025 Batch G1 (UX-10): show the floating download button on the Downloads list. */
@@ -2357,20 +2412,26 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** The blocked pop-up's URL for the notice (the §3.4 token's URL when known, else the opener's URL). */
     var blockedPopupUrl by mutableStateOf<String?>(null)
         private set
-    var blockedPopupKey by mutableStateOf(0)
+    /**
+     * Blocked pop-ups waiting behind the shown one (spec 025 Gap 13
+     * / re-audit R-3, 2026-12-03): the host queues held pop-ups
+     * FIFO and the notice shows the head plus this count.
+     */
+    var blockedPopupQueuedCount by mutableStateOf(0)
         private set
 
     /** The host blocked a pop-up — offers it back in the snackbar. */
-    fun showBlockedPopup(domain: String, popupUrl: String? = null) {
+    fun showBlockedPopup(domain: String, popupUrl: String? = null, queuedCount: Int = 0) {
         blockedPopupDomain = domain
         blockedPopupUrl = popupUrl
-        blockedPopupKey++
+        blockedPopupQueuedCount = queuedCount
     }
 
     /** The snackbar's "Show" — opens the held pop-up once. */
     fun showBlockedPopupOnce() {
         blockedPopupDomain = null
         blockedPopupUrl = null
+        blockedPopupQueuedCount = 0
         browserBridge?.showBlockedPopup()
     }
 
@@ -2378,13 +2439,20 @@ class NeoState(private val engine: NeoEngine? = null) {
     fun allowBlockedPopupForSite() {
         blockedPopupDomain = null
         blockedPopupUrl = null
+        blockedPopupQueuedCount = 0
         browserBridge?.allowPopupsForSite()
     }
 
-    /** Clears the snackbar (its auto-dismiss) and drops the held pop-up. */
+    /**
+     * The snackbar's "Dismiss" — drops the head held pop-up. The
+     * notice no longer auto-dismisses (Gap 13 / R-3): only the user
+     * dismisses it, and the bridge surfaces the next queued pop-up,
+     * if any, in its place.
+     */
     fun dismissBlockedPopup() {
         blockedPopupDomain = null
         blockedPopupUrl = null
+        blockedPopupQueuedCount = 0
         browserBridge?.dismissBlockedPopup()
     }
 
@@ -2398,8 +2466,14 @@ class NeoState(private val engine: NeoEngine? = null) {
     var blockedDownloadKey by mutableStateOf(0)
         private set
 
-    /** The ad-blocker blocked a download — the 3000 ms SnackBar with action. */
+    /**
+     * The ad-blocker blocked a download — the 3000 ms SnackBar with
+     * action. Gap 14 (2026-12-03): the notice is preference-gated
+     * (1DM's `m9176(2)`) — off means the block is silent, no
+     * snackbar at all.
+     */
     fun showBlockedDownload(url: String, rule: String?) {
+        if (!showBlockedDownloadNotice) return
         blockedDownloadUrl = url
         blockedDownloadRule = rule
         blockedDownloadKey++
@@ -2770,6 +2844,9 @@ class NeoState(private val engine: NeoEngine? = null) {
 
     /** The user cancelled the pending mobile-data download. */
     fun cancelWarnDownload() {
+        // The cancelled start never enqueues — its SW drain (if
+        // any) is closed instead of leaking the page-side stream.
+        pendingWarnCapture?.swPrepared?.close()
         pendingWarnCapture = null
         pendingWarnUrl = null
     }
@@ -2799,6 +2876,9 @@ class NeoState(private val engine: NeoEngine? = null) {
         }
         storageDenials++
         pendingStorageUrl = null
+        // The denied start never enqueues — its SW drain (if any)
+        // is closed instead of leaking the page-side stream.
+        pendingStorageCapture?.swPrepared?.close()
         pendingStorageCapture = null
         if (permanentlyDenied || storageDenials >= 2) {
             storageRationaleVisible = false
@@ -2973,22 +3053,30 @@ class NeoState(private val engine: NeoEngine? = null) {
     // ---- Download editor (spec 016, §6 — the 1DM editor dialog) ----
     /** Opens the editor for a detected media item (the capture flow's pick step). */
     fun openDownloadEditor(media: DetectedMedia) {
-        downloadEditorTarget = DownloadEditorTarget(
-            url = media.url,
-            fileName = fileNameOf(media.url),
-            mimeType = media.mimeType,
-            sizeBytes = media.sizeBytes,
-        )
+        openDownloadEditorForLink(media.url, media.mimeType, media.sizeBytes)
         mediaPanelOpen = false
     }
 
-    /** Opens the editor for an arbitrary link (the long-press menu's Download). */
-    fun openDownloadEditorForLink(url: String) {
+    /**
+     * Opens the editor for an arbitrary link (the long-press menu's Download).
+     * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): when a browser
+     * bridge is present, the HOST opens the editor — it prepares the
+     * SW drain first when the tab's worker can serve the URL, so a
+     * first-time worker-served download drains instead of fetching
+     * over plain HTTP. Without a bridge (tests / preview) the plain
+     * local editor opens, as before.
+     */
+    fun openDownloadEditorForLink(url: String, mimeType: String? = null, sizeBytes: Long? = null) {
+        val bridge = browserBridge
+        if (bridge != null) {
+            bridge.openLinkDownloadEditor(url.trim(), mimeType, sizeBytes)
+            return
+        }
         downloadEditorTarget = DownloadEditorTarget(
             url = url.trim(),
             fileName = fileNameOf(url.trim()),
-            mimeType = null,
-            sizeBytes = null,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
         )
     }
 
@@ -3053,16 +3141,21 @@ class NeoState(private val engine: NeoEngine? = null) {
     /**
      * Starts the editor's download: the name / folder / parts the user
      * picked, plus the browser session (referrer = the page,
-     * user-agent = the tab's UA, source = BROWSER). The cookie
-     * reference stays null until the Phase 3.6 credential store
-     * exists (the same honest gap as `DownloadCapture` — a
-     * login-protected capture enqueues without a session and the
-     * engine 403s, rather than a cookie value leaking into the row).
-     * The same start gates as [startDownload] apply (roaming / cap /
+     * user-agent = the tab's UA, source = BROWSER). The session cookie
+     * + page request headers travel with the request (Gap 2) — the
+     * engine moves the cookie into the credential store at enqueue
+     * and stores only the alias on the row, so a login-protected
+     * capture no longer enqueues without a session and 403s. The
+     * same start gates as [startDownload] apply (roaming / cap /
      * warn). A blob target does NOT enqueue — the host hands it to the
      * core, which reads the bytes out of the page. A refresh target
      * does NOT enqueue either — the dialog calls
      * [confirmRefreshDownloadEditor] instead (same row, new URL).
+     *
+     * The request is built BEFORE the editor closes (Gap 1): the
+     * host's `onDownloadEditorClosed` must see
+     * [lastConfirmedSwPreparedId] already set, or it would close a
+     * SW drain the engine now owns.
      */
     fun confirmDownloadEditor(
         name: String,
@@ -3079,11 +3172,11 @@ class NeoState(private val engine: NeoEngine? = null) {
     ) {
         val target = downloadEditorTarget ?: return
         val blobRequest = downloadEditorBlobRequest
-        // The editor closes on confirm (the callback releases the
-        // blob the host retained while the editor was open).
-        closeDownloadEditor()
         val cleanName = name.trim().ifBlank { fileNameOf(target.url) }
         if (target.isBlob) {
+            // The editor closes on confirm (the callback releases the
+            // blob the host retained while the editor was open).
+            closeDownloadEditor()
             if (blobRequest != null) onConfirmBlobDownload?.invoke(blobRequest, cleanName)
             return
         }
@@ -3108,7 +3201,28 @@ class NeoState(private val engine: NeoEngine? = null) {
             audioUri = audioUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.audioUrl,
             referrer = target.referer?.takeIf { it.isNotBlank() }
                 ?: pageUrl?.takeIf { it.isNotBlank() && it != "about:blank" },
-            userAgent = browserUserAgent,
+            // Gap 17 (2026-12-03): the CAPTURED user-agent wins —
+            // the global browserUserAgent is the CURRENT tab's UA,
+            // which may have changed since the capture (a tab
+            // switch, a desktop-mode toggle on another tab).
+            userAgent = target.userAgent?.takeIf { it.isNotBlank() } ?: browserUserAgent,
+            // Gap 2 (2026-12-03): the session cookie + page request
+            // headers travel with the request. The cookie rides as a
+            // CharArray (never a String — a data class's toString
+            // would print a String into logs); the engine moves it
+            // into the credential store at enqueue, stores only the
+            // alias on the row, and wipes the array. Sensitive
+            // headers are stripped before storing (the engine drops
+            // them again on the read side).
+            sessionCookie = target.cookies?.takeIf { it.isNotBlank() }?.toCharArray(),
+            additionalHeaders = DownloadHandoff.stripSensitiveHeaders(target.additionalHeaders),
+            // Gap 17 (2026-12-03): the listener's Content-Disposition
+            // travels too (the engine's filename fallback).
+            contentDisposition = target.contentDisposition,
+            // Gap 1 (2026-12-03): the SW drain travels too — the
+            // engine drains the worker's stream instead of fetching
+            // the URL over plain HTTP.
+            swPrepared = target.swPrepared,
             sourceType = if (target.isServiceWorker) SourceType.SERVICE_WORKER else SourceType.BROWSER,
             // Spec 022 (S-4 / A-02): a download started from an
             // incognito tab is tagged so it never enters history.
@@ -3118,7 +3232,59 @@ class NeoState(private val engine: NeoEngine? = null) {
             hidden = hidden || target.hidden,
             systemDownload = systemDownload || target.systemDownload,
         )
+        // The confirmed SW Prepared's id, recorded BEFORE the editor
+        // closes: the host's onDownloadEditorClosed must not close a
+        // drain the engine now owns (a dismiss closes it instead).
+        lastConfirmedSwPreparedId = request.swPrepared?.id
+        // The editor closes on confirm (the callback releases the
+        // blob the host retained while the editor was open).
+        closeDownloadEditor()
         startCapture(request)
+    }
+
+    /**
+     * The SW Prepared id the editor's last confirm handed to the
+     * engine (spec 025 §4/§9, gap fix 2026-12-03, Gap 1): the host
+     * reads it in `onDownloadEditorClosed` to tell a confirm
+     * (engine owns the drain — do not close) from a dismiss (close
+     * the drain, or the page-side stream leaks). Null = the last
+     * editor close was not a SW confirm.
+     */
+    var lastConfirmedSwPreparedId: String? = null
+        private set
+
+    /**
+     * Shares the editor's link WITH its link info (spec 025 §4/§9,
+     * gap fix 2026-12-03, Gap 18): the filename + URL + audio leg +
+     * referrer — the same context the row itself carries — instead
+     * of the bare URL. Cookies / auth headers are never shared
+     * (session secrets). The bridge's plain `shareUrl` stays
+     * bare-URL (the History screen uses it).
+     */
+    fun shareEditorLink() {
+        val target = downloadEditorTarget ?: return
+        browserBridge?.shareUrl(
+            DownloadHandoff.formatLinkInfo(
+                fileName = target.fileName,
+                url = target.url,
+                audioUrl = target.audioUrl,
+                referer = target.referer,
+            ),
+            target.fileName,
+        )
+    }
+
+    /** Copies the editor's link info (see [shareEditorLink]). */
+    fun copyEditorLink() {
+        val target = downloadEditorTarget ?: return
+        browserBridge?.copyLink(
+            DownloadHandoff.formatLinkInfo(
+                fileName = target.fileName,
+                url = target.url,
+                audioUrl = target.audioUrl,
+                referer = target.referer,
+            ),
+        )
     }
 
     /**
@@ -3135,17 +3301,35 @@ class NeoState(private val engine: NeoEngine? = null) {
     ): Boolean {
         val target = downloadEditorTarget ?: return false
         val refreshId = target.refreshDownloadId ?: return false
+        // Spec 025 §10 (final re-audit F-1, 2026-12-03): the
+        // confirmed SW drain belongs to the engine now — record
+        // its id BEFORE the editor closes, so the host's
+        // onDownloadEditorClosed does not close a drain the engine
+        // owns (same ordering as confirmDownloadEditor).
+        lastConfirmedSwPreparedId = target.swPrepared?.id
         closeDownloadEditor()
         val cleanName = name.trim().ifBlank { fileNameOf(target.url) }
         val cleanFolder = folder?.trim()?.takeIf { it.isNotBlank() }
         if (cleanFolder != null) recordFolderUsed(cleanFolder)
-        val engine = this.engine ?: return false
-        return engine.replaceUrlAndResume(
+        val engine = this.engine
+        if (engine == null) {
+            // No engine took the drain — close it here, or the
+            // page-side stream leaks.
+            target.swPrepared?.close()
+            return false
+        }
+        val ok = engine.replaceUrlAndResume(
             refreshId,
             videoUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.url,
             cleanName,
             cleanFolder,
+            target.swPrepared,
         )
+        if (!ok) {
+            // The row is gone — the engine never took the drain.
+            target.swPrepared?.close()
+        }
+        return ok
     }
 
     /**
@@ -3185,6 +3369,12 @@ class NeoState(private val engine: NeoEngine? = null) {
             systemDownload = info.systemDownload,
             hidden = info.hidden,
             folder = info.folder,
+            // Gap 17 (2026-12-03): the captured UA travels into the
+            // editor — the confirm uses THIS, never the global.
+            userAgent = info.userAgent,
+            // Gap 1 (2026-12-03): the SW drain travels into the
+            // editor — the confirm passes it to the engine.
+            swPrepared = info.swPrepared,
         )
     }
 
@@ -3203,12 +3393,30 @@ class NeoState(private val engine: NeoEngine? = null) {
             audioUri = info.audioUrl,
             referrer = info.referer?.takeIf { it.isNotBlank() }
                 ?: pageUrl?.takeIf { it.isNotBlank() && it != "about:blank" },
-            userAgent = info.userAgent ?: browserUserAgent,
+            // Gap 17 (2026-12-03): the CAPTURED user-agent wins —
+            // the global browserUserAgent is the CURRENT tab's UA.
+            userAgent = info.userAgent?.takeIf { it.isNotBlank() } ?: browserUserAgent,
+            // Gap 2 (2026-12-03): the session cookie + page request
+            // headers travel with the request (see confirmDownloadEditor
+            // — the engine moves the cookie into the credential store
+            // at enqueue and wipes the array).
+            sessionCookie = info.cookies?.takeIf { it.isNotBlank() }?.toCharArray(),
+            additionalHeaders = DownloadHandoff.stripSensitiveHeaders(info.additionalHeaders),
+            // Gap 17 (2026-12-03): the listener's Content-Disposition
+            // travels too (the engine's filename fallback).
+            contentDisposition = info.contentDisposition,
+            // Gap 1 (2026-12-03): the SW drain travels too — the
+            // engine drains the worker's stream instead of fetching
+            // the URL over plain HTTP.
+            swPrepared = info.swPrepared,
             sourceType = if (info.isServiceWorker) SourceType.SERVICE_WORKER else SourceType.BROWSER,
             incognito = currentBrowserTab?.isIncognito == true,
             hidden = info.hidden,
             systemDownload = info.systemDownload,
         )
+        // Gap 1 (2026-12-03): the confirm record — the direct start
+        // has no editor close, but the field stays truthful.
+        lastConfirmedSwPreparedId = request.swPrepared?.id
         startCapture(request)
     }
 
@@ -3221,19 +3429,33 @@ class NeoState(private val engine: NeoEngine? = null) {
         // Beta Bug 3: storage permission first (Fulguris shape) — the
         // start is held and the host asks, then re-enters here on grant.
         if (needsStoragePermission()) {
+            // A displaced held start never enqueues, so its SW drain
+            // is closed here instead of leaking (a Prepared holds a
+            // live page-side stream against the bridge's open budget).
+            pendingStorageCapture?.swPrepared?.close()
             pendingStorageCapture = request
             storageLaunchRequest++
             return
         }
         if (shouldBlockRoamingStart(stopOnRoaming, isRoaming)) {
+            // Gap 2 (2026-12-03): a dropped request never enqueues,
+            // so its session cookie is wiped here instead of at
+            // enqueue (the value is never stored, never logged).
+            request.sessionCookie?.fill('\u0000')
+            // The same drop closes a prepared SW drain (a Prepared
+            // holds a live page-side stream — never leaked).
+            request.swPrepared?.close()
             toast("Roaming is on — downloads are paused until you are back on your home network")
             return
         }
         if (isDailyCapReached(dailyCapUsedBytes, dailyCapBytes)) {
+            request.sessionCookie?.fill('\u0000')
+            request.swPrepared?.close()
             toast("Daily mobile data cap reached")
             return
         }
         if (shouldWarnBeforeData(warnBeforeData, activeIsWifi)) {
+            pendingWarnCapture?.swPrepared?.close()
             pendingWarnCapture = request
             return
         }
@@ -3318,6 +3540,15 @@ class NeoState(private val engine: NeoEngine? = null) {
         private set
 
     /**
+     * Audit A7 (2026-12-03): the exception detail for the
+     * tab-creation error dialog — 1DM's dialog content is the error
+     * message + the exception class. Null when the dialog shows
+     * without a detail (or is not showing).
+     */
+    var tabCreateFailedDetail by mutableStateOf<String?>(null)
+        private set
+
+    /**
      * Spec 025 H (§15): the ask-before-open-new-tab confirm — the
      * domain asking, or null when no confirm is showing. The host
      * holds the pop-up transport until the user answers; a denial
@@ -3343,9 +3574,10 @@ class NeoState(private val engine: NeoEngine? = null) {
         browserBridge?.answerOpenTabConfirm(false)
     }
 
-    /** A tab could not be created — shows the error dialog. */
-    fun showTabCreateFailed() {
+    /** A tab could not be created — shows the error dialog (audit A7: with the exception detail). */
+    fun showTabCreateFailed(detail: String? = null) {
         tabCreateFailed = true
+        tabCreateFailedDetail = detail?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -3354,6 +3586,7 @@ class NeoState(private val engine: NeoEngine? = null) {
      */
     fun dismissTabCreateFailed() {
         tabCreateFailed = false
+        tabCreateFailedDetail = null
         browserBridge?.onTabCreateFailedDismissed()
     }
 
@@ -3594,6 +3827,28 @@ class NeoState(private val engine: NeoEngine? = null) {
     fun redownload(id: Long) { engine?.redownload(id) }
     /** The manual "Refresh link" (§10): opens the referer tab with the row's DownloadInfo attached. */
     fun refreshLinkManually(id: Long) { engine?.refreshLinkManually(id) }
+
+    // ---- Spec 025 UX-15 (R-4, 2026-12-03): per-download scheduling ----
+    // The v2 row menu's "Schedule" opens the existing ScheduleDialog
+    // (feature-downloads) for the row; the engine loads the row's
+    // current schedule, persists the save, re-arms the scheduler,
+    // and closes the dialog — the same persist + re-arm the old
+    // DownloadsListViewModel.saveSchedule performs, through this
+    // screen's own engine seam instead of that unhosted ViewModel.
+
+    /** The open schedule dialog's target + current row (null = closed). */
+    var scheduleDialog: DownloadsListViewModel.ScheduleDialogState? by mutableStateOf(null)
+        private set
+
+    /** The engine sets the dialog state once it has loaded the row's current schedule. */
+    fun showScheduleDialog(state: DownloadsListViewModel.ScheduleDialogState) {
+        scheduleDialog = state
+    }
+
+    fun openScheduleDialog(d: Download) { engine?.openScheduleDialog(d.id, d.name) }
+    fun saveSchedule(schedule: DownloadScheduleEntity) { engine?.saveSchedule(schedule) }
+    fun removeSchedule(downloadId: Long) { engine?.removeSchedule(downloadId) }
+    fun closeScheduleDialog() { scheduleDialog = null }
 
     /** Moves a row one step up in the manual order (swaps priorities with the row above it). */
     fun moveDownloadUp(id: Long) {

@@ -5,14 +5,17 @@ import com.dreamsofts.neodm.data.DownloadRepository
 import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.PostDownloadFileOps
+import com.dreamsofts.neodm.engine.SwPreparedDrain
 import com.dreamsofts.neodm.engine.ProxyOverride
 import com.dreamsofts.neodm.engine.PublishedFileOps
 import com.dreamsofts.neodm.network.ProbeResult
 import com.dreamsofts.neodm.runtime.CredentialRef
+import com.dreamsofts.neodm.runtime.CredentialStore
 import java.net.URLConnection
 import javax.crypto.BadPaddingException
 import javax.crypto.IllegalBlockSizeException
@@ -191,6 +194,19 @@ interface DownloadCommands {
     suspend fun exportLinks(ids: List<Long>): List<Pair<String, String>>
 
     /**
+     * Spec 025 §26 (`fileMissing`): scans the finished rows'
+     * published files and flags the ones deleted outside the app.
+     * Only COMPLETED rows with a `publishedUri` are checked (a row
+     * still downloading has no published file yet). Returns how many
+     * rows were newly flagged missing. A flagged row whose file is
+     * back is recovered (the flag clears). Without published-file
+     * access (`publishedFileOps` null) this is a no-op returning 0 —
+     * it never guesses from a failed lookup. The decision of which
+     * rows flip lives in [FileMissingScanner] (pure, unit-tested).
+     */
+    suspend fun scanMissingFiles(): Int
+
+    /**
      * Spec 025 §10: the expired-link refresh's confirm — replaces
      * the URL on the SAME row (old folder + filename kept, the new
      * URL + a fresh probe) and resumes it. Returns false when the
@@ -198,12 +214,18 @@ interface DownloadCommands {
      * name + size + ETag against the stored row (match → resume at
      * the same offset, mismatch → restart with
      * `REFRESHED_FILE_CHANGED`).
+     *
+     * Spec 025 §10 (final re-audit F-1, 2026-12-03): [swPrepared]
+     * is the service-worker drain for a worker-served refreshed
+     * link — the engine holds it and the resumed worker drains it
+     * instead of fetching over HTTP. Null = a plain HTTP refresh.
      */
     suspend fun replaceUrlAndResume(
         id: Long,
         newUrl: String,
         fileName: String,
         folder: String?,
+        swPrepared: SwPreparedDrain? = null,
     ): Boolean
 
     /**
@@ -239,6 +261,14 @@ class DefaultDownloadCommands(
     private val publishedFileOps: PublishedFileOps? = null,
     /** Renames a published file by MediaStore URI (injected by :app). Null = unavailable. */
     private val renamePublishedFile: ((String, String) -> Boolean)? = null,
+    /**
+     * Spec 025 §9.1 (re-audit R-5, 2026-12-03): the credential store
+     * behind the row's session-cookie alias. Every browser download
+     * mints a fresh `browser-cookie-<uuid>` alias at enqueue (one
+     * alias per row — see [remove]), so the alias is deleted with the
+     * row. Null = no store wired (tests); the row is still deleted.
+     */
+    private val credentialStore: CredentialStore? = null,
 ) : DownloadCommands {
 
     override fun list(): Flow<List<DownloadSummary>> = engine.observeAll()
@@ -273,6 +303,19 @@ class DefaultDownloadCommands(
         engine.pause(id)
         engine.cancel(id)
         repository.delete(id)
+        // Spec 025 §9.1 (re-audit R-5, 2026-12-03): the row's
+        // session-cookie alias dies with the row — otherwise every
+        // browser download leaks one Keystore entry forever. The
+        // alias is per-row (one `browser-cookie-<uuid>` minted per
+        // enqueue, one row per enqueue — EngineImpl enqueue /
+        // enqueuePlaylist; no path copies an alias onto another row),
+        // so no other row can still need it. Best-effort: a store
+        // failure never fails the remove. The row's FTP / proxy refs
+        // are NOT removed here — those are user-owned shared
+        // credentials, not per-row aliases.
+        row.cookieRef?.takeIf { it.isNotBlank() }?.let { alias ->
+            runCatching { credentialStore?.remove(CredentialRef(alias)) }
+        }
         if (deleteFiles) {
             row.publishedUri?.let { uri ->
                 runCatching { deletePublishedFile?.invoke(uri) }
@@ -543,16 +586,48 @@ class DefaultDownloadCommands(
             repository.get(id)?.let { row -> row.fileName to row.url }
         }
 
+    override suspend fun scanMissingFiles(): Int {
+        val ops = publishedFileOps ?: return 0
+        val rows = repository.getByStatuses(listOf(DownloadStatus.COMPLETED))
+        val now = System.currentTimeMillis()
+        val result = FileMissingScanner.scan(rows) { uri -> ops.queryPublished(uri) != null }
+        for (id in result.missingIds) {
+            repository.get(id)?.let { row ->
+                repository.update(row.copy(fileMissing = true, updatedAt = now))
+            }
+        }
+        for (id in result.recoveredIds) {
+            repository.get(id)?.let { row ->
+                repository.update(row.copy(fileMissing = false, updatedAt = now))
+            }
+        }
+        return result.missingIds.size
+    }
+
     override suspend fun replaceUrlAndResume(
         id: Long,
         newUrl: String,
         fileName: String,
         folder: String?,
+        swPrepared: SwPreparedDrain?,
     ): Boolean {
         val row = repository.get(id) ?: return false
         val cleanUrl = newUrl.trim()
         if (cleanUrl.isEmpty()) return false
         val now = System.currentTimeMillis()
+        // Spec 025 §10 (final re-audit F-1, 2026-12-03): a
+        // worker-served refreshed link resumes from the drain,
+        // not HTTP — hand it to the engine BEFORE the resume, so
+        // the worker takes it. The row was read first, so a drain
+        // is never stored for a row that no longer exists (a false
+        // return above leaves the drain with the caller, which
+        // closes it). A playlist row cannot use a drain
+        // (runPlaylist runs before the drain take) — close it
+        // instead of stranding it in the engine's map.
+        if (swPrepared != null) {
+            if (row.transferKind == TransferKind.PLAYLIST) swPrepared.close()
+            else engine.attachSwDrain(id, swPrepared)
+        }
         // The new URL replaces the old one on the SAME row (the old
         // folder + filename are kept); the probe evidence belongs to
         // the old URL, so it is cleared — the engine re-probes the

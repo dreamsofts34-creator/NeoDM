@@ -28,6 +28,18 @@ data class RefreshedLink(
      * construction compiles unchanged.
      */
     val segments: List<PlaylistSegmentInput>? = null,
+    /**
+     * Spec 025 §10 (final re-audit F-1, 2026-12-03): the
+     * service-worker drain for the fresh URL, when the page's
+     * worker served the re-capture (the AUTO refresh path). The
+     * engine stores it in `swDrains` and the resumed worker
+     * drains it instead of fetching the fresh URL over plain
+     * HTTP — a worker-only URL has no HTTP body to fetch. Null
+     * = a plain HTTP refresh (unchanged behaviour). The drain is
+     * single-use; whoever builds this link hands ownership to
+     * the engine, which closes a never-started drain on cancel.
+     */
+    val swPrepared: SwPreparedDrain? = null,
 )
 
 /**

@@ -10,7 +10,25 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.core.app.ApplicationProvider
+import androidx.webkit.ScriptHandler
+import com.dreamsofts.neodm.browser.CaptureOrigin
+import com.dreamsofts.neodm.data.DownloadEntity
+import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.SourceType
+import com.dreamsofts.neodm.engine.EnqueueRequest
+import com.dreamsofts.neodm.engine.RefreshedLink
+import com.dreamsofts.neodm.engine.SwPreparedDrain
+import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
+import com.dreamsofts.neodm.fulguris.sw.ServiceWorkerDownloadBridge
+import com.dreamsofts.neodm.fulguris.sw.SwBridgeDeps
+import com.dreamsofts.neodm.fulguris.sw.SwCancellable
+import com.dreamsofts.neodm.fulguris.sw.SwTimeoutScheduler
+import com.dreamsofts.neodm.fulguris.view.WebPageTab
+import com.neodm.ui.model.NeoEngine
 import com.neodm.ui.model.NeoState
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -21,6 +39,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -295,6 +314,730 @@ class FulgurisBrowserHandoffTest {
         assertNull(fresh.tabIdForUrl("https://example.com"))
     }
 
+    // ---- Spec 025 §4/§9 (gap fix 2026-12-03, Gap 16) ----
+
+    @Test
+    fun `take pending sw prepared for another url leaves it pending`() {
+        val (_, host, _) = hostWithParentTab()
+        val bridge = ServiceWorkerDownloadBridge()
+        val prepared = bridge.Prepared(
+            id = "sw-16",
+            url = "https://cdn.example.com/clip.mp4",
+            mime = "video/mp4",
+            disposition = null,
+            expectedLength = 1024L,
+            onReady = {},
+        )
+        host.onServiceWorkerDownloadReady(prepared)
+        // Peek sees it without taking it.
+        assertEquals(prepared, host.peekPendingSwPrepared())
+        // A take for a DIFFERENT url leaves it alone — the old
+        // shape took it unconditionally and dropped it on the URL
+        // mismatch, leaking the page-side stream.
+        assertNull(host.takePendingSwPreparedFor("https://cdn.example.com/other.mp4"))
+        assertEquals(prepared, host.peekPendingSwPrepared())
+        // A take for ITS url takes it — and only once.
+        assertEquals(prepared, host.takePendingSwPreparedFor("https://cdn.example.com/clip.mp4"))
+        assertNull(host.peekPendingSwPrepared())
+        assertNull(host.takePendingSwPreparedFor("https://cdn.example.com/clip.mp4"))
+    }
+
+    // ---- Spec 025 §4 (SW trigger fix 2026-12-03, R-1) ----
+    //
+    // The deadlock: the ONLY production caller of
+    // `prepareServiceWorkerDownload` was gated on
+    // `link.servedByServiceWorker`, whose ONLY producers fired
+    // AFTER a prepare succeeded — so no first download ever
+    // prepared and every worker-served download fetched over plain
+    // HTTP. These tests drive the trigger with a fake installed +
+    // controlled bridge on the real tab and prove a FIRST download
+    // of a worker-served URL prepares through the worker and the
+    // engine consumes the Prepared — with no captured link, no
+    // prior prepare, and the flag never involved.
+
+    /** A fake engine that records the capture requests it is given. */
+    private class FakeEngine : NeoEngine {
+        val captures = mutableListOf<EnqueueRequest>()
+        /** A manual refresh confirm (`replaceUrlAndResume`) it was given. */
+        data class RefreshReplacement(
+            val id: Long,
+            val newUrl: String,
+            val fileName: String,
+            val folder: String?,
+            val swPrepared: SwPreparedDrain?,
+        )
+        val refreshReplacements = mutableListOf<RefreshReplacement>()
+        override fun start(url: String) {}
+        override fun pause(id: Long) {}
+        override fun resume(id: Long) {}
+        override fun startCapture(request: EnqueueRequest) {
+            captures += request
+        }
+        override suspend fun replaceUrlAndResume(
+            id: Long,
+            newUrl: String,
+            fileName: String,
+            folder: String?,
+            swPrepared: SwPreparedDrain?,
+        ): Boolean {
+            refreshReplacements += RefreshReplacement(id, newUrl, fileName, folder, swPrepared)
+            return true
+        }
+    }
+
+    /** A manual SW timeout scheduler: the bridge's 8 s prepare timeout only fires when the test fires it. */
+    private class ManualSwScheduler : SwTimeoutScheduler {
+        data class Task(val delayMs: Long, val task: () -> Unit, var cancelled: Boolean = false)
+
+        val tasks = mutableListOf<Task>()
+        override fun schedule(delayMs: Long, task: () -> Unit): SwCancellable {
+            val t = Task(delayMs, task)
+            tasks.add(t)
+            return SwCancellable { t.cancelled = true }
+        }
+
+        fun pending(): List<Task> = tasks.filter { !it.cancelled }
+    }
+
+    /** A [ScriptHandler] that records `remove()`. */
+    private class FakeSwScriptHandler : ScriptHandler {
+        override fun remove() {}
+    }
+
+    /** The fake SW platform: records every command the bridge sends the page; installs without a real provider. */
+    private class FakeSwPlatform {
+        val evaluateScripts = mutableListOf<String>()
+        val scheduler = ManualSwScheduler()
+        private var n = 0
+        val deps = SwBridgeDeps(
+            clock = { System.currentTimeMillis() },
+            randomUuid = { "uuid${n++}" },
+            featureSupported = { true },
+            binarySupported = true,
+            isMainThread = { Looper.myLooper() == Looper.getMainLooper() },
+            mainThreadRunner = { it.run() },
+            timeoutScheduler = scheduler,
+            evaluateJavascript = { evaluateScripts.add(it) },
+            setServiceWorkerClient = {},
+            addWebMessageListener = { _, _, _, _ -> },
+            removeWebMessageListener = { _, _ -> },
+            addDocumentStartScript = { _, _, _ -> FakeSwScriptHandler() },
+            removeDocumentStartScript = { it.remove() },
+        )
+    }
+
+    /** Bridges installed by the SW-trigger tests (destroyed after each test). */
+    private val installedSwBridges = mutableListOf<ServiceWorkerDownloadBridge>()
+
+    @After
+    fun tearDownSwBridges() {
+        installedSwBridges.forEach { runCatching { it.destroy() } }
+        installedSwBridges.clear()
+    }
+
+    /**
+     * Installs a fake SW bridge on the current tab: installed, with
+     * the page's document known and controlled (a worker-controlled
+     * page at https://example.com). Returns the bridge + platform.
+     * The tab's setter is private (production installs the bridge
+     * itself in `createWebView`), so the test sets the backing field
+     * by reflection — test-only, no production seam.
+     */
+    private fun installSwBridge(host: FulgurisBrowserHost, parentId: Int): Pair<ServiceWorkerDownloadBridge, FakeSwPlatform> {
+        val platform = FakeSwPlatform()
+        val bridge = ServiceWorkerDownloadBridge(platform.deps)
+        val view = host.engineWebView(parentId)!!
+        assertTrue(bridge.install(view))
+        bridge.receiveHello("doc-1", "https://example.com", true)
+        val field = WebPageTab::class.java.getDeclaredField("serviceWorkerBridge")
+        field.isAccessible = true
+        field.set(host.currentTab()!!, bridge)
+        installedSwBridges += bridge
+        return bridge to platform
+    }
+
+    /** Like [hostWithParentTab], but with a recording engine + the warn gate off (the confirm must enqueue). */
+    private fun hostWithEngineTab(parentUrl: String = "https://example.com"): Triple<NeoState, FulgurisBrowserHost, FakeEngine> {
+        val engine = FakeEngine()
+        val state = NeoState(engine = engine)
+        state.warnBeforeData = false
+        val host = FulgurisBrowserHost(context, state)
+        state.browserBridge = host
+        awaitReady(host)
+        assertTrue("the core must finish restoring before tabs open", host.tabsReady)
+        host.openTab(parentUrl, incognito = false)
+        return Triple(state, host, engine)
+    }
+
+    /** Pumps the main looper for [ms] of real time, in slices (real sleeps let background work land). */
+    private fun pump(ms: Long) {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            Thread.sleep(20)
+        }
+    }
+
+    /** The Prepared id of the `prepare` command the bridge sent the page (parsed from the recorded script). */
+    private fun prepareIdFrom(platform: FakeSwPlatform): String {
+        val script = platform.evaluateScripts.last { it.contains("\"prepare\"") }
+        val payload = JSONObject(script.substringAfter("(", "").substringBeforeLast(")"))
+        assertEquals("prepare", payload.optString("operation"))
+        return payload.optString("id")
+    }
+
+    /** A `ready` message for the prepared download (the worker validated the fetch). */
+    private fun readyJson(id: String, url: String, mime: String = "video/mp4", length: Long = 1024L) =
+        JSONObject().apply {
+            put("kind", "ready")
+            put("document", "doc-1")
+            put("id", id)
+            put("url", url)
+            put("status", 200)
+            put("redirected", false)
+            put("mime", mime)
+            put("disposition", "")
+            put("length", length)
+        }.toString()
+
+    /** A `fallback` message for the prepared download (the worker cannot serve it). */
+    private fun fallbackJson(id: String) =
+        JSONObject().apply {
+            put("kind", "fallback")
+            put("document", "doc-1")
+            put("id", id)
+        }.toString()
+
+    /** A listener download request for a worker-served file. */
+    private fun downloadRequest(url: String) = BrowserDownloadRequest(
+        url = url,
+        filename = "clip.mp4",
+        mimeType = "video/mp4",
+        contentLength = 1024L,
+        userAgent = "TestUA/1.0",
+        referer = "https://example.com/watch",
+        cookies = null,
+        isBlob = false,
+    )
+
+    @Test
+    fun `first download of a worker-served url prepares through the worker and the editor carries the drain`() {
+        val (state, host, engine) = hostWithEngineTab()
+        val parentId = host.currentTabId!!
+        val (bridge, platform) = installSwBridge(host, parentId)
+        val url = "https://example.com/clip.mp4"
+        // No captured link, no prior prepare, the flag does not
+        // exist for this URL — the trigger must fire on first sight.
+        assertTrue(host.currentCapturedLinks().none { it.url == url })
+        assertNull(host.peekPendingSwPrepared())
+        host.onDownloadRequested(downloadRequest(url))
+        // The prepare runs BEFORE the editor opens: the command is
+        // on the wire while the hand-off awaits it.
+        pump(300)
+        assertTrue(platform.evaluateScripts.any { it.contains("\"prepare\"") })
+        val preparedId = prepareIdFrom(platform)
+        // The worker answers ready — the hand-off takes the drain.
+        bridge.receiveText(readyJson(preparedId, url))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(url, target!!.url)
+        assertTrue(target.isServiceWorker)
+        assertEquals(preparedId, target.preparedId)
+        assertNotNull(target.swPrepared)
+        assertEquals(preparedId, target.swPrepared!!.id)
+        assertNull(host.peekPendingSwPrepared())
+        // Start hands the drain to the engine (not an HTTP fetch).
+        state.confirmDownloadEditor("clip.mp4", null, null)
+        assertEquals(1, engine.captures.size)
+        val request = engine.captures[0]
+        assertEquals(url, request.url)
+        assertEquals(preparedId, request.swPrepared?.id)
+        assertEquals(SourceType.SERVICE_WORKER, request.sourceType)
+        assertEquals(preparedId, state.lastConfirmedSwPreparedId)
+    }
+
+    @Test
+    fun `sw download opens the editor even when the editor is skipped globally`() {
+        // §9: blob / data-URI / SW always open the editor — the skip
+        // preference never direct-starts a worker-served download
+        // (the live stream is held by the editor while the user
+        // decides). The drain still reaches the engine on Start.
+        val (state, host, engine) = hostWithEngineTab()
+        state.skipDownloadEditorGlobal = true
+        val parentId = host.currentTabId!!
+        val (bridge, platform) = installSwBridge(host, parentId)
+        val url = "https://example.com/clip.mp4"
+        host.onDownloadRequested(downloadRequest(url))
+        pump(300)
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(readyJson(preparedId, url))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(preparedId, target!!.swPrepared?.id)
+        assertTrue(target.isServiceWorker)
+        state.confirmDownloadEditor("clip.mp4", null, null)
+        assertEquals(1, engine.captures.size)
+        assertEquals(preparedId, engine.captures[0].swPrepared?.id)
+        assertEquals(SourceType.SERVICE_WORKER, engine.captures[0].sourceType)
+    }
+
+    @Test
+    fun `download without a worker falls back to http with no prepare attempted`() {
+        val (state, host, engine) = hostWithEngineTab()
+        val url = "https://example.com/clip.mp4"
+        host.onDownloadRequested(downloadRequest(url))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(url, target!!.url)
+        assertFalse(target.isServiceWorker)
+        assertNull(target.swPrepared)
+        assertNull(target.preparedId)
+        // The editor still opens — a plain download is never gated on the worker.
+        state.confirmDownloadEditor("clip.mp4", null, null)
+        assertEquals(1, engine.captures.size)
+        assertNull(engine.captures[0].swPrepared)
+        assertEquals(SourceType.BROWSER, engine.captures[0].sourceType)
+    }
+
+    @Test
+    fun `failed prepare falls back to http without waiting out the deadline`() {
+        val (state, host, engine) = hostWithEngineTab()
+        val parentId = host.currentTabId!!
+        val (bridge, platform) = installSwBridge(host, parentId)
+        val url = "https://example.com/clip.mp4"
+        val startedAt = System.currentTimeMillis()
+        host.onDownloadRequested(downloadRequest(url))
+        pump(300)
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(fallbackJson(preparedId))
+        // The editor must open on the HTTP path well inside the 8 s
+        // prepare deadline — the failed prepare fails fast, it never
+        // parks the download until the timeout.
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertNull(target!!.swPrepared)
+        assertFalse(target.isServiceWorker)
+        assertTrue(System.currentTimeMillis() - startedAt < 5000L)
+    }
+
+    @Test
+    fun `editor opened for a link prepares first on first sight`() {
+        val (state, host, engine) = hostWithEngineTab()
+        val parentId = host.currentTabId!!
+        val (bridge, platform) = installSwBridge(host, parentId)
+        val url = "https://example.com/clip.mp4"
+        // The Grabber / media-sheet / long-press path: no listener
+        // request, no prior prepare — the editor-open prepares.
+        state.openDownloadEditorForLink(url, "video/mp4", 1024L)
+        pump(300)
+        assertTrue(platform.evaluateScripts.any { it.contains("\"prepare\"") })
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(readyJson(preparedId, url))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(preparedId, target!!.swPrepared?.id)
+        assertTrue(target.isServiceWorker)
+        state.confirmDownloadEditor("clip.mp4", null, null)
+        assertEquals(1, engine.captures.size)
+        assertEquals(preparedId, engine.captures[0].swPrepared?.id)
+        assertEquals(SourceType.SERVICE_WORKER, engine.captures[0].sourceType)
+    }
+
+    @Test
+    fun `capture on a worker-controlled tab marks the link sw-servable at capture time`() {
+        val (_, host, _) = hostWithParentTab()
+        val parentId = host.currentTabId!!
+        installSwBridge(host, parentId)
+        val url = "https://example.com/clip.mp4"
+        assertTrue(host.grabDownloadLink(listOf(url), listOf(0)))
+        val link = host.currentCapturedLinks().firstOrNull { it.url == url }
+        assertNotNull(link)
+        assertTrue(link!!.servedByServiceWorker)
+        assertEquals(CaptureOrigin.SERVICE_WORKER, link.origin)
+    }
+
+    // ---- Spec 025 §4 (SW multi-select fix 2026-12-03, R-1 residual) ----
+    //
+    // The Grabber multi-select direct start (`startGrabberDownloads`)
+    // bypassed both the hand-off and the editor, so a worker-served
+    // URL in a multi-select batch fetched over plain HTTP. These
+    // tests drive the per-link prepare at enqueue time: a
+    // worker-servable link drains through the worker, a
+    // non-servable link starts over plain HTTP with no prepare
+    // attempted, and a failed prepare falls back to HTTP.
+
+    /** A multi-select request for [url], as the repository builds it. */
+    private fun multiRequest(url: String, name: String) = EnqueueRequest(
+        url = url,
+        fileNameOverride = name,
+        sourceType = SourceType.BROWSER,
+    )
+
+    @Test
+    fun `multi-select direct start of a worker-servable url drains through the worker`() {
+        val (_, host, engine) = hostWithEngineTab()
+        val parentId = host.currentTabId!!
+        val (bridge, platform) = installSwBridge(host, parentId)
+        val url = "https://example.com/clip.mp4"
+        val other = "https://cdn.example.com/other.mp4"
+        // The servable link is captured first, so it carries the
+        // capture-time SW-servable mark; the cross-origin link is
+        // not servable (its origin differs from the document's).
+        assertTrue(host.grabDownloadLink(listOf(url), listOf(0)))
+        assertTrue(host.currentCapturedLinks().first { it.url == url }.servedByServiceWorker)
+        host.startGrabberDownloads(listOf(multiRequest(url, "clip.mp4"), multiRequest(other, "other.mp4")))
+        pump(300)
+        assertTrue(platform.evaluateScripts.any { it.contains("\"prepare\"") })
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(readyJson(preparedId, url))
+        pump(1000)
+        assertEquals(2, engine.captures.size)
+        // The worker-served link drained (the Prepared was consumed
+        // by the engine, not fetched over HTTP); the cross-origin
+        // link went over plain HTTP, unchanged.
+        val served = engine.captures[0]
+        assertEquals(url, served.url)
+        assertEquals(preparedId, served.swPrepared?.id)
+        assertEquals(SourceType.SERVICE_WORKER, served.sourceType)
+        assertNull(host.peekPendingSwPrepared())
+        val plain = engine.captures[1]
+        assertEquals(other, plain.url)
+        assertNull(plain.swPrepared)
+        assertEquals(SourceType.BROWSER, plain.sourceType)
+    }
+
+    @Test
+    fun `multi-select non-servable link starts over plain http with no prepare attempted`() {
+        val (_, host, engine) = hostWithEngineTab()
+        val parentId = host.currentTabId!!
+        val (_, platform) = installSwBridge(host, parentId)
+        val url = "https://cdn.example.com/other.mp4"
+        host.startGrabberDownloads(listOf(multiRequest(url, "other.mp4")))
+        pump(1000)
+        // Cross-origin: the worker cannot serve it, so no prepare
+        // is attempted at all — the behaviour is unchanged.
+        assertTrue(platform.evaluateScripts.none { it.contains("\"prepare\"") })
+        assertEquals(1, engine.captures.size)
+        assertEquals(url, engine.captures[0].url)
+        assertNull(engine.captures[0].swPrepared)
+        assertEquals(SourceType.BROWSER, engine.captures[0].sourceType)
+    }
+
+    @Test
+    fun `multi-select prepare failure falls back to http`() {
+        val (_, host, engine) = hostWithEngineTab()
+        val parentId = host.currentTabId!!
+        val (bridge, platform) = installSwBridge(host, parentId)
+        val url = "https://example.com/clip.mp4"
+        val startedAt = System.currentTimeMillis()
+        host.startGrabberDownloads(listOf(multiRequest(url, "clip.mp4")))
+        pump(300)
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(fallbackJson(preparedId))
+        pump(1000)
+        // The failed prepare fails fast — the download still
+        // enqueues over plain HTTP, well inside the 8 s deadline.
+        assertEquals(1, engine.captures.size)
+        assertEquals(url, engine.captures[0].url)
+        assertNull(engine.captures[0].swPrepared)
+        assertEquals(SourceType.BROWSER, engine.captures[0].sourceType)
+        assertTrue(System.currentTimeMillis() - startedAt < 5000L)
+    }
+
+    // ---- Spec 025 §10 (final re-audit F-1, 2026-12-03) ----
+    //
+    // The refresh path was the ONE download path with no SW
+    // prepare: `resolveRefreshCapture` never called
+    // `prepareSwForDownload` and closed any pending Prepared, so
+    // a worker-served refreshed link resumed over plain HTTP and
+    // failed for worker-only content. These tests drive the
+    // refresh through the real host with a fake installed +
+    // controlled bridge on the refresh tab: AUTO drains through
+    // the worker, MANUAL carries the drain in the editor (confirm
+    // hands it to the engine, dismiss closes it), and the
+    // non-servable / failed-prepare cases stay plain HTTP.
+
+    /** The expired row a refresh re-captures (same-origin referer, so the tab's worker can serve the fresh URL). */
+    private fun refreshEntity(id: Long = 7L) = DownloadEntity(
+        id = id,
+        url = "https://example.com/old/clip.mp4",
+        fileName = "clip.mp4",
+        referrer = "https://example.com/watch",
+        userAgent = "TestUA/1.0",
+        totalBytes = 1024L,
+        destination = "Download",
+        partPath = "/tmp/clip.mp4.part",
+        createdAt = 1000,
+        updatedAt = 1000,
+        status = DownloadStatus.FAILED,
+        errorReason = "LINK_EXPIRED",
+    )
+
+    private data class RefreshSetup(
+        val state: NeoState,
+        val host: FulgurisBrowserHost,
+        val engine: FakeEngine,
+        val coordinator: BrowserRefreshCoordinator,
+        val bridge: ServiceWorkerDownloadBridge,
+        val platform: FakeSwPlatform,
+        /** The refresh tab's engine id (the session sits on it). */
+        val tabId: Int,
+        /** The AUTO refresh's result (null = a manual session). */
+        val autoResult: CompletableFuture<RefreshedLink?>?,
+    )
+
+    /**
+     * A host + coordinator wired for a refresh on the current tab:
+     * the coordinator's opener returns the current tab's id, so
+     * the session sits on the tab the download request arrives
+     * on. [auto] selects the AUTO session (the engine's
+     * `coordinator.refresh`, on a daemon thread) or the MANUAL
+     * one (the user tapped "Refresh link").
+     */
+    private fun hostWithRefresh(auto: Boolean): RefreshSetup {
+        val engine = FakeEngine()
+        val state = NeoState(engine = engine)
+        state.warnBeforeData = false
+        val coordinator = BrowserRefreshCoordinator()
+        val host = FulgurisBrowserHost(context, state, refreshCoordinator = coordinator)
+        state.browserBridge = host
+        awaitReady(host)
+        assertTrue("the core must finish restoring before tabs open", host.tabsReady)
+        host.openTab("https://example.com", incognito = false)
+        val tabId = host.currentTabId!!
+        val (bridge, platform) = installSwBridge(host, tabId)
+        coordinator.openReferrerPage = { _, _ -> tabId.toString() }
+        val autoResult = if (auto) {
+            CompletableFuture<RefreshedLink?>().also { future ->
+                Thread {
+                    runCatching {
+                        future.complete(runBlocking { coordinator.refresh(refreshEntity()) })
+                    }.onFailure { future.completeExceptionally(it) }
+                }.apply { isDaemon = true }.start()
+            }
+        } else {
+            coordinator.openRefreshTabManually(refreshEntity())
+            null
+        }
+        return RefreshSetup(state, host, engine, coordinator, bridge, platform, tabId, autoResult)
+    }
+
+    @Test
+    fun `auto refresh of a worker-served url drains through the worker`() {
+        val (state, host, _, _, bridge, platform, tabId, autoResult) = hostWithRefresh(auto = true)
+        // Let the engine's refresh() subscribe before the capture
+        // lands, or the tab-close emission could win the race.
+        pump(300)
+        val freshUrl = "https://example.com/clip.mp4?sig=new"
+        host.onDownloadRequested(downloadRequest(freshUrl))
+        pump(300)
+        assertTrue(platform.evaluateScripts.any { it.contains("\"prepare\"") })
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(readyJson(preparedId, freshUrl))
+        // Pump until the engine's refresh returns (the host's
+        // hand-off runs on the main looper — a blocking get() here
+        // would starve it). Bounded: the refresh must land well
+        // inside the 8 s prepare deadline + the check.
+        val deadline = System.currentTimeMillis() + 10_000
+        while (!autoResult!!.isDone && System.currentTimeMillis() < deadline) pump(200)
+        assertTrue("the engine's refresh must return the fresh link", autoResult.isDone)
+        val refreshed = autoResult.get()
+        assertNotNull("the engine's refresh must return the fresh link", refreshed)
+        assertEquals(freshUrl, refreshed!!.url)
+        // The Prepared was consumed by the engine (drain, not HTTP).
+        assertEquals(preparedId, refreshed.swPrepared?.id)
+        assertNull(host.peekPendingSwPrepared())
+        // AUTO never opens the editor, and the drain was not closed
+        // (no release): the engine owns it now.
+        assertNull(state.downloadEditorTarget)
+        assertTrue(platform.evaluateScripts.none { it.contains("\"release\"") })
+        // The referer tab stays open while the drain is live —
+        // closing it would destroy the tab's bridge and kill the
+        // stream. The drain ending closes the tab (the engine
+        // closes the drain when its run ends).
+        assertTrue(state.tabs.any { it.engineTabId == tabId.toString() })
+        refreshed.swPrepared?.close()
+        pump(500)
+        assertFalse(state.tabs.any { it.engineTabId == tabId.toString() })
+    }
+
+    @Test
+    fun `manual refresh editor carries the drain and confirm hands it to the engine`() {
+        val (state, host, engine, _, bridge, platform, tabId, _) = hostWithRefresh(auto = false)
+        val freshUrl = "https://example.com/clip.mp4?sig=new"
+        host.onDownloadRequested(downloadRequest(freshUrl))
+        pump(300)
+        assertTrue(platform.evaluateScripts.any { it.contains("\"prepare\"") })
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(readyJson(preparedId, freshUrl))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(freshUrl, target!!.url)
+        assertEquals("clip.mp4", target.fileName)
+        assertEquals(7L, target.refreshDownloadId)
+        assertTrue(target.isServiceWorker)
+        assertEquals(preparedId, target.preparedId)
+        assertNotNull(target.swPrepared)
+        assertEquals(preparedId, target.swPrepared!!.id)
+        assertNull(host.peekPendingSwPrepared())
+        // No release: the drain is held by the editor, not closed.
+        assertTrue(platform.evaluateScripts.none { it.contains("\"release\"") })
+        // Confirm hands the drain to the engine (same row, new URL).
+        val ok = runBlocking { state.confirmRefreshDownloadEditor("clip.mp4", null, null) }
+        assertTrue(ok)
+        assertEquals(1, engine.refreshReplacements.size)
+        val replacement = engine.refreshReplacements[0]
+        assertEquals(7L, replacement.id)
+        assertEquals(freshUrl, replacement.newUrl)
+        assertEquals(preparedId, replacement.swPrepared?.id)
+        assertEquals(preparedId, state.lastConfirmedSwPreparedId)
+        // Still no release, and the tab is still open: the engine
+        // owns the drain now and closes it (and the tab) when its
+        // run ends.
+        assertTrue(platform.evaluateScripts.none { it.contains("\"release\"") })
+        assertTrue(state.tabs.any { it.engineTabId == tabId.toString() })
+    }
+
+    @Test
+    fun `manual refresh editor dismiss closes the drain instead of leaking it`() {
+        val (state, host, engine, _, bridge, platform, tabId, _) = hostWithRefresh(auto = false)
+        val freshUrl = "https://example.com/clip.mp4?sig=new"
+        host.onDownloadRequested(downloadRequest(freshUrl))
+        pump(300)
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(readyJson(preparedId, freshUrl))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertNotNull(target!!.swPrepared)
+        assertEquals(preparedId, target.swPrepared!!.id)
+        assertTrue(platform.evaluateScripts.none { it.contains("\"release\"") })
+        // Dismiss (no confirm): the editor closes and the held
+        // drain must be released — a live page-side stream, never
+        // a leak — and the referer tab closes with it (it only
+        // stayed open to serve the drain).
+        state.closeDownloadEditor()
+        assertNull(state.downloadEditorTarget)
+        assertTrue(
+            "dismiss must release the prepared stream, got ${platform.evaluateScripts}",
+            platform.evaluateScripts.any { it.contains("\"release\"") && it.contains(preparedId) },
+        )
+        pump(500)
+        assertFalse(state.tabs.any { it.engineTabId == tabId.toString() })
+        assertEquals(0, engine.refreshReplacements.size)
+    }
+
+    @Test
+    fun `refresh of a non-servable link is unchanged plain http with no prepare attempted`() {
+        val (state, host, engine, _, _, platform, tabId, _) = hostWithRefresh(auto = false)
+        // Cross-origin: the worker cannot serve it, so no prepare
+        // is attempted at all — the refresh still completes over
+        // plain HTTP, exactly as before.
+        val freshUrl = "https://cdn.example.com/clip.mp4?sig=new"
+        host.onDownloadRequested(downloadRequest(freshUrl))
+        pump(1000)
+        assertTrue(platform.evaluateScripts.none { it.contains("\"prepare\"") })
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(freshUrl, target!!.url)
+        assertFalse(target.isServiceWorker)
+        assertNull(target.swPrepared)
+        assertNull(target.preparedId)
+        // A plain refresh still closes the referer tab at once —
+        // only a worker-served capture keeps it open for the drain.
+        assertFalse(state.tabs.any { it.engineTabId == tabId.toString() })
+        val ok = runBlocking { state.confirmRefreshDownloadEditor("clip.mp4", null, null) }
+        assertTrue(ok)
+        assertEquals(1, engine.refreshReplacements.size)
+        assertEquals(freshUrl, engine.refreshReplacements[0].newUrl)
+        assertNull(engine.refreshReplacements[0].swPrepared)
+    }
+
+    @Test
+    fun `failed prepare on refresh falls back to http and the refresh still completes`() {
+        val (state, host, engine, _, bridge, platform, _, _) = hostWithRefresh(auto = false)
+        val freshUrl = "https://example.com/clip.mp4?sig=new"
+        val startedAt = System.currentTimeMillis()
+        host.onDownloadRequested(downloadRequest(freshUrl))
+        pump(300)
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(fallbackJson(preparedId))
+        // The failed prepare fails fast — the editor opens on the
+        // HTTP path well inside the 8 s prepare deadline, and the
+        // refresh still completes.
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(freshUrl, target!!.url)
+        assertFalse(target.isServiceWorker)
+        assertNull(target.swPrepared)
+        val ok = runBlocking { state.confirmRefreshDownloadEditor("clip.mp4", null, null) }
+        assertTrue(ok)
+        assertEquals(1, engine.refreshReplacements.size)
+        assertNull(engine.refreshReplacements[0].swPrepared)
+        assertTrue(System.currentTimeMillis() - startedAt < 5000L)
+    }
+
+    /** A recording drain: counts `close()` calls (never drains). */
+    private class RecordingDrain : com.dreamsofts.neodm.engine.SwPreparedDrain {
+        var closes = 0
+        override val id: String = "sw-test"
+        override val expectedLength: Long = 1024L
+        override fun drain(
+            out: java.io.OutputStream,
+            isCancelled: () -> Boolean,
+            onProgress: (Int) -> Unit,
+        ): Long = 0L
+
+        override fun close() {
+            closes++
+        }
+    }
+
+    @Test
+    fun `dropping a prepared multi-select request closes its drain instead of leaking it`() {
+        // The warn gate parks the prepared request; the cancel
+        // drops it — the drain (a live page-side stream against
+        // the bridge's open budget) must be closed, not leaked.
+        val engine = FakeEngine()
+        val state = NeoState(engine = engine)
+        val drain = RecordingDrain()
+        val request = EnqueueRequest(
+            url = "https://example.com/clip.mp4",
+            swPrepared = drain,
+        )
+        state.startCapture(request)
+        assertEquals(request, state.pendingWarnCapture)
+        assertEquals(0, drain.closes)
+        assertEquals(0, engine.captures.size)
+        state.cancelWarnDownload()
+        assertNull(state.pendingWarnCapture)
+        assertEquals(1, drain.closes)
+        assertEquals(0, engine.captures.size)
+    }
+
+    @Test
+    fun `roaming drop of a prepared multi-select request closes its drain`() {
+        val engine = FakeEngine()
+        val state = NeoState(engine = engine)
+        state.isRoaming = true
+        val drain = RecordingDrain()
+        state.startCapture(
+            EnqueueRequest(
+                url = "https://example.com/clip.mp4",
+                swPrepared = drain,
+            ),
+        )
+        assertEquals(1, drain.closes)
+        assertEquals(0, engine.captures.size)
+    }
+
     @Test
     fun `http 404 renders the site page instead of the error card (spec 021 A-05)`() {
         val (state, host, parentId) = hostWithParentTab()
@@ -514,6 +1257,47 @@ class FulgurisBrowserHandoffTest {
         assertTrue(createWindow(host, parentId, isUserGesture = false))
         assertEquals(countBefore + 3, state.tabs.size)
         assertNull(state.blockedPopupDomain)
+    }
+
+    @Test
+    fun `two blocked pop-ups queue FIFO and acting on one surfaces the next (spec 025 Gap 13, R-3)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val countBefore = state.tabs.size
+        // Two blocks in a row: both are held — the second does not
+        // overwrite the first's transport.
+        assertFalse(createWindow(host, parentId, isUserGesture = false))
+        assertFalse(createWindow(host, parentId, isUserGesture = false))
+        assertEquals("example.com", state.blockedPopupDomain)
+        assertEquals(1, state.blockedPopupQueuedCount)
+        assertEquals(countBefore, state.tabs.size)
+        // Show opens the FIRST held pop-up and surfaces the second.
+        state.showBlockedPopupOnce()
+        assertEquals(countBefore + 1, state.tabs.size)
+        assertEquals("example.com", state.blockedPopupDomain)
+        assertEquals(0, state.blockedPopupQueuedCount)
+        // Show again opens the second; the notice clears.
+        state.showBlockedPopupOnce()
+        assertEquals(countBefore + 2, state.tabs.size)
+        assertNull(state.blockedPopupDomain)
+        assertEquals(0, state.blockedPopupQueuedCount)
+    }
+
+    @Test
+    fun `dismissing a blocked pop-up surfaces the next queued one (spec 025 Gap 13, R-3)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val countBefore = state.tabs.size
+        assertFalse(createWindow(host, parentId, isUserGesture = false))
+        assertFalse(createWindow(host, parentId, isUserGesture = false))
+        assertEquals(1, state.blockedPopupQueuedCount)
+        // Dismiss drops the head without opening a tab; the second surfaces.
+        state.dismissBlockedPopup()
+        assertEquals(countBefore, state.tabs.size)
+        assertEquals("example.com", state.blockedPopupDomain)
+        assertEquals(0, state.blockedPopupQueuedCount)
+        state.dismissBlockedPopup()
+        assertNull(state.blockedPopupDomain)
+        assertEquals(0, state.blockedPopupQueuedCount)
+        assertEquals(countBefore, state.tabs.size)
     }
 
     @Test

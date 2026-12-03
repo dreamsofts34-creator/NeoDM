@@ -156,13 +156,19 @@ class GrabberRepository(
             val oldByUrl = old.associateBy { it.url }
             val next = links.map { link ->
                 val prev = oldByUrl[link.url]
+                // The effective filename (a rename wins over the
+                // capture's name) is what the tokens derive from:
+                // no producer in the capture path ever sets a
+                // resolution or a language, so the filename is the
+                // only place that information exists.
+                val name = prev?.filename ?: (link.filename ?: MediaUrlClassifier.deriveFilename(link.url, null, link.mimeType))
                 RemoteFile(
                     url = link.url,
-                    filename = prev?.filename ?: (link.filename ?: MediaUrlClassifier.deriveFilename(link.url, null, link.mimeType)),
+                    filename = name,
                     sizeBytes = link.sizeBytes,
                     durationMs = link.durationMs,
-                    resolution = link.resolution,
-                    language = link.language,
+                    resolution = link.resolution ?: deriveResolutionFromFilename(name),
+                    language = link.language ?: deriveLanguageFromFilename(name),
                     type = link.kind,
                     selected = prev?.selected == true,
                 )
@@ -218,10 +224,17 @@ class GrabberRepository(
 
     /** Adds one file to the tab's list (and the sniffer store behind it). */
     fun add(tabId: String, file: RemoteFile): Boolean {
+        // A file added without a resolution/language still carries
+        // them in its filename — derive them so search works on the
+        // row the same way it does on a refreshed one.
+        val effective = file.copy(
+            resolution = file.resolution ?: deriveResolutionFromFilename(file.filename),
+            language = file.language ?: deriveLanguageFromFilename(file.filename),
+        )
         synchronized(lists) {
             val list = lists.getOrPut(tabId) { mutableListOf() }
             if (list.any { it.url == file.url }) return false
-            list += file
+            list += effective
         }
         sniffer.addCapturedLink(
             tabId,
@@ -330,6 +343,12 @@ class GrabberRepository(
      * a `lang:xx` token filters by language, and anything else is a
      * case-insensitive substring (or regex, when the query parses as
      * one) over the filename and URL.
+     *
+     * The tokens match the file's stored resolution/language first;
+     * when those are null they fall back to what the filename
+     * carries (`movie.2160p.en.mp4` is 2160p in English) — no
+     * producer in the capture path sets them, so without the
+     * fallback `4k` and `lang:xx` could never match anything.
      */
     fun search(tabId: String, query: String): List<RemoteFile> {
         val files = filesFor(tabId)
@@ -344,14 +363,14 @@ class GrabberRepository(
         val regex = runCatching { Regex(text, RegexOption.IGNORE_CASE) }.getOrNull()
         return files.filter { file ->
             if (resolutionToken != null) {
-                val res = file.resolution?.lowercase().orEmpty()
+                val res = effectiveResolution(file)
                 val matches = when (resolutionToken) {
-                    "4k" -> res.contains("3840") || res.contains("2160")
+                    "4k" -> res.contains("3840") || res.contains("2160") || res.contains("4k")
                     else -> res.contains(resolutionToken.removeSuffix("p")) || file.filename.lowercase().contains(resolutionToken)
                 }
                 if (!matches) return@filter false
             }
-            if (languageToken != null && file.language?.lowercase() != languageToken) return@filter false
+            if (languageToken != null && effectiveLanguage(file) != languageToken) return@filter false
             if (text.isEmpty()) return@filter true
             if (regex != null) regex.containsMatchIn(file.filename) || regex.containsMatchIn(file.url)
             else file.filename.contains(text, ignoreCase = true) || file.url.contains(text, ignoreCase = true)
@@ -615,3 +634,114 @@ class GrabberRepository(
         const val MEGA_HOST: String = "mega" + ".nz"
     }
 }
+
+// ---- Filename tokens (spec 025 §6 — the gap fix) ----
+//
+// No producer in the capture path ever sets a link's resolution or
+// language: the sniffer records URL/MIME/size/duration (a playlist
+// body yields duration only), and the browser module has no playlist
+// variant parser to supply them. The filename is the only place
+// that information exists (`movie.2160p.en.mp4`), so the Grabber
+// derives both from it — at row build time (refresh/add, the
+// Facebook/MEGA sources) and, as a fallback, at search time (rows
+// built through `replace`/`update` bypass the builders).
+//
+// Resolution is normalised to the stored form (`1920x1080`,
+// `1080p`, `3840x2160` for 4K) so the search tokens match it the
+// same way they match a producer-supplied value. Language is
+// normalised to ISO 639-1 (`eng` → `en`, `german` → `de`),
+// so `lang:en` matches `movie.eng.mp4` and `movie.english.mp4`.
+
+/** The file's resolution: its stored value, else what its filename carries. */
+internal fun effectiveResolution(file: RemoteFile): String =
+    file.resolution?.lowercase().orEmpty().ifEmpty {
+        deriveResolutionFromFilename(file.filename)?.lowercase().orEmpty()
+    }
+
+/** The file's language (lowercase ISO 639-1): its stored value, else what its filename carries. */
+internal fun effectiveLanguage(file: RemoteFile): String? =
+    file.language?.lowercase()?.takeIf { it.isNotBlank() }
+        ?: deriveLanguageFromFilename(file.filename)
+
+/**
+ * The resolution a filename carries, or null: an explicit
+ * `WxH` (`3840x2160`), a height tag (`1080p`, `2160p`), or a
+ * standalone `4k` / `8k` / `UHD` token (normalised to `3840x2160`
+ * / `7680x4320`). A `p` followed by a letter is not a height
+ * (`1080px` is not 1080p); `a4k` / `4koma` are not 4K.
+ */
+internal fun deriveResolutionFromFilename(filename: String): String? {
+    val lower = filename.lowercase()
+    Regex("""(\d{3,4})x(\d{3,4})""").find(lower)?.let { match ->
+        return "${match.groupValues[1]}x${match.groupValues[2]}"
+    }
+    Regex("""(\d{3,4})p(?![a-z])""").find(lower)?.let { match ->
+        return "${match.groupValues[1]}p"
+    }
+    if (Regex("""(?<![a-z0-9])4k(?![a-z0-9])""").containsMatchIn(lower) ||
+        Regex("""(?<![a-z0-9])uhd(?![a-z0-9])""").containsMatchIn(lower)
+    ) {
+        return "3840x2160"
+    }
+    if (Regex("""(?<![a-z0-9])8k(?![a-z0-9])""").containsMatchIn(lower)) {
+        return "7680x4320"
+    }
+    return null
+}
+
+/**
+ * The language a filename carries (lowercase ISO 639-1), or null.
+ * Tokens are the filename split on non-alphanumerics
+ * (`movie.en.srt`, `film [fr]`, `clip-eng-720p.mp4` all work):
+ * a 3-letter code maps through [LANGUAGE_3_TO_2], a full name
+ * through [LANGUAGE_NAME_TO_2], and a 2-letter code matches
+ * directly — except as the FIRST token, where it is usually the
+ * title (`It.2017.1080p.mp4` is not Italian).
+ */
+internal fun deriveLanguageFromFilename(filename: String): String? {
+    val tokens = filename.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+    for ((index, token) in tokens.withIndex()) {
+        LANGUAGE_3_TO_2[token]?.let { return it }
+        LANGUAGE_NAME_TO_2[token]?.let { return it }
+        if (index > 0 && token.length == 2 && token in LANGUAGE_2_CODES) return token
+    }
+    return null
+}
+
+/** ISO 639-1 codes a bare 2-letter filename token may be. */
+internal val LANGUAGE_2_CODES: Set<String> = setOf(
+    "en", "fr", "de", "es", "it", "pt", "ru", "ja", "ko", "zh", "ar", "hi",
+    "tr", "pl", "nl", "sv", "no", "da", "fi", "cs", "sk", "hu", "el", "he",
+    "th", "vi", "id", "uk", "bn", "ta", "te", "mr", "ur", "ms", "ro", "bg",
+    "hr", "sr", "sl", "et", "lv", "lt", "fa",
+)
+
+/** ISO 639-2/T (and common 639-2/B) codes → ISO 639-1. */
+internal val LANGUAGE_3_TO_2: Map<String, String> = mapOf(
+    "eng" to "en", "fra" to "fr", "fre" to "fr", "deu" to "de", "ger" to "de",
+    "spa" to "es", "ita" to "it", "por" to "pt", "rus" to "ru", "jpn" to "ja",
+    "kor" to "ko", "zho" to "zh", "chi" to "zh", "ara" to "ar", "hin" to "hi",
+    "tur" to "tr", "pol" to "pl", "nld" to "nl", "dut" to "nl", "swe" to "sv",
+    "nor" to "no", "dan" to "da", "fin" to "fi", "ces" to "cs", "cze" to "cs",
+    "slk" to "sk", "slo" to "sk", "hun" to "hu", "ell" to "el", "gre" to "el",
+    "heb" to "he", "tha" to "th", "vie" to "vi", "ind" to "id", "ukr" to "uk",
+    "ben" to "bn", "tam" to "ta", "tel" to "te", "mar" to "mr", "urd" to "ur",
+    "msa" to "ms", "may" to "ms", "ron" to "ro", "rum" to "ro", "bul" to "bg",
+    "hrv" to "hr", "srp" to "sr", "slv" to "sl", "est" to "et", "lav" to "lv",
+    "lit" to "lt", "fas" to "fa", "per" to "fa",
+)
+
+/** Full English language names → ISO 639-1. */
+internal val LANGUAGE_NAME_TO_2: Map<String, String> = mapOf(
+    "english" to "en", "french" to "fr", "german" to "de", "spanish" to "es",
+    "italian" to "it", "portuguese" to "pt", "russian" to "ru", "japanese" to "ja",
+    "korean" to "ko", "chinese" to "zh", "arabic" to "ar", "hindi" to "hi",
+    "turkish" to "tr", "polish" to "pl", "dutch" to "nl", "swedish" to "sv",
+    "norwegian" to "no", "danish" to "da", "finnish" to "fi", "czech" to "cs",
+    "slovak" to "sk", "hungarian" to "hu", "greek" to "el", "hebrew" to "he",
+    "thai" to "th", "vietnamese" to "vi", "indonesian" to "id", "ukrainian" to "uk",
+    "bengali" to "bn", "tamil" to "ta", "telugu" to "te", "marathi" to "mr",
+    "urdu" to "ur", "malay" to "ms", "romanian" to "ro", "bulgarian" to "bg",
+    "croatian" to "hr", "serbian" to "sr", "slovenian" to "sl", "estonian" to "et",
+    "latvian" to "lv", "lithuanian" to "lt", "persian" to "fa",
+)

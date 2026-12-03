@@ -94,21 +94,28 @@ class WebPageChromeClient(
      */
     var externalBrowsingContextHook: (WebView) -> Unit = {}
 
-    override fun onProgressChanged(view: WebView, newProgress: Int) {
-        FulgurisLog.v("onProgressChanged: $newProgress")
+    override fun onProgressChanged(view: WebView, newProgress: Int) =
+        // Fail-open (crash-hardening, spec 025 re-audit R2): see
+        // [failOpenCallback] — a throw here must not kill the
+        // process. Progress is best-effort UI state.
+        failOpenCallback("onProgressChanged", Unit) {
+            FulgurisLog.v("onProgressChanged: $newProgress")
 
-        host.onProgressChanged(webPageTab, newProgress)
-    }
+            host.onProgressChanged(webPageTab, newProgress)
+        }
 
     /**
      * Called once the favicon is ready
      */
-    override fun onReceivedIcon(view: WebView, icon: Bitmap) {
-        FulgurisLog.d("onReceivedIcon")
-        webPageTab.titleInfo.setFavicon(icon)
-        host.onTabChangedIcon(webPageTab)
-        cacheFavicon(view.url, icon)
-    }
+    override fun onReceivedIcon(view: WebView, icon: Bitmap) =
+        // Fail-open (re-audit R2): see [failOpenCallback]. A lost
+        // favicon is harmless; a dead process is not.
+        failOpenCallback("onReceivedIcon", Unit) {
+            FulgurisLog.d("onReceivedIcon")
+            webPageTab.titleInfo.setFavicon(icon)
+            host.onTabChangedIcon(webPageTab)
+            cacheFavicon(view.url, icon)
+        }
 
     /**
      * Naive caching of the favicon according to the domain name of the URL
@@ -127,7 +134,10 @@ class WebPageChromeClient(
      * From [WebChromeClient.onReceivedTitle]
      * Not called when going through page history on YouTube between entries with the same title.
      */
-    override fun onReceivedTitle(view: WebView?, title: String?) {
+    override fun onReceivedTitle(view: WebView?, title: String?) =
+        // Fail-open (re-audit R2): see [failOpenCallback]. A lost
+        // title update is harmless; a dead process is not.
+        failOpenCallback("onReceivedTitle", Unit) {
         FulgurisLog.i("onReceivedTitle: $title")
 
         // First update web page property
@@ -151,7 +161,9 @@ class WebPageChromeClient(
      * BBC has lots of them.
      * Possibly higher resolution than your typical favicon?
      */
-    override fun onReceivedTouchIconUrl(view: WebView?, url: String?, precomposed: Boolean) {
+    override fun onReceivedTouchIconUrl(view: WebView?, url: String?, precomposed: Boolean) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onReceivedTouchIconUrl", Unit) {
         FulgurisLog.d("onReceivedTouchIconUrl: $url")
         super.onReceivedTouchIconUrl(view, url, precomposed)
     }
@@ -159,7 +171,9 @@ class WebPageChromeClient(
     /**
      *
      */
-    override fun onRequestFocus(view: WebView?) {
+    override fun onRequestFocus(view: WebView?) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onRequestFocus", Unit) {
         FulgurisLog.d("onRequestFocus")
         super.onRequestFocus(view)
     }
@@ -170,58 +184,76 @@ class WebPageChromeClient(
      * browser has one consistent UI. Returning true means we handle
      * the dialog; the JsResult is answered when the user answers.
      */
-    override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-        FulgurisLog.d("onJsAlert")
-        host.showJsDialog("alert", url.orEmpty(), message.orEmpty(), "") { result?.confirm() }
-        return true
-    }
+    override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+        // Fail-open (re-audit R2): see [failOpenCallback] — false
+        // lets the WebView show its own default dialog, which
+        // answers the JsResult itself. Returning true after a
+        // throw would hang the page's script on an unanswered
+        // result, so the default here is deliberately false, not
+        // the true the success path returns.
+        failOpenCallback("onJsAlert", false) {
+            FulgurisLog.d("onJsAlert")
+            host.showJsDialog("alert", url.orEmpty(), message.orEmpty(), "") { result?.confirm() }
+            true
+        }
 
     /**
      * Spec 021 A-14: see [onJsAlert]. Confirm: OK confirms, Cancel /
      * dismiss cancels.
      */
-    override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-        FulgurisLog.d("onJsConfirm")
-        host.showJsDialog("confirm", url.orEmpty(), message.orEmpty(), "") { value ->
-            if (value != null) result?.confirm() else result?.cancel()
+    override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+        // Fail-open (re-audit R2): false falls back to the
+        // WebView's own default dialog — see [onJsAlert].
+        failOpenCallback("onJsConfirm", false) {
+            FulgurisLog.d("onJsConfirm")
+            host.showJsDialog("confirm", url.orEmpty(), message.orEmpty(), "") { value ->
+                if (value != null) result?.confirm() else result?.cancel()
+            }
+            true
         }
-        return true
-    }
 
     /**
      * Spec 021 A-14: see [onJsAlert]. Prompt: OK confirms with the
      * typed value, Cancel / dismiss cancels.
      */
-    override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean {
-        FulgurisLog.d("onJsPrompt")
-        host.showJsDialog("prompt", url.orEmpty(), message.orEmpty(), defaultValue.orEmpty()) { value ->
-            if (value != null) result?.confirm(value) else result?.cancel()
+    override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean =
+        // Fail-open (re-audit R2): false falls back to the
+        // WebView's own default dialog — see [onJsAlert].
+        failOpenCallback("onJsPrompt", false) {
+            FulgurisLog.d("onJsPrompt")
+            host.showJsDialog("prompt", url.orEmpty(), message.orEmpty(), defaultValue.orEmpty()) { value ->
+                if (value != null) result?.confirm(value) else result?.cancel()
+            }
+            true
         }
-        return true
-    }
 
     /**
      * Spec 021 A-14: see [onJsAlert]. Before-unload is confirm-shaped
      * (OK = leave the page, Cancel = stay); Chrome shows its own
      * "Leave site?" text when the page supplies no message.
      */
-    override fun onJsBeforeUnload(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-        FulgurisLog.d("onJsBeforeUnload")
-        host.showJsDialog("beforeunload", url.orEmpty(), message.orEmpty(), "") { value ->
-            if (value != null) result?.confirm() else result?.cancel()
+    override fun onJsBeforeUnload(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+        // Fail-open (re-audit R2): false falls back to the
+        // WebView's own default dialog — see [onJsAlert].
+        failOpenCallback("onJsBeforeUnload", false) {
+            FulgurisLog.d("onJsBeforeUnload")
+            host.showJsDialog("beforeunload", url.orEmpty(), message.orEmpty(), "") { value ->
+                if (value != null) result?.confirm() else result?.cancel()
+            }
+            true
         }
-        return true
-    }
 
     /**
      *
      */
     @Deprecated("Deprecated in Java")
-    override fun onJsTimeout(): Boolean {
-        // Should never get there
-        FulgurisLog.d("onJsTimeout")
-        return super.onJsTimeout()
-    }
+    override fun onJsTimeout(): Boolean =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onJsTimeout", false) {
+            // Should never get there
+            FulgurisLog.d("onJsTimeout")
+            super.onJsTimeout()
+        }
 
     /**
      * From [WebRtcPermissionsView]
@@ -248,12 +280,22 @@ class WebPageChromeClient(
 
     @TargetApi(Build.VERSION_CODES.LOLLIPOP)
     override fun onPermissionRequest(request: PermissionRequest) {
-        FulgurisLog.d("onPermissionRequest")
-        if (prefs.webRtcEnabled) {
-            webRtcPermissionsModel.requestPermission(request, this)
-        } else {
-            //TODO: display warning message as snackbar I guess
-            request.deny()
+        // Fail-open (re-audit R2): a throw in the permission flow
+        // must not kill the process — and must not leave the page
+        // hanging on a request that is never answered. Deny is the
+        // fail-closed default for a permission: nothing is ever
+        // silently granted by a failure.
+        try {
+            FulgurisLog.d("onPermissionRequest")
+            if (prefs.webRtcEnabled) {
+                webRtcPermissionsModel.requestPermission(request, this)
+            } else {
+                //TODO: display warning message as snackbar I guess
+                request.deny()
+            }
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "onPermissionRequest failed open")
+            runCatching { request.deny() }
         }
     }
 
@@ -267,16 +309,30 @@ class WebPageChromeClient(
      */
     override fun onGeolocationPermissionsShowPrompt(origin: String,
                                                     callback: GeolocationPermissions.Callback) {
-        FulgurisLog.d("onGeolocationPermissionsShowPrompt: $origin")
+        // Fail-open (re-audit R2): a throw showing the dialog must
+        // not kill the process — and must not leave the page
+        // hanging on a prompt that is never answered. Deny (not
+        // remembered) is the fail-closed default for a location
+        // request: nothing is ever silently granted by a failure.
+        try {
+            FulgurisLog.d("onGeolocationPermissionsShowPrompt: $origin")
 
-        host.showGeolocationDialog(origin) { granted, remember ->
-            callback.invoke(origin, granted, remember)
+            host.showGeolocationDialog(origin) { granted, remember ->
+                callback.invoke(origin, granted, remember)
+            }
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "onGeolocationPermissionsShowPrompt failed open")
+            runCatching { callback.invoke(origin, false, false) }
         }
     }
 
 
-    override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-        FulgurisLog.d("onCreateWindow")
+    override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean =
+        // Fail-open (re-audit R2): see [failOpenCallback] — false
+        // means "no window created", so the page carries on
+        // without a pop-up instead of dying with the process.
+        failOpenCallback("onCreateWindow", false) {
+            FulgurisLog.d("onCreateWindow")
         // Spec 025 Batch C (§8): the native popup layer, in 1DM's
         // exact 4-step order.
         // (a) The password-manager hook FIRST (Batch K1 owns the
@@ -297,38 +353,55 @@ class WebPageChromeClient(
         // request so the host can block unsolicited pop-ups; the
         // opener tab travels too, so the host knows the pop-up's
         // source domain (spec 021 B-09).
-        return host.onCreateWindow(webPageTab, resultMsg, isUserGesture, popupInfo?.url, disableNewWindow)
+        host.onCreateWindow(webPageTab, resultMsg, isUserGesture, popupInfo?.url, disableNewWindow)
     }
 
-    override fun onCloseWindow(window: WebView) {
-        FulgurisLog.d("onCloseWindow")
-        host.onCloseWindow(webPageTab)
-    }
+    override fun onCloseWindow(window: WebView) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onCloseWindow", Unit) {
+            FulgurisLog.d("onCloseWindow")
+            host.onCloseWindow(webPageTab)
+        }
 
     @Suppress("unused", "UNUSED_PARAMETER")
-    fun openFileChooser(uploadMsg: ValueCallback<Uri>) = host.openFileChooser(uploadMsg)
+    fun openFileChooser(uploadMsg: ValueCallback<Uri>) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("openFileChooser", Unit) { host.openFileChooser(uploadMsg) }
 
     @Suppress("unused", "UNUSED_PARAMETER")
     fun openFileChooser(uploadMsg: ValueCallback<Uri>, acceptType: String) =
-        host.openFileChooser(uploadMsg)
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("openFileChooser", Unit) { host.openFileChooser(uploadMsg) }
 
     @Suppress("unused", "UNUSED_PARAMETER")
     fun openFileChooser(uploadMsg: ValueCallback<Uri>, acceptType: String, capture: String) =
-        host.openFileChooser(uploadMsg)
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("openFileChooser", Unit) { host.openFileChooser(uploadMsg) }
 
     override fun onShowFileChooser(webView: WebView, filePathCallback: ValueCallback<Array<Uri>>,
                                    fileChooserParams: FileChooserParams): Boolean {
-        FulgurisLog.d("onShowFileChooser - acceptTypes: ${fileChooserParams.acceptTypes.contentToString()}")
+        // Fail-open (re-audit R2): a throw forwarding the chooser
+        // must not kill the process — and must not leave the file
+        // input hanging. Answering null cancels the pick (the
+        // WebView treats a null value as "no files chosen"), and
+        // false reports that no chooser was shown.
+        return try {
+            FulgurisLog.d("onShowFileChooser - acceptTypes: ${fileChooserParams.acceptTypes.contentToString()}")
 
-        // Spec 021 A-10: forward the page's accept types and the
-        // multiple flag — a page asking for image/* gets an image
-        // picker, and a single-file input gets a single picker.
-        host.showFileChooser(
-            filePathCallback,
-            fileChooserParams.acceptTypes,
-            fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE,
-        )
-        return true
+            // Spec 021 A-10: forward the page's accept types and the
+            // multiple flag — a page asking for image/* gets an image
+            // picker, and a single-file input gets a single picker.
+            host.showFileChooser(
+                filePathCallback,
+                fileChooserParams.acceptTypes,
+                fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE,
+            )
+            true
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "onShowFileChooser failed open")
+            runCatching { filePathCallback.onReceiveValue(null) }
+            false
+        }
     }
 
 
@@ -338,12 +411,16 @@ class WebPageChromeClient(
      *
      * @return a Bitmap that can be used as a place holder for videos.
      */
-    override fun getDefaultVideoPoster(): Bitmap? {
-        FulgurisLog.d("getDefaultVideoPoster")
-        // The WebView's own default poster (same as NeoDM's previous
-        // browser, which did not override this).
-        return null
-    }
+    override fun getDefaultVideoPoster(): Bitmap? =
+        // Fail-open (re-audit R2): see [failOpenCallback] — null
+        // is the WebView's own default poster, the value this
+        // method returns on its success path too.
+        failOpenCallback("getDefaultVideoPoster", null) {
+            FulgurisLog.d("getDefaultVideoPoster")
+            // The WebView's own default poster (same as NeoDM's previous
+            // browser, which did not override this).
+            null
+        }
 
     /**
      * Inflate a view to send to a [WebPageTab] when it needs to display a video and has to
@@ -353,34 +430,55 @@ class WebPageChromeClient(
      * of a video's loading progress.
      */
     override fun getVideoLoadingProgressView(): View {
-        // Not sure that's ever being used anymore
-        FulgurisLog.d("getVideoLoadingProgressView")
-        return ProgressBar(webPageTab.context)
+        // Fail-open (re-audit R2): a throw building the progress
+        // view must not kill the process. The WebChromeClient
+        // default stands in (null on this platform — the WebView
+        // shows no progress view, which is the pre-existing
+        // behaviour for a missing view); a plain View is the last
+        // resort, since this method must return non-null.
+        return try {
+            // Not sure that's ever being used anymore
+            FulgurisLog.d("getVideoLoadingProgressView")
+            ProgressBar(webPageTab.context)
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "getVideoLoadingProgressView failed open")
+            super.getVideoLoadingProgressView() ?: View(webPageTab.context)
+        }
     }
 
 
-    override fun onHideCustomView() {
-        FulgurisLog.d("onHideCustomView")
-        host.onHideCustomView()
-    }
+    override fun onHideCustomView() =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onHideCustomView", Unit) {
+            FulgurisLog.d("onHideCustomView")
+            host.onHideCustomView()
+        }
 
-    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-        FulgurisLog.d("onShowCustomView")
-        host.onShowCustomView(view, callback, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
-    }
+    override fun onShowCustomView(view: View, callback: CustomViewCallback) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onShowCustomView", Unit) {
+            FulgurisLog.d("onShowCustomView")
+            host.onShowCustomView(view, callback, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+        }
 
 
     @Deprecated("Deprecated in Java")
-    override fun onShowCustomView(view: View, requestedOrientation: Int, callback: CustomViewCallback) {
-        FulgurisLog.d("onShowCustomView: $requestedOrientation")
-        host.onShowCustomView(view, callback, requestedOrientation)
-    }
+    override fun onShowCustomView(view: View, requestedOrientation: Int, callback: CustomViewCallback) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onShowCustomView", Unit) {
+            FulgurisLog.d("onShowCustomView: $requestedOrientation")
+            host.onShowCustomView(view, callback, requestedOrientation)
+        }
 
 
     /**
      * Needed to display javascript console message in logcat.
      */
-    override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+    override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean =
+        // Fail-open (re-audit R2): see [failOpenCallback] — true
+        // (consumed) is the success path's answer; the log line
+        // itself is the only thing that can throw here.
+        failOpenCallback("onConsoleMessage", true) {
         consoleMessage.apply {
             val tag = "JavaScript"
             val log = "${messageLevel()} - ${message()} -- from line ${lineNumber()} of ${sourceId()}"
@@ -405,7 +503,7 @@ class WebPageChromeClient(
                 null -> FulgurisLog.tag(tag).d(log)
             }
         }
-        return true
+        true
     }
 
 }

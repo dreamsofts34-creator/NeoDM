@@ -32,6 +32,16 @@ data class CapturedDownload(
     val mimeType: String? = null,
     /** Content-Length as reported; null when unknown (-1). */
     val contentLength: Long? = null,
+    /**
+     * Spec 025 §10 (final re-audit F-1, 2026-12-03): the
+     * service-worker drain for this capture, when the page's
+     * worker served the re-captured URL. The hand-off prepares
+     * it and hands ownership to whoever consumes the capture —
+     * the engine (AUTO, via `RefreshedLink.swPrepared`) or the
+     * manual editor (via `DownloadRefresh.buildRefreshInfo`).
+     * Null = a plain HTTP capture (unchanged behaviour).
+     */
+    val swPrepared: com.dreamsofts.neodm.engine.SwPreparedDrain? = null,
 )
 
 /**
@@ -114,6 +124,10 @@ class BrowserLinkRefresher(
             fileName = fileName,
             totalBytes = totalBytes,
             etag = null,
+            // Spec 025 §10 (final re-audit F-1, 2026-12-03): the
+            // drain rides the capture into the engine — the AUTO
+            // resume drains the worker's stream, never HTTP.
+            swPrepared = event.swPrepared,
         )
     }
 }

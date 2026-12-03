@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -36,6 +37,7 @@ import com.dreamsofts.neodm.downloads.di.ListSort
 import com.dreamsofts.neodm.downloads.ui.BatchAddScreen
 import com.dreamsofts.neodm.downloads.ui.DownloadsListScreen
 import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModel
+import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModelFactory
 import com.dreamsofts.neodm.downloads.ui.fileOpMessageFor
 import com.dreamsofts.neodm.downloads.ui.formatMinutes
 import com.dreamsofts.neodm.downloads.ui.parseTimeOfDay
@@ -47,6 +49,7 @@ import com.dreamsofts.neodm.runtime.LinkHealth
 import com.dreamsofts.neodm.runtime.LinkHealthStore
 import com.dreamsofts.neodm.runtime.LinkHealthVerdict
 import com.dreamsofts.neodm.network.ProbeResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -127,6 +130,9 @@ class DownloadsListTest {
         totalBytes: Long? = null,
         createdAt: Long = 1000,
         queueId: Long? = 1,
+        hidden: Boolean = false,
+        fileMissing: Boolean = false,
+        publishedUri: String? = null,
     ) = DownloadEntity(
         url = "https://example.com/$fileName",
         fileName = fileName,
@@ -137,6 +143,9 @@ class DownloadsListTest {
         createdAt = createdAt,
         updatedAt = createdAt,
         queueId = queueId,
+        hidden = hidden,
+        fileMissing = fileMissing,
+        publishedUri = publishedUri,
     )
 
     // ---- Room leg: the branch is a query ----
@@ -198,7 +207,8 @@ class DownloadsListTest {
         commands: DownloadCommands,
         queues: QueueRepository,
         linkHealthStore: LinkHealthStore = LinkHealthStore(),
-    ) = DownloadsListViewModel(commands, listPrefs, queues, linkHealthStore)
+        rearmSchedules: (suspend () -> Unit)? = null,
+    ) = DownloadsListViewModel(commands, listPrefs, queues, linkHealthStore, rearmSchedules)
 
     @Test
     fun doneFilterShowsCompletedOnlyAndActiveKeepsPaused() = runTest {
@@ -285,6 +295,119 @@ class DownloadsListTest {
         assertEquals(true, vm.rows.first { it[0].scheduled }[0].scheduled)
         vm.removeSchedule(target.id)
         assertEquals(false, vm.rows.first { !it[0].scheduled }[0].scheduled)
+    }
+
+    // ---- Spec 025 UX-15 (residual, 2026-12-03): the save-path re-arm ----
+    //
+    // The regression: a schedule saved while the service is dead and
+    // the exact-alarm grant is missing was not picked up until the
+    // next service start or boot re-arm, because nothing outside the
+    // driver ensured the fallback tick at save time. The save path
+    // now calls the re-arm seam after the persist — the seam is the
+    // production `scheduleDriver.rearmAlarms()`, which arms the exact
+    // alarm when granted and the WorkManager fallback tick when not,
+    // WITHOUT evaluating (no runner runs, no download starts). These
+    // tests prove the ViewModel side: the seam is invoked exactly
+    // once per save / removal, after the persist, and never starts a
+    // download. The driver's own arm-vs-fallback behaviour is proven
+    // by `ScheduleDriverTest` (9/0).
+
+    @Test
+    fun savingAScheduleRearmsWithoutStartingADownload() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.QUEUED))
+        val commands = FakeListCommands(repo.observeAll())
+        var rearmCalls = 0
+        val rearmed = CompletableDeferred<Unit>()
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository()) {
+            rearmCalls++
+            rearmed.complete(Unit)
+        }
+        val target = vm.rows.first { it.size == 1 }[0]
+        vm.openScheduleDialog(target)
+        vm.scheduleDialog.first { it != null }
+        vm.saveSchedule(
+            DownloadScheduleEntity(downloadId = target.id, enabled = true, startMinutes = 0, stopMinutes = 60),
+        )
+        // The re-arm ran (after the persist — the row is scheduled).
+        rearmed.await()
+        assertEquals(1, rearmCalls)
+        assertEquals(true, vm.rows.first { it[0].scheduled }[0].scheduled)
+        // No download started: the re-arm never evaluates — it only
+        // arms the alarm / fallback tick.
+        assertTrue(commands.resumeCalls.isEmpty())
+        assertTrue(commands.addCalls.isEmpty())
+        // The dialog closed after the re-arm.
+        assertNull(vm.scheduleDialog.first { it == null })
+    }
+
+    @Test
+    fun removingAScheduleRearmsToo() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.QUEUED))
+        val commands = FakeListCommands(repo.observeAll())
+        var rearmCalls = 0
+        val rearmed = CompletableDeferred<Unit>()
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository()) {
+            rearmCalls++
+            rearmed.complete(Unit)
+        }
+        val target = vm.rows.first { it.size == 1 }[0]
+        commands.setSchedule(
+            DownloadScheduleEntity(downloadId = target.id, enabled = true, startMinutes = 0, stopMinutes = 60),
+        )
+        assertEquals(true, vm.rows.first { it[0].scheduled }[0].scheduled)
+        vm.removeSchedule(target.id)
+        // Removing the last schedule re-arms to nothing, which
+        // cancels the fallback tick — one re-arm, no download.
+        rearmed.await()
+        assertEquals(1, rearmCalls)
+        assertEquals(false, vm.rows.first { !it[0].scheduled }[0].scheduled)
+        assertTrue(commands.resumeCalls.isEmpty())
+        assertTrue(commands.addCalls.isEmpty())
+    }
+
+    @Test
+    fun aFailingRearmDoesNotBreakTheSave() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.QUEUED))
+        val commands = FakeListCommands(repo.observeAll())
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository()) {
+            throw IllegalStateException("alarm unavailable")
+        }
+        val target = vm.rows.first { it.size == 1 }[0]
+        vm.openScheduleDialog(target)
+        vm.scheduleDialog.first { it != null }
+        vm.saveSchedule(
+            DownloadScheduleEntity(downloadId = target.id, enabled = true, startMinutes = 0, stopMinutes = 60),
+        )
+        // The save still lands and the dialog still closes — the
+        // next service start or boot re-arms instead.
+        assertEquals(true, vm.rows.first { it[0].scheduled }[0].scheduled)
+        assertNull(vm.scheduleDialog.first { it == null })
+    }
+
+    @Test
+    fun factoryPassesTheRearmSeamToTheViewModel() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("a.mp4", DownloadStatus.QUEUED))
+        val commands = FakeListCommands(repo.observeAll())
+        var rearmCalls = 0
+        val rearmed = CompletableDeferred<Unit>()
+        val factory = DownloadsListViewModelFactory(
+            commands, listPrefs, AddDownloadTest.FakeQueueRepository(), LinkHealthStore(),
+        ) {
+            rearmCalls++
+            rearmed.complete(Unit)
+        }
+        val vm = factory.create(DownloadsListViewModel::class.java)
+        val target = vm.rows.first { it.size == 1 }[0]
+        vm.saveSchedule(
+            DownloadScheduleEntity(downloadId = target.id, enabled = true, startMinutes = 0, stopMinutes = 60),
+        )
+        rearmed.await()
+        assertEquals(1, rearmCalls)
+        assertEquals(true, vm.rows.first { it[0].scheduled }[0].scheduled)
     }
 
     // ---- Spec 025 UX-16: the file ops (row menu) ----
@@ -452,6 +575,121 @@ class DownloadsListTest {
         val other = rows.first { it.fileName == "bad.zip" }
         assertEquals("NETWORK_ERROR", other.errorReason)
         assertEquals(false, other.linkExpired)
+    }
+
+    // ---- Spec 025 §26 (`hidden`): the list exclusion + "Show hidden" ----
+
+    @Test
+    fun hiddenRowsExcludedByDefaultAndShownWithTheToggle() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("visible.mp4", DownloadStatus.COMPLETED, createdAt = 1000))
+        repo.addRow(row("secret.mp4", DownloadStatus.COMPLETED, createdAt = 2000, hidden = true))
+        val vm = viewModel(FakeListCommands(repo.observeAll()), AddDownloadTest.FakeQueueRepository())
+        // The prefs file is shared across tests: reset first, then
+        // wait for the rows to match — the write round-trips through
+        // the real DataStore before the toggle flips.
+        vm.setShowHidden(false)
+        assertEquals(
+            listOf("visible.mp4"),
+            vm.rows.first { it.map { r -> r.fileName } == listOf("visible.mp4") }.map { it.fileName },
+        )
+        assertEquals(false, vm.showHidden.first { !it })
+        vm.setShowHidden(true)
+        assertEquals(
+            listOf("secret.mp4", "visible.mp4"),
+            vm.rows.first { it.size == 2 }.map { it.fileName },
+        )
+        assertEquals(true, vm.rows.first { it.size == 2 }.first { it.fileName == "secret.mp4" }.hidden)
+        vm.setShowHidden(false)
+        assertEquals(
+            listOf("visible.mp4"),
+            vm.rows.first { it.size == 1 }.map { it.fileName },
+        )
+    }
+
+    @Test
+    fun showHiddenPersistsAcrossViewModels() = runTest {
+        // An isolated DataStore file: the class-level prefs file is
+        // shared across tests, and another test may have toggled it.
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = ListPreferences(
+            PreferenceDataStoreFactory.create(
+                produceFile = { context.preferencesDataStoreFile("test_list_prefs_show_hidden") },
+            ),
+        )
+        val queues = AddDownloadTest.FakeQueueRepository()
+        val first = DownloadsListViewModel(FakeListCommands(), prefs, queues, LinkHealthStore())
+        first.setShowHidden(true)
+        assertEquals(true, first.showHidden.first { it })
+        // "Reopen": a brand-new ViewModel over the same prefs.
+        val second = DownloadsListViewModel(FakeListCommands(), prefs, queues, LinkHealthStore())
+        assertEquals(true, second.showHidden.first { it })
+        second.setShowHidden(false)
+        assertEquals(false, second.showHidden.first { !it })
+    }
+
+    // ---- Spec 025 §26 (`fileMissing`): the row state + re-download ----
+
+    @Test
+    fun fileMissingRowShowsStateAndRedownloadWorks() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(
+            row(
+                "gone.mp4",
+                DownloadStatus.COMPLETED,
+                downloadedBytes = 100,
+                totalBytes = 100,
+                createdAt = 1000,
+                fileMissing = true,
+                publishedUri = "content://media/1",
+            ),
+        )
+        repo.addRow(row("here.mp4", DownloadStatus.COMPLETED, createdAt = 2000))
+        val commands = FakeListCommands(repo.observeAll())
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        // The list runs the scan on start (the fake reports nothing
+        // missing — the flag under test comes from the stored row).
+        assertEquals(1, vm.rows.first { it.size == 2 }.count { it.fileMissing })
+        composeRule.setContent {
+            DownloadsListScreen(
+                viewModel = vm,
+                onAddClick = {},
+                onDownloadClick = {},
+                onCategoriesClick = {},
+            )
+        }
+        composeRule.onNodeWithText("gone.mp4").assertIsDisplayed()
+        composeRule.onNodeWithTag("file-missing-indicator", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("File missing").assertIsDisplayed()
+        composeRule.onNodeWithText("Re-download").assertIsDisplayed()
+        composeRule.onNodeWithText("Re-download").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) { commands.addCalls.isNotEmpty() }
+        assertEquals(1, commands.addCalls.size)
+        assertEquals("https://example.com/gone.mp4", commands.addCalls[0].url)
+        assertEquals("gone.mp4", commands.addCalls[0].fileNameOverride)
+        // The intact row shows no missing state.
+        composeRule.onNodeWithText("here.mp4").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("file-missing-indicator", useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    @Test
+    fun hiddenRowShowsHiddenMarkerWhenShown() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(row("secret.mp4", DownloadStatus.COMPLETED, createdAt = 1000, hidden = true))
+        val vm = viewModel(FakeListCommands(repo.observeAll()), AddDownloadTest.FakeQueueRepository())
+        vm.setShowHidden(true)
+        vm.rows.first { it.size == 1 }
+        composeRule.setContent {
+            DownloadsListScreen(
+                viewModel = vm,
+                onAddClick = {},
+                onDownloadClick = {},
+                onCategoriesClick = {},
+            )
+        }
+        composeRule.onNodeWithText("secret.mp4").assertIsDisplayed()
+        composeRule.onNodeWithTag("hidden-indicator", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Hidden").assertIsDisplayed()
     }
 
     @Test
@@ -901,6 +1139,14 @@ class DownloadsListTest {
         val swapPriorityCalls = mutableListOf<Pair<Long, Long>>()
         val forceStartCalls = mutableListOf<Long>()
         val recheckCalls = mutableListOf<Long>()
+        // Spec 025 §26 (`fileMissing`): the scan is recorded, with a
+        // settable result — the ViewModel runs it when the list starts.
+        var scanMissingFilesCalls = 0
+        var scanMissingFilesResult = 0
+        override suspend fun scanMissingFiles(): Int {
+            scanMissingFilesCalls++
+            return scanMissingFilesResult
+        }
         override suspend fun removeFinished() {
             removeFinishedCalls++
         }

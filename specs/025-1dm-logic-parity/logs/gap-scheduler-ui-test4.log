@@ -1,0 +1,274 @@
+=== attempt 1 02:53:07 ===
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true
+Reusing configuration cache.
+> Task :automation:preBuild UP-TO-DATE
+> Task :core-data:preBuild UP-TO-DATE
+> Task :core-data:preDebugBuild UP-TO-DATE
+> Task :core-engine:preBuild UP-TO-DATE
+> Task :core-engine:preDebugBuild UP-TO-DATE
+> Task :automation:preDebugBuild UP-TO-DATE
+> Task :core-data:processDebugNavigationResources UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :core-network:preBuild UP-TO-DATE
+> Task :automation:processDebugNavigationResources UP-TO-DATE
+> Task :core-network:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugBuildConfig UP-TO-DATE
+> Task :core-runtime:preBuild UP-TO-DATE
+> Task :core-runtime:preDebugBuild UP-TO-DATE
+> Task :core-engine:processDebugNavigationResources UP-TO-DATE
+> Task :feature-browser:preBuild UP-TO-DATE
+> Task :feature-browser:preDebugBuild UP-TO-DATE
+> Task :core-network:processDebugNavigationResources UP-TO-DATE
+> Task :app:generateDebugResources UP-TO-DATE
+> Task :feature-browser:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:processDebugNavigationResources UP-TO-DATE
+> Task :feature-torrent:preBuild UP-TO-DATE
+> Task :feature-torrent:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:preBuild UP-TO-DATE
+> Task :feature-extractor:preBuild UP-TO-DATE
+> Task :feature-extractor:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:preDebugBuild UP-TO-DATE
+> Task :feature-torrent:processDebugNavigationResources UP-TO-DATE
+> Task :feature-extractor:processDebugNavigationResources UP-TO-DATE
+> Task :fulguris-core:preBuild UP-TO-DATE
+> Task :fulguris-core:preDebugBuild UP-TO-DATE
+> Task :feature-downloads:processDebugNavigationResources UP-TO-DATE
+> Task :automation:generateDebugResources UP-TO-DATE
+> Task :core-data:generateDebugResources UP-TO-DATE
+> Task :app:packageDebugResources UP-TO-DATE
+> Task :fulguris-core:processDebugNavigationResources UP-TO-DATE
+> Task :core-runtime:generateDebugResources UP-TO-DATE
+> Task :automation:packageDebugResources UP-TO-DATE
+> Task :automation:parseDebugLocalResources UP-TO-DATE
+> Task :core-data:packageDebugResources UP-TO-DATE
+> Task :automation:generateDebugRFile UP-TO-DATE
+> Task :core-data:parseDebugLocalResources UP-TO-DATE
+> Task :core-runtime:packageDebugResources UP-TO-DATE
+> Task :core-runtime:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:parseDebugLocalResources UP-TO-DATE
+> Task :core-runtime:generateDebugRFile UP-TO-DATE
+> Task :core-data:generateDebugRFile UP-TO-DATE
+> Task :core-engine:generateDebugResources UP-TO-DATE
+> Task :core-data:javaPreCompileDebug UP-TO-DATE
+> Task :core-network:generateDebugResources UP-TO-DATE
+> Task :core-engine:packageDebugResources UP-TO-DATE
+> Task :core-engine:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:packageDebugResources UP-TO-DATE
+> Task :core-network:parseDebugLocalResources UP-TO-DATE
+> Task :core-network:generateDebugRFile UP-TO-DATE
+> Task :core-network:javaPreCompileDebug UP-TO-DATE
+> Task :core-engine:javaPreCompileDebug UP-TO-DATE
+> Task :automation:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:kspDebugKotlin UP-TO-DATE
+> Task :core-engine:generateDebugRFile UP-TO-DATE
+> Task :feature-browser:generateDebugResources UP-TO-DATE
+> Task :feature-browser:packageDebugResources UP-TO-DATE
+> Task :feature-browser:parseDebugLocalResources UP-TO-DATE
+> Task :feature-browser:generateDebugRFile UP-TO-DATE
+> Task :fulguris-core:generateDebugResources UP-TO-DATE
+> Task :fulguris-core:packageDebugResources UP-TO-DATE
+> Task :core-runtime:compileDebugKotlin UP-TO-DATE
+> Task :fulguris-core:parseDebugLocalResources UP-TO-DATE
+> Task :fulguris-core:generateDebugRFile UP-TO-DATE
+> Task :feature-browser:compileDebugAidl UP-TO-DATE
+> Task :fulguris-core:javaPreCompileDebug UP-TO-DATE
+> Task :core-runtime:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-browser:javaPreCompileDebug UP-TO-DATE
+> Task :feature-downloads:generateDebugResources UP-TO-DATE
+> Task :feature-downloads:packageDebugResources UP-TO-DATE
+> Task :feature-downloads:parseDebugLocalResources UP-TO-DATE
+> Task :feature-downloads:generateDebugRFile UP-TO-DATE
+> Task :feature-downloads:javaPreCompileDebug UP-TO-DATE
+> Task :feature-extractor:generateDebugResources UP-TO-DATE
+> Task :core-runtime:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-runtime:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :fulguris-core:compileDebugKotlin UP-TO-DATE
+> Task :feature-extractor:packageDebugResources UP-TO-DATE
+> Task :core-runtime:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :fulguris-core:compileDebugJavaWithJavac NO-SOURCE
+> Task :app:processDebugNavigationResources UP-TO-DATE
+> Task :app:parseDebugLocalResources UP-TO-DATE
+> Task :fulguris-core:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:generateDebugRFile UP-TO-DATE
+> Task :feature-extractor:parseDebugLocalResources UP-TO-DATE
+> Task :feature-extractor:generateDebugRFile UP-TO-DATE
+> Task :feature-extractor:javaPreCompileDebug UP-TO-DATE
+> Task :feature-torrent:generateDebugResources UP-TO-DATE
+> Task :feature-torrent:javaPreCompileDebug UP-TO-DATE
+> Task :app:javaPreCompileDebug UP-TO-DATE
+> Task :core-data:kspDebugKotlin UP-TO-DATE
+> Task :core-network:kspDebugKotlin UP-TO-DATE
+> Task :feature-torrent:packageDebugResources UP-TO-DATE
+> Task :fulguris-core:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :automation:writeDebugAarMetadata UP-TO-DATE
+> Task :core-data:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-torrent:parseDebugLocalResources UP-TO-DATE
+> Task :core-engine:writeDebugAarMetadata UP-TO-DATE
+> Task :core-network:writeDebugAarMetadata UP-TO-DATE
+> Task :core-runtime:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-torrent:generateDebugRFile UP-TO-DATE
+> Task :feature-torrent:compileDebugKotlin NO-SOURCE
+> Task :feature-browser:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-downloads:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-extractor:writeDebugAarMetadata UP-TO-DATE
+> Task :feature-torrent:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-torrent:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-torrent:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :fulguris-core:writeDebugAarMetadata UP-TO-DATE
+> Task :core-network:compileDebugKotlin UP-TO-DATE
+> Task :feature-torrent:writeDebugAarMetadata UP-TO-DATE
+> Task :app:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-network:compileDebugJavaWithJavac UP-TO-DATE
+> Task :app:compileDebugNavigationResources UP-TO-DATE
+> Task :core-data:compileDebugKotlin UP-TO-DATE
+> Task :core-data:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-network:transformDebugClassesWithAsm UP-TO-DATE
+> Task :app:checkDebugAarMetadata UP-TO-DATE
+> Task :core-network:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :core-network:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :app:extractDeepLinksDebug UP-TO-DATE
+> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE
+> Task :automation:extractDeepLinksDebug UP-TO-DATE
+> Task :core-data:extractDeepLinksDebug UP-TO-DATE
+> Task :app:mergeDebugResources UP-TO-DATE
+> Task :core-engine:extractDeepLinksDebug UP-TO-DATE
+> Task :core-data:processDebugManifest UP-TO-DATE
+> Task :core-engine:processDebugManifest UP-TO-DATE
+> Task :core-network:extractDeepLinksDebug UP-TO-DATE
+> Task :automation:processDebugManifest UP-TO-DATE
+> Task :core-network:processDebugManifest UP-TO-DATE
+> Task :core-runtime:extractDeepLinksDebug UP-TO-DATE
+> Task :feature-browser:extractDeepLinksDebug UP-TO-DATE
+> Task :core-data:transformDebugClassesWithAsm UP-TO-DATE
+> Task :feature-browser:processDebugManifest UP-TO-DATE
+> Task :core-data:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-data:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-downloads:extractDeepLinksDebug UP-TO-DATE
+> Task :core-runtime:processDebugManifest UP-TO-DATE
+> Task :feature-extractor:extractDeepLinksDebug UP-TO-DATE
+> Task :feature-torrent:extractDeepLinksDebug UP-TO-DATE
+> Task :feature-extractor:processDebugManifest UP-TO-DATE
+> Task :feature-downloads:processDebugManifest UP-TO-DATE
+> Task :fulguris-core:extractDeepLinksDebug UP-TO-DATE
+> Task :core-engine:kspDebugKotlin UP-TO-DATE
+> Task :automation:mapDebugSourceSetPaths UP-TO-DATE
+> Task :fulguris-core:processDebugManifest UP-TO-DATE
+> Task :core-data:mapDebugSourceSetPaths UP-TO-DATE
+> Task :automation:compileDebugLibraryResources UP-TO-DATE
+> Task :core-engine:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-torrent:processDebugManifest UP-TO-DATE
+> Task :core-engine:compileDebugLibraryResources UP-TO-DATE
+> Task :core-data:compileDebugLibraryResources UP-TO-DATE
+> Task :core-runtime:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-runtime:compileDebugLibraryResources UP-TO-DATE
+> Task :core-network:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-browser:mapDebugSourceSetPaths UP-TO-DATE
+> Task :core-network:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-browser:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-downloads:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-extractor:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-downloads:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-extractor:compileDebugLibraryResources UP-TO-DATE
+> Task :feature-torrent:mapDebugSourceSetPaths UP-TO-DATE
+> Task :fulguris-core:mapDebugSourceSetPaths UP-TO-DATE
+> Task :feature-torrent:compileDebugLibraryResources UP-TO-DATE
+> Task :app:preDebugUnitTestBuild UP-TO-DATE
+> Task :fulguris-core:compileDebugLibraryResources UP-TO-DATE
+> Task :app:javaPreCompileDebugUnitTest UP-TO-DATE
+> Task :core-data:compressDebugJavaRes UP-TO-DATE
+> Task :app:processDebugMainManifest UP-TO-DATE
+> Task :core-network:compressDebugJavaRes UP-TO-DATE
+> Task :feature-torrent:compressDebugJavaRes NO-SOURCE
+> Task :app:processDebugManifest UP-TO-DATE
+> Task :core-engine:compileDebugKotlin UP-TO-DATE
+> Task :core-runtime:compressDebugJavaRes UP-TO-DATE
+> Task :app:processDebugManifestForPackage UP-TO-DATE
+> Task :core-engine:compressDebugJavaRes UP-TO-DATE
+> Task :fulguris-core:compressDebugJavaRes UP-TO-DATE
+> Task :core-engine:compileDebugJavaWithJavac UP-TO-DATE
+> Task :core-engine:transformDebugClassesWithAsm UP-TO-DATE
+> Task :core-engine:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :core-engine:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :automation:kspDebugKotlin UP-TO-DATE
+> Task :feature-browser:kspDebugKotlin UP-TO-DATE
+> Task :automation:compileDebugKotlin UP-TO-DATE
+> Task :automation:compressDebugJavaRes UP-TO-DATE
+> Task :automation:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-browser:compileDebugKotlin UP-TO-DATE
+> Task :feature-browser:compressDebugJavaRes UP-TO-DATE
+> Task :feature-browser:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-browser:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-browser:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :automation:transformDebugClassesWithAsm UP-TO-DATE
+> Task :automation:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :automation:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :app:processDebugResources UP-TO-DATE
+> Task :feature-downloads:kspDebugKotlin UP-TO-DATE
+> Task :feature-extractor:compileDebugKotlin UP-TO-DATE
+> Task :feature-extractor:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature-extractor:compressDebugJavaRes UP-TO-DATE
+> Task :feature-extractor:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-extractor:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :feature-downloads:compileDebugKotlin UP-TO-DATE
+> Task :feature-downloads:compressDebugJavaRes UP-TO-DATE
+> Task :feature-downloads:compileDebugJavaWithJavac UP-TO-DATE
+> Task :feature-downloads:transformDebugClassesWithAsm UP-TO-DATE
+> Task :feature-downloads:bundleLibCompileToJarDebug UP-TO-DATE
+> Task :feature-downloads:bundleLibRuntimeToJarDebug UP-TO-DATE
+> Task :app:kspDebugKotlin UP-TO-DATE
+> Task :app:compileDebugKotlin UP-TO-DATE
+> Task :app:compressDebugJavaRes UP-TO-DATE
+> Task :app:compileDebugJavaWithJavac UP-TO-DATE
+> Task :app:hiltCollectClassesDebug UP-TO-DATE
+> Task :app:hiltAggregateDepsDebug UP-TO-DATE
+> Task :app:hiltJavaCompileDebug UP-TO-DATE
+> Task :app:bundleDebugClassesToCompileJar UP-TO-DATE
+> Task :app:transformDebugClassesWithAsm UP-TO-DATE
+> Task :app:bundleDebugClassesToRuntimeJar UP-TO-DATE
+> Task :app:kspDebugUnitTestKotlin
+> Task :app:compileDebugUnitTestKotlin
+w: file:///home/hatch/workspace/project-neo/app/src/test/java/com/neodm/ui/screens/DownloadsScreenScheduleTest.kt:42:31 'fun createComposeRule(effectContext: CoroutineContext = ...): ComposeContentTestRule' is deprecated. Use `androidx.compose.ui.test.junit4.v2.createComposeRule` instead. The v2 APIs use StandardTestDispatcher instead of UnconfinedTestDispatcher, which aligns with standard coroutine behavior by queuing tasks rather than executing them immediately. Tests relying on immediate execution may require explicit synchronization. Please refer to the migration guide for more details.
+
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:hiltCollectClassesDebugUnitTest
+> Task :app:compressDebugUnitTestJavaRes UP-TO-DATE
+> Task :app:extractDebugUnitTestJavaRes UP-TO-DATE
+> Task :app:hiltAggregateDepsDebugUnitTest UP-TO-DATE
+> Task :app:hiltJavaCompileDebugUnitTest NO-SOURCE
+> Task :app:transformDebugUnitTestClassesWithAsm
+
+> Task :app:testDebugUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djava.net.preferIPv4Stack=true
+
+DownloadsScreenScheduleTest > saving from the dialog persists the schedule and closes it FAILED
+    java.lang.AssertionError at DownloadsScreenScheduleTest.kt:118
+
+DownloadsScreenScheduleTest > row menu offers Schedule and opens the dialog for the row FAILED
+    java.lang.AssertionError at DownloadsScreenScheduleTest.kt:108
+
+DownloadsScreenScheduleTest > the dialog pre-fills an existing schedule and offers Remove FAILED
+    java.lang.AssertionError at DownloadsScreenScheduleTest.kt:147
+
+DownloadsScreenScheduleTest > Remove clears the schedule and closes the dialog FAILED
+    java.lang.AssertionError at DownloadsScreenScheduleTest.kt:165
+
+4 tests completed, 4 failed
+
+> Task :app:testDebugUnitTest FAILED
+
+[Incubating] Problems report is available at: file:///home/hatch/workspace/project-neo/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:testDebugUnitTest'.
+> There were failing tests. See the report at: file:///home/hatch/workspace/project-neo/app/build/reports/tests/testDebugUnitTest/index.html
+
+* Try:
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+
+BUILD FAILED in 1m 2s
+203 actionable tasks: 4 executed, 199 up-to-date
+Configuration cache entry reused.
+FAILED: scoped test ran and failed on attempt 1

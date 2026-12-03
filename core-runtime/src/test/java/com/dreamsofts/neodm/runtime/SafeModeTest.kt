@@ -190,4 +190,86 @@ class SafeModeTest {
         assertTrue(safeMode().onProcessStart().safeMode)
         assertTrue(safeMode().isSafeMode())
     }
+
+    // -- lastStartCrashed (crash-loop guard, spec 025 §13) --------------
+    //
+    // The browser host reads this flag before the session restore:
+    // on a crash-flagged start the tab that was current when the
+    // previous process died is dropped instead of being re-loaded.
+
+    @Test
+    fun `lastStartCrashed is false on a first clean start`() {
+        val mode = safeMode()
+        mode.onProcessStart()
+        assertFalse(mode.lastStartCrashed)
+    }
+
+    @Test
+    fun `lastStartCrashed is true when the previous start left its marker`() {
+        crashStart() // start 1: marker written, process "dies"
+        advance(60_000)
+        val mode = safeMode()
+        mode.onProcessStart() // start 2: marker survives
+        assertTrue(mode.lastStartCrashed)
+    }
+
+    @Test
+    fun `lastStartCrashed is false again after a clean start`() {
+        crashStart()
+        advance(60_000)
+        val mode = safeMode()
+        mode.onProcessStart()
+        assertTrue(mode.lastStartCrashed)
+        mode.markCleanStartup()
+        advance(60_000)
+        val next = safeMode()
+        next.onProcessStart()
+        assertFalse(next.lastStartCrashed)
+    }
+
+    // -- rearmMarker (crash-loop hardening, spec 025 re-audit R1) --
+    //
+    // The marker is one-shot per start no longer: every new
+    // main-frame navigation re-arms it and every page finish clears
+    // it, so a process death mid-load is flagged no matter how many
+    // pages already finished cleanly in this start.
+
+    @Test
+    fun `rearmMarker writes the marker again after a clean startup cleared it`() {
+        val mode = safeMode()
+        mode.onProcessStart()
+        mode.markCleanStartup()
+        assertFalse(File(dir, SafeMode.MARKER_FILE_NAME).exists())
+        mode.rearmMarker()
+        assertTrue(File(dir, SafeMode.MARKER_FILE_NAME).exists())
+    }
+
+    @Test
+    fun `a crash after the first finish still flags the next start`() {
+        // Start 1: first page finishes cleanly (marker cleared) …
+        val mode = safeMode()
+        mode.onProcessStart()
+        mode.markCleanStartup()
+        // … then a second navigation starts (marker re-armed) …
+        mode.rearmMarker()
+        // … and the process dies mid-load (no finish clears it).
+        advance(60_000)
+        val outcome = safeMode().onProcessStart()
+        assertTrue(outcome.crashedLastStart)
+        assertEquals(1, outcome.crashesInWindow)
+    }
+
+    @Test
+    fun `rearm then finish clears the marker so the next start is clean`() {
+        val mode = safeMode()
+        mode.onProcessStart()
+        mode.markCleanStartup()
+        mode.rearmMarker()
+        assertTrue(File(dir, SafeMode.MARKER_FILE_NAME).exists())
+        mode.markCleanStartup()
+        advance(60_000)
+        val outcome = safeMode().onProcessStart()
+        assertFalse(outcome.crashedLastStart)
+        assertEquals(0, outcome.crashesInWindow)
+    }
 }

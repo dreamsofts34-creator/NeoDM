@@ -47,12 +47,16 @@ object DownloadCapture {
         // mimeType / contentLength are the full capture tuple (the
         // caller passes them for display/probe context); the request
         // type has no field for them — the engine probe re-derives both.
+        // The Content-Disposition DOES travel (gap fix 2026-12-03,
+        // Gap 17): the engine uses its filename when there is no
+        // override and the probe yields no filename.
         return EnqueueRequest(
             url = url,
             fileNameOverride = fileNameFromDisposition(contentDisposition),
             userAgent = userAgent,
             referrer = referrer,
             cookieRef = cookieRef,
+            contentDisposition = contentDisposition,
             sourceType = SourceType.BROWSER,
         )
     }

@@ -3,7 +3,12 @@ package com.dreamsofts.neodm
 import android.content.Context
 import android.os.Build
 import androidx.work.WorkManager
+import com.dreamsofts.neodm.data.DownloadRepository
+import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.NeoDMDatabase
+import com.dreamsofts.neodm.data.QueueRepository
+import com.dreamsofts.neodm.downloads.DownloadScheduleEvaluator
+import com.dreamsofts.neodm.downloads.SchedulerEngine
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DuplicateCheck
 import com.dreamsofts.neodm.engine.ExecutionHost
@@ -15,15 +20,21 @@ import com.dreamsofts.neodm.execution.AlarmSource
 import com.dreamsofts.neodm.execution.BootHandler
 import com.dreamsofts.neodm.execution.ChunkIdStore
 import com.dreamsofts.neodm.execution.ChunkWorkState
+import com.dreamsofts.neodm.execution.DownloadScheduleRunner
 import com.dreamsofts.neodm.execution.DownloadTotalsSource
 import com.dreamsofts.neodm.execution.EngineSettingsChunkIdStore
+import com.dreamsofts.neodm.execution.ExactAlarmHost
 import com.dreamsofts.neodm.execution.FgsHost
 import com.dreamsofts.neodm.execution.HostSelector
 import com.dreamsofts.neodm.execution.RealAlarmSource
+import com.dreamsofts.neodm.execution.RealScheduleFallbackWork
 import com.dreamsofts.neodm.execution.RealUidtScheduler
 import com.dreamsofts.neodm.execution.RealWorkEnqueuer
 import com.dreamsofts.neodm.execution.ResumeNotifier
 import com.dreamsofts.neodm.execution.RoomDownloadTotalsSource
+import com.dreamsofts.neodm.execution.ScheduleDriver
+import com.dreamsofts.neodm.execution.ScheduleFallbackWork
+import com.dreamsofts.neodm.execution.SchedulerRunner
 import com.dreamsofts.neodm.execution.SystemResumeNotifier
 import com.dreamsofts.neodm.execution.SystemUidtProgressNotifier
 import com.dreamsofts.neodm.execution.UidtHost
@@ -32,6 +43,8 @@ import com.dreamsofts.neodm.execution.UidtProgressNotifier
 import com.dreamsofts.neodm.execution.UidtScheduler
 import com.dreamsofts.neodm.execution.WorkChunkHost
 import com.dreamsofts.neodm.execution.WorkEnqueuer
+import com.dreamsofts.neodm.execution.isWifiNow
+import com.dreamsofts.neodm.execution.toQueueSchedule
 import com.dreamsofts.neodm.extractor.Extractor
 import com.dreamsofts.neodm.extractor.ExtractorLinkRefresh
 import com.dreamsofts.neodm.extractor.ExtractorRegistry
@@ -44,6 +57,7 @@ import com.dreamsofts.neodm.browser.CaptureSink
 import com.dreamsofts.neodm.data.EngineSettings
 import com.dreamsofts.neodm.network.DohResolver
 import com.dreamsofts.neodm.presence.AppPresenceProvider
+import com.dreamsofts.neodm.runtime.HealLog
 import com.dreamsofts.neodm.runtime.PresenceProvider
 import dagger.Binds
 import dagger.Module
@@ -102,6 +116,11 @@ abstract class AppModule {
     @Singleton
     abstract fun bindAlarmSource(source: RealAlarmSource): AlarmSource
 
+    /** Spec 025 UX-15: the inexact fallback driver for the schedule runners. */
+    @Binds
+    @Singleton
+    abstract fun bindScheduleFallbackWork(work: RealScheduleFallbackWork): ScheduleFallbackWork
+
     /** Phase 2.5 (T025): the engine's presence source is the app provider. */
     @Binds
     @Singleton
@@ -151,6 +170,85 @@ abstract class AppModule {
         ): WorkChunkHost = WorkChunkHost(enqueuer, notifier, chunkIdStore, workStates)
 
         /**
+         * Spec 025 UX-15 (gap audit, 2026-12-03): the production
+         * driver for BOTH schedule runners. Provided (not `@Inject`)
+         * because Dagger cannot provide the runner seams (the
+         * repository/engine lambdas) — the same reason the chunk host
+         * and the boot handler are provided.
+         *
+         * Seams: the per-download runner reads its rows from
+         * `observeSchedules` (own row wins over the global row, id 0)
+         * and resumes/pauses through the engine; the queue runner
+         * reads its rows from the queue repository and schedules
+         * chunks through [WorkChunkHost]. The next-window arm reads
+         * both schedule sets through the pure evaluators
+         * ([DownloadScheduleEvaluator] /
+         * [SchedulerEngine.nextWindowStart]).
+         */
+        @Provides
+        @Singleton
+        fun provideScheduleDriver(
+            @ApplicationContext context: Context,
+            repository: DownloadRepository,
+            queueRepository: QueueRepository,
+            engine: DownloadEngine,
+            chunkHost: WorkChunkHost,
+            alarms: AlarmSource,
+            alarmHost: ExactAlarmHost,
+            fallbackWork: ScheduleFallbackWork,
+            healLog: HealLog,
+        ): ScheduleDriver {
+            val perDownloadRunner = DownloadScheduleRunner(
+                schedules = { repository.observeSchedules().first() },
+                allDownloadIds = {
+                    repository.getByStatuses(
+                        listOf(
+                            DownloadStatus.QUEUED,
+                            DownloadStatus.RUNNING,
+                            DownloadStatus.PAUSED,
+                        ),
+                    ).map { it.id }
+                },
+                downloadStatus = { repository.get(it)?.status },
+                currentSpeedLimit = { repository.get(it)?.speedLimitBytesPerSec },
+                resumeDownloads = { ids -> ids.forEach { engine.resume(it) } },
+                pauseDownloads = { ids -> ids.forEach { engine.pause(it) } },
+                applySpeedLimit = { id, limit -> engine.setDownloadSpeedLimit(id, limit) },
+                isWifi = { isWifiNow(context) },
+                alarmSource = alarms,
+                healLog = healLog,
+            )
+            val queueRunner = SchedulerRunner(
+                chunkScheduler = chunkHost,
+                alarmSource = alarms,
+                queueSchedules = { queueRepository.getAll().map { it.toQueueSchedule() } },
+                queueDownloadIds = { queueId ->
+                    repository.getByQueueAndStatuses(
+                        queueId,
+                        listOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING),
+                    ).map { it.id }
+                },
+                pauseDownloads = { ids -> ids.forEach { engine.pause(it) } },
+                healLog = healLog,
+            )
+            return ScheduleDriver(
+                perDownloadRunner = perDownloadRunner,
+                queueRunner = queueRunner,
+                alarmHost = alarmHost,
+                nextWindowStart = { nowMs ->
+                    val fromDownloads = repository.observeSchedules().first()
+                        .mapNotNull { DownloadScheduleEvaluator.nextWindowStart(it, nowMs) }
+                    val fromQueues = queueRepository.getAll()
+                        .map { it.toQueueSchedule() }
+                        .mapNotNull { SchedulerEngine.nextWindowStart(it, nowMs) }
+                    (fromDownloads + fromQueues).minOrNull()
+                },
+                fallbackWork = fallbackWork,
+                healLog = healLog,
+            )
+        }
+
+        /**
          * The boot handler (T079). Provided (not `@Inject`) because
          * Dagger cannot provide the test seam (`scope`).
          *
@@ -167,11 +265,16 @@ abstract class AppModule {
             notifier: ResumeNotifier,
             engine: DownloadEngine,
             settings: EngineSettings,
+            scheduleDriver: ScheduleDriver,
         ): BootHandler = BootHandler(
             chunkHost,
             notifier,
             smartResume = { engine.awaitReady() },
             smartDownloadEnabled = { settings.smartDownload.first() },
+            // Spec 025 UX-15: boot re-arms the schedule alarm /
+            // fallback tick for the next window — a re-schedule,
+            // never a start (no runner evaluates at boot).
+            rearmSchedules = { scheduleDriver.rearmAlarms() },
         )
 
         /**

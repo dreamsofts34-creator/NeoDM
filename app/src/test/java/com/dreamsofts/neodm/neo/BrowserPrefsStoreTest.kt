@@ -1,6 +1,7 @@
 package com.dreamsofts.neodm.neo
 
 import android.content.Context
+import android.webkit.WebResourceRequest
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
@@ -8,10 +9,21 @@ import androidx.test.core.app.ApplicationProvider
 import com.dreamsofts.neodm.browser.PermissionGrant
 import com.dreamsofts.neodm.browser.SitePermission
 import com.dreamsofts.neodm.browser.SiteSettings
+import com.dreamsofts.neodm.browser.SiteSettingsResolver
+import com.dreamsofts.neodm.browser.canonicalPermissionHost
+import com.dreamsofts.neodm.fulguris.DomainSettings
+import com.dreamsofts.neodm.fulguris.NoYesAsk
+import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
+import com.dreamsofts.neodm.fulguris.adblock.NetworkDecision
+import com.dreamsofts.neodm.fulguris.documentstart.JsBridge
+import com.dreamsofts.neodm.fulguris.documentstart.JsBridgeDeps
+import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
+import com.dreamsofts.neodm.fulguris.pipeline.XhrConsumedTracker
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -185,6 +197,55 @@ class BrowserPrefsStoreTest {
         assertEquals(listOf("example.com"), store.allSiteSettings().keys.toList())
     }
 
+    @Test
+    fun `site settings round-trip keeps the ajax override mode`() = runBlocking {
+        val (store, _) = testStore("browser_prefs_relay_mode")
+        val settings = SiteSettings(ajaxOverrideMode = 5)
+        store.set("example.com", settings)
+        assertEquals(settings, store.get("example.com"))
+        assertEquals(5, store.get("example.com").ajaxOverrideMode)
+    }
+
+    @Test
+    fun `ajax override mode defaults to capture-only for old rows`() = runBlocking {
+        val (store, dataStore) = testStore("browser_prefs_relay_mode_legacy")
+        // An older build stored the row without the key.
+        dataStore.edit {
+            it[stringPreferencesKey("site_settings")] =
+                """{"example.com":{"textZoom":150},"other.example":{"ajaxOverrideMode":4}}"""
+        }
+        assertEquals(1, store.get("example.com").ajaxOverrideMode)
+        assertEquals(4, store.get("other.example").ajaxOverrideMode)
+        assertEquals(1, SiteSettings().ajaxOverrideMode)
+    }
+
+    @Test
+    fun `stored ajax override mode reaches the JS bridge, unset site stays capture-only`() = runBlocking {
+        val (store, _) = testStore("browser_prefs_relay_activation")
+        store.set("example.com", SiteSettings(ajaxOverrideMode = 4))
+        val settings = StoreBackedDomainSettings(store.allSiteSettings())
+        val bridge = JsBridge(
+            JsBridgeDeps(
+                domainSettings = settings,
+                tabId = "relay-activation",
+                topUrlProvider = { "https://example.com/" },
+                xhrConsumedTracker = XhrConsumedTracker(),
+                networkAdBlock = AllowAllAdBlock(),
+            ),
+        )
+        // Relay-only (bit 4): the mode the JS reads to create
+        // window.__ndmWebResourceRelay (F-RELAY Node R10).
+        assertEquals(4, settings.getAjaxOverrideMode("example.com"))
+        assertEquals(4, bridge.getAjaxOverrideMode("https://example.com/"))
+        assertTrue(bridge.getAjaxOverrideMode("https://example.com/") and 4 != 0)
+        // The parent-domain walk rides along: a setting stored for
+        // example.com applies to its subdomains, as the host resolves it.
+        assertEquals(4, bridge.getAjaxOverrideMode("https://sub.example.com/"))
+        // No record → 1 (capture-only, today's behaviour).
+        assertEquals(1, settings.getAjaxOverrideMode("never-seen.example"))
+        assertEquals(1, bridge.getAjaxOverrideMode("https://never-seen.example/"))
+    }
+
     /**
      * A store over its own temp file (so the corrupt-value tests do
      * not touch the shared `browser_prefs` file). The primary
@@ -197,5 +258,66 @@ class BrowserPrefsStoreTest {
             produceFile = { context.preferencesDataStoreFile(fileName) },
         )
         return BrowserPrefsStore(dataStore) to dataStore
+    }
+
+    /**
+     * Spec 025 relay activation (§3.1): a [DomainSettings] backed by
+     * the store-loaded per-site settings — the same read the
+     * production host performs
+     * (`siteSettings(domain).ajaxOverrideMode`, via the same
+     * [SiteSettingsResolver] subdomain walk). Only the AJAX mode
+     * reads the map; the other seams return safe constants because
+     * this fake exists to prove the mode read path. The one line
+     * still missing in production is the host override in
+     * `FulgurisBrowserHost.NeoDomainSettings` (see
+     * proof-gap-relay-activation.md).
+     */
+    private class StoreBackedDomainSettings(
+        private val stored: Map<String, SiteSettings>,
+    ) : DomainSettings {
+        private fun siteSettings(domain: String): SiteSettings =
+            SiteSettingsResolver.resolve(canonicalPermissionHost(domain), stored)
+
+        override fun getAjaxOverrideMode(domain: String): Int =
+            siteSettings(domain).ajaxOverrideMode
+
+        override fun desktopMode(domain: String): Boolean = false
+        override fun darkMode(domain: String): Boolean = false
+        override fun javaScriptEnabled(domain: String): Boolean = true
+        override fun thirdPartyCookiesEnabled(domain: String): Boolean = true
+        override fun domStorageEnabled(domain: String): Boolean = true
+        override fun locationEnabled(domain: String): Boolean = false
+        override fun launchApp(domain: String): NoYesAsk = NoYesAsk.ASK
+        override fun sslError(domain: String): NoYesAsk = NoYesAsk.ASK
+        override fun ignoreSslErrors(domain: String): Boolean = false
+        override fun httpsEverywhere(domain: String): Boolean = false
+        override fun blockWebRTCLeak(domain: String): Boolean = false
+        override fun allowOpenExternalApp(domain: String): Boolean = true
+        override fun askOpenTab(domain: String): Boolean = false
+        override fun textZoom(domain: String): Int = 100
+        override fun blockImages(domain: String): Boolean = false
+        override fun adBlockEnabled(domain: String): Boolean = true
+        override fun blockWebsite(domain: String): Boolean = false
+        override fun userAgentMode(domain: String): Int = 0
+        override fun setDomainOverride(
+            domain: String, desktopMode: Boolean?, darkMode: Boolean?,
+            javaScriptEnabled: Boolean?, thirdPartyCookiesEnabled: Boolean?,
+            domStorageEnabled: Boolean?, locationEnabled: Boolean?,
+            launchApp: NoYesAsk?, sslError: NoYesAsk?, blockImages: Boolean?,
+            useragent: Int?,
+        ) {
+        }
+    }
+
+    /** An ad-block stub that allows everything (the mode test needs no engine). */
+    private class AllowAllAdBlock : NetworkAdBlock {
+        override fun isBlockAd(pageUrl: String): Boolean = false
+        override fun getResourceTypeHint(url: String): ResourceTypeHint = ResourceTypeHint.OTHER
+        override fun getNetworkResponse(
+            request: WebResourceRequest, pageUrl: String, isMainFrame: Boolean,
+            isSubdocument: Boolean, xhrConsumed: Boolean, resourceTypeHint: ResourceTypeHint?,
+        ): NetworkDecision = NetworkDecision(blocked = false, response = null, rule = null)
+        override fun getUrlSkipTarget(tabId: String, url: String, blocked: Boolean): String? = null
+        override fun cacheCosmeticFiltersInfo(pageUrl: String) {}
     }
 }

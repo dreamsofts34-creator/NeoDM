@@ -107,6 +107,23 @@ class ListPreferences(private val dataStore: DataStore<Preferences>) {
     }
 
     /**
+     * Spec 025 §26 (`hidden`): whether hidden downloads are shown
+     * in the list. Default false — hidden rows are excluded unless
+     * the user turns this on (the list screen's "Show hidden" chip).
+     * Global, not per branch: a hidden row is hidden everywhere.
+     */
+    fun showHidden(): Flow<Boolean> =
+        dataStore.data.map { preferences ->
+            preferences[booleanPreferencesKey(SHOW_HIDDEN_KEY)] ?: false
+        }
+
+    suspend fun setShowHidden(show: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[booleanPreferencesKey(SHOW_HIDDEN_KEY)] = show
+        }
+    }
+
+    /**
      * Spec 025 UX-13: whether the branch's sort runs reversed
      * (Z–A, smallest first, oldest first). Stored per branch next
      * to the sort itself; default false = the long-standing order.
@@ -131,6 +148,7 @@ class ListPreferences(private val dataStore: DataStore<Preferences>) {
         private const val SORT_KEY_PREFIX = "sort_"
         private const val SORT_REVERSED_KEY_PREFIX = "sort_reversed_"
         private const val FILTER_KEY_PREFIX = "filter_"
+        private const val SHOW_HIDDEN_KEY = "show_hidden"
         private const val NOTIFICATION_PERMISSION_ASKED_KEY = "notification_permission_asked"
     }
 }

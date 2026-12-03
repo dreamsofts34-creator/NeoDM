@@ -54,6 +54,20 @@ class DownloadsListViewModel(
     // factory (MainActivity injects it); a ViewModel built without it
     // in tests reads an empty store.
     private val linkHealthStore: LinkHealthStore,
+    /**
+     * Spec 025 UX-15 (residual, 2026-12-03): the schedule re-arm
+     * seam — saving or removing a schedule re-arms the exact alarm
+     * (or the WorkManager fallback tick) for the next window WITHOUT
+     * evaluating, so a schedule saved while the service is dead and
+     * the exact-alarm grant is missing is picked up immediately
+     * instead of waiting for the next service start or boot re-arm.
+     * The factory's construction site wires this to
+     * `scheduleDriver.rearmAlarms()`; null keeps the old behaviour.
+     * Same shape as `BootHandler.rearmSchedules` — the ViewModel
+     * lives in `:feature-downloads` and cannot hold the `:app`
+     * `ScheduleDriver` directly, so the lambda is the bridge.
+     */
+    private val rearmSchedules: (suspend () -> Unit)? = null,
 ) : ViewModel() {
 
     data class RowUi(
@@ -80,6 +94,21 @@ class DownloadsListViewModel(
          * "Link expired" state, with the Refresh action.
          */
         val errorReason: String? = null,
+        /**
+         * Spec 025 §26 (`hidden`): the editor's hidden toggle — a
+         * hidden row is excluded from the list unless "Show hidden"
+         * is on (the screen shows a "Hidden" marker then, so the
+         * row can be found and un-hidden from the editor).
+         */
+        val hidden: Boolean = false,
+        /**
+         * Spec 025 §26 (`fileMissing`): the published file was
+         * deleted outside the app — the row shows "file missing"
+         * with a re-download action, not a generic error. The
+         * entity flag is the source of truth; the engine summary
+         * carries the same flag, so either one showing it counts.
+         */
+        val fileMissing: Boolean = false,
     ) {
         /** True when this row is the "Link expired" state (§10). */
         val linkExpired: Boolean get() = errorReason == "LINK_EXPIRED" && status == DownloadStatus.FAILED
@@ -97,6 +126,15 @@ class DownloadsListViewModel(
 
     private val _filter = MutableStateFlow(ListFilter.ALL)
     val filter: StateFlow<ListFilter> = _filter.asStateFlow()
+
+    /**
+     * Spec 025 §26 (`hidden`): whether hidden downloads are shown
+     * in the list (persisted in [ListPreferences], global across
+     * branches). Default false — a hidden row is excluded from
+     * [rows] unless this is on.
+     */
+    private val _showHidden = MutableStateFlow(false)
+    val showHidden: StateFlow<Boolean> = _showHidden.asStateFlow()
 
     /**
      * Phase 3.3.3 (T032, FR-3.3-07): whether the in-context
@@ -161,9 +199,16 @@ class DownloadsListViewModel(
         .map { list -> list.map { it.downloadId }.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
-    val rows: StateFlow<List<RowUi>> = combine(branchRows, commands.list(), linkHealthStore.observeAll(), scheduledIds) { entities, summaries, healthById, scheduled ->
+    val rows: StateFlow<List<RowUi>> = combine(branchRows, commands.list(), linkHealthStore.observeAll(), scheduledIds, _showHidden) { entities, summaries, healthById, scheduled, showHidden ->
         val byId = summaries.associateBy { it.id }
-        entities.map { entity ->
+        // Spec 025 §26 (`hidden`): hidden rows are excluded from
+        // the list unless "Show hidden" is on. The filter runs here,
+        // where the rows are built from entities + live summaries —
+        // the branch query itself is untouched (its status set is
+        // the branch, and hidden is a display preference, not a
+        // branch). Bulk actions read `rows`, so they never act on a
+        // hidden row while it is hidden.
+        entities.filter { showHidden || !it.hidden }.map { entity ->
             val summary = byId[entity.id]
             RowUi(
                 id = entity.id,
@@ -179,6 +224,8 @@ class DownloadsListViewModel(
                 health = healthById[entity.id],
                 scheduled = entity.id in scheduled,
                 errorReason = summary?.errorReason,
+                hidden = entity.hidden,
+                fileMissing = entity.fileMissing || summary?.fileMissing == true,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -212,6 +259,7 @@ class DownloadsListViewModel(
     fun saveSchedule(schedule: DownloadScheduleEntity) {
         viewModelScope.launch {
             commands.setSchedule(schedule)
+            rearmSchedulesBestEffort()
             _scheduleDialog.value = null
         }
     }
@@ -220,7 +268,27 @@ class DownloadsListViewModel(
     fun removeSchedule(downloadId: Long) {
         viewModelScope.launch {
             commands.clearSchedule(downloadId)
+            rearmSchedulesBestEffort()
             _scheduleDialog.value = null
+        }
+    }
+
+    /**
+     * Spec 025 UX-15 (residual, 2026-12-03): re-arms the schedule
+     * alarm / fallback tick after a save or a removal — best-effort,
+     * so a failed re-arm never breaks the save or leaves the dialog
+     * open. Runs AFTER the persist: the re-arm reads the stored rows
+     * for the next window start, so it must see the change. Removing
+     * the last schedule re-arms to nothing, which cancels the
+     * fallback tick.
+     */
+    private suspend fun rearmSchedulesBestEffort() {
+        if (rearmSchedules == null) return
+        try {
+            rearmSchedules()
+        } catch (_: Exception) {
+            // The schedule change is saved; the next service start
+            // or boot re-arms.
         }
     }
 
@@ -261,9 +329,26 @@ class DownloadsListViewModel(
             _branch.flatMapLatest { listPreferences.filter(it) }.collect { _filter.value = it }
         }
         viewModelScope.launch {
+            listPreferences.showHidden().collect { _showHidden.value = it }
+        }
+        viewModelScope.launch {
             listPreferences.notificationPermissionAsked().collect {
                 _notificationPermissionAsked.value = it
             }
+        }
+        // Spec 025 §26 (`fileMissing`): scan the finished rows'
+        // published files when the list starts — a file deleted
+        // outside the app is flagged before the first rows render,
+        // and the flag flows back through the branch query.
+        viewModelScope.launch {
+            runCatching { commands.scanMissingFiles() }
+        }
+    }
+
+    /** Spec 025 §26 (`fileMissing`): re-runs the published-file scan on demand. */
+    fun rescanMissingFiles() {
+        viewModelScope.launch {
+            runCatching { commands.scanMissingFiles() }
         }
     }
 
@@ -282,6 +367,11 @@ class DownloadsListViewModel(
 
     fun setFilter(filter: ListFilter) {
         viewModelScope.launch { listPreferences.setFilter(_branch.value, filter) }
+    }
+
+    /** Spec 025 §26 (`hidden`): shows / hides hidden downloads in the list (persisted). */
+    fun setShowHidden(show: Boolean) {
+        viewModelScope.launch { listPreferences.setShowHidden(show) }
     }
 
     /** Phase 3.3.3 (T032): record the notification decision — the list screen never asks again. */
@@ -523,12 +613,14 @@ class DownloadsListViewModelFactory(
     private val listPreferences: ListPreferences,
     private val queues: QueueRepository,
     private val linkHealthStore: LinkHealthStore,
+    /** Spec 025 UX-15: passed through to the ViewModel — see its KDoc. */
+    private val rearmSchedules: (suspend () -> Unit)? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         require(modelClass == DownloadsListViewModel::class.java) {
             "DownloadsListViewModelFactory only creates DownloadsListViewModel"
         }
-        return DownloadsListViewModel(commands, listPreferences, queues, linkHealthStore) as T
+        return DownloadsListViewModel(commands, listPreferences, queues, linkHealthStore, rearmSchedules) as T
     }
 }

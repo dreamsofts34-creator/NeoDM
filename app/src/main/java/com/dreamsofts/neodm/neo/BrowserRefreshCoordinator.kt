@@ -6,6 +6,7 @@ import com.dreamsofts.neodm.browser.CapturedDownload
 import com.dreamsofts.neodm.browser.DownloadHandoff
 import com.dreamsofts.neodm.browser.DownloadRefresh
 import com.dreamsofts.neodm.data.DownloadEntity
+import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.engine.LinkRefresher
 import com.dreamsofts.neodm.engine.RefreshedLink
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -100,7 +101,14 @@ class BrowserRefreshCoordinator @Inject constructor() : LinkRefresher {
         isBlob = false,
         isMagnet = false,
         isOverlay = false,
-        isServiceWorker = false,
+        // Spec 025 §10 (final re-audit F-1, 2026-12-03): the
+        // attachment describes the OLD download — its SW flag is
+        // the old row's source, not a guess about the fresh URL.
+        // No live Prepared exists when the tab opens (the capture
+        // has not happened yet), so preparedId stays null — the
+        // hand-off attaches the live Prepared at capture time
+        // (see FulgurisBrowserHost.resolveRefreshCapture).
+        isServiceWorker = download.sourceType == SourceType.SERVICE_WORKER,
         linkType = DownloadHandoff.deriveLinkType(download.url, download.mimeType),
         audioUrl = download.audioUri,
         preparedId = null,
@@ -147,6 +155,24 @@ class BrowserRefreshCoordinator @Inject constructor() : LinkRefresher {
         sessions[tabId] = RefreshSession(download.id, tabId, info, auto = false)
         return tabId
     }
+
+    /**
+     * Spec 025 §4/§9 (gap fix 2026-12-03, Gap 15 — the batch
+     * launch intent): opens one referer tab per expired download
+     * (each at position 0, each with its own manual session, the
+     * hand-off opening the editor pre-filled when the capture
+     * arrives). A tab that could not open contributes null in its
+     * slot — the caller keeps the positions aligned with the
+     * input, so a failed open never shifts the remaining items.
+     * Returns the engine tab id per input download, in order.
+     */
+    fun openRefreshTabsForBatch(downloads: List<DownloadEntity>): List<String?> =
+        downloads.map { download ->
+            val info = attachmentFor(download)
+            val tabId = openReferrerPage?.invoke(download, info) ?: return@map null
+            sessions[tabId] = RefreshSession(download.id, tabId, info, auto = false)
+            tabId
+        }
 
     /** Peeks at the session on a tab (null = a normal download). The hand-off peeks before the ad-block check. */
     fun sessionForTab(tabId: String): RefreshSession? = sessions[tabId]

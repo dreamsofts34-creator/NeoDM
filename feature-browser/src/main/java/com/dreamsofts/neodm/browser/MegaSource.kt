@@ -83,8 +83,8 @@ object MegaSource {
                 filename = name,
                 sizeBytes = link.sizeBytes,
                 durationMs = null,
-                resolution = null,
-                language = null,
+                resolution = link.resolution ?: deriveResolutionFromFilename(name),
+                language = link.language ?: deriveLanguageFromFilename(name),
                 type = MediaKind.FILE,
                 selected = false,
             )

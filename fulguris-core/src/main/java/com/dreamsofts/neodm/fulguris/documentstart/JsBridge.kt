@@ -3,7 +3,9 @@ package com.dreamsofts.neodm.fulguris.documentstart
 import android.webkit.JavascriptInterface
 import com.dreamsofts.neodm.fulguris.DomainSettings
 import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
+import com.dreamsofts.neodm.fulguris.pipeline.DocumentGeneration
 import com.dreamsofts.neodm.fulguris.pipeline.XhrConsumedTracker
+import com.dreamsofts.neodm.fulguris.shouldApplyWebRtcLeakGuard
 import com.dreamsofts.neodm.fulguris.view.PopupInfo
 import java.io.Closeable
 import java.net.URI
@@ -36,6 +38,8 @@ data class JsBridgeDeps(
     val tempDisableNonGetCapture: Boolean = false,
     /** The user-script generation (Batch K2 wires it; -1 until then — the hints script stays dormant). */
     val documentGenerationProvider: () -> Long = { -1L },
+    /** Whether WebRTC is enabled globally (the host's `webRtcEnabled` pref; hardcoded true today). */
+    val webRtcEnabledProvider: () -> Boolean = { true },
     /** A Cloudflare challenge was detected (UX-34 — the host shows the dialog). */
     val onCloudflareChallenge: (url: String, title: String) -> Unit = { _, _ -> },
     /** A `window.open` call was recorded (the tab stores the PopupInfo). */
@@ -79,7 +83,19 @@ data class JsBridgeDeps(
  *   the ad-block allow checks (via [NetworkAdBlock]).
  * - [handleM3u8Url]: the §6.1 decision tree — playlist test,
  *   `.ts`/`.m4s` fragments never listed, small-JSON URL scan —
- *   forwarded to the [MediaCaptureSink].
+ *   forwarded to the [MediaCaptureSink], WITH the page's captured
+ *   request headers (gap fix 2026-12-03, Gap 6) and a MIME-aware
+ *   step-7 gate (gap fix 2026-12-03, Gap 7: an extension-less
+ *   media URL with a media MIME is no longer dropped).
+ * - [isWebRtcLeakProtectionEnabled]: the §15/§16.3 WebRTC leak
+ *   gate (gap fix 2026-12-03, A3/L-5) — the guard script's
+ *   per-site check.
+ * - [relayShouldRelay] / [relayRegister] / [relayAbort]: the §3.1
+ *   relay transport (gap fix 2026-12-03, F-RELAY) — the AJAX
+ *   script's `window.__ndmWebResourceRelay` talks to the tab's
+ *   [WebResourceRelay] through these; the relay is bound by the
+ *   tab's client ([webResourceRelay], null until bound, so the
+ *   path is dead on a tab whose client never bound one).
  * - [prepareWindowOpen] / [clearWindowOpen]: the popup token flow
  *   (§8 row 1).
  * - [checkDDOSPage] / [isDDOSCheckQueryParam]: the Cloudflare
@@ -117,6 +133,39 @@ class JsBridge(private val deps: JsBridgeDeps) {
      */
     @Volatile
     var mediaCaptureSink: MediaCaptureSink = deps.mediaCaptureSink
+
+    /**
+     * The document-generation tracker (gap fix 2026-12-03, B2):
+     * the tab's client owns one per tab and binds it here, so
+     * [getDocumentGeneration] reads the live generation instead
+     * of the [JsBridgeDeps.documentGenerationProvider] default
+     * (-1). Null until bound — the provider is the fallback.
+     */
+    @Volatile
+    var documentGenerationTracker: DocumentGeneration? = null
+
+    /**
+     * The resource-hint sink (live-swappable, gap fix 2026-12-03,
+     * B2): defaults to [JsBridgeDeps.resourceHintSink] (drops
+     * everything until the engine side is wired), the tab's client
+     * swaps in the reported-hints store — no re-install needed.
+     */
+    @Volatile
+    var resourceHintSink: (topDocUrl: String, generation: Long, urls: List<String>, isCss: Boolean) -> Boolean =
+        deps.resourceHintSink
+
+    /**
+     * The §3.1 relay transport (gap fix 2026-12-03, F-RELAY): the
+     * tab's [WebResourceRelay], bound by the tab's client on every
+     * new document (same pattern as [documentGenerationTracker]).
+     * Null until bound — the relay bridge methods below are inert
+     * until then, so the relay path can never run on a tab whose
+     * client never bound a relay. The relay itself decides
+     * per-URL eligibility; the script only creates its relay
+     * object when the AJAX mode's bit 4 is set.
+     */
+    @Volatile
+    var webResourceRelay: WebResourceRelay? = null
 
     /** The blob streams registered for [closeBlobStream] (Batch G1 fills this). */
     private val blobStreams = mutableMapOf<String, Closeable>()
@@ -165,11 +214,42 @@ class JsBridge(private val deps: JsBridgeDeps) {
         deps.domainSettings.isResourceTypeHintsEnabled(hostOf(topDocUrl))
 
     /**
-     * The user-script generation (Batch K2 seam): -1 until K2
-     * wires it, so the hints script stays dormant.
+     * The user-script generation (Batch K2 seam — now LIVE, gap
+     * fix 2026-12-03, B2): the bound
+     * [documentGenerationTracker] (one per tab, bumped on every
+     * main-frame navigation by the tab's client) wins; the
+     * [JsBridgeDeps.documentGenerationProvider] is the fallback
+     * (-1 until a tracker is bound, so the hints script stays
+     * dormant on a tab whose client never bound one). The hints
+     * script needs generation ≥ 0 — before this fix the provider
+     * was -1 in production and the script could never report.
      */
     @JavascriptInterface
-    fun getDocumentGeneration(): Long = deps.documentGenerationProvider()
+    fun getDocumentGeneration(): Long =
+        documentGenerationTracker?.current ?: deps.documentGenerationProvider()
+
+    /**
+     * The WebRTC leak-protection gate (§15/§16.3; gap audit
+     * A3/L-5, 2026-12-03): true when the per-site
+     * `blockWebRTCLeak` flag is set for this page's host AND
+     * WebRTC is enabled globally ([shouldApplyWebRtcLeakGuard]).
+     * The WebRTC guard script reads this at document start and
+     * blocks `RTCPeerConnection` when it is true. Never throws
+     * into the page.
+     */
+    @JavascriptInterface
+    fun isWebRtcLeakProtectionEnabled(topDocUrl: String): Boolean {
+        return try {
+            val webRtcEnabled = try {
+                deps.webRtcEnabledProvider()
+            } catch (_: Exception) {
+                true
+            }
+            shouldApplyWebRtcLeakGuard(deps.domainSettings.blockWebRTCLeak(hostOf(topDocUrl)), webRtcEnabled)
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     @JavascriptInterface
     fun getTopDocumentUrl(url: String, isTop: Boolean): String =
@@ -240,6 +320,7 @@ class JsBridge(private val deps: JsBridgeDeps) {
             handleM3u8UrlInternal(
                 method, requestUrl, responseURL, responseBody, contentType,
                 contentDisposition, contentLength, contentRange, topDocUrl,
+                requestHeadersJson,
             )
         } catch (_: Exception) {
             // Never throw into the page.
@@ -256,6 +337,7 @@ class JsBridge(private val deps: JsBridgeDeps) {
         contentLength: String?,
         contentRange: String?,
         topDocUrl: String,
+        requestHeadersJson: String? = null,
     ) {
         // 1. Gate.
         if (responseURL.isBlank()) return
@@ -265,6 +347,13 @@ class JsBridge(private val deps: JsBridgeDeps) {
         if (deps.tempDisableNonGetCapture && method.isNotBlank() && !method.equals("GET", ignoreCase = true)) return
         val mime = contentType?.substringBefore(';')?.trim().orEmpty()
         val body = responseBody
+        // The page's captured request headers (gap fix 2026-12-03,
+        // Gap 6): the old code dropped `requestHeadersJson` — the
+        // parameter never even reached this function — so the
+        // Connect probe re-fetched without the headers the page
+        // sent (auth-gated media 403'd on probe). Parsed once here
+        // and carried to every sink call below.
+        val requestHeaders = parseRequestHeadersJson(requestHeadersJson)
         // 3. Small-JSON scan (skips the direct path).
         val lowerMime = mime.lowercase()
         if ((lowerMime == "text/html" || lowerMime == "text/plain" || lowerMime == "application/json") &&
@@ -285,19 +374,53 @@ class JsBridge(private val deps: JsBridgeDeps) {
             MediaUrlClassifier.isPlaylistMime(mime) ||
             body.startsWith("#EXTM3U")
         if (isPlaylist) {
-            mediaCaptureSink.onPlaylistFound(resolved, body, mime, topDocUrl)
+            mediaCaptureSink.onPlaylistFound(resolved, body, mime, topDocUrl, requestHeaders)
             return
         }
         // 6. Extract task (the non-playlist body is parsed for links).
         mediaCaptureSink.onExtractBody(resolved, body, topDocUrl)
         // 7. Connect task for GET/empty-method downloadable/media URLs.
         if (method.isNotBlank() && !method.equals("GET", ignoreCase = true)) return
-        if (!MediaUrlClassifier.isDownloadableOrMediaUrl(lowerUrl)) return
+        // Audit Gap 7 (2026-12-03): the old gate was the extension
+        // table ONLY (`isDownloadableOrMediaUrl`) and ran BEFORE
+        // any MIME check — an extension-less media URL (a video
+        // served from `/watch/12345` with a `video/mp4` MIME) was
+        // dropped here and never reached the MIME-aware
+        // `isDownloadableFile` below. The filename is derived
+        // first now, and the gate is extension OR MIME-aware file
+        // (`m7092`/`m9179`): a known media/downloadable MIME
+        // passes even with no extension.
         val filename = MediaUrlClassifier.deriveFilename(resolved, contentDisposition, mime)
+        if (!MediaUrlClassifier.isDownloadableOrMediaUrl(lowerUrl) &&
+            !MediaUrlClassifier.isDownloadableFile(filename, mime)
+        ) return
         if (MediaUrlClassifier.isFragment(filename)) return
-        if (!MediaUrlClassifier.isDownloadableFile(filename, mime)) return
         val length = MediaUrlClassifier.parseContentLength(contentLength, contentRange)
-        mediaCaptureSink.onMediaLinkFound(resolved, filename, mime, length, topDocUrl)
+        mediaCaptureSink.onMediaLinkFound(resolved, filename, mime, length, topDocUrl, requestHeaders)
+    }
+
+    /**
+     * Parse the AJAX script's captured request headers (a JSON
+     * object string) into a plain map (gap fix 2026-12-03, Gap 6).
+     * [getAdditionalHeadersMapFromJavascriptJsonHeaders] is the
+     * normaliser — invalid input becomes `"{}"`, which parses to
+     * an empty map. Non-string values are stringified; never
+     * throws.
+     */
+    fun parseRequestHeadersJson(json: String?): Map<String, String> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(getAdditionalHeadersMapFromJavascriptJsonHeaders(json))
+            val out = LinkedHashMap<String, String>(obj.length())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                out[key] = obj.optString(key, "")
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
     }
 
     // ---- Popup token flow (§3.4 / §8 row 1) ----
@@ -371,7 +494,10 @@ class JsBridge(private val deps: JsBridgeDeps) {
      * A batch of resource URLs the hints script saw. [urlsJson]
      * is a JSON array of URL strings (a JS array cannot cross
      * `@JavascriptInterface`). Returns true when the sink consumed
-     * the batch. Invalid JSON → false.
+     * the batch. Invalid JSON → false. The sink is the
+     * live-swappable [resourceHintSink] (the tab's client binds
+     * the reported-hints store; the [JsBridgeDeps] default drops
+     * the batch).
      */
     @JavascriptInterface
     fun reportResourceUrls(topDocUrl: String, generation: Long, urlsJson: String, isCss: Boolean): Boolean {
@@ -383,9 +509,85 @@ class JsBridge(private val deps: JsBridgeDeps) {
                 if (url.isNotBlank()) urls.add(url)
             }
             if (urls.isEmpty()) return false
-            deps.resourceHintSink(topDocUrl, generation, urls, isCss)
+            resourceHintSink(topDocUrl, generation, urls, isCss)
         } catch (_: Exception) {
             false
+        }
+    }
+
+    // ---- Relay transport (§3.1) ----
+
+    /**
+     * Whether the relay may handle [url] (the script's
+     * `relay.shouldRelay` call site — 1DM's
+     * `__idmWebResourceRelay.shouldRelay`). The bound
+     * [WebResourceRelay] decides per URL (network URLs only);
+     * false when no relay is bound. Never throws into the page.
+     */
+    @JavascriptInterface
+    fun relayShouldRelay(url: String): Boolean {
+        return try {
+            webResourceRelay?.shouldRelay(url) ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Register a relay job (the script's `sendXHR` / `fetch` call
+     * site — 1DM's `sendXHR` / `fetch` registration). [headersJson]
+     * is the page's captured request headers (a JSON object);
+     * [body] is the request body when it is a string ("" = no
+     * body — a `FormData`/`Blob`/`ArrayBuffer` body never reaches
+     * here, the script declines it); [sendCookies] is false when
+     * the page asked for no cookies (`credentials: 'omit'`, or a
+     * cross-origin XHR without `withCredentials`); [redirectMode]
+     * is the fetch `redirect` mode (`follow` / `error` /
+     * `manual`). True when the relay accepted the job — the
+     * pipeline's step 18 then serves it; false (no relay bound,
+     * a non-network URL, an unsupported method, a full queue)
+     * means the platform request proceeds normally. Never throws
+     * into the page.
+     */
+    @JavascriptInterface
+    fun relayRegister(
+        url: String,
+        method: String,
+        headersJson: String,
+        body: String,
+        sendCookies: Boolean,
+        redirectMode: String,
+    ): Boolean {
+        return try {
+            val relay = webResourceRelay ?: return false
+            relay.register(
+                RelayJob(
+                    url = url,
+                    method = method.uppercase(),
+                    headers = parseRequestHeadersJson(headersJson),
+                    body = body.ifEmpty { null },
+                    sendCookies = sendCookies,
+                    redirectMode = redirectMode,
+                ),
+            )
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Cancel a relay job (the script's `abortXHR` /
+     * `abortDetachedXHR` call site). Best-effort: a pending job
+     * is dropped and a live relay fetch for the key is
+     * disconnected; a job registered after this call is
+     * unaffected. Never throws into the page.
+     */
+    @JavascriptInterface
+    fun relayAbort(url: String, method: String) {
+        try {
+            webResourceRelay?.abort(url, method)
+        } catch (_: Exception) {
+            // Never throw into the page.
         }
     }
 

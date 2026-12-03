@@ -10,6 +10,10 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -21,12 +25,16 @@ import com.dreamsofts.neodm.data.EngineSettings
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DownloadServiceCommand
 import com.dreamsofts.neodm.engine.DownloadServiceCommandDispatcher
+import com.dreamsofts.neodm.execution.ScheduleDriver
+import com.dreamsofts.neodm.runtime.CredentialStore
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -64,6 +72,17 @@ import kotlinx.coroutines.launch
  * starts a download by itself: every start comes from an intent, and
  * the boot resume comes from the engine's startup (BootHandler seam).
  *
+ * Spec 025 UX-15 (gap audit, 2026-12-03): the service is also the
+ * schedule driver host — it drives [ScheduleDriver] (both the
+ * per-download and the queue runner) on service start, on a 60 s
+ * periodic tick, and on network change (Wi-Fi on/off, via a
+ * [ConnectivityManager.NetworkCallback]); the driver re-arms the exact
+ * alarm (or the WorkManager fallback tick when the grant is missing)
+ * for the next window start, so a window also fires when the service
+ * is dead. A schedule edge while the service runs is therefore at
+ * most ~60 s late (less on a network change); the exact alarm gives
+ * the precise edge when granted.
+ *
  * Android 15 caps a dataSync foreground service at 6 h: [onTimeout]
  * stops the service cleanly (the durable Room state lets the download
  * resume later from its offset). Proof downloads are minutes long, so
@@ -87,9 +106,45 @@ class DownloadService : Service() {
     @Inject
     lateinit var settings: EngineSettings
 
+    /** Spec 025 UX-15: the production driver for both schedule runners. */
+    @Inject
+    lateinit var scheduleDriver: ScheduleDriver
+
+    /**
+     * Spec 025 §9.1 (re-audit R-5, 2026-12-03): the credential store
+     * behind the rows' session-cookie aliases — the service dispatcher
+     * removes a row's alias when it deletes the row.
+     */
+    @Inject
+    lateinit var credentialStore: CredentialStore
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val dispatcher by lazy { DownloadServiceCommandDispatcher(engine, repository) }
+    private val dispatcher by lazy {
+        DownloadServiceCommandDispatcher(engine, repository, credentialStore = credentialStore)
+    }
+
+    /** Spec 025 UX-15: the schedule tick loop (cancelled with [scope] in [onDestroy]). */
+    private var scheduleTickJob: Job? = null
+
+    /**
+     * Spec 025 UX-15: network-change callback — a Wi-Fi connect /
+     * disconnect (or capabilities change) re-evaluates the schedules,
+     * so a Wi-Fi-only window starts when Wi-Fi connects and pauses
+     * when it drops, without waiting for the tick.
+     */
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = onNetworkChanged()
+        override fun onLost(network: Network) = onNetworkChanged()
+        override fun onCapabilitiesChanged(
+            network: Network,
+            capabilities: NetworkCapabilities,
+        ) = onNetworkChanged()
+
+        private fun onNetworkChanged() {
+            scope.launch { runCatching { scheduleDriver.onNetworkChanged() } }
+        }
+    }
 
     /** MEDIA_MOUNTED / MEDIA_REMOVED / MEDIA_EJECT (§11). */
     private val mediaReceiver = object : BroadcastReceiver() {
@@ -140,10 +195,25 @@ class DownloadService : Service() {
         startForeground(NOTIFICATION_ID, buildNotification())
         // 2. Dynamic receivers (NOT_EXPORTED).
         registerReceivers()
+        registerNetworkCallback()
         // 3. Load/resume routine: the engine's startup (reconcile +
         //    smart-download resume + promotion) runs at construction;
         //    awaiting it is the service's resume step.
-        scope.launch { runCatching { engine.awaitReady() } }
+        scope.launch {
+            runCatching { engine.awaitReady() }
+            // Spec 025 UX-15: the service start is a schedule trigger
+            // — a window whose start passed while the service was dead
+            // fires now, and the next window start is re-armed.
+            runCatching { scheduleDriver.onServiceStart() }
+        }
+        // Spec 025 UX-15: the periodic schedule tick — a window edge
+        // while the service runs is at most one tick late.
+        scheduleTickJob = scope.launch {
+            while (true) {
+                delay(ScheduleDriver.TICK_INTERVAL_MS)
+                runCatching { scheduleDriver.onTick() }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -152,6 +222,9 @@ class DownloadService : Service() {
         if (command != null) {
             scope.launch { runCatching { dispatcher.dispatch(command) } }
         }
+        // Spec 025 UX-15: a re-start (e.g. the exact-alarm fire while
+        // the service is already alive) is a schedule trigger too.
+        scope.launch { runCatching { scheduleDriver.onServiceStart() } }
         return START_NOT_STICKY
     }
 
@@ -203,6 +276,11 @@ class DownloadService : Service() {
         runCatching { unregisterReceiver(mediaReceiver) }
         runCatching { unregisterReceiver(batteryReceiver) }
         runCatching { unregisterReceiver(systemDownloadReceiver) }
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)
+                ?.unregisterNetworkCallback(networkCallback)
+        }
+        scheduleTickJob?.cancel()
         scope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -249,6 +327,17 @@ class DownloadService : Service() {
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+    }
+
+    /** Spec 025 UX-15: the network-change callback behind the schedule driver. */
+    private fun registerNetworkCallback() {
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)
+                ?.registerNetworkCallback(request, networkCallback)
+        }
     }
 
     private fun createChannel() {

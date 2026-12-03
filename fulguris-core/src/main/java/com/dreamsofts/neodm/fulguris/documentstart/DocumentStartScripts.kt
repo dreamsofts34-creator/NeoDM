@@ -35,8 +35,10 @@ import java.util.concurrent.atomic.AtomicReferenceArray
  *
  * The blob registry (`window.__ndm_blobs`, §3.2) is infrastructure,
  * not one of the seven bits: it is part of EVERY combined script,
- * including mask 0. The long-press capture script (§19) is a
- * separate install with its own nonce.
+ * including mask 0. The same holds for the WebRTC leak guard
+ * (§15/§16.3): it is part of every combined script and decides
+ * per site at run time from the bridge. The long-press capture
+ * script (§19) is a separate install with its own nonce.
  *
  * The bridge the scripts talk to is `window._ndmBridge` (the
  * [JsBridge], added by the tab with that name). The scripts read
@@ -195,6 +197,11 @@ object DocumentStartScripts {
       if (existing) totalBytes -= existing.metadata.size;
       var metadata = captureMetadata(blob, fileInfo);
       var entry = { blob: blob, metadata: metadata, removed: false, owners: new Set() };
+      // Audit D4 (2026-12-03): a re-put is an LRU touch — the old
+      // entry must be deleted first, or `Map.set` on an existing
+      // key keeps its ORIGINAL insertion order and the entry is
+      // evicted as if it were never touched.
+      store.delete(key);
       store.set(key, entry);
       totalBytes += metadata.size;
       evictOwnerless();
@@ -232,18 +239,30 @@ object DocumentStartScripts {
      * The AJAX/fetch override (§3.1, bit 1). Guard
      * `window.__ndm_ajax_installed`, requires `XMLHttpRequest`.
      * Mode from `getAjaxOverrideMode(topDocUrl)`: bit 1 =
-     * capture/log, bit 4 = relay (the relay is Batch K4 — until
-     * then bit 4 alone falls back to capture-only, and neither bit
-     * means no install). XHR wraps `open`/`send`/`abort`/
-     * `setRequestHeader`/`overrideMimeType`; request headers are
-     * tracked except the forbidden list; `logXHR` marks every
-     * request; `load`/`loadend` → readyState 4 + status ≠ 0 →
-     * `handleM3u8Url(…, "XMLHttpRequest")`. A blocked XHR has its
+     * capture/log, bit 4 = relay. Neither bit means no install;
+     * bit 4 alone installs the script with capture off (the relay
+     * still runs — the relay, not the capture, decides). The
+     * override patches `XMLHttpRequest.prototype` (`open`/`send`/
+     * `abort`/`setRequestHeader`/`overrideMimeType` — audit
+     * A6/A13, 2026-12-03: the prototype patch, not a factory
+     * constructor, so no call path can bypass it and `instanceof`
+     * / the static constants stay the platform's); request headers
+     * are tracked except the forbidden list; `logXHR` marks every
+     * request with its ORIGINAL URL (audit D1: a blocked XHR's
+     * neutered blob URL is never logged or reported); `load`/
+     * `loadend` listeners are attached once per instance with a
+     * per-send epoch (audit D2: a re-sent XHR reports exactly
+     * once); `fetch` reads the method and headers from a `Request`
+     * object as well as from `init` (audit A12) and never throws
+     * synchronously (audit D3: a sync throw becomes a rejected
+     * promise); text bodies are capped at 2,097,152 UTF-8 BYTES
+     * (audit A12, not UTF-16 chars). A blocked XHR has its
      * `open()` rewritten to a cached blob `about:blank` URL — the
      * request is neutered, not merely blocked. DDOS-check URLs
-     * bypass the allow check. `checkIDMDDOSEarly` (top window
-     * only) reads `window._cf_chl_opt` → `checkDDOSPage`. fetch is
-     * wrapped in a Promise: responses are observed via wrapped
+     * bypass the allow check.
+     * `checkIDMDDOSEarly` (top window only) reads
+     * `window._cf_chl_opt` → `checkDDOSPage`. fetch is wrapped in
+     * a Promise: responses are observed via wrapped
      * `text()`/`json()`/`arrayBuffer()`/`clone()`; metadata is
      * reported immediately (setTimeout 0) if the body is never
      * read; a read body is reported once (`bodySent` flag). Text
@@ -251,6 +270,35 @@ object DocumentStartScripts {
      * `javascript`, `mpegurl`) are decoded up to 2,097,152 bytes
      * and reported; otherwise only metadata. A disallowed fetch is
      * rejected with `TypeError("Failed to fetch")`.
+     *
+     * The relay transport (gap fix 2026-12-03, F-RELAY — 1DM's
+     * `window.__idmWebResourceRelay`, NeoDM-named
+     * `window.__ndmWebResourceRelay`): when bit 4 is set the
+     * script creates the relay object, and relay-eligible requests
+     * (async network requests the native relay claims via
+     * `bridge.relayShouldRelay`) go through it — `detachXHR` /
+     * `restoreXHR` / `sendXHR` / `abortXHR` / `fetch`, with the
+     * XHR state saved and restored across `open()` re-entry by
+     * `takeNdmXhrRequestState` / `restoreNdmXhrRequestState`
+     * (the eight fields: headers, originalUrl — the URL logged
+     * at send, 1DM's `__idmAjaxLogUrl` — relayMethod,
+     * relayRequestUrl, relayAsync, relayUser, relayPassword,
+     * relayEligible). A relayed request skips the allow check
+     * (the relay decides) and is never neutered.
+     * NeoDM divergences from 1DM, forced by the architecture
+     * (the WebView bridge cannot hold a JS object reference, so
+     * native code cannot drive a page XHR's state machine): the
+     * platform send/fetch still runs after `sendXHR`/`fetch`
+     * registers the job — it is the trigger the pipeline's step
+     * 18 answers with the relayed response, and no traffic
+     * leaves the device for it. `logXHR` still runs for relayed
+     * requests (the platform request exists and must be marked
+     * XHR-consumed). The platform `abort` always runs (1DM's
+     * native side drives the aborted XHR; NeoDM's platform
+     * transport is the state machine). `fetch` with
+     * `mode: 'no-cors'` is never relayed (an opaque response
+     * must stay opaque). This is NOT K4's VPN relay: nothing
+     * here routes through a VPN or touches DNS.
      */
     val AJAX_SCRIPT: String = """
 (function(){
@@ -277,6 +325,38 @@ object DocumentStartScripts {
     if (isDdosUrl(url)) return true;
     try { return bridge.isAjaxConnectionAllowed(pageUrl(), String(url), String(method)); } catch (e) { return true; }
   }
+  // Relay helpers (F-RELAY, 2026-12-03 — 1DM's
+  // getIDMRequestMethod / getIDMAbsoluteUrl / isIDMNetworkUrl /
+  // isIDMRelayRequest, NeoDM-named). The method is normalised
+  // the way 1DM normalises it (known verbs upper-cased, anything
+  // else kept verbatim) so the relay job's method matches the
+  // platform request's method exactly — the pipeline keys the
+  // job by (method, URL), and a lowercase 'get' would never
+  // match the platform's 'GET'.
+  var KNOWN_METHODS = ['DELETE','GET','HEAD','OPTIONS','POST','PUT'];
+  function normalizeMethod(m){
+    var t = String(m || 'GET');
+    var u = t.toUpperCase();
+    return KNOWN_METHODS.indexOf(u) !== -1 ? u : t;
+  }
+  function absoluteUrl(u){
+    try { return new URL(u, document.baseURI).href; } catch (e) { return null; }
+  }
+  // Whether a URL (resolved, or the raw page string when
+  // resolution failed — a document without a base URI) is a
+  // network URL. The raw fallback matters: the allow check must
+  // not depend on resolution succeeding, or a URL the resolver
+  // choked on would silently skip the allow check.
+  function isNetworkUrl(u){
+    return typeof u === 'string' && /^https?:/i.test(u);
+  }
+  function isSameOrigin(abs){
+    try { return new URL(abs).origin === location.origin; } catch (e) { return false; }
+  }
+  function isRelayRequest(url){
+    if (!relay) return false;
+    try { return !!relay.shouldRelay(url); } catch (e) { return false; }
+  }
   var neuteredBlobUrl = null;
   function neuterUrl(){
     if (!neuteredBlobUrl) { neuteredBlobUrl = URL.createObjectURL(new Blob([''], { type: 'text/plain' })); }
@@ -297,64 +377,442 @@ object DocumentStartScripts {
     } catch (e) {}
     return '';
   }
-  function trunc(text){ return (text && text.length > MAX_BODY) ? text.substring(0, MAX_BODY) : (text || ''); }
+  function trunc(text){
+    // Audit A12 (2026-12-03): the 2 MiB cap is BYTES, not UTF-16
+    // code units — a 2 MB cap measured in `String.length` lets a
+    // multi-byte body through at up to 4x the intended size. Encode
+    // to UTF-8, slice the bytes, decode back (the decoder replaces
+    // a split multi-byte sequence at the cut with U+FFFD instead of
+    // corrupting the tail). Falls back to the old char slice when
+    // TextEncoder/TextDecoder are unavailable.
+    if (!text) return '';
+    if (typeof TextEncoder !== 'undefined' && typeof TextDecoder !== 'undefined') {
+      try {
+        var bytes = new TextEncoder().encode(text);
+        if (bytes.length <= MAX_BODY) return text;
+        return new TextDecoder().decode(bytes.subarray(0, MAX_BODY));
+      } catch (e) {}
+    }
+    return text.length > MAX_BODY ? text.substring(0, MAX_BODY) : text;
+  }
   function isTextContentType(ct){
     var c = String(ct || '').toLowerCase();
     return c.indexOf('text/') === 0 || c.indexOf('json') !== -1 || c.indexOf('xml') !== -1 || c.indexOf('javascript') !== -1 || c.indexOf('mpegurl') !== -1;
   }
+  // Audit A13 (2026-12-03): the override patches
+  // `XMLHttpRequest.prototype` — NOT a factory constructor that
+  // replaces `window.XMLHttpRequest`. The old factory returned a
+  // real XHR with instance-patched methods, so any page code that
+  // called `XMLHttpRequest.prototype.open.call(xhr, …)` (or cached
+  // the prototype methods before install) bypassed the wrapper
+  // entirely, and `instanceof XMLHttpRequest` / the static
+  // constants (DONE, OPENED, …) were the factory's, not the
+  // platform's. Patching the prototype keeps the platform
+  // constructor, its statics, and `instanceof` intact, and no
+  // call path can dodge the wrapper. Per-instance state lives in
+  // an expando (`__ndm_xhr_state`) — a WeakMap would be
+  // equivalent, but the expando also works on XHR instances the
+  // page created before install.
   var OrigXHR = window.XMLHttpRequest;
-  function PatchedXHR(){
-    var xhr = new OrigXHR();
-    var method = 'GET', url = '', headers = {}, asyncFlag = true;
-    var origOpen = xhr.open, origSend = xhr.send, origSetHeader = xhr.setRequestHeader, origAbort = xhr.abort;
-    xhr.open = function(m, u, async, user, password){
-      method = String(m || 'GET'); url = String(u || '');
-      asyncFlag = (async !== false);
-      if (!isAllowed(url, method)) { url = neuterUrl(); }
-      return origOpen.call(xhr, method, url, asyncFlag, user, password);
-    };
-    xhr.setRequestHeader = function(name, value){
-      if (!isForbiddenHeader(name)) { headers[String(name)] = String(value); }
-      return origSetHeader.call(xhr, name, value);
-    };
-    xhr.send = function(body){
-      try { bridge.logXHR(pageUrl(), url, method); } catch (e) {}
-      var self = xhr;
-      var reported = false;
-      function onDone(){
-        if (reported) return;
-        reported = true;
-        var status = 0;
-        try { status = self.status; } catch (e) {}
-        if (status === 0) return;
-        var ct = '', cd = '', cl = '', cr = '';
-        try { ct = self.getResponseHeader('content-type') || ''; } catch (e) {}
-        try { cd = self.getResponseHeader('content-disposition') || ''; } catch (e) {}
-        try { cl = self.getResponseHeader('content-length') || ''; } catch (e) {}
-        try { cr = self.getResponseHeader('content-range') || ''; } catch (e) {}
-        var respUrl = '';
-        try { respUrl = self.responseURL || url; } catch (e) { respUrl = url; }
-        report(method, url, respUrl, trunc(bodyText(self)), ct, cd, cl, cr, headers, 'XMLHttpRequest');
-      }
-      xhr.addEventListener('load', onDone);
-      xhr.addEventListener('loadend', onDone);
-      return origSend.call(xhr, body);
-    };
-    xhr.abort = function(){ return origAbort.call(xhr); };
-    return xhr;
+  var proto = OrigXHR.prototype;
+  var origOpen = proto.open, origSend = proto.send, origAbort = proto.abort;
+  var origSetHeader = proto.setRequestHeader, origOverrideMime = proto.overrideMimeType;
+  function stateFor(xhr){
+    var s = xhr.__ndm_xhr_state;
+    if (!s) {
+      // F-RELAY (2026-12-03): the relay fields ride the same
+      // expando — relayMethod/relayRequestUrl/relayAsync/
+      // relayUser/relayPassword/relayEligible are the relay half
+      // of the state saved/restored across open() re-entry (the
+      // other half is headers + originalUrl, the URL logged at
+      // send). Defaults describe "no relay": not eligible, no URL.
+      s = { method: 'GET', url: '', originalUrl: '', headers: {}, overriddenMime: '', epoch: 0, reportedEpoch: -1, listenersAttached: false, relayMethod: 'GET', relayRequestUrl: '', relayAsync: true, relayUser: '', relayPassword: '', relayEligible: false };
+      try { xhr.__ndm_xhr_state = s; } catch (e) {}
+    }
+    return s;
   }
-  PatchedXHR.DONE = OrigXHR.DONE; PatchedXHR.HEADERS_RECEIVED = OrigXHR.HEADERS_RECEIVED; PatchedXHR.LOADING = OrigXHR.LOADING; PatchedXHR.OPENED = OrigXHR.OPENED; PatchedXHR.UNSENT = OrigXHR.UNSENT;
-  window.XMLHttpRequest = PatchedXHR;
+  // The relay transport (F-RELAY, 2026-12-03 — 1DM's
+  // `window.__idmWebResourceRelay`, NeoDM-named
+  // `window.__ndmWebResourceRelay`). Created only when mode bit
+  // 4 is set: with bit 4 clear the object does not exist and no
+  // relay path can ever be taken. The object is plain JS — the
+  // WebView bridge cannot pass a JS XHR object to native code,
+  // so the relay's native side is reached through the string
+  // bridge methods (`relayShouldRelay` / `relayRegister` /
+  // `relayAbort`) and the job is served by the pipeline's step
+  // 18, not by driving the XHR from native code.
+  var relay = null;
+  if ((mode & 4) !== 0) {
+    relay = createRelay();
+    window.__ndmWebResourceRelay = relay;
+  }
+  function createRelay(){
+    var nextHandleId = 0;
+    function shouldRelay(url){
+      try { return bridge.relayShouldRelay(String(url)); } catch (e) { return false; }
+    }
+    // Detach this XHR's relay transport and hand back a handle
+    // for it (1DM's `detachXHR`): the handle carries the request
+    // the XHR had open (URL + method) and its readyState at
+    // detach time. The native side holds no XHR reference — the
+    // job lives in the native relay keyed by (method, URL) — so
+    // the handle is the JS-side record of what to cancel.
+    function detachXHR(xhr){
+      var s = stateFor(xhr);
+      var handle = { id: 'ndm-relay-' + (++nextHandleId), url: s.relayRequestUrl || '', method: s.relayMethod || '' };
+      try { handle.readyState = xhr.readyState; } catch (e) { handle.readyState = 0; }
+      return handle;
+    }
+    // Re-attach a detached handle (1DM's `restoreXHR`): nothing
+    // native to re-attach in NeoDM — the job is keyed by
+    // (method, URL), not by handle, so it survives take/restore
+    // untouched. The JS state restore is done by
+    // restoreNdmXhrRequestState; this method exists so the
+    // transport's shape matches 1DM's.
+    function restoreXHR(xhr, handle){
+    }
+    // Abort a detached handle's job (1DM's `abortDetachedXHR`):
+    // cancels the previous request's relay job when its XHR is
+    // re-opened, so a stale job cannot answer a later unrelated
+    // request to the same URL. A handle with no URL (a fresh
+    // XHR's first open) has nothing to cancel.
+    function abortDetachedXHR(handle){
+      try { if (handle && handle.url) bridge.relayAbort(handle.url, handle.method); } catch (e) {}
+    }
+    // Send this XHR through the relay (1DM's `sendXHR`): register
+    // the job with the native relay and return true when it took
+    // it. Only string bodies can cross the bridge — a FormData /
+    // Blob / ArrayBuffer / stream body returns false and the
+    // request proceeds as a normal platform send. Cookies travel
+    // for a same-origin request or when the page set
+    // withCredentials (the XHR rule); cross-origin without
+    // credentials sends none. The caller still runs the platform
+    // send — it is the trigger the pipeline answers (see the
+    // header comment) — so unlike 1DM this does NOT return-early
+    // the send; it only reports whether the job was registered.
+    function sendXHR(xhr, body){
+      var s = stateFor(xhr);
+      if (typeof body !== 'undefined' && body !== null && typeof body !== 'string') return false;
+      var sendCookies = true;
+      try { sendCookies = isSameOrigin(s.relayRequestUrl || '') || !!xhr.withCredentials; } catch (e) {}
+      try {
+        return bridge.relayRegister(s.relayRequestUrl || '', s.relayMethod || 'GET', headersJson(s.headers), (typeof body === 'string') ? body : '', sendCookies, 'follow');
+      } catch (e) { return false; }
+    }
+    // Abort this XHR's relay job (1DM's `abortXHR`): cancel the
+    // pending/in-flight job, if any. Returns true when the XHR
+    // had relay state (the relay handled the abort); the caller
+    // still runs the platform abort — the platform transport is
+    // this XHR's state machine in NeoDM, so skipping it would
+    // leave the XHR hanging instead of firing abort/loadend.
+    function abortXHR(xhr){
+      var s = stateFor(xhr);
+      if (!s.relayRequestUrl) return false;
+      try { bridge.relayAbort(s.relayRequestUrl, s.relayMethod || 'GET'); } catch (e) {}
+      return true;
+    }
+    // Relay a fetch (1DM's `relay.fetch`): register the job and
+    // return null so the caller runs the platform fetch — the
+    // pipeline answers it with the relayed response. Null is also
+    // 1DM's "relay declined" value, so a decline (a non-string
+    // body, `no-cors`, a bridge throw) is indistinguishable from
+    // a registration to the caller: either way the platform
+    // fetch proceeds, with or without a job waiting at step 18.
+    function fetchRelay(url, method, headers, body, sendCookies, redirectMode){
+      if (typeof body !== 'undefined' && body !== null && typeof body !== 'string') return null;
+      try {
+        bridge.relayRegister(String(url), String(method || 'GET'), headersJson(headers), (typeof body === 'string') ? body : '', !!sendCookies, String(redirectMode || 'follow'));
+      } catch (e) {}
+      return null;
+    }
+    return {
+      shouldRelay: shouldRelay,
+      detachXHR: detachXHR,
+      restoreXHR: restoreXHR,
+      abortDetachedXHR: abortDetachedXHR,
+      sendXHR: sendXHR,
+      abortXHR: abortXHR,
+      fetch: fetchRelay
+    };
+  }
+  // The eight relay/capture state fields saved and restored
+  // across open() re-entry (1DM's takeIDMXHRRequestState /
+  // restoreIDMXHRRequestState field list, NeoDM-named):
+  // headers (1DM __idmRequestHeaders), originalUrl (the URL
+  // logged at send — 1DM __idmAjaxLogUrl), relayMethod,
+  // relayRequestUrl, relayAsync, relayUser, relayPassword,
+  // relayEligible.
+  var RELAY_STATE_FIELDS = ['headers','originalUrl','relayMethod','relayRequestUrl','relayAsync','relayUser','relayPassword','relayEligible'];
+  // Save this XHR's relay/capture state before open() mutates
+  // it: detach the previous request's relay transport (its
+  // handle comes back on the saved state) and lift the eight
+  // fields off the state object. The per-instance load/loadend
+  // listeners are NOT removed — they are epoch-gated (D2), so a
+  // re-opened XHR reports exactly once per send without the
+  // remove/re-add 1DM needs for its per-open listeners.
+  function takeNdmXhrRequestState(xhr){
+    var s = stateFor(xhr);
+    var saved = { fields: {}, relay: null };
+    try { if (relay) saved.relay = relay.detachXHR(xhr); } catch (e) {}
+    for (var i = 0; i < RELAY_STATE_FIELDS.length; i++) {
+      var f = RELAY_STATE_FIELDS[i];
+      if (Object.prototype.hasOwnProperty.call(s, f)) { saved.fields[f] = s[f]; delete s[f]; }
+    }
+    return saved;
+  }
+  // Restore a saved state (open() threw): the eight fields go
+  // back, and a detached handle is re-attached (a no-op on the
+  // native side — see restoreXHR — the job was never moved).
+  function restoreNdmXhrRequestState(xhr, saved){
+    var s = stateFor(xhr);
+    for (var f in saved.fields) {
+      if (Object.prototype.hasOwnProperty.call(saved.fields, f)) s[f] = saved.fields[f];
+    }
+    if (saved.relay) { try { if (relay) relay.restoreXHR(xhr, saved.relay); } catch (e) {} }
+  }
+  proto.open = function(m, u, async, user, password){
+    if (arguments.length < 2) return origOpen.apply(this, arguments);
+    var s = stateFor(this);
+    var method = normalizeMethod(m);
+    var rawUrl = String(u || '');
+    var isAsync = arguments.length < 3 || !!async;
+    var userName = (user === undefined || user === null) ? '' : String(user);
+    var userPassword = (password === undefined || password === null) ? '' : String(password);
+    // F-RELAY (2026-12-03): the relay decision needs the
+    // ABSOLUTE url (a relative url can never be relay-eligible,
+    // and the allow check takes the same resolved url 1DM
+    // passes). The raw url is what gets logged and reported
+    // (audit D1: the ORIGINAL url, never the neutered blob url).
+    var absUrl = absoluteUrl(rawUrl);
+    var abs = absUrl === null ? rawUrl : absUrl;
+    var isNetwork = isNetworkUrl(abs);
+    var isDdos = isNetwork && isDdosUrl(abs);
+    // Relay-eligible: an async network request the native relay
+    // claims (bit 4 + relay object + shouldRelay). A relayed
+    // request skips the allow check — the relay decides — and is
+    // never neutered. The allow check itself only runs when the
+    // capture bit is on: in relay-only mode (bit 4 without bit
+    // 1) there is no capture and no allow check (1DM's D rule).
+    var relayEligible = isNetwork && !isDdos && isAsync && isRelayRequest(abs);
+    var allowed = true;
+    if ((mode & 1) !== 0 && isNetwork && !relayEligible) { allowed = isAllowed(abs, method); }
+    var blocked = isNetwork && !isDdos && !allowed;
+    var openArgs = Array.prototype.slice.call(arguments);
+    openArgs[0] = method;
+    openArgs[1] = blocked ? neuterUrl() : rawUrl;
+    if (arguments.length > 3 && user !== undefined && user !== null) openArgs[3] = userName;
+    if (arguments.length > 4 && password !== undefined && password !== null) openArgs[4] = userPassword;
+    // Save the previous request's state (and detach its relay
+    // transport) BEFORE mutating — if the platform open throws,
+    // the saved state is restored and the previous request
+    // survives instead of being left half-opened.
+    var saved = takeNdmXhrRequestState(this);
+    s.method = method;
+    // Audit D1 (2026-12-03): the ORIGINAL URL is what gets logged
+    // and reported — the old code overwrote `url` with the neutered
+    // blob URL, so a blocked XHR was reported to the sniffer as a
+    // `blob:` URL (and `logXHR` marked the blob URL consumed, which
+    // the pipeline then never matched). Only the URL handed to the
+    // platform `open` is neutered.
+    s.originalUrl = rawUrl;
+    s.url = blocked ? neuterUrl() : rawUrl;
+    s.headers = {};
+    s.relayMethod = method;
+    s.relayRequestUrl = abs;
+    s.relayAsync = isAsync;
+    s.relayUser = userName;
+    s.relayPassword = userPassword;
+    s.relayEligible = relayEligible;
+    s.epoch++;
+    var result;
+    try {
+      result = origOpen.apply(this, openArgs);
+    } catch (e) {
+      // The platform open threw: abort the half-opened request's
+      // relay handle (if it detached one) and restore the
+      // previous request's state, then rethrow — the page sees
+      // the same throw the platform would have thrown.
+      var failed = takeNdmXhrRequestState(this);
+      if (failed.relay) { try { if (relay) relay.abortDetachedXHR(failed.relay); } catch (e2) {} }
+      restoreNdmXhrRequestState(this, saved);
+      throw e;
+    }
+    // The re-open succeeded: the previous request's relay job is
+    // cancelled (its platform request is dead — a re-open aborts
+    // any in-flight send — so the stale job must not answer a
+    // later unrelated request to the same URL). No synthetic
+    // readystatechange is dispatched: unlike 1DM, NeoDM never
+    // detaches the platform transport, so no state-machine
+    // transition was swallowed that needs compensating.
+    if (saved.relay && saved.relay.url) { try { if (relay) relay.abortDetachedXHR(saved.relay); } catch (e) {} }
+    return result;
+  };
+  proto.setRequestHeader = function(name, value){
+    var s = stateFor(this);
+    if (!isForbiddenHeader(name)) { s.headers[String(name)] = String(value); }
+    return origSetHeader.call(this, name, value);
+  };
+  // Audit A6 (2026-12-03): `overrideMimeType` is wrapped — the
+  // old script left it unpatched, so a page could force the
+  // response MIME without the override being recorded. The
+  // override is stored on the instance and used as the
+  // content-type fallback in the report below (the platform
+  // `getResponseHeader('content-type')` is empty when the MIME
+  // was overridden client-side).
+  proto.overrideMimeType = function(mime){
+    var s = stateFor(this);
+    s.overriddenMime = String(mime || '');
+    if (origOverrideMime) return origOverrideMime.call(this, mime);
+  };
+  proto.send = function(body){
+    var s = stateFor(this);
+    try { bridge.logXHR(pageUrl(), s.originalUrl, s.method); } catch (e) {}
+    s.epoch++;
+    var self = this;
+    // Audit D2 (2026-12-03): the `load`/`loadend` listeners are
+    // attached ONCE per instance, not once per `send()` — the old
+    // code added a fresh pair on every re-send, so a re-sent XHR
+    // reported its response twice (once per listener pair). The
+    // per-send epoch makes the single pair report exactly once
+    // per send: `reportedEpoch` records the epoch already
+    // reported, and a new send bumps the epoch.
+    function onDone(){
+      if (s.reportedEpoch === s.epoch) return;
+      s.reportedEpoch = s.epoch;
+      var status = 0;
+      try { status = self.status; } catch (e) {}
+      if (status === 0) return;
+      var ct = '', cd = '', cl = '', cr = '';
+      try { ct = self.getResponseHeader('content-type') || ''; } catch (e) {}
+      try { cd = self.getResponseHeader('content-disposition') || ''; } catch (e) {}
+      try { cl = self.getResponseHeader('content-length') || ''; } catch (e) {}
+      try { cr = self.getResponseHeader('content-range') || ''; } catch (e) {}
+      if (!ct) ct = s.overriddenMime;
+      var respUrl = '';
+      try { respUrl = self.responseURL || s.originalUrl; } catch (e) { respUrl = s.originalUrl; }
+      report(s.method, s.originalUrl, respUrl, trunc(bodyText(self)), ct, cd, cl, cr, s.headers, 'XMLHttpRequest');
+    }
+    if (!s.listenersAttached) {
+      s.listenersAttached = true;
+      this.addEventListener('load', onDone);
+      this.addEventListener('loadend', onDone);
+    }
+    // F-RELAY (2026-12-03): register the job with the native
+    // relay when this request is relay-eligible. A `false` return
+    // means the relay declined (a non-string body, no relay
+    // bound, a full queue) — the request proceeds as a normal
+    // platform send and is no longer relay-eligible. The platform
+    // send still runs after a successful registration: it is the
+    // trigger the pipeline's step 18 answers with the relayed
+    // response (see the header comment). If the platform send
+    // throws, the just-registered job is cancelled again — a job
+    // whose request never issued must not linger.
+    var relayRegistered = false;
+    if (s.relayEligible && relay) {
+      relayRegistered = relay.sendXHR(this, body);
+      if (!relayRegistered) s.relayEligible = false;
+    }
+    try {
+      return origSend.call(this, body);
+    } catch (e) {
+      if (relayRegistered) { try { relay.abortXHR(this); } catch (e2) {} }
+      throw e;
+    }
+  };
+  proto.abort = function(){
+    // F-RELAY (2026-12-03): cancel the relay job (best effort),
+    // then ALWAYS run the platform abort — unlike 1DM, whose
+    // native side drives the aborted XHR's state machine, the
+    // platform transport is this XHR's state machine in NeoDM,
+    // so skipping the platform abort would leave the XHR hanging
+    // instead of firing abort/loadend.
+    if (relay) { try { relay.abortXHR(this); } catch (e) {} }
+    return origAbort.call(this);
+  };
+  function collectHeaders(h, out){
+    if (!h) return;
+    try {
+      if (typeof h.forEach === 'function') {
+        h.forEach(function(v, k){ if (!isForbiddenHeader(k)) out[String(k)] = String(v); });
+      } else if (Array.isArray(h)) {
+        h.forEach(function(pair){
+          if (pair && pair.length >= 2 && !isForbiddenHeader(pair[0])) out[String(pair[0])] = String(pair[1]);
+        });
+      } else if (typeof h === 'object') {
+        for (var k in h) {
+          if (Object.prototype.hasOwnProperty.call(h, k) && !isForbiddenHeader(k)) out[String(k)] = String(h[k]);
+        }
+      }
+    } catch (e) {}
+  }
   var origFetch = window.fetch;
   if (origFetch) {
     window.fetch = function(input, init){
-      var url = (typeof input === 'string') ? input : (input && input.url) || '';
-      var method = (init && init.method) || 'GET';
-      url = String(url); method = String(method);
-      if (!isAllowed(url, method)) {
+      // Audit D3 (2026-12-03): a synchronous throw inside the
+      // wrapper (a bad URL, a throwing `Request` accessor, a
+      // throwing platform `fetch`) must become a REJECTED promise,
+      // never a synchronous throw — the old wrapper let it escape,
+      // so `fetch(...)` threw instead of rejecting and page code
+      // awaiting it never saw the failure.
+      try {
+        return fetchImpl(input, init);
+      } catch (e) {
+        return Promise.reject(e instanceof Error ? e : new TypeError('Failed to fetch'));
+      }
+    };
+    function fetchImpl(input, init){
+      // Audit A12 (2026-12-03): the old wrapper read only
+      // `init.method` and reported EMPTY headers. A `Request`
+      // object carries its own method and headers, and
+      // `init.headers` (Headers / array / record) is the page's
+      // request headers — both are collected (forbidden names
+      // excluded, same list as XHR) and reported with the
+      // response, so the Connect probe sends what the page sent.
+      var url = '', method = '', headers = {};
+      if (typeof input === 'string') { url = input; }
+      else if (input) {
+        url = input.url || '';
+        if (input.method) method = String(input.method);
+        collectHeaders(input.headers, headers);
+      }
+      if (init) {
+        if (init.method) method = String(init.method);
+        collectHeaders(init.headers, headers);
+      }
+      if (!method) method = 'GET';
+      url = String(url);
+      // F-RELAY (2026-12-03): the relay decision needs the
+      // absolute url, as for XHR. A relayed fetch skips the allow
+      // check (the relay decides); the allow check itself only
+      // runs when the capture bit is on (relay-only mode has no
+      // allow check — 1DM's fetch gate). DDOS-check urls bypass
+      // the allow check inside isAllowed, as before.
+      var absFetchUrl = absoluteUrl(url);
+      var absFetch = absFetchUrl === null ? url : absFetchUrl;
+      var fetchRelayEligible = isNetworkUrl(absFetch) && isRelayRequest(absFetch);
+      if ((mode & 1) !== 0 && !fetchRelayEligible && !isAllowed(url, method)) {
         return Promise.reject(new TypeError('Failed to fetch'));
       }
       try { bridge.logXHR(pageUrl(), url, method); } catch (e) {}
+      // F-RELAY (2026-12-03): register the fetch with the relay.
+      // `no-cors` is never relayed — serving the real body
+      // through the intercept would turn an opaque response
+      // transparent. The body must be a string (a FormData /
+      // Blob / stream body declines inside relay.fetch). The
+      // platform fetch still runs as the trigger the pipeline
+      // answers (see the header comment).
+      if (fetchRelayEligible && relay) {
+        var fetchBody = undefined;
+        if (init && typeof init.body !== 'undefined') fetchBody = init.body;
+        else if (typeof input !== 'string' && input && typeof input.body !== 'undefined') fetchBody = input.body;
+        var fetchMode = (init && init.mode) || (typeof input !== 'string' && input && input.mode) || '';
+        var fetchCredentials = (init && init.credentials) || (typeof input !== 'string' && input && input.credentials) || '';
+        var fetchRedirect = (init && init.redirect) || (typeof input !== 'string' && input && input.redirect) || 'follow';
+        var fetchSendCookies = fetchCredentials !== 'omit' && (fetchCredentials === 'include' || isSameOrigin(absFetch));
+        if (fetchMode !== 'no-cors') {
+          relay.fetch(absFetch, method, headers, fetchBody, fetchSendCookies, fetchRedirect);
+        }
+      }
       return origFetch.apply(window, arguments).then(function(resp){
         var bodySent = false;
         function reportResponse(r, body){
@@ -363,7 +821,7 @@ object DocumentStartScripts {
           var cd = r.headers.get('content-disposition') || '';
           var cl = r.headers.get('content-length') || '';
           var cr = r.headers.get('content-range') || '';
-          report(method, url, r.url || url, body, ct, cd, cl, cr, {}, 'fetch');
+          report(method, url, r.url || url, body, ct, cd, cl, cr, headers, 'fetch');
         }
         function wrapResponse(r){
           var origText = r.text, origJson = r.json, origBuf = r.arrayBuffer, origClone = r.clone;
@@ -392,7 +850,7 @@ object DocumentStartScripts {
         setTimeout(function(){ if (!bodySent) reportResponse(wrapped, ''); }, 0);
         return wrapped;
       });
-    };
+    }
   }
   if (window === window.top) {
     try {
@@ -771,6 +1229,56 @@ object DocumentStartScripts {
 """.trimIndent()
 
     /**
+     * The WebRTC leak guard (§15 + §16.3; gap audit A3/L-5,
+     * 2026-12-03). 1DM's guard lives in its page-side player
+     * script (`idm_video_player.js`): when
+     * `JSInterface.isWebRtcLeakProtectionEnabled` is true,
+     * `RTCPeerConnection` is blocked. NeoDM's guard is its own
+     * script with the same job and the same gate — the per-site
+     * `blockWebRTCLeak` flag AND WebRTC enabled globally (the
+     * bridge's `isWebRtcLeakProtectionEnabled`, which consults
+     * `shouldApplyWebRtcLeakGuard`). It is part of EVERY combined
+     * script (like the blob registry), so no mask can drop it, and
+     * it returns immediately when the gate is off — a page on a
+     * site without the flag sees no change at all. When the gate
+     * is on, `RTCPeerConnection` (and the `webkit`/`moz` prefixed
+     * aliases) become a constructor that throws
+     * `DOMException("…", "SecurityError")` — the page cannot open
+     * a peer connection, so no ICE candidates (and no local IPs)
+     * can leak. The player side (Batch I) owns the overlay player;
+     * this guard is the leak block itself and does not depend on
+     * it. The per-site flag is toggled in the site-info sheet
+     * ("Block WebRTC leaks"); the global half is the host's
+     * `webRtcEnabled` pref (hardcoded true today — the bridge's
+     * provider defaults to true and the tab wires the real pref
+     * when it lands).
+     */
+    val WEBRTC_GUARD_SCRIPT: String = """
+(function(){
+  if (window.__ndm_webrtc_guard_installed) return;
+  var bridge = window._ndmBridge;
+  if (!bridge) return;
+  var enabled = false;
+  try { enabled = bridge.isWebRtcLeakProtectionEnabled(bridge.getTopDocumentUrl(location.href, window === window.top)); } catch (e) { enabled = false; }
+  if (!enabled) return;
+  window.__ndm_webrtc_guard_installed = true;
+  function BlockedRTCPeerConnection(){
+    throw new DOMException('RTCPeerConnection is blocked for this site.', 'SecurityError');
+  }
+  function block(name){
+    try {
+      Object.defineProperty(window, name, { value: BlockedRTCPeerConnection, configurable: true, writable: true });
+    } catch (e) {
+      try { window[name] = BlockedRTCPeerConnection; } catch (e2) {}
+    }
+  }
+  block('RTCPeerConnection');
+  block('webkitRTCPeerConnection');
+  block('mozRTCPeerConnection');
+})();
+""".trimIndent()
+
+    /**
      * The long-press capture script (§19 — the
      * `element_long_press.js` equivalent, our own JS). Listens for
      * `contextmenu` (the long-press event) and reports the target
@@ -808,22 +1316,25 @@ object DocumentStartScripts {
     /**
      * The 128-entry combined-script cache (1DM's
      * `AtomicReferenceArray` cache): one entry per 7-bit mask.
-     * The blob registry is part of every entry.
+     * The blob registry AND the WebRTC leak guard are part of
+     * every entry.
      */
     private val combinedCache = AtomicReferenceArray<String?>(128)
 
     /**
      * The combined script for a 7-bit [mask]: the blob registry
-     * plus exactly the enabled scripts, in bit order (AJAX,
-     * POPUP, WEBSOCKET, VIEWPORT, TEXT_SELECTION,
-     * RESOURCE_TYPE_HINTS, DDOS_CHECK). Results are cached — the
-     * same mask always returns the same string instance.
+     * plus the WebRTC leak guard plus exactly the enabled scripts,
+     * in bit order (AJAX, POPUP, WEBSOCKET, VIEWPORT,
+     * TEXT_SELECTION, RESOURCE_TYPE_HINTS, DDOS_CHECK). Results
+     * are cached — the same mask always returns the same string
+     * instance.
      */
     fun getCombined(mask: Int): String {
         val m = mask and MASK_ALL
         combinedCache.get(m)?.let { return it }
-        val parts = ArrayList<String>(8)
+        val parts = ArrayList<String>(9)
         parts.add(BLOB_REGISTRY_SCRIPT)
+        parts.add(WEBRTC_GUARD_SCRIPT)
         if (m and BIT_AJAX != 0) parts.add(AJAX_SCRIPT)
         if (m and BIT_POPUP != 0) parts.add(POPUP_SCRIPT)
         if (m and BIT_WEBSOCKET != 0) parts.add(WEBSOCKET_SCRIPT)

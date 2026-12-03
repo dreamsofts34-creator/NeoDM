@@ -66,6 +66,26 @@ class FilterEngineAdBlock(
      */
     private val webSocketAllowed: (tabId: String, pageUrl: String, url: String) -> Boolean =
         { _, _, _ -> true },
+    /**
+     * Gap fix 2026-12-03 (Gap 4): apply the cosmetic filters for
+     * a page (the host maps this to the facade's
+     * `cosmetics.applyCosmeticFilters(pageUrl, evaluateJavascript)`
+     * — the hiding-CSS injector). Default no-op (nothing to
+     * inject until the host wires it). Last parameter on purpose:
+     * the existing positional callers (tests, host) pass the first
+     * five positionally.
+     */
+    private val applyCosmetics: (String, (String) -> Unit) -> Unit = { _, _ -> },
+    /**
+     * Gap fix 2026-12-03 (Gap 12): the step-13 skip target with
+     * the REAL page URL (the host maps this to the facade's
+     * 4-arg `getUrlSkipTarget(tabId, url, pageUrl, blocked)`).
+     * Null until the host wires it — then the 3-arg [skipTarget]
+     * (which can only pass the URL as its own page) is the
+     * fallback. Last parameter on purpose: the existing positional
+     * callers pass the first five positionally.
+     */
+    private val skipTargetWithPage: ((String, String, String, Boolean) -> String?)? = null,
 ) : NetworkAdBlock {
 
     override fun isBlockAd(pageUrl: String): Boolean = isBlockAdForPage(pageUrl)
@@ -102,10 +122,18 @@ class FilterEngineAdBlock(
     }
 
     override fun getUrlSkipTarget(tabId: String, url: String, blocked: Boolean): String? =
-        skipTarget(tabId, url, blocked)
+        getUrlSkipTarget(tabId, url, url, blocked)
+
+    override fun getUrlSkipTarget(tabId: String, url: String, pageUrl: String, blocked: Boolean): String? =
+        skipTargetWithPage?.invoke(tabId, url, pageUrl, blocked)
+            ?: skipTarget(tabId, url, blocked)
 
     override fun cacheCosmeticFiltersInfo(pageUrl: String) {
         cacheCosmetics(pageUrl)
+    }
+
+    override fun applyCosmeticFilters(pageUrl: String, evaluateJavascript: (String) -> Unit) {
+        applyCosmetics(pageUrl, evaluateJavascript)
     }
 
     override fun allowOnce(url: String) {

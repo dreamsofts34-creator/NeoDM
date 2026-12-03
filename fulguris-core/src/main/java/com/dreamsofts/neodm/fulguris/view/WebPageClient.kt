@@ -86,11 +86,15 @@ import com.dreamsofts.neodm.fulguris.FulgurisHost
 import com.dreamsofts.neodm.fulguris.NoYesAsk
 import com.dreamsofts.neodm.fulguris.R
 import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
+import com.dreamsofts.neodm.fulguris.adblock.SurrogateResponses
 import com.dreamsofts.neodm.fulguris.adblock.hostOf
+import com.dreamsofts.neodm.fulguris.documentstart.WebResourceRelay
 import com.dreamsofts.neodm.fulguris.extensions.ihs
 import com.dreamsofts.neodm.fulguris.js.JsScripts
+import com.dreamsofts.neodm.fulguris.pipeline.DocumentGeneration
 import com.dreamsofts.neodm.fulguris.pipeline.MainFrameNavigationHook
 import com.dreamsofts.neodm.fulguris.pipeline.NoOpMainFrameNavigationHook
+import com.dreamsofts.neodm.fulguris.pipeline.ReportedResourceHints
 import com.dreamsofts.neodm.fulguris.pipeline.RequestPipeline
 import com.dreamsofts.neodm.fulguris.ssl.SslState
 import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
@@ -136,11 +140,66 @@ class WebPageClient(
      * chose "Proceed" for, whose cancelled load is being reloaded.
      * An entry is consumed by the reload's error (then a fresh
      * navigation prompts again) and never persisted.
+     *
+     * Audit D2 (2026-12-03): the entry was removed ONLY on error —
+     * a reload that succeeded without the error re-firing (fixed
+     * cert, cached load) left it behind, and a LATER genuine cert
+     * failure auto-proceeded with no prompt. The entry is now also
+     * spent by a successful load ([settleSslStateAfterLoad]).
      */
     private val sslBypassOnce = mutableSetOf<String>()
 
+    /**
+     * Audit D2/D3 (2026-12-03): whether an SSL error fired during
+     * the load now in flight. Set in [onReceivedSslError], reset
+     * in [onPageStarted] (a navigation commits before its error
+     * can fire, so reset-then-set orders correctly). A load that
+     * finishes with this false completed with NO error — its URL's
+     * bypass is spent and its stale error entry is dropped.
+     */
+    private var sslErrorForCurrentLoad: Boolean = false
+
+    /**
+     * Audit D3 (2026-12-03): the tab is closing / its WebView is
+     * being destroyed — the per-URL SSL state dies with it.
+     */
+    fun clearSslErrorState() {
+        sslErrorUrls.clear()
+        sslBypassOnce.clear()
+        sslErrorForCurrentLoad = false
+    }
+
+    /**
+     * Audit D2/D3 (2026-12-03): settle this URL's SSL state after
+     * a load finished. When the load completed with NO SSL error
+     * ([sslErrorForCurrentLoad] false):
+     * - D2: any one-time bypass for the URL is spent — a later
+     *   genuine cert failure must prompt again, not auto-proceed.
+     * - D3: the URL's stale error entry is dropped and a fixed
+     *   certificate stops showing Invalid (the state is recomputed
+     *   to Valid for https).
+     * When an error DID fire during the load (the bypassed load —
+     * the user proceeded despite the bad cert), both entries stay:
+     * the certificate is still invalid and the omnibox must keep
+     * showing Invalid. Internal for tests: [onPageFinished] calls
+     * this on the fully-loaded path only.
+     */
+    internal fun settleSslStateAfterLoad(url: String) {
+        if (sslErrorForCurrentLoad) return
+        sslBypassOnce.remove(url)
+        if (sslErrorUrls.remove(url) && android.webkit.URLUtil.isHttpsUrl(url)) {
+            sslState = SslState.Valid
+        }
+    }
+
     @Volatile private var isRunning = false
-    private var zoomScale = 0.0f
+    /**
+     * Gap fix 2026-12-03 (A10): the last scale [onScaleChanged]
+     * saw. Was `0.0f`, which defeated the 2.5% threshold — the
+     * first change computed `100 / 0.0f * newScale` = infinity and
+     * always fired the reflow. A WebView's default scale is 1.0.
+     */
+    private var zoomScale = 1.0f
 
     private var currentUrl: String = ""
 
@@ -173,8 +232,81 @@ class WebPageClient(
      * pipeline per client (one per tab). Batch D reaches the
      * pipeline's [RequestPipeline.xhrConsumed] tracker through here
      * to mark AJAX-captured requests.
+     *
+     * Gap fix 2026-12-03 (B2): this client also owns the tab's
+     * document generation ([documentGeneration]) and the
+     * reported-hints store ([reportedHints]) — the generation
+     * source the hints script reads, and the consumer of its
+     * reports. Both are wired into the pipeline (steps 10–11) and
+     * bound onto the tab's JsBridge (see [bindDocumentStartBridge]);
+     * the bridge is created after this client, so the binding
+     * happens lazily on every new document, never at construction.
      */
     val pipeline: RequestPipeline
+
+    /**
+     * The §3.1 relay transport for this tab (gap fix 2026-12-03,
+     * F-RELAY): the native relay object the AJAX script's
+     * `window.__ndmWebResourceRelay` talks to through the
+     * JsBridge, and the step-18 producer for relay-marked
+     * requests. One per tab (one per client), like
+     * [documentGeneration] and [reportedHints]. No engine seam:
+     * the fetch is plain `HttpURLConnection` in `:fulguris-core`
+     * and the response is served through the pipeline intercept
+     * — `EngineImpl` is untouched.
+     */
+    val webResourceRelay = WebResourceRelay()
+
+    /** The user-script API document generation for this tab (gap fix 2026-12-03, B2): -1 until the first document. */
+    val documentGeneration = DocumentGeneration()
+
+    /** The §3.5 reported resource-type hints for this tab (gap fix 2026-12-03, B2). */
+    val reportedHints = ReportedResourceHints { documentGeneration.current }
+
+    /**
+     * The URL the generation was last bumped for (gap fix
+     * 2026-12-03, B2): a navigation bumps the generation once per
+     * URL — the step-6 callback and `onPageStarted` both fire for
+     * one navigation, and the second call must not bump again.
+     */
+    private var lastGenerationUrl: String? = null
+
+    /**
+     * Bind the tab's live JsBridge to this tab's generation
+     * tracker + reported-hints store (gap fix 2026-12-03, B2).
+     * No-op until the bridge exists (it is installed at the end
+     * of `createWebView`, after this client) — the binding is
+     * re-applied on every new document, so a thawed/recreated
+     * WebView gets a fresh bridge bound to the same generation.
+     */
+    private fun bindDocumentStartBridge() {
+        val bridge = webPageTab.jsBridge ?: return
+        bridge.documentGenerationTracker = documentGeneration
+        bridge.webResourceRelay = webResourceRelay
+        bridge.resourceHintSink = { _, generation, urls, isCss ->
+            reportedHints.record(generation, urls, isCss)
+        }
+    }
+
+    /**
+     * A new document started for [url] (gap fix 2026-12-03, B2):
+     * bump the generation (the hints script reads it at document
+     * start — it must be the NEW document's generation by the
+     * time the scripts run), drop the previous document's
+     * reported hints, and bind the bridge. Called from the
+     * pipeline's step-6 callback (the main-frame intercept, which
+     * runs before the document's scripts) and from
+     * `onPageStarted` (which also fires for history/cache loads
+     * that skip the intercept); the URL guard makes the double
+     * call bump exactly once.
+     */
+    private fun noteNewDocument(url: String) {
+        if (url == lastGenerationUrl) return
+        lastGenerationUrl = url
+        documentGeneration.noteNewDocument()
+        reportedHints.clear()
+        bindDocumentStartBridge()
+    }
 
     init {
         // Spec 025 Batch B (§2): the request pipeline is the single
@@ -197,6 +329,42 @@ class WebPageClient(
             // the end of `createWebView`), so a null bridge simply
             // means "no probe" until the install lands.
             swProbe = { request -> webPageTab.serviceWorkerBridge?.interceptProbe(request) },
+            // Gap fix 2026-12-03 (B4): steps 3/5 — the surrogate /
+            // redirect factory (1DM's static `i.m70` check). A known
+            // tracker/ad filename is answered with its neutered
+            // placeholder response; anything else passes through
+            // (null). The seam finally has a producer — until now
+            // the pipeline's `staticUrlResponse` was always its
+            // `{ null }` default. Unconditional by design: step 3
+            // runs before the step-8 ad-block gate, as in 1DM.
+            staticUrlResponse = { url -> SurrogateResponses.responseFor(url) },
+            // Gap fix 2026-12-03 (B2): step 10 reads this tab's
+            // live document generation (not -1), and step 11
+            // consults the reported hints before the engine's hint.
+            userScriptDocumentGeneration = { documentGeneration.current.toInt() },
+            reportedHintFor = { url -> reportedHints.hintFor(url) },
+            // Gap fix 2026-12-03 (B5): step 11 awaits a
+            // document-reported hint, boundedly — the hints script
+            // may not have reported yet for a fresh document. The
+            // stale check is "the current generation moved past
+            // the one being awaited".
+            awaitReportedHint = { url, generation ->
+                reportedHints.awaitHint(url, generation, isStale = { documentGeneration.current != generation })
+            },
+            // Gap fix 2026-12-03 (B2): step 6 upgrades a new
+            // main-frame `http:` navigation to `https:` when the
+            // site opts in (FEATURE_MAP §28).
+            httpsEverywhereForPage = { pageUrl ->
+                domainSettings.httpsEverywhere(hostOf(pageUrl) ?: "")
+            },
+            // Gap fix 2026-12-03 (F-RELAY): step 18 serves a
+            // relay-marked request with the native relay's
+            // response (the §3.1 transport — an XHR/fetch the
+            // AJAX script registered through the JsBridge). Any
+            // other request passes through (the relay returns
+            // null). This is NOT K4's VPN relay: nothing here
+            // routes through a VPN or touches DNS.
+            relay = { request -> webResourceRelay.serve(request) },
             onMainFrameNavigation = { url -> onPipelineMainFrameNavigation(url) },
             onBlocked = { url, rule, isMainFrame ->
                 FulgurisLog.w(
@@ -231,6 +399,11 @@ class WebPageClient(
         pageLoadStartTime = System.currentTimeMillis()
         // Rearm
         onPageFinishedDone = false
+        // Gap fix 2026-12-03 (B2): a new main-frame navigation is
+        // a new document — bump the generation here, inside the
+        // main-frame intercept, so the document-start scripts read
+        // the fresh generation when they run for this document.
+        noteNewDocument(url)
     }
 
 
@@ -251,10 +424,13 @@ class WebPageClient(
      * This enables a zoomed out desktop mode on smartphones.
      */
     private fun applyDesktopModeIfNeeded(aView: WebView) {
-
-        // Just use normal viewport unless we decide otherwise later
-        aView.settings.useWideViewPort = false
-
+        // Gap fix 2026-12-03 (A5): this used to clear
+        // `useWideViewPort` unconditionally first, undoing the
+        // applier's step 18 on every page start. The applier's
+        // step 18 is now the baseline writer; this method only
+        // ever forces the viewport true for desktop mode with a
+        // custom width (1DM's `initializePreferences` step 18
+        // sets the pref value, and the desktop hack adds to it).
         if (webPageTab.desktopMode) {
             // Do not hack anything when desktop width is set to 100%
             // In this case desktop mode then only overrides the user agent which is all you should need in most cases really
@@ -285,19 +461,33 @@ class WebPageClient(
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         FulgurisLog.v("$ihs : shouldInterceptRequest - ${if (request.isForMainFrame) "Main frame" else "Resource"} - ${request.url}")
 
-        // The pipeline decides (and records the resource for the
-        // sniffer/Grabber). The tab's target URL is the view's URL
-        // as the client knows it — set by loadUrl and by the
-        // pipeline's step 6 callback.
-        pipeline.intercept(request, webPageTab.targetUrl.toString())?.let { return it }
+        // Fail-open (crash fix, spec 025 §13): this runs on the
+        // WebView's network threads, where an uncaught throw kills
+        // the whole app process — a throwing pipeline step or a
+        // throwing sniffer hook must never do that (a search page
+        // fires dozens of intercepts, so one bad throw is a crash
+        // on the first load and a crash loop on every restore).
+        // Any throw is logged and answered with null: the WebView
+        // loads the request normally. The pipeline guards itself
+        // the same way; this guard also covers the host's sniffer.
+        return try {
+            // The pipeline decides (and records the resource for the
+            // sniffer/Grabber). The tab's target URL is the view's URL
+            // as the client knows it — set by loadUrl and by the
+            // pipeline's step 6 callback.
+            pipeline.intercept(request, webPageTab.targetUrl.toString())?.let { return it }
 
-        // The pipeline passed the request through: give the host's
-        // media sniffer a look (it may answer the request itself;
-        // usually null).
-        host.onPageResource(request, currentUrl)?.let { return it }
+            // The pipeline passed the request through: give the host's
+            // media sniffer a look (it may answer the request itself;
+            // usually null).
+            host.onPageResource(request, currentUrl)?.let { return it }
 
-        // Let WebView handle the request normally
-        return null
+            // Let WebView handle the request normally
+            null
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "$ihs : shouldInterceptRequest failed open for ${request.url}")
+            null
+        }
     }
 
     /**
@@ -306,7 +496,13 @@ class WebPageClient(
      * I reckon this happens after the resource has been downloaded but possibly before it's loaded in the page.
      * For each one of those there was a matching [shouldInterceptRequest]
      */
-    override fun onLoadResource(view: WebView, url: String?) {
+    override fun onLoadResource(view: WebView, url: String?) =
+        // Fail-open (re-audit R2): see [failOpenCallback]. A
+        // miscounted resource is harmless; a dead process is not.
+        // (The explicit type argument: the body's last line is a
+        // log call returning Int, which would otherwise widen the
+        // lambda's type past Unit.)
+        failOpenCallback<Unit>("onLoadResource", Unit) {
         super.onLoadResource(view, url)
 
         // Check if this resource if our main frame
@@ -342,6 +538,30 @@ class WebPageClient(
      * However on bbc.com first call progress was below 100% and then 100% on the second call.
      */
     override fun onPageFinished(view: WebView, url: String) {
+        // Fail-open (crash-hardening, spec 025 re-audit R2): a
+        // throw anywhere in the finish body must not kill the
+        // process — and must not lose the finish bookkeeping
+        // either. [enteredFinish] records whether the fully-loaded
+        // path was reached; the catch runs the minimal finish
+        // (loading flag + host notification) when it was, and
+        // skips it safely when the throw came from an aborted or
+        // duplicate finish.
+        val enteredFinish = booleanArrayOf(false)
+        try {
+            onPageFinishedUnsafe(view, url, enteredFinish)
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "$ihs : onPageFinished failed open")
+            failOpenPageFinished(enteredFinish[0])
+        }
+    }
+
+    /**
+     * The unguarded page-finish body — see [onPageFinished] for the
+     * guard. [enteredFinish] is set the moment the fully-loaded
+     * path is entered (right after the skip check), so the guard's
+     * catch knows whether the finish bookkeeping is owed.
+     */
+    private fun onPageFinishedUnsafe(view: WebView, url: String, enteredFinish: BooleanArray) {
         // Calculate page load duration
         val pageLoadDuration = System.currentTimeMillis() - pageLoadStartTime
         // Only perform actions when fully loaded
@@ -362,8 +582,36 @@ class WebPageClient(
 
         // Flag that we have called onPageFinished
         onPageFinishedDone = true
+        enteredFinish[0] = true
         // The page is done loading: hide the stop button / progress bar
         webPageTab.isLoading = false
+
+        // Audit D2/D3: the load finished — settle this URL's SSL
+        // state (spend a surviving one-time bypass; drop a stale
+        // error entry for a fixed certificate). Runs on the
+        // fully-loaded path only (the skip above returns early for
+        // aborted / duplicate finishes).
+        settleSslStateAfterLoad(url)
+
+        // Gap fix 2026-12-03 (Gap 4): apply the cosmetic filters
+        // (§7 — the hiding CSS/JS the engine resolved for this
+        // page). Until now the filters were only COMPUTED
+        // (`cacheCosmeticFiltersInfo` on navigation) and never
+        // injected — `applyCosmeticFilters` had zero production
+        // callers, so ad-hiding rules did nothing visible. The
+        // injection runs once, on the fully-loaded path only (the
+        // skip above returns early for aborted / duplicate
+        // finishes, and `onPageFinishedDone` is already true), and
+        // only when ad-blocking is on for the page (the same step-15
+        // gate that caches the filters). The seam is
+        // `NetworkAdBlock.applyCosmeticFilters`; the real engine
+        // delegates to the facade's injector, a fake/no-op engine
+        // does nothing.
+        if (networkAdBlock.isBlockAd(url)) {
+            networkAdBlock.applyCosmeticFilters(url) { js ->
+                view.evaluateJavascript(js, null)
+            }
+        }
 
         // Inject nested scroll detection so that pull-to-refresh is suppressed when
         // the user scrolls inside a CSS overflow:auto/scroll element (e.g. a sidebar).
@@ -410,14 +658,53 @@ class WebPageClient(
     }
 
     /**
+     * The fail-open finish (re-audit R2): the finish bookkeeping
+     * [onPageFinished] owes when its body threw after entering the
+     * fully-loaded path. Each step is best-effort, so a second
+     * throw cannot wedge the tab: the loading flag clears (the tab
+     * never stays "loading" forever) and the host is told the page
+     * finished (crash-retry reset, session exclusion lift, startup
+     * marker clear, history + preview). When the throw came before
+     * the fully-loaded path ([enteredFinish] false — an aborted or
+     * duplicate finish), only the loading flag clears: the host
+     * must not book a finish that never happened.
+     */
+    private fun failOpenPageFinished(enteredFinish: Boolean) {
+        runCatching { webPageTab.isLoading = false }
+        if (!enteredFinish) return
+        runCatching { onPageFinishedDone = true }
+        runCatching { host.onPageFinished(webPageTab) }
+    }
+
+    /**
      * Overrides [WebViewClient.onPageStarted]
      * You have no guarantee that the root HTML document has been loaded when this is called.
      * However I believe it means the first and main resource of the page has been downloaded.
      * Or it least it has started downloading as this is called after the first [onLoadResource].
      * Notably not called on YouTube.com when navigating page history.
      */
+    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) =
+        // Fail-open (crash-hardening, spec 025 re-audit R2): see
+        // [failOpenCallback] — a throw here must not kill the
+        // process. The load carries on in the WebView and its
+        // onPageFinished still fires, so nothing is left wedged.
+        failOpenCallback("onPageStarted", Unit) { onPageStartedUnsafe(view, url, favicon) }
+
     @SuppressLint("SetJavaScriptEnabled")
-    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+    private fun onPageStartedUnsafe(view: WebView, url: String, favicon: Bitmap?) {
+        // N2 residual (final re-audit tabs-crash, 2026-12-03): the
+        // crash-marker re-arm lives in the host's onPageStarted,
+        // the LAST statement below — a throw in any of the fallible
+        // work above it used to skip that load's re-arm. Re-arm
+        // FIRST, before anything that can throw, so the marker is
+        // armed for this load even when the start dies halfway.
+        // Idempotent (SafeMode.rearmMarker rewrites the same
+        // marker file), so the full host.onPageStarted call at the
+        // end re-arms again harmlessly. runCatching: a throwing
+        // host must not abort the start itself.
+        runCatching { host.rearmCrashMarker(webPageTab) }
+            .onFailure { FulgurisLog.e(it, "$ihs : rearmCrashMarker failed open") }
+
         FulgurisLog.i("$ihs : onPageStarted - $url")
 
         // Reset the flag to allow onPageFinished to execute for this new page
@@ -427,12 +714,27 @@ class WebPageClient(
         onPageFinishedDone = false
         webPageTab.isLoading = true
 
+        // Audit D2/D3: a new navigation starts — no SSL error has
+        // fired for THIS load yet. (An error fires after the start,
+        // so reset-then-set orders correctly; a history navigation
+        // that never calls onPageStarted keeps the previous load's
+        // flag, which is the safe direction — its entries are kept.)
+        sslErrorForCurrentLoad = false
+
         //TODO: Could update targetUrl?
         // When opening bbc.com in a new tab resolved as http://bbc.com - onLoadResource for main frame was still the targetUrl http://bbc.com
         // But onPageStarted is actually https://www.bbc.com so in this case we have like a discreet redirect
         // However when opening bbc.co.uk we get an actual redirect to bbc.com somehow
 
         currentUrl = url
+
+        // Gap fix 2026-12-03 (B2): a navigation that skipped the
+        // intercept (history / cache loads — `onPageStarted` does
+        // not always follow a main-frame intercept) is still a new
+        // document. The URL guard in [noteNewDocument] makes this
+        // a no-op when the step-6 callback already bumped for this
+        // URL.
+        noteNewDocument(url)
 
         updateUrlIfNeeded(url)
 
@@ -462,9 +764,10 @@ class WebPageClient(
         }
 
         // The desktop viewport hack runs last, so it stays the
-        // final writer for useWideViewPort (false on normal pages,
-        // true on desktop+width) — the applier's step 18 sets the
-        // overview pref first, as in 1DM.
+        // final writer for useWideViewPort on desktop+custom-width
+        // pages (true) — the applier's step 18 sets the overview
+        // pref first, as in 1DM. On normal pages it writes nothing
+        // now (A5): the step-18 value stands.
         applyDesktopModeIfNeeded(view)
 
         // Only set the SSL state if there isn't an error for the current URL.
@@ -492,7 +795,9 @@ class WebPageClient(
     /**
      *
      */
-    override fun onReceivedClientCertRequest(view: WebView?, request: ClientCertRequest?) {
+    override fun onReceivedClientCertRequest(view: WebView?, request: ClientCertRequest?) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onReceivedClientCertRequest", Unit) {
         FulgurisLog.d("$ihs : onReceivedClientCertRequest")
         super.onReceivedClientCertRequest(view, request)
     }
@@ -506,14 +811,23 @@ class WebPageClient(
         host: String,
         realm: String
     ) {
-        FulgurisLog.d("$ihs : onReceivedHttpAuthRequest")
-        this.host.showHttpAuthDialog(host, realm) { user, pass ->
-            if (user == null || pass == null) {
-                handler.cancel()
-            } else {
-                handler.proceed(user.trim(), pass.trim())
-                FulgurisLog.i("Attempting HTTP Authentication")
+        // Fail-open (re-audit R2): a throw showing the dialog must
+        // not kill the process — and must not leave the auth
+        // request unanswered (the load would hang). Cancel is the
+        // safe default: the page gets its 401.
+        try {
+            FulgurisLog.d("$ihs : onReceivedHttpAuthRequest")
+            this.host.showHttpAuthDialog(host, realm) { user, pass ->
+                if (user == null || pass == null) {
+                    handler.cancel()
+                } else {
+                    handler.proceed(user.trim(), pass.trim())
+                    FulgurisLog.i("Attempting HTTP Authentication")
+                }
             }
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "$ihs : onReceivedHttpAuthRequest failed open")
+            runCatching { handler.cancel() }
         }
     }
 
@@ -521,7 +835,9 @@ class WebPageClient(
      * Modern version of onReceivedError for API 23+
      * Called for any resource error (main frame, subframes, images, etc.)
      */
-    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onReceivedError", Unit) {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
             FulgurisLog.w("$ihs : onReceivedError (modern): ${request?.url} - Code: ${error?.errorCode} - ${error?.description}")
         } else {
@@ -544,7 +860,14 @@ class WebPageClient(
     /**
      *
      */
-    override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
+    override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) =
+        // Fail-open (re-audit R2): see [failOpenCallback]. The
+        // early return below is a non-local return from the guard
+        // lambda, so the body lives in [onScaleChangedUnsafe]
+        // instead — the return stays local there.
+        failOpenCallback("onScaleChanged", Unit) { onScaleChangedUnsafe(view, oldScale, newScale) }
+
+    private fun onScaleChangedUnsafe(view: WebView, oldScale: Float, newScale: Float) {
         FulgurisLog.d("$ihs : onScaleChanged")
         if (view.isShown && prefs.textReflowEnabled) {
             if (isRunning)
@@ -569,8 +892,19 @@ class WebPageClient(
      * [webView] Points to the URL we are coming from
      * [error] Points to the URL we are going to
      */
+    override fun onReceivedSslError(webView: WebView, handler: SslErrorHandler, error: SslError) =
+        // Fail-open (crash-hardening, spec 025 re-audit R2): see
+        // [failOpenCallback]. A throw in the pre-cancel checks is
+        // answered with handler.cancel() inside
+        // [onReceivedSslErrorUnsafe] (N1 residual) — the load dies
+        // instead of stalling on an unanswered handler. A throw
+        // after the cancel (dialog building) is swallowed by the
+        // guard; the load was already cancelled, so no dialog is
+        // shown for a broken handler.
+        failOpenCallback("onReceivedSslError", Unit) { onReceivedSslErrorUnsafe(webView, handler, error) }
+
     @SuppressLint("WebViewClientOnReceivedSslError")
-    override fun onReceivedSslError(webView: WebView, handler: SslErrorHandler, error: SslError) {
+    private fun onReceivedSslErrorUnsafe(webView: WebView, handler: SslErrorHandler, error: SslError) {
         FulgurisLog.d("$ihs : onReceivedSslError")
         FulgurisLog.e("WebView URL: ${webView.url}")
         FulgurisLog.e("SSL error URL: ${error.url}")
@@ -582,16 +916,30 @@ class WebPageClient(
 
         // Spec 025 H (§14): a remembered per-site "always ignore"
         // proceeds without asking — checked first, before any cancel.
-        if (domainSettings.ignoreSslErrors(domain)) {
-            handler.proceed()
-            return
-        }
-        // Spec 025 H (§14): the one-time bypass — the dialog's
-        // Proceed cancelled this load and reloaded it; the reload's
-        // error proceeds once, then the entry is spent (a fresh
-        // navigation prompts again).
-        if (sslBypassOnce.remove(error.url)) {
-            handler.proceed()
+        // N1 residual (final re-audit tabs-crash, 2026-12-03): either
+        // pre-cancel check can throw (a store lookup, the bypass
+        // set), and a throw here used to leave the handler
+        // unanswered — the load stalled awaiting a decision the
+        // outer fail-open guard could not answer. Cancel is the
+        // safe default (mirroring onReceivedHttpAuthRequest): the
+        // throw is answered, no dialog is shown, and the load dies
+        // instead of stalling.
+        try {
+            if (domainSettings.ignoreSslErrors(domain)) {
+                handler.proceed()
+                return
+            }
+            // Spec 025 H (§14): the one-time bypass — the dialog's
+            // Proceed cancelled this load and reloaded it; the reload's
+            // error proceeds once, then the entry is spent (a fresh
+            // navigation prompts again).
+            if (sslBypassOnce.remove(error.url)) {
+                handler.proceed()
+                return
+            }
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "$ihs : onReceivedSslError pre-cancel check failed open")
+            runCatching { handler.cancel() }
             return
         }
         // Spec 025 H (§14): cancel-first — the load stops BEFORE
@@ -600,6 +948,10 @@ class WebPageClient(
         // cancelled load dead.
         handler.cancel()
 
+        // Audit D2/D3: an SSL error fired during this load — the
+        // bypassed load's entries must survive the finish (the
+        // certificate is still invalid).
+        sslErrorForCurrentLoad = true
         if (!sslErrorUrls.contains(error.url)) {
             sslErrorUrls.add(error.url)
         }
@@ -633,11 +985,20 @@ class WebPageClient(
     }
 
     override fun onFormResubmission(view: WebView, dontResend: Message, resend: Message) {
-        FulgurisLog.d("$ihs : onFormResubmission")
-        host.showFormResubmissionDialog(
-            onResend = { resend.sendToTarget() },
-            onCancel = { dontResend.sendToTarget() }
-        )
+        // Fail-open (re-audit R2): a throw showing the dialog must
+        // not kill the process — and must not leave the form
+        // resubmission unanswered (the navigation would hang).
+        // "Don't resend" is the safe default.
+        try {
+            FulgurisLog.d("$ihs : onFormResubmission")
+            host.showFormResubmissionDialog(
+                onResend = { resend.sendToTarget() },
+                onCancel = { dontResend.sendToTarget() }
+            )
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "$ihs : onFormResubmission failed open")
+            runCatching { dontResend.sendToTarget() }
+        }
     }
 
     /**
@@ -659,7 +1020,15 @@ class WebPageClient(
      *
      * We are using it to trigger app launch according to user preferences.
      */
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+        // Fail-open (crash-hardening, spec 025 re-audit R2): see
+        // [failOpenCallback] — false lets the WebView load the URL
+        // normally, which is the safe default for a link click.
+        failOpenCallback("shouldOverrideUrlLoading", false) {
+            shouldOverrideUrlLoadingUnsafe(view, request)
+        }
+
+    private fun shouldOverrideUrlLoadingUnsafe(view: WebView, request: WebResourceRequest): Boolean {
 
         FulgurisLog.i("$ihs : shouldOverrideUrlLoading - ${request.url}")
 
@@ -745,6 +1114,16 @@ class WebPageClient(
     ): Boolean {
         val stop = shouldStopUrlLoading(view, url, headers, skipErrorPage)
         if (!stop && request.isForMainFrame) {
+            // Gap fix 2026-12-03 (A1): a link click never goes
+            // through `WebPageTab.loadUrl` — returning false lets
+            // the WebView load it directly, so the per-site
+            // settings for the NEW url must be applied here, before
+            // its first request (1DM's
+            // `setUserAgentAndWebViewSettingsBasedOnSiteSettings`
+            // in `shouldOverrideUrlLoading`, before the navigation
+            // is allowed). `onPageStarted` still re-applies them
+            // as the safety net for cache/history loads.
+            webPageTab.applyPerSiteSettingsForNavigation(url)
             val isServerRedirect = try {
                 request.isRedirect
             } catch (_: UnsupportedOperationException) {
@@ -925,10 +1304,14 @@ class WebPageClient(
      *
      * See: https://developer.android.com/develop/ui/views/layout/webapps/managing-webview#termination-handle
      */
-    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-        FulgurisLog.e("onRenderProcessGone")
-        return webPageTab.onRenderProcessGone(view, detail)
-    }
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean =
+        // Fail-open (re-audit R2): see [failOpenCallback] — false
+        // does not claim the dead renderer, so the WebView destroys
+        // it (the same default as the no-live-view branch).
+        failOpenCallback("onRenderProcessGone", false) {
+            FulgurisLog.e("onRenderProcessGone")
+            webPageTab.onRenderProcessGone(view, detail)
+        }
 
     /**
      * From [WebViewClient.doUpdateVisitedHistory]
@@ -937,7 +1320,9 @@ class WebPageClient(
      *
      * See: https://stackoverflow.com/a/56395424/3969362
      */
-    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("doUpdateVisitedHistory", Unit) {
         FulgurisLog.d("$ihs : doUpdateVisitedHistory: $isReload - $url - ${view.url}")
         super.doUpdateVisitedHistory(view, url, isReload)
 
@@ -956,7 +1341,9 @@ class WebPageClient(
         view: WebView?,
         request: WebResourceRequest?,
         errorResponse: WebResourceResponse?
-    ) {
+    ) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onReceivedHttpError", Unit) {
         FulgurisLog.w("$ihs : onReceivedHttpError: ${request?.url} - Status: ${errorResponse?.statusCode}")
         // Spec 021 A-05: an HTTP status is NOT a failed load — the
         // WebView renders the server's own response body (its custom
@@ -969,7 +1356,9 @@ class WebPageClient(
     /**
      *
      */
-    override fun onPageCommitVisible(view: WebView?, url: String?) {
+    override fun onPageCommitVisible(view: WebView?, url: String?) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onPageCommitVisible", Unit) {
         FulgurisLog.d("$ihs : onPageCommitVisible: $url")
         super.onPageCommitVisible(view, url)
     }
@@ -977,15 +1366,20 @@ class WebPageClient(
     /**
      *
      */
-    override fun shouldOverrideKeyEvent(view: WebView?, event: KeyEvent?): Boolean {
-        FulgurisLog.d("$ihs : shouldOverrideKeyEvent: $event")
-        return super.shouldOverrideKeyEvent(view, event)
-    }
+    override fun shouldOverrideKeyEvent(view: WebView?, event: KeyEvent?): Boolean =
+        // Fail-open (re-audit R2): see [failOpenCallback] — false
+        // lets the WebView handle the key itself.
+        failOpenCallback("shouldOverrideKeyEvent", false) {
+            FulgurisLog.d("$ihs : shouldOverrideKeyEvent: $event")
+            super.shouldOverrideKeyEvent(view, event)
+        }
 
     /**
      *
      */
-    override fun onUnhandledKeyEvent(view: WebView?, event: KeyEvent?) {
+    override fun onUnhandledKeyEvent(view: WebView?, event: KeyEvent?) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onUnhandledKeyEvent", Unit) {
         FulgurisLog.d("$ihs : onUnhandledKeyEvent: $event")
         super.onUnhandledKeyEvent(view, event)
     }
@@ -993,7 +1387,9 @@ class WebPageClient(
     /**
      *
      */
-    override fun onReceivedLoginRequest(view: WebView?, realm: String?, account: String?, args: String?) {
+    override fun onReceivedLoginRequest(view: WebView?, realm: String?, account: String?, args: String?) =
+        // Fail-open (re-audit R2): see [failOpenCallback].
+        failOpenCallback("onReceivedLoginRequest", Unit) {
         FulgurisLog.d("$ihs : onReceivedLoginRequest: $realm")
         super.onReceivedLoginRequest(view, realm, account, args)
     }
@@ -1002,8 +1398,17 @@ class WebPageClient(
      *
      */
     override fun onSafeBrowsingHit(view: WebView?, request: WebResourceRequest?, threatType: Int, callback: SafeBrowsingResponse?) {
-        FulgurisLog.d("$ihs : onSafeBrowsingHit: $threatType")
-        super.onSafeBrowsingHit(view, request, threatType, callback)
+        // Fail-open (re-audit R2): a throw here must not kill the
+        // process — and must not leave a flagged page standing.
+        // Back-to-safety is the fail-closed default for a Safe
+        // Browsing hit.
+        try {
+            FulgurisLog.d("$ihs : onSafeBrowsingHit: $threatType")
+            super.onSafeBrowsingHit(view, request, threatType, callback)
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "$ihs : onSafeBrowsingHit failed open")
+            runCatching { callback?.backToSafety(true) }
+        }
     }
 }
 
@@ -1027,3 +1432,27 @@ fun sslErrorCode(primaryError: Int): String = when (primaryError) {
  */
 fun joinSslErrorDetails(details: List<String>): String =
     details.joinToString(" - ")
+
+/**
+ * Fail-open wrapper for WebViewClient / WebChromeClient callbacks
+ * (spec 025 crash-hardening, re-audit R2): every one of these
+ * callbacks runs on the UI thread, where an uncaught throw kills
+ * the whole process — and, combined with the crash loop, can loop
+ * it. Any throw is logged and the callback's safe default is
+ * returned, so the WebView carries on (a load proceeds, a dialog
+ * falls back to the system default, a dead renderer is not
+ * claimed). The pipeline's intercept guard is the same pattern;
+ * this extends it to every other callback. Callbacks whose safe
+ * default is more than a value (a permission that must be denied,
+ * a finish that must still be booked) use their own try/catch
+ * instead of this helper — see [WebPageClient.onPageFinished].
+ * No global uncaught-exception handler: per-callback guards only.
+ */
+internal inline fun <T> failOpenCallback(name: String, default: T, block: () -> T): T {
+    return try {
+        block()
+    } catch (t: Throwable) {
+        FulgurisLog.e(t, "WebView callback $name failed open")
+        default
+    }
+}

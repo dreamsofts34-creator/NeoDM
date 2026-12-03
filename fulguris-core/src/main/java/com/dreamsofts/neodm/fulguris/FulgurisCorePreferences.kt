@@ -73,6 +73,18 @@ interface FulgurisCorePreferences {
     /** Let pages store passwords (WebView credential store). */
     val savePasswordsEnabled: Boolean
 
+    /**
+     * System autofill for web forms (step 2). 1DM has a SEPARATE
+     * pref for this (`system_autofill_enabled`, default true) from
+     * the save-form-data pref (`password`, default true, step 12):
+     * the two were collapsed into [savePasswordsEnabled] in NeoDM.
+     * The default keeps the old behaviour (autofill follows save
+     * passwords) until the host wires a real pref; the applier
+     * reads this one for step 2 and [savePasswordsEnabled] for
+     * step 12.
+     */
+    val autofillEnabled: Boolean get() = savePasswordsEnabled
+
     /** Page rendering mode (normal / inverted / grayscale / …). */
     val renderingMode: RenderingMode
 
@@ -81,6 +93,18 @@ interface FulgurisCorePreferences {
 
     /** Use wide viewport + overview mode. */
     val overviewModeEnabled: Boolean
+
+    /**
+     * Wide viewport on its own (step 18). 1DM has a SEPARATE pref
+     * for this (`wideViewPort`, default true) from the overview
+     * pref (`overViewMode`, default true): the two were collapsed
+     * into [overviewModeEnabled] in NeoDM. The default keeps the
+     * old behaviour (wide viewport follows overview mode) until
+     * the host wires a real pref; the applier reads this one for
+     * `setUseWideViewPort` and [overviewModeEnabled] for
+     * `setLoadWithOverviewMode`.
+     */
+    val wideViewportEnabled: Boolean get() = overviewModeEnabled
 
     /** Block ads / trackers via the core's AdBlocker. */
     val adBlockEnabled: Boolean

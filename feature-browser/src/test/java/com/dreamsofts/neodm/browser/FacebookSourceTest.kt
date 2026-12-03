@@ -72,6 +72,26 @@ class FacebookSourceTest {
     }
 
     @Test
+    fun extractVideosPopulatesResolutionAndLanguageFromFilename() {
+        val pageUrl = "https://www.$fbHost/watch/123"
+        val links = listOf(
+            CapturedLink(
+                url = "https://video.xx.$fbcdnHost/v/t42.mp4",
+                pageUrl = pageUrl,
+                kind = MediaKind.VIDEO,
+                mimeType = "video/mp4",
+                sizeBytes = null,
+                filename = "movie.2160p.en.mp4",
+                origin = CaptureOrigin.INTERCEPT,
+            ),
+        )
+        val videos = FacebookSource.extractVideos(links, pageUrl, null)
+        assertEquals(1, videos.size)
+        assertEquals("2160p", videos[0].resolution)
+        assertEquals("en", videos[0].language)
+    }
+
+    @Test
     fun extractVideosSkipsAlreadyDownloaded() {
         val pageUrl = "https://www.$fbHost/watch/123"
         val links = listOf(

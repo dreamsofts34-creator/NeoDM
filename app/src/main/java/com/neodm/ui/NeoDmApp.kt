@@ -115,14 +115,12 @@ fun NeoDmApp(
             state.clearTabClosedUndo()
         }
     }
-    // "Pop-up blocked" (spec 021 B-09): the snackbar dismisses
-    // itself after 8 seconds, and dropping it drops the held pop-up.
-    LaunchedEffect(state.blockedPopupKey) {
-        if (state.blockedPopupDomain != null) {
-            delay(8000)
-            state.dismissBlockedPopup()
-        }
-    }
+    // "Pop-up blocked" (spec 021 B-09; spec 025 Gap 13 / re-audit
+    // R-3, 2026-12-03): the notice is persistent — it NEVER
+    // auto-dismisses, so the held pop-up is never dropped unseen.
+    // It leaves only when the user picks Show / Always allow /
+    // Dismiss in the snackbar. (The old 8 s auto-dismiss lived
+    // here; it dropped the held pop-up with the notice.)
 
     // Remember each screen's scroll position across tab switches.
     val screens = rememberSaveableStateHolder()
@@ -488,19 +486,22 @@ fun androidx.compose.foundation.layout.BoxScope.TabClosedUndoSnackbar(state: Neo
 }
 
 /**
- * "Pop-up blocked" (spec 021 B-09, spec 025 Batch C §8): the bottom
- * snackbar shown when a non-gesture pop-up is blocked. Show opens it
- * once; Always allow stores a per-site exception and opens it. The
- * snackbar dismisses itself after 8 seconds (the LaunchedEffect in
- * [NeoDmApp]), which drops the held pop-up. The notice carries the
- * pop-up's URL (the §3.4 token's URL when known, else the opener's
- * URL) so the user can judge it.
+ * "Pop-up blocked" (spec 021 B-09, spec 025 Batch C §8; Gap 13 /
+ * re-audit R-3, 2026-12-03): the bottom snackbar shown when a
+ * non-gesture pop-up is blocked. Show opens it once; Always allow
+ * stores a per-site exception and opens it; Dismiss drops it. The
+ * notice is persistent — it never auto-dismisses — and when
+ * several pop-ups are blocked it shows the oldest held one plus a
+ * count of the rest; acting on / dismissing one surfaces the next.
+ * The notice carries the pop-up's URL (the §3.4 token's URL when
+ * known, else the opener's URL) so the user can judge it.
  */
 @Composable
 fun androidx.compose.foundation.layout.BoxScope.BlockedPopupSnackbar(state: NeoState) {
     val c = Neo.colors
     val domain = state.blockedPopupDomain ?: return
     val popupUrl = state.blockedPopupUrl
+    val queuedCount = state.blockedPopupQueuedCount
     Column(
         Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
             .padding(start = 20.dp, end = 20.dp, bottom = 92.dp)
@@ -517,8 +518,17 @@ fun androidx.compose.foundation.layout.BoxScope.BlockedPopupSnackbar(state: NeoS
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
         }
+        if (queuedCount > 0) {
+            Text(
+                if (queuedCount == 1) "1 more pop-up blocked" else "$queuedCount more pop-ups blocked",
+                color = c.bg.copy(alpha = 0.75f), fontSize = 12.sp,
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.weight(1f))
+            TextButton(onClick = { state.dismissBlockedPopup() }) {
+                Text("Dismiss", color = c.pri, fontWeight = FontWeight.Bold)
+            }
             TextButton(onClick = { state.showBlockedPopupOnce() }) {
                 Text("Show", color = c.pri, fontWeight = FontWeight.Bold)
             }

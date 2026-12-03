@@ -132,6 +132,12 @@ fun SettingsScreen(
             ToggleRow("Pause on battery saver", state.pauseOnBatterySaver, NeoIcon.Battery, "Downloads pause when power saving turns on") {
                 state.applyPauseOnBatterySaver(it)
             }
+            // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 14): the
+            // blocked-download notice — off means a blocked download
+            // stays silent (1DM's m9176(2) gate).
+            ToggleRow("Blocked download notice", state.showBlockedDownloadNotice, NeoIcon.Shield) {
+                state.showBlockedDownloadNotice = it
+            }
             LinkRow("Queues & schedule", NeoIcon.Clock, onItemClick = onItemClick)
             LinkRow(
                 "Download folder", NeoIcon.Folder, "Downloads", subtitle = folderPath,

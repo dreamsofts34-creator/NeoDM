@@ -130,7 +130,7 @@ import com.dreamsofts.neodm.fulguris.ssl.SslState
 import com.dreamsofts.neodm.fulguris.utils.FileUtils
 import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
 import com.dreamsofts.neodm.fulguris.utils.isSpecialUrl
-import com.dreamsofts.neodm.fulguris.utils.setReducedClientHints
+import com.dreamsofts.neodm.fulguris.utils.setUserAgentMetadataFromUa
 import com.dreamsofts.neodm.fulguris.utils.webViewEngineVersionDesktop
 import com.dreamsofts.neodm.fulguris.view.webrtc.WebRtcPermissionsModel
 import java.lang.ref.WeakReference
@@ -1171,9 +1171,11 @@ class WebPageTab(
     private fun setUserAgentForPreference() {
         webView?.settings?.let { settings ->
             settings.userAgentString = prefs.userAgent
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                settings.setReducedClientHints()
-            }
+            // Gap fix 2026-12-03 (A11): the metadata is rebuilt
+            // from the UA being set (see applyUserAgentMetadata) —
+            // the old reduced-hints call hardcoded Android 10 /
+            // model "K" and ignored the UA.
+            settings.setUserAgentMetadataFromUa(prefs.userAgent, desktopMode)
         }
     }
 
@@ -1385,11 +1387,21 @@ class WebPageTab(
         webView?.let { wv ->
             // A reload re-runs the 20-step preferences (step 10
             // fires: the UA is re-set from the per-site resolution)
-            // before the page is re-requested.
-            settingsApplier.applyPreferences(settingsTarget, url, reload = true)
+            // before the page is re-requested. The URL is passed
+            // as null (gap fix 2026-12-03, A2): 1DM's
+            // `initializePreferences` takes the GLOBAL block-images
+            // branch on reload ONLY when no explicit URL is given
+            // (an explicit URL always wins the per-site branch, so
+            // passing it made the reload branch dead). The
+            // effective URL still falls back to the tab's current
+            // URL for the other steps. The `loadUrl` below must
+            // NOT re-apply the settings (its non-reload apply
+            // would undo the reload branch) — hence
+            // `applySettings = false`.
+            settingsApplier.applyPreferences(settingsTarget, url = null, reload = true)
 
             if (!aForce) {
-                loadUrl(url)
+                loadUrl(url, applySettings = false)
             } else {
                 // Store original cache mode
                 val originalCacheMode = wv.settings.cacheMode
@@ -1399,7 +1411,7 @@ class WebPageTab(
 
                 // Handle the case where we display error page for instance
                 // Pass callback to restore cache mode after load completes OR is cancelled
-                loadUrl(url) {
+                loadUrl(url, applySettings = false) {
                     wv.settings.cacheMode = originalCacheMode
                 }
             }
@@ -1490,6 +1502,11 @@ class WebPageTab(
         destroyDownloadListener()
         serviceWorkerBridge?.destroy()
         serviceWorkerBridge = null
+        // Audit D3: the tab is gone — its per-URL SSL state
+        // (error list + one-time bypasses) dies with it, so a
+        // rebuilt tab never inherits a stale "Invalid" or a spent
+        // bypass from the dead WebView's client.
+        if (::webPageClient.isInitialized) webPageClient.clearSslErrorState()
         // No need to do anything for the touch listeners they are owned by the WebView anyway
         webView?.autoDestruction()
         webView = null
@@ -1646,7 +1663,19 @@ class WebPageTab(
      * @param onLoadComplete optional callback to execute after the page finishes loading or is cancelled.
      * Will be executed once and then cleared automatically.
      */
-    fun loadUrl(aUrl: String, onLoadComplete: (() -> Unit)? = null) {
+    /**
+     * Load [aUrl] in this tab's WebView. [applySettings] applies
+     * the per-site settings for the URL first (gap fix 2026-12-03,
+     * A1): the first request of a navigation must already carry
+     * the site's UA / headers — 1DM applies them in
+     * `shouldOverrideUrlLoading` (`setUserAgentAndWebViewSettings-
+     * BasedOnSiteSettings`) and in `loadUrl` before the load, not
+     * at `onPageStarted`. [reload] passes false: it already
+     * applied the reload branch (A2) and a second, non-reload
+     * apply would undo it. Special URLs (home / host screens)
+     * never reach the WebView, so no settings are applied for them.
+     */
+    fun loadUrl(aUrl: String, applySettings: Boolean = true, onLoadComplete: (() -> Unit)? = null) {
 
         // Mark loading for the new page load so the stop button shows right away
         isLoading = true
@@ -1666,17 +1695,34 @@ class WebPageTab(
                 host.onSpecialUrl(aUrl)
             }
         } else {
+            if (applySettings) applyPerSiteSettingsForNavigation(aUrl)
             webView?.loadUrl(aUrl, requestHeaders)
         }
     }
 
     /**
      * Our render process crashed, we must destroy our WebView.
+     *
+     * Audit B3 (2026-12-03): 1DM's `onRenderProcessGone` gets the
+     * tab's EWebView and returns `false` when it is null — there is
+     * no live view to refreeze or destroy, so the crash is not
+     * ours to handle. A null [view] (a stale platform callback)
+     * returns false the same way. Only a live view for THIS tab
+     * takes the refreeze + host-notify path below.
      */
-    fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+    fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail): Boolean {
+
+        // Audit B3: no live EWebView → return false (1DM step 2).
+        // The view that died is not this tab's live WebView (the
+        // tab is frozen / already destroyed) — nothing to refreeze.
+        val liveView = webView
+        if (view == null || liveView == null) {
+            FulgurisLog.w("onRenderProcessGone: no live WebView for this tab (view null=${view == null})")
+            return false
+        }
 
         // Defensive
-        if (view != webView) {
+        if (view != liveView) {
             // Spec 025 H (§13): a stale renderer (not the tab's live
             // WebView — e.g. a previous incarnation's view whose
             // renderer died after a rebuild) is destroyed silently;
@@ -1691,6 +1737,16 @@ class WebPageTab(
         // — true when the renderer crashed, false when the system
         // killed it (e.g. for memory).
         renderProcessCrashed = detail.didCrash()
+
+        // Audit B4 (2026-12-03): 1DM's crash log tags — the killed
+        // (recovered) path logs "Killed but recovered", the crashed
+        // path logs "WebViewCrash-<tab id>". Both surface in Debug
+        // logs, so a crash report names which branch fired.
+        if (detail.didCrash()) {
+            FulgurisLog.tag("WebViewCrash-$id").e("Renderer crashed for tab $id (url=$url)")
+        } else {
+            FulgurisLog.tag("Killed but recovered").i("Renderer killed for tab $id — tab refrozen for reload (url=$url)")
+        }
 
         // Refreeze our tab before destroying it's WebView
         // Tested that against Bookmarks page and it worked fine too
@@ -1995,14 +2051,23 @@ class WebPageTab(
         }
 
         override fun applyUserAgentMetadata() {
+            // Gap fix 2026-12-03 (A11): this used to call only
+            // `setReducedClientHints()`, which hardcodes Android 10
+            // / model "K" / bitness 0 and ignores the tab's actual
+            // UA entirely. 1DM's `applyUserAgentMetadata` builds
+            // the metadata FROM the UA (Chromium version, platform,
+            // Wow64, platform version, architecture, model,
+            // bitness) + the desktop flag, and applies it via
+            // `WebSettingsCompat.setUserAgentMetadata` — feature-
+            // gated, in try/catch, and a no-op when the build
+            // returns null. That is what happens now; the reduced
+            // helper stays for callers that explicitly want it.
             // Best-effort (1DM's applyUserAgentMetadata is
             // try/catch): the metadata call can throw on an old
             // WebView, and must never kill the tab.
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    settings?.setReducedClientHints()
-                }
-            }.onFailure { FulgurisLog.w(it, "applyUserAgentMetadata: reduced client hints failed") }
+                settings?.setUserAgentMetadataFromUa(userAgent, desktopMode)
+            }.onFailure { FulgurisLog.w(it, "applyUserAgentMetadata: user-agent metadata failed") }
         }
 
         override val isDesktopMode: Boolean get() = desktopMode

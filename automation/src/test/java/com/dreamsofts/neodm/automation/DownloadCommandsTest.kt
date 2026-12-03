@@ -9,6 +9,7 @@ import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.PromotionSnapshot
 import com.dreamsofts.neodm.data.ResumeRecord
 import com.dreamsofts.neodm.data.SegmentEntity
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.engine.DownloadEngine
 import com.dreamsofts.neodm.engine.DownloadEvent
 import com.dreamsofts.neodm.engine.DownloadSummary
@@ -16,8 +17,10 @@ import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.ProxyOverride
 import com.dreamsofts.neodm.engine.PublishedFileOps
 import com.dreamsofts.neodm.engine.PublishedInfo
+import com.dreamsofts.neodm.engine.SwPreparedDrain
 import com.dreamsofts.neodm.network.ProbeResult
 import com.dreamsofts.neodm.runtime.CredentialRef
+import com.dreamsofts.neodm.runtime.InMemoryCredentialStore
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -127,6 +130,77 @@ class DownloadCommandsTest {
     }
 
     @Test
+    fun `remove deletes the row's session-cookie alias from the credential store`() = runTest {
+        val engine = FakeDownloadEngine()
+        val repo = FakeDownloadRepository()
+        val store = InMemoryCredentialStore()
+        val alias = "browser-cookie-00000000-0000-0000-0000-000000000001"
+        store.store(CredentialRef(alias), "session=abc123".toCharArray())
+        val commands = DefaultDownloadCommands(engine, repo, credentialStore = store)
+        val id = repo.insert(row(0, DownloadStatus.COMPLETED).copy(cookieRef = alias))
+        assertArrayEquals(
+            "the alias resolves before the remove",
+            "session=abc123".toCharArray(),
+            store.resolve(CredentialRef(alias)),
+        )
+        commands.remove(id)
+        assertNull(repo.get(id))
+        assertNull("the alias must die with the row", store.resolve(CredentialRef(alias)))
+    }
+
+    @Test
+    fun `remove with no cookie alias leaves other aliases alone`() = runTest {
+        val engine = FakeDownloadEngine()
+        val repo = FakeDownloadRepository()
+        val store = InMemoryCredentialStore()
+        val otherAlias = "browser-cookie-00000000-0000-0000-0000-000000000002"
+        store.store(CredentialRef(otherAlias), "session=other".toCharArray())
+        val commands = DefaultDownloadCommands(engine, repo, credentialStore = store)
+        val id = repo.insert(row(0, DownloadStatus.COMPLETED))
+        commands.remove(id)
+        assertNull(repo.get(id))
+        assertArrayEquals(
+            "an unrelated row's alias survives",
+            "session=other".toCharArray(),
+            store.resolve(CredentialRef(otherAlias)),
+        )
+    }
+
+    @Test
+    fun `remove without a store still deletes the row`() = runTest {
+        val engine = FakeDownloadEngine()
+        val repo = FakeDownloadRepository()
+        val commands = DefaultDownloadCommands(engine, repo)
+        val id = repo.insert(
+            row(0, DownloadStatus.COMPLETED)
+                .copy(cookieRef = "browser-cookie-00000000-0000-0000-0000-000000000003"),
+        )
+        commands.remove(id)
+        assertNull(repo.get(id))
+    }
+
+    @Test
+    fun `removeFinished deletes the cookie aliases of the finished rows`() = runTest {
+        val engine = FakeDownloadEngine()
+        val repo = FakeDownloadRepository()
+        val store = InMemoryCredentialStore()
+        val finishedAlias = "browser-cookie-00000000-0000-0000-0000-000000000004"
+        val runningAlias = "browser-cookie-00000000-0000-0000-0000-000000000005"
+        store.store(CredentialRef(finishedAlias), "session=done".toCharArray())
+        store.store(CredentialRef(runningAlias), "session=live".toCharArray())
+        val commands = DefaultDownloadCommands(engine, repo, credentialStore = store)
+        repo.insert(row(0, DownloadStatus.COMPLETED).copy(cookieRef = finishedAlias))
+        repo.insert(row(0, DownloadStatus.RUNNING).copy(cookieRef = runningAlias))
+        commands.removeFinished()
+        assertNull("the finished row's alias is gone", store.resolve(CredentialRef(finishedAlias)))
+        assertArrayEquals(
+            "the running row (and its alias) survives",
+            "session=live".toCharArray(),
+            store.resolve(CredentialRef(runningAlias)),
+        )
+    }
+
+    @Test
     fun `startQueue resumes the snapshot QUEUED rows in order`() = runTest {
         val engine = FakeDownloadEngine()
         val repo = FakeDownloadRepository()
@@ -205,6 +279,47 @@ class DownloadCommandsTest {
         val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
         return cipher.doFinal(plain)
+    }
+
+    // Spec 025 §26 (`fileMissing`): the published-file scan.
+
+    @Test
+    fun `scanMissingFiles flags deleted files and clears recovered rows`() = runTest {
+        val repo = FakeDownloadRepository()
+        val ops = FakePublishedFileOps()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo, publishedFileOps = ops)
+        val kept = finishedRow(repo, "content://media/1")
+        ops.add("content://media/1", "one".toByteArray(), "one.bin")
+        val gone = finishedRow(repo, "content://media/2")
+        val recovered = repo.insert(
+            row(0, DownloadStatus.COMPLETED).copy(
+                publishedUri = "content://media/3",
+                fileMissing = true,
+            ),
+        )
+        ops.add("content://media/3", "three".toByteArray(), "three.bin")
+        val running = repo.insert(
+            row(0, DownloadStatus.RUNNING).copy(publishedUri = "content://media/4"),
+        )
+        val noUri = repo.insert(row(0, DownloadStatus.COMPLETED))
+        assertEquals(1, commands.scanMissingFiles())
+        assertEquals(false, repo.get(kept)?.fileMissing)
+        assertEquals(true, repo.get(gone)?.fileMissing)
+        assertEquals(false, repo.get(recovered)?.fileMissing)
+        assertEquals(false, repo.get(running)?.fileMissing)
+        assertEquals(false, repo.get(noUri)?.fileMissing)
+        // A second scan changes nothing — the flags already match.
+        assertEquals(0, commands.scanMissingFiles())
+        assertEquals(true, repo.get(gone)?.fileMissing)
+    }
+
+    @Test
+    fun `scanMissingFiles without file ops is a no-op returning 0`() = runTest {
+        val repo = FakeDownloadRepository()
+        val commands = DefaultDownloadCommands(FakeDownloadEngine(), repo)
+        val id = finishedRow(repo, "content://media/1")
+        assertEquals(0, commands.scanMissingFiles())
+        assertEquals(false, repo.get(id)?.fileMissing)
     }
 
     @Test
@@ -567,6 +682,67 @@ class DownloadCommandsTest {
         assertFalse(commands.replaceUrlAndResume(999L, "https://127.0.0.1/x.bin", "x.bin", null))
     }
 
+    @Test
+    fun `replaceUrlAndResume attaches the sw drain before resuming`() = runTest {
+        // Spec 025 §10 (final re-audit F-1, 2026-12-03): the manual
+        // refresh confirm for a worker-served link hands the drain
+        // to the engine BEFORE the resume, so the worker takes it
+        // instead of fetching over HTTP.
+        val engine = FakeDownloadEngine()
+        val repo = FakeDownloadRepository()
+        val commands = DefaultDownloadCommands(engine, repo)
+        val id = repo.insert(
+            row(0, DownloadStatus.FAILED).copy(
+                url = "https://127.0.0.1/old.bin",
+                fileName = "old.bin",
+                totalBytes = 4096L,
+            ),
+        )
+        val drain = FakeDrain()
+        assertTrue(commands.replaceUrlAndResume(id, "https://127.0.0.1/new.bin", "old.bin", null, drain))
+        assertEquals(listOf(id to drain), engine.attachedDrains)
+        assertEquals(listOf(id), engine.resumed)
+        assertEquals("the engine owns the drain now — never closed here", 0, drain.closes)
+    }
+
+    @Test
+    fun `replaceUrlAndResume for a gone row never attaches the drain`() = runTest {
+        // The row is gone: false, no attach, no resume — the drain
+        // stays with the caller (NeoState closes it), never stored
+        // for a row that no longer exists.
+        val engine = FakeDownloadEngine()
+        val repo = FakeDownloadRepository()
+        val commands = DefaultDownloadCommands(engine, repo)
+        val drain = FakeDrain()
+        assertFalse(commands.replaceUrlAndResume(999L, "https://127.0.0.1/x.bin", "x.bin", null, drain))
+        assertTrue(engine.attachedDrains.isEmpty())
+        assertTrue(engine.resumed.isEmpty())
+        assertEquals(0, drain.closes)
+    }
+
+    @Test
+    fun `replaceUrlAndResume for a playlist row closes the drain instead of stranding it`() = runTest {
+        // A playlist row cannot use a drain (runPlaylist runs
+        // before the drain take) — the refresh still completes
+        // over HTTP, and the drain is closed, never stranded in
+        // the engine's map.
+        val engine = FakeDownloadEngine()
+        val repo = FakeDownloadRepository()
+        val commands = DefaultDownloadCommands(engine, repo)
+        val id = repo.insert(
+            row(0, DownloadStatus.FAILED).copy(
+                url = "https://127.0.0.1/old.m3u8",
+                fileName = "old.m3u8",
+                transferKind = TransferKind.PLAYLIST,
+            ),
+        )
+        val drain = FakeDrain()
+        assertTrue(commands.replaceUrlAndResume(id, "https://127.0.0.1/new.m3u8", "old.m3u8", null, drain))
+        assertTrue(engine.attachedDrains.isEmpty())
+        assertEquals(listOf(id), engine.resumed)
+        assertEquals(1, drain.closes)
+    }
+
 }
 
 /** Records engine calls; never touches a database or the network. */
@@ -617,6 +793,13 @@ private class FakeDownloadEngine : DownloadEngine {
         cancelled += id
     }
 
+    /** Drains the manual refresh confirm hands the engine. */
+    val attachedDrains = mutableListOf<Pair<Long, SwPreparedDrain>>()
+
+    override fun attachSwDrain(id: Long, drain: SwPreparedDrain) {
+        attachedDrains += id to drain
+    }
+
     val forceStarted = mutableListOf<Long>()
 
     override suspend fun forceStart(id: Long) {
@@ -631,6 +814,16 @@ private class FakeDownloadEngine : DownloadEngine {
     override suspend fun awaitReady() = Unit
     override fun observe(id: Long): Flow<DownloadEvent> = flowOf()
     override fun observeAll(): Flow<List<DownloadSummary>> = summaries
+}
+
+/** A recording drain: never streams, counts `close()` calls. */
+private class FakeDrain(override val id: String = "sw-refresh-1") : SwPreparedDrain {
+    override val expectedLength: Long = 4096L
+    var closes = 0
+    override fun drain(out: OutputStream, isCancelled: () -> Boolean, onProgress: (Int) -> Unit): Long = 0L
+    override fun close() {
+        closes++
+    }
 }
 
 /** In-memory [PublishedFileOps] (spec 025 UX-16): files are byte arrays keyed by URI. */

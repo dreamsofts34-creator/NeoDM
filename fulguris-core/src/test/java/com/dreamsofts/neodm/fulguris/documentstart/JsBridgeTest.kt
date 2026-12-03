@@ -6,6 +6,7 @@ import com.dreamsofts.neodm.fulguris.DomainSettings
 import com.dreamsofts.neodm.fulguris.NoYesAsk
 import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
 import com.dreamsofts.neodm.fulguris.adblock.NetworkDecision
+import com.dreamsofts.neodm.fulguris.pipeline.DocumentGeneration
 import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
 import com.dreamsofts.neodm.fulguris.pipeline.XhrConsumedTracker
 import com.dreamsofts.neodm.fulguris.view.PopupInfo
@@ -42,6 +43,7 @@ class JsBridgeTest {
         var webSocketEnabled: Boolean = false
         var hintsEnabled: Boolean = true
         var popupAllowed: Boolean = false
+        var blockWebRtcLeak: Boolean = false
         override fun desktopMode(domain: String): Boolean = false
         override fun darkMode(domain: String): Boolean = false
         override fun javaScriptEnabled(domain: String): Boolean = true
@@ -52,7 +54,7 @@ class JsBridgeTest {
         override fun sslError(domain: String): NoYesAsk = NoYesAsk.ASK
         override fun ignoreSslErrors(domain: String): Boolean = false
         override fun httpsEverywhere(domain: String): Boolean = false
-        override fun blockWebRTCLeak(domain: String): Boolean = false
+        override fun blockWebRTCLeak(domain: String): Boolean = blockWebRtcLeak
         override fun allowOpenExternalApp(domain: String): Boolean = false
         override fun askOpenTab(domain: String): Boolean = false
         override fun textZoom(domain: String): Int = 100
@@ -96,13 +98,17 @@ class JsBridgeTest {
     private class RecordingSink : MediaCaptureSink {
         val playlists = mutableListOf<Triple<String, String?, String>>()
         val mediaLinks = mutableListOf<String>()
+        val mediaHeaders = mutableListOf<Map<String, String>>()
+        val playlistHeaders = mutableListOf<Map<String, String>>()
         val jsonUrls = mutableListOf<List<String>>()
         val extracts = mutableListOf<String>()
-        override fun onPlaylistFound(url: String, body: String?, mime: String, topDocUrl: String) {
+        override fun onPlaylistFound(url: String, body: String?, mime: String, topDocUrl: String, requestHeaders: Map<String, String>) {
             playlists.add(Triple(url, body, mime))
+            playlistHeaders.add(requestHeaders)
         }
-        override fun onMediaLinkFound(url: String, filename: String, mime: String, contentLength: Long?, topDocUrl: String) {
+        override fun onMediaLinkFound(url: String, filename: String, mime: String, contentLength: Long?, topDocUrl: String, requestHeaders: Map<String, String>) {
             mediaLinks.add(url)
+            mediaHeaders.add(requestHeaders)
         }
         override fun onUrlsFoundInJson(pageUrl: String, urls: List<String>) {
             jsonUrls.add(urls)
@@ -121,6 +127,7 @@ class JsBridgeTest {
         captureEnabled: (String) -> Boolean = { true },
         tempDisableNonGet: Boolean = false,
         generation: Long = -1L,
+        webRtcEnabled: Boolean = true,
         onCloudflare: (String, String) -> Unit = { _, _ -> },
         onPopupPrepared: (PopupInfo) -> Unit = {},
         onPopupCleared: (String) -> Unit = {},
@@ -141,6 +148,7 @@ class JsBridgeTest {
             mediaCaptureEnabled = captureEnabled,
             tempDisableNonGetCapture = tempDisableNonGet,
             documentGenerationProvider = { generation },
+            webRtcEnabledProvider = { webRtcEnabled },
             onCloudflareChallenge = onCloudflare,
             onPopupPrepared = onPopupPrepared,
             onPopupCleared = onPopupCleared,
@@ -164,8 +172,9 @@ class JsBridgeTest {
         length: String? = "12345",
         range: String? = null,
         topDocUrl: String = "https://news.example.com/article",
+        headersJson: String? = "{}",
     ) = b.handleM3u8Url(
-        method, requestUrl, responseURL, body, mime, disposition, length, range, topDocUrl, "{}", "XMLHttpRequest",
+        method, requestUrl, responseURL, body, mime, disposition, length, range, topDocUrl, headersJson, "XMLHttpRequest",
     )
 
     @Test
@@ -200,9 +209,111 @@ class JsBridgeTest {
     }
 
     @Test
-    fun `getDocumentGeneration is -1 until K2 wires it`() {
+    fun `getDocumentGeneration is -1 until a tracker is bound, then reads the live generation`() {
         assertEquals(-1L, bridge().getDocumentGeneration())
         assertEquals(7L, bridge(generation = 7L).getDocumentGeneration())
+        // Gap fix 2026-12-03 (B2): the bound tracker wins over the
+        // provider — the client bumps it per document, so the hints
+        // script sees 0, 1, 2, … instead of -1 forever.
+        val tracker = DocumentGeneration()
+        val b = bridge()
+        assertEquals(-1L, b.getDocumentGeneration())
+        b.documentGenerationTracker = tracker
+        assertEquals(-1L, b.getDocumentGeneration())
+        tracker.noteNewDocument()
+        assertEquals(0L, b.getDocumentGeneration())
+        tracker.noteNewDocument()
+        assertEquals(1L, b.getDocumentGeneration())
+    }
+
+    // ---- Gap fix 2026-12-03 (A3/L-5): the WebRTC leak gate ----
+
+    @Test
+    fun `isWebRtcLeakProtectionEnabled needs the per-site flag and global WebRTC`() {
+        val settings = FakeDomainSettings()
+        val b = bridge(domainSettings = settings)
+        assertFalse(b.isWebRtcLeakProtectionEnabled("https://example.com/"))
+        settings.blockWebRtcLeak = true
+        assertTrue(b.isWebRtcLeakProtectionEnabled("https://example.com/"))
+        val off = bridge(domainSettings = settings, webRtcEnabled = false)
+        assertFalse(off.isWebRtcLeakProtectionEnabled("https://example.com/"))
+    }
+
+    // ---- Gap fix 2026-12-03 (Gap 6): captured request headers ----
+
+    @Test
+    fun `handleM3u8Url forwards the captured request headers to the sink`() {
+        val sink = RecordingSink()
+        handle(
+            bridge(sink = sink),
+            headersJson = """{"Authorization": "Bearer abc", "X-Custom": "1"}""",
+        )
+        assertEquals(listOf("https://cdn.example.com/v.mp4"), sink.mediaLinks)
+        assertEquals(1, sink.mediaHeaders.size)
+        assertEquals("Bearer abc", sink.mediaHeaders[0]["Authorization"])
+        assertEquals("1", sink.mediaHeaders[0]["X-Custom"])
+    }
+
+    @Test
+    fun `handleM3u8Url forwards headers on the playlist path too`() {
+        val sink = RecordingSink()
+        handle(
+            bridge(sink = sink),
+            responseURL = "https://cdn.example.com/stream.m3u8",
+            mime = "application/x-mpegurl",
+            body = "#EXTM3U\n#EXT-X-VERSION:3",
+            headersJson = """{"Referer": "https://example.com/"}""",
+        )
+        assertEquals(1, sink.playlists.size)
+        assertEquals("https://example.com/", sink.playlistHeaders[0]["Referer"])
+    }
+
+    @Test
+    fun `parseRequestHeadersJson returns an empty map for invalid input`() {
+        val b = bridge()
+        assertTrue(b.parseRequestHeadersJson(null).isEmpty())
+        assertTrue(b.parseRequestHeadersJson("").isEmpty())
+        assertTrue(b.parseRequestHeadersJson("not json").isEmpty())
+        assertEquals("1", b.parseRequestHeadersJson("""{"X-A": "1"}""")["X-A"])
+    }
+
+    // ---- Gap fix 2026-12-03 (Gap 7): extension-less media URLs ----
+
+    @Test
+    fun `an extension-less URL with a video MIME becomes a media link`() {
+        val sink = RecordingSink()
+        handle(
+            bridge(sink = sink),
+            requestUrl = "https://cdn.example.com/watch/12345",
+            responseURL = "https://cdn.example.com/watch/12345",
+            mime = "video/mp4",
+        )
+        assertEquals(listOf("https://cdn.example.com/watch/12345"), sink.mediaLinks)
+    }
+
+    @Test
+    fun `an extension-less URL with a non-media MIME is still dropped`() {
+        val sink = RecordingSink()
+        handle(
+            bridge(sink = sink),
+            requestUrl = "https://example.com/api/data",
+            responseURL = "https://example.com/api/data",
+            mime = "application/octet-stream",
+            body = "binary-body-content",
+        )
+        assertTrue(sink.mediaLinks.isEmpty())
+    }
+
+    // ---- Gap fix 2026-12-03 (B2): the live-swappable hint sink ----
+
+    @Test
+    fun `reportResourceUrls uses the live-swapped hint sink`() {
+        val b = bridge()
+        assertFalse(b.reportResourceUrls("https://news.example.com/", 0L, """["https://cdn.example.com/a.js"]""", false))
+        val reported = mutableListOf<List<String>>()
+        b.resourceHintSink = { _, _, urls, _ -> reported.add(urls); true }
+        assertTrue(b.reportResourceUrls("https://news.example.com/", 0L, """["https://cdn.example.com/a.js"]""", false))
+        assertEquals(listOf(listOf("https://cdn.example.com/a.js")), reported)
     }
 
     @Test
@@ -535,5 +646,117 @@ class JsBridgeTest {
         val latch = java.util.concurrent.CountDownLatch(1)
         b.executeOnService(Runnable { latch.countDown() })
         assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    // ---- Spec 025 gap fix 2026-12-03 (F-RELAY): the relay transport ----
+
+    @Test
+    fun `relay methods are inert until a relay is bound`() {
+        val b = bridge()
+        assertNull(b.webResourceRelay)
+        assertFalse(b.relayShouldRelay("https://api.example.com/data"))
+        assertFalse(
+            b.relayRegister(
+                "https://api.example.com/data", "GET", "{}", "", true, "follow",
+            ),
+        )
+        // Abort with no relay bound must not throw.
+        b.relayAbort("https://api.example.com/data", "GET")
+    }
+
+    @Test
+    fun `relayShouldRelay delegates to the bound relay`() {
+        val b = bridge()
+        b.webResourceRelay = WebResourceRelay()
+        assertTrue(b.relayShouldRelay("https://api.example.com/data"))
+        assertTrue(b.relayShouldRelay("http://api.example.com/data"))
+        assertFalse(b.relayShouldRelay("blob:https://example.com/1"))
+        assertFalse(b.relayShouldRelay("data:text/plain,hello"))
+    }
+
+    @Test
+    fun `relayRegister registers a job on the bound relay`() {
+        val b = bridge()
+        val relay = WebResourceRelay(fetcher = { _, _ -> null })
+        b.webResourceRelay = relay
+        assertTrue(
+            b.relayRegister(
+                "https://api.example.com/data", "POST",
+                """{"Authorization":"Bearer t","X-A":"1"}""",
+                "{\"a\":1}", true, "follow",
+            ),
+        )
+        assertEquals(1, relay.pendingCount())
+    }
+
+    @Test
+    fun `relayRegister rejects a non-network url and an unsupported method`() {
+        val b = bridge()
+        val relay = WebResourceRelay(fetcher = { _, _ -> null })
+        b.webResourceRelay = relay
+        assertFalse(
+            b.relayRegister("blob:https://example.com/1", "GET", "{}", "", true, "follow"),
+        )
+        assertFalse(
+            b.relayRegister("https://api.example.com/data", "PATCH", "{}", "", true, "follow"),
+        )
+        assertEquals(0, relay.pendingCount())
+    }
+
+    @Test
+    fun `relayRegister parses the headers JSON and treats an empty body as no body`() {
+        val b = bridge()
+        var seenJob: RelayJob? = null
+        val relay = WebResourceRelay(fetcher = { job, _ ->
+            seenJob = job
+            null
+        })
+        b.webResourceRelay = relay
+        assertTrue(
+            b.relayRegister(
+                "https://api.example.com/data", "get",
+                """{"X-A":"1"}""", "", true, "follow",
+            ),
+        )
+        // The job is pending; serve it (the fake fetcher declines)
+        // to prove the registered job carries the parsed headers.
+        assertEquals(1, relay.pendingCount())
+        assertNull(
+            relay.serve(
+                object : WebResourceRequest {
+                    override fun getUrl(): android.net.Uri =
+                        android.net.Uri.parse("https://api.example.com/data")
+                    override fun getMethod(): String = "GET"
+                    override fun getRequestHeaders(): Map<String, String> = emptyMap()
+                    override fun isForMainFrame(): Boolean = false
+                    override fun isRedirect(): Boolean = false
+                    override fun hasGesture(): Boolean = false
+                },
+            ),
+        )
+        assertEquals("GET", seenJob?.method)
+        assertEquals(mapOf("X-A" to "1"), seenJob?.headers)
+        assertNull(seenJob?.body)
+    }
+
+    @Test
+    fun `relayAbort cancels a registered job`() {
+        val b = bridge()
+        val relay = WebResourceRelay(fetcher = { _, _ -> null })
+        b.webResourceRelay = relay
+        assertTrue(
+            b.relayRegister("https://api.example.com/data", "GET", "{}", "", true, "follow"),
+        )
+        assertEquals(1, relay.pendingCount())
+        b.relayAbort("https://api.example.com/data", "GET")
+        assertEquals(0, relay.pendingCount())
+    }
+
+    @Test
+    fun `getAjaxOverrideMode can carry the relay bit`() {
+        val settings = FakeDomainSettings().apply { ajaxMode = 5 }
+        val b = bridge(domainSettings = settings)
+        assertEquals(5, b.getAjaxOverrideMode("https://example.com/"))
+        assertEquals(1, bridge().getAjaxOverrideMode("https://example.com/"))
     }
 }

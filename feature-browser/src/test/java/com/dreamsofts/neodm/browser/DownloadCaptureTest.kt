@@ -38,6 +38,9 @@ class DownloadCaptureTest {
         assertEquals(referrer, request.referrer)
         assertEquals("session-alias", request.cookieRef?.alias)
         assertEquals(SourceType.BROWSER, request.sourceType)
+        // Gap 17 (2026-12-03): the listener's Content-Disposition
+        // travels with the request (the engine's filename fallback).
+        assertEquals("""attachment; filename="setup.apk"""", request.contentDisposition)
     }
 
     @Test

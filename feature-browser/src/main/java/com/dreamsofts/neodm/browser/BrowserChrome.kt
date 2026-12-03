@@ -84,6 +84,28 @@ data class SiteSettings(
     /** 1DM `popupHandling` mode for this site (Batch C/H): 0 = default. */
     val popupHandling: Int = 0,
     /**
+     * 1DM AJAX-override mode for this site (spec 025 Batch D §3.1,
+     * relay activation 2026-12-03): the bitmask the document-start
+     * AJAX script reads via `JsBridge.getAjaxOverrideMode` — bit 1
+     * = capture/log, bit 4 = relay (the script creates
+     * `window.__ndmWebResourceRelay` and relay-eligible requests go
+     * through the native `WebResourceRelay`). Bit 2 is unused by
+     * NeoDM's AJAX script (1DM reads it in its script; NeoDM's
+     * port does not). Default 1 — capture-only, today's behaviour:
+     * the media sniffer needs capture ON to see anything.
+     *
+     * 1DM divergence (documented, not silent): 1DM has NO per-site
+     * ajax-mode field in `WebsiteSettingsInfo` — its
+     * `JSInterface.getAjaxOverrideMode` COMPUTES the mode per URL
+     * (a capture gate, a global flag for bit 2, and a
+     * relay-eligibility predicate that ORs bit 4). NeoDM stores the
+     * mode per site instead: this field IS the setter path that
+     * makes bit 4 reachable in production. The per-site UI for it
+     * is Batch J (Beta.7); until then the field is set through the
+     * store API (`SiteSettingsStore.set`).
+     */
+    val ajaxOverrideMode: Int = 1,
+    /**
      * 1DM `captureResources`: the media sniffer captures this site's
      * resources (Batch F). Default TRUE — 1DM's `m9076(pageUrl,
      * true, null)` (DECOMPILE.md:258); Batch A's false would leave

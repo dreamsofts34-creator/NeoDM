@@ -42,6 +42,21 @@ class MegaSourceTest {
     }
 
     @Test
+    fun extractLinksPopulatesResolutionAndLanguageFromFilename() {
+        val page = "https://$megaHost/folder/abc#key"
+        val links = MegaSource.extractLinks(
+            capturedLinks = listOf(
+                link("https://$megaHost/file/f1#k1", pageUrl = page, filename = "movie.4k.fr.mp4"),
+            ),
+            pageUrl = page,
+            pageTitle = null,
+        )
+        assertEquals(1, links.size)
+        assertEquals("3840x2160", links[0].resolution)
+        assertEquals("fr", links[0].language)
+    }
+
+    @Test
     fun extractLinksReturnsFileAndFolderLinks() {
         val page = "https://$megaHost/folder/abc#key"
         val links = MegaSource.extractLinks(

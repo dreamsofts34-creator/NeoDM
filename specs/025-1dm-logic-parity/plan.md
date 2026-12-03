@@ -1,8 +1,8 @@
 # Spec 025 — phased implementation plan (1DM logic parity)
 
 Date: 2026-12-02. Planning lane (step 2 of the owner's order).
-Sources: `spec.md` (goal + rules), `1dm-parity.md` (538 rows — 489 FEATURE_MAP
-items + 49 UX-audit additions in §29), `~/workspace/research_notes/1dm/FEATURE_MAP.md`.
+Sources: `spec.md` (goal + rules), `1dm-parity.md` (550 rows — 489 FEATURE_MAP
+items + 49 UX-audit additions in §29 + 5 audit-added rows: §26 D1 + §14 D2/D3 + §14 revocability + §4 Gap 16 (filed under §9 by mistake in the audit doc) + 5 post-re-audit rows: §4 SW-trigger + §4 multi-select + §12 R3 + §13 R1/R2 + 2 re-audit-omission rows: §21 script-mode getters + §16 long-press-seek, 2026-12-03), `~/workspace/research_notes/1dm/FEATURE_MAP.md`.
 
 ## Honest size
 
@@ -15,11 +15,11 @@ fix ALL errors in one batch, no revert-and-reapply, no push-and-watch-fail.
 
 ## Staging
 
-- **Beta.6 = batches A–H** (stability core, 380 parity rows): WebView
+- **Beta.6 = batches A–H** (stability core, 390 parity rows): WebView
   settings, request pipeline, ad-blocker + popups, document-start scripts,
   SW bridge, sniffer + Grabber, download hand-off + refresh, resume/boot/
   scheduler + engine model, tabs/crash/SSL/permissions.
-- **Beta.7 = batches I–L** (124 parity rows): overlay player, per-site
+- **Beta.7 = batches I–L** (126 parity rows): overlay player, per-site
   full model + settings inventory, passwords, userscripts, translator/
   reader/misc, custom DNS, services/tiles/backup/start-page wiring.
 - **Batch M (torrent, 8 rows) = PLAN ONLY** — do not build until the
@@ -33,13 +33,13 @@ fix ALL errors in one batch, no revert-and-reapply, no push-and-watch-fail.
 | B — Request pipeline (18 steps) | §2 | 23 | A | 6 |
 | C — Ad-block engine + popup native layer | §7, §8-native | 68 | A (integrates with B) | 6 |
 | D — Document-start scripts + JsBridge | §3, §8-JS | 31 | A | 6 |
-| E — Service-worker bridge | §4 | 34 | B, D | 6 |
+| E — Service-worker bridge | §4 | 37 | B, D | 6 |
 | F — Sniffer + Grabber | §5, §6 | 46 | B, D, E | 6 |
 | G1 — Download hand-off + refresh | §9, §10 | 56 | C, E, F | 6 |
-| G2 — Resume/boot/scheduler + engine model | §11, §26 | 33 | — (parallel with B–G1) | 6 |
-| H — Tabs / crash / SSL / permissions | §12–§15 | 50 | A (parallel with B–G) | 6 |
-| I — Overlay video player | §16 | 21 | F, G2 (FFmpeg route) | 7 |
-| J — Per-site full model + settings inventory | §21-full, §22 | 30 | A | 7 |
+| G2 — Resume/boot/scheduler + engine model | §11, §26 | 34 | — (parallel with B–G1) | 6 |
+| H — Tabs / crash / SSL / permissions | §12–§15 | 56 | A (parallel with B–G) | 6 |
+| I — Overlay video player | §16 | 22 | F, G2 (FFmpeg route) | 7 |
+| J — Per-site full model + settings inventory | §21-full, §22 | 31 | A | 7 |
 | K1 — Password manager + autofill | §17 | 11 | B, A | 7 |
 | K2 — Userscripts | §18 | 10 | D, B | 7 |
 | K3 — Translator + reader + misc | §19 | 18 | F, C, A | 7 |
@@ -49,15 +49,16 @@ fix ALL errors in one batch, no revert-and-reapply, no push-and-watch-fail.
 | §0 lineage (recorded in spec.md) | §0 | 9 | — (done) | — |
 | §27 constraints (enforced in every batch) | §27 | 9 | — | — |
 | §28 still-unconfirmed (handling below) | §28 | 8 | — | — |
-| **Total** | **§0–§29** | **538** | | |
+| **Total** | **§0–§29** | **550** | | |
+
+> Note (doc-reconciliation lane, 2026-12-03 — drift RESOLVED, see `proof-gap-doc-reconcile.md`): this table used to sum to 541 against a 542 total. The drift was four stale batch counts, not one: E −3 (§4 is 37, not 34: Gap 16 + SW-trigger + multi-select), G1 +1 (§9 is 40, not 41 — Gap 16 was never a §9 row), H −4 (§12 15 + §13 13 + §14 11, not 14/11/10: R3 + R1/R2 + D2/D3 + revocability), G2 −1 (§26 is 18, not 17: D1). With those four fixed the table summed to 548; the two re-audit-omission rows (I +1 §16 long-press-seek, J +1 §21 script-mode getters) bring it to 550, which reconciles exactly with the checklist total (550).
 
 UX-audit additions (49 rows, §29 in `1dm-parity.md`, from `ux-audit.md`) are
 included in the counts above: C +2 (UX-32/33), D +1 (UX-34), F +7
 (UX-24/25/26/28/29/30/31), G1 +10 (UX-10/13/14/17/18/19/20/21/22/27),
 G2 +3 (UX-15/16/23), H +5 (UX-02/03/06/11/12), J +5 (UX-01/09/41/43/48),
 K1 +2 (UX-35/36), K2 +1 (UX-37), K3 +5 (UX-04/05/38/39/40), L +8
-(UX-07/08/42/44/45/46/47/49). Beta.6 352 → 380 (+28); Beta.7 103 → 124
-(+21); total 489 → 538.
+(UX-07/08/42/44/45/46/47/49). Beta.6 352 → 390 (+28 UX + 3 audit rows [§26 D1, §14 D2/D3] + 2 re-audit-count rows [§4 Gap 16, §14 revocability] + 5 post-re-audit rows [§4 SW-trigger, §4 multi-select, §12 R3, §13 R1/R2]); Beta.7 103 → 126 (+21 UX + 2 re-audit-omission rows [§21 script-mode getters, §16 long-press-seek]); total 489 → 550.
 
 Two lanes can run in parallel: Lane 1 = A → B → C → D → E → F → G1;
 Lane 2 = G2 + H (both depend only on A / nothing hard, and touch
@@ -112,6 +113,7 @@ independent of each other once A/B/D exist.
   - The ordering rule (hard): SW probe step 1; engine call before
     resource recording. (The SW probe itself is Batch E — B builds the
     call site + a stub that returns null until E lands.)
+- **B4 surrogate factory — CLOSED 2026-12-03 (F-B4-SURROGATE; gap audit G-13):** `SurrogateResponses` maps the 30 decoded filenames to the catalog surrogates, wired as the pipeline's `staticUrlResponse` (`WebPageClient.kt:340`); the §2 step-3 row is done. No Beta.7 placement was needed — G-13 is closed, not merely placed. The dex list's trailing '…' means more filenames may exist for a future dex pass.
 - **Verification:** one test per step (18) + the full-pipeline order
   test (a request that is simultaneously SW-probe + ad-blocked +
   main-frame must return the probe response, not the block page) +
@@ -179,8 +181,9 @@ independent of each other once A/B/D exist.
   - The §3.4 POPUP_OVERRIDE script (the §8 JS layer).
   - Long-press capture script (nonce-guarded).
   - Feature-check + Debug-logs flag when the device WebView lacks
-    `DOCUMENT_START_SCRIPT` (scripts NOT installed; features degrade
-    to intercept-only).
+    `DOCUMENT_START_SCRIPT` (scripts NOT installed; features degrade to
+    intercept-only).
+  - **Relay activation — CLOSED 2026-12-03 (relay-activation + host-line lanes; re-audit R-2/R-3):** per-site `SiteSettings.ajaxOverrideMode` (default 1, capture-only) persisted in `BrowserPrefsStore`, read by `DomainSettings.getAjaxOverrideMode`, with the production host override in `FulgurisBrowserHost.NeoDomainSettings` (:931-932) — the relay is no longer inert in production. No per-site UI sets the field yet; **Batch J owns that UI** (Beta.7). NOT K4's VPN relay — no VPN/DNS touched.
   - Constants that must match exactly: 2 MB fetch-body cap (2,097,152);
     32-URL hint batches; 4096 tracked elements; 307,200-byte DDOS
     navigation heuristic; blob caps 5 / 50 MB; the forbidden-header list.
@@ -194,7 +197,7 @@ independent of each other once A/B/D exist.
 
 ## Batch E — Service-worker bridge
 
-- **Covers:** §4 (34 rows).
+- **Covers:** §4 (37 rows).
 - **Depends on:** B (the pipeline's step 1 call site) + D (the
   document-start install mechanism the bridge reuses).
 - **Delivers:**
@@ -291,7 +294,7 @@ independent of each other once A/B/D exist.
 
 ## Batch G2 — Resume / boot / scheduler + engine model
 
-- **Covers:** §11 (13 rows) + §26 (17 rows) = 30 rows.
+- **Covers:** §11 (13 rows) + §26 (18 rows) = 31 rows.
 - **Depends on:** nothing hard in A–H (touches `:core-engine` /
   `:core-data` only). Can run in parallel with B–G1 by a second lane.
   Coordinates with Batch I on the FFmpeg route (open question 3).
@@ -326,7 +329,7 @@ independent of each other once A/B/D exist.
 
 ## Batch H — Tabs / crash / SSL / permissions
 
-- **Covers:** §12 (14 rows) + §13 (11) + §14 (8) + §15 (12) = 45 rows.
+- **Covers:** §12 (15 rows) + §13 (13) + §14 (11) + §15 (12) = 51 rows.
 - **Depends on:** A (per-site settings for SSL ignore, permissions,
   tab restore keys). Can run in parallel with B–G by a second lane —
   it touches the tab model + clients, not the pipeline/sniffer/hand-off.
@@ -375,10 +378,16 @@ independent of each other once A/B/D exist.
 
 ## Batch I — Overlay video player
 
-- **Covers:** §16 (21 rows).
+- **Covers:** §16 (22 rows).
 - **Depends on:** F (captured streams feed the player) + G2 (the FFmpeg
   muxing path is shared with §26 — the FFmpeg route is decided in G2;
-  I reuses it, never ships a second copy).
+  I reuses it, never ships a second copy). **FFmpeg acquisition is
+  UNRESOLVED (gap audit G-8, 2026-12-03): the OQ-3 deadline (resolve
+  in G2) was missed — before Batch I starts, name the acquisition
+  step + owner (VPS/CI fetch vs vendoring, LGPL verification), or
+  record the fallback in the exit criteria (player ships without
+  muxing; A/V download-only; `conversionNeeded=true` until FFmpeg
+  lands).**
 - **Delivers:**
   - A new `:feature-player` module (recommended — the player is a
     distinct surface; see open question 6) with an in-browser overlay
@@ -393,10 +402,18 @@ independent of each other once A/B/D exist.
     (`maintainPipAspectRatio`, `matchVideoRefreshRate`); background
     playback via a `mediaPlayback` foreground service driven by a
     `MediaSession` token (intent extra `media_session_token`);
-    completion listener; per-site player options (play-in-landscape,
+    completion listener; per-site player options — all 12 getters
+    named (gap audit G-9: `getOverlayVideoPlayer()`,
+    `getOverlayLongPressSeek()`, `getOverlayToolbarPosition()`,
+    `getMaintainPipAspectRatio()`, `getMatchVideoRefreshRate()`,
+    `getMediaPlaybackOnMinimize()`, `getMediaPlaybackOnScreenLock()`,
+    `getPlayVideoLandscapeMode()`,
+    `getDisableAutomaticSubtitleCaptureInBrowser()`,
+    `getDisableDarkModeInPreviewDialog()`, `getDrmHandling()`,
+    `getPreviewOpenAllowed()`) + `bringOverlayToFrontForControls`
+    (control visibility) — plus play-in-landscape,
     media-playback-on-minimize / on-screen-lock, DRM, preview-open-
-    allowed, disable-automatic-subtitle-capture) + the 12 per-site
-    player getters.
+    allowed, disable-automatic-subtitle-capture.
   - The page-side script (OUR OWN JS: WebRTC leak guard + PDF
     `<object>` guard + accept-language caching).
   - Entry points (OUR UI): media sheet "Play"; the B-03 fallback
@@ -408,12 +425,18 @@ independent of each other once A/B/D exist.
   PiP/background); subtitle tests (one per format); per-site
   player-setting tests; the fallback test (page player fails → overlay
   offered). Scoped runs only.
-- **Exit criteria:** all §16 rows ticked.
+- **Exit criteria:** all §16 rows ticked; WebRTC leak guard injection
+  — ALREADY BUILT (F-SCRIPTS: `WEBRTC_GUARD_SCRIPT`,
+  `DocumentStartScripts.kt:1256`, added to every combined script at
+  `:1337`) — Batch I owns only the player page-side script; the guard
+  inside it is verified against the existing injection, not re-built;
+  FFmpeg acquisition resolved or the no-muxing fallback recorded.
 
 ## Batch J — Per-site full model + settings inventory
 
-- **Covers:** §21 full model (14 of 15 rows — rows 2–15; row 1 was
-  Batch A) + §22 (11 rows) = 25 rows.
+- **Covers:** §21 full model (15 of 16 rows — rows 2–16; row 1 was
+  Batch A) + §22 (11 rows) + UX-01/09/41/43/48 (re-scoped, see below)
+  = 26 rows + 5 UX rows.
 - **Depends on:** A (extends the minimal model). The consumers (§1, §2,
   §5, §7, §8, §9, §14, §15, §16) exist by then.
 - **Delivers:**
@@ -430,6 +453,36 @@ independent of each other once A/B/D exist.
     Website settings list (all sites with overrides, searchable,
     resettable) + per-site detail screen. Migration of existing NeoDM
     per-site data into the new table.
+  - Per-site UI for the §3.1 relay mode field (`SiteSettings.ajaxOverrideMode`): the stored field + production host override landed in Beta.6 (relay activation closed); Batch J owns the UI that sets it. Also owns the `isUseForSubDomain()` gate (the §21 subdomain-inheritance row is partial until the gate lands) and the six §21 script-mode getters (re-audit R-8).
+  - UX rows (gap audit G-1, 2026-12-03 — the cores already ship in
+    Beta.6, build ONLY the missing sub-parts): UX-01 bookmarks
+    (export/import, delete-all, the four settings — drawer + folders +
+    add/edit/delete + store already ship) + OQ-5 bookmarklet security
+    review (gate: no bookmarklet execution ships without it); UX-09
+    search engine picker (search-by-image entry only — picker/dialog +
+    suggestions toggle already ship; gap audit G-9, 2026-12-03 —
+    `SettingsScreen.kt:211` `ToggleRow("Search suggestions", ...)`);
+    UX-41 theme actions
+    (download/import/export/share/submit — only "ColorSelection +
+    CustomThemePreviewActivity (verify parity)" was named before);
+    UX-43 settings search; UX-48 save tokens (OQ-2: exact use
+    unconfirmed — owner decision needed on whether it belongs in J
+    or K1's token store).
+  - Open question (checklist §1 step 13, re-audit A14): 1DM's global
+    JS pref wins over the per-site setting on reload — unimplementable
+    without a global JS pref, which NeoDM does not have (per-site
+    `javaScriptEnabled` only). Batch J must decide: add a global JS
+    pref (`cb_javascript`, default true) so the reload nuance can be
+    implemented, or record per-site-only behaviour as an accepted
+    divergence — record the decision before building, do not pick one
+    silently.
+    model migrates from a single Boolean (`skipDownloadEditor`) to
+    the tri-state int + 4 variants
+    (`getSkipDownloadEditorOnBrowserDownload`,
+    `...ImageOption`, `...RowClick`, `...DownloadOptionClick`;
+    −1 unset → global), preserving the `false`→unset mapping; the
+    legacy `popupsAllowed` Boolean is folded into tri-state
+    `popupHandling` or documented as a permanent exception.
   - Settings inventory: 1DM's 9 fragments mapped onto OUR Settings;
     UA picker (Default/Desktop/Mobile/Custom); ad-block management
     sub-screens; website settings link; per-pref default-value +
@@ -443,11 +496,12 @@ independent of each other once A/B/D exist.
   global; unset falls back); subdomain-inheritance tests; bit-store
   round-trip tests; migration test; per-pref default + persistence
   tests. Scoped runs only.
-- **Exit criteria:** all §21-full + §22 rows ticked.
+- **Exit criteria:** all §21-full + §22 rows ticked, plus UX-01/09/41/
+  43/48 (scoped sub-parts) and the tri-state migration.
 
 ## Batch K1 — Password manager + autofill
 
-- **Covers:** §17 (9 rows).
+- **Covers:** §17 (9 rows) + UX-35/UX-36 (see below).
 - **Depends on:** B (the `shouldOverrideUrlLoading` hook point) + A
   (per-site password prefs). The `onCreateWindow` first-call site is
   built in Batch C.
@@ -461,18 +515,27 @@ independent of each other once A/B/D exist.
     Room/DataStore — never plaintext; 1DM's exact storage was not
     decoded, so use the platform-best-practice store).
   - Save/update prompt (per-site `passwordSaveUpdatePromptEnabled`) +
-    master per-site `passwordManagerEnabled` toggle; system autofill
-    wiring (`setSystemAutofillEnabled`).
+    master per-site `passwordManagerEnabled` toggle. System autofill
+    wiring (`setSystemAutofillEnabled`) is NOT a K1 deliverable — it
+    duplicates §1 step 2, already done (re-audit G-12; checklist §17
+    row 7 is n/a). K1 builds only the password-manager pref explicitly,
+    distinct from §1 step 2's own `autofillEnabled` pref (re-audit A7
+    split: `autofillEnabled` is separate from step 12's
+    `savePasswordsEnabled`).
   - Saved Passwords screen (list, search, delete, reveal-with-auth) +
     password manager settings screen — OUR Compose.
+  - UX rows (gap audit G-2, 2026-12-03): UX-35 password-manager lock
+    (PIN + biometric unlock, lock on pause, lock-now, change-PIN —
+    Keystore-backed, never plaintext) + UX-36 password generator +
+    HTTPS-only flag per credential.
 - **Verification:** navigation-hook tests (main-frame vs subframe vs
   server-redirect); save/update prompt tests; per-site toggle tests;
   storage encryption test. Scoped runs only.
-- **Exit criteria:** all §17 rows ticked.
+- **Exit criteria:** all §17 rows + UX-35/UX-36 ticked.
 
 ## Batch K2 — Userscripts
 
-- **Covers:** §18 (9 rows).
+- **Covers:** §18 (9 rows) + UX-37 (see below).
 - **Depends on:** D (document-start injection via the §3 generation
   counter) + B (§2 step 10 document generation).
 - **Delivers:**
@@ -487,6 +550,9 @@ independent of each other once A/B/D exist.
     execution log (per-run entries with errors).
   - `action_userscript_download` → §9 hand-off with
     `allowDownloadWithoutConfirmation` honoured.
+  - UX-37 (gap audit G-3, 2026-12-03): userscript bulk actions
+    (enable/disable/delete all) + update check (endpoint/licence
+    note).
   - The security rule (hard): scripts run with the page's origin +
     granted permissions ONLY; a denied host is denied even if `@match`
     includes it.
@@ -494,11 +560,11 @@ independent of each other once A/B/D exist.
   (allow/block/deny precedence); runner tests (document-start +
   iframe); permission-gate tests; download-from-script tests.
   Scoped runs only.
-- **Exit criteria:** all §18 rows ticked.
+- **Exit criteria:** all §18 rows + UX-37 ticked.
 
 ## Batch K3 — Translator + reader + misc
 
-- **Covers:** §19 (13 rows).
+- **Covers:** §19 (13 rows) + UX-04/05/38/39/40 (see below).
 - **Depends on:** F (translate-API host exclusion in the sniffer) +
   C (hide-element writes to the manual ad-block engine) + A (per-site
   flags).
@@ -512,20 +578,30 @@ independent of each other once A/B/D exist.
   - Long-press capture (nonce-guarded script + image/link long-press
     menus → download/open/copy/share, wired to §9) + per-site
     `getForceEnableContextMenu()` / `getForceEnableText()`.
-  - Hide-element picker (OUR JS + tap-to-hide → hide rule in the
-    manual ad-block engine).
+  - Hide-element picker: ALREADY BUILT in Beta.6 (gap audit L-6,
+    2026-12-03) — K3 builds only UX-39 bulk review (approve/reject
+    many hide-element rules at once), not the picker.
+  - UX rows (gap audit G-4, 2026-12-03): UX-04 save page + saved
+    pages (save for offline; list with view-in-browser / view-live /
+    reading mode / share / delete / select-all); UX-05 print page
+    (system print flow); UX-38 reader text-to-speech (read article
+    aloud from reader mode); UX-39 hide-element bulk review (see
+    above).
   - Text viewer (`view-source:` / text files); URL-to-app mapping
     (per-URL table + per-site flag; `<queries>` block already added in
-    spec 022 L-3 — keep); find-in-page verification
-    (`WebViewTextFindListener` semantics); search view
-    (`ESearchView` equivalent — OUR omnibox search UI);
-    menu strips (customizable menu strip); `DataUsageInfo`
-    (data-usage tracking).
+    spec 022 L-3 — keep); find-in-page — ALREADY DONE in Beta.6
+    (re-audit G-8) — K3 only verifies the existing implementation
+    (`NeoState.rerunFindIfOpen()`, `NeoState.kt:1722`, called on tab
+    switch and on page finish, `FulgurisBrowserHost.kt:1198`/`:1253`)
+    and ticks the row, no new code; search view — verify-and-tick
+    only: `OmniboxBar` + search suggestions already ship (spec 023
+    B-05), K3 builds no second search view; menu strips (customizable
+    menu strip); `DataUsageInfo` (data-usage tracking).
   - Nothing from 1DM's start page (recorded in the parity list).
 - **Verification:** translator bar tests (language detection, offer,
   dismiss); reader extraction tests; long-press menu tests;
   hide-element rule tests; URL-mapping tests. Scoped runs only.
-- **Exit criteria:** all §19 rows ticked.
+- **Exit criteria:** all §19 rows + UX-04/05/38/39/40 ticked.
 
 ## Batch K4 — Custom DNS (VPN opt-in only)
 
@@ -534,9 +610,12 @@ independent of each other once A/B/D exist.
 - **Delivers:**
   - Custom DNS first (browser-only, no VPN permission): DoT/DoH server
     selection + `CustomDNSInfo` model (`:feature-browser`).
-  - `removeIdentifyingHeader` + `httpsEverywhere` per-site flags.
-  - Relay decision in §2 step 18 (route through relay when DNS/VPN
-    on, else pass-through).
+  - Per-site `removeIdentifyingHeader` flag only — the
+    `httpsEverywhere` half already ships (per-site field +
+    pipeline consult, `WebPageClient.kt:357-359`; checklist §20 row 4
+    is partial, re-audit G-5); K4 builds only per-site
+    `removeIdentifyingHeader`.
+  - Relay decision in §2 step 18 (route through relay when DNS/VPN on, else pass-through). Composition (gap audit G-14, 2026-12-03): step 18 already has a real producer — F-RELAY wires `relay = { request -> webResourceRelay.serve(request) }` into it (`WebPageClient.kt:367`), the §3.1 AJAX transport, with an explicit code comment that it is NOT K4's VPN relay. K4 adds its DNS/VPN gating so it composes with that serve path (gate first, then serve) — it must not replace or clobber the transport; the VPN/DNS relay decision and the AJAX relay transport stay separate layers.
   - The full `VpnService` subclass (DNS resolution per-Network,
     network comparison, packet/DNS helpers) as a `:feature-vpn` module
     — **only if the user opts in** (system VPN permission + a clear
@@ -552,7 +631,8 @@ independent of each other once A/B/D exist.
 
 ## Batch L — Services / tiles / backup / start page
 
-- **Covers:** §24 (12 rows) + §25 (7 rows) = 19 rows.
+- **Covers:** §24 (12 rows) + §25 (7 rows) + UX-07/08/42/44/45/46/47/
+  49 (see below) = 19 rows + 8 UX rows.
 - **Depends on:** G2 (download FGS), I (media playback FGS), K4
   (VPN service type).
 - **Delivers:**
@@ -565,16 +645,33 @@ independent of each other once A/B/D exist.
     no `usesCleartextTraffic`); manifest permissions inventory
     (declare only what is used; QUERY_ALL_PACKAGES /
     PACKAGE_USAGE_STATS need justification).
+  - Manifest target values (gap audit G-10, 2026-12-03): `allowBackup`
+    — state the target (keep `false` with encrypted export, or flip
+    to `true`) before the change; `specialUse` download FGS requires
+    the `FOREGROUND_SERVICE_SPECIAL_USE` permission + Play use-case
+    declaration. (`allowBackup="false"` + `networkSecurityConfig` already exist — §24 flags row 9 now partial, gap audit G-7; the two legacy-storage flags are Android 10/11-scoped and ignored at targetSdk 36, so record them n/a with the reason rather than declaring them.)
+  - UX rows (gap audit G-5, 2026-12-03 — none were in the plan
+    before): UX-07 add to Home screen (shortcut dialog: favicon +
+    editable title); UX-08 exit flows (exit UI only — downloads keep
+    running; exit UI AND stop download service — decision note:
+    exit-with-service-stop must not kill a running download silently,
+    confirm dialog); UX-42 alternate app icons (chooser); UX-44
+    help/FAQs/tutorial/community/About; UX-45 background-download
+    troubleshooter; UX-46 feedback/copyright; UX-47 clear app data &
+    cache (in-app); UX-49 Dropbox link (OQ-1: token's consumer
+    untraced — owner decision needed on whether UX-49 belongs in
+    Batch L/backup or G1/download-source; do not build until decided).
   - Media scanner service; temp-files deletion (orphaned `.part`/temp
-    on start); 4 quick-settings tiles + tile-settings screen
-    (`TileInfo` model; tile services in process `:IDMTileService`);
+    on start); 3 more quick-settings tiles (Wi-Fi-only toggle, scheduler toggle, open NeoDM — 1 tile, `DownloadTileService`, already ships; §24 row now partial, gap audit G-6) + tile-settings screen
+    (`TileInfo` model; tile services in process `:IDMTileService`); adopt-or-diverge (gap audit G-16, 2026-12-03): 1DM's tiles run in process `:IDMTileService` with `foregroundServiceType="specialUse"` while the shipped tile is a plain `TileService` with no dedicated process/FGS type — Batch L states whether the 4-tile build adopts the 1DM process/type shape for all four tiles (including retrofitting the existing one) or records a divergence with the reason;
     backup/restore (encrypted backup file, settings + download list);
     logcat attachment in the Debug-logs export (toggle, OFF by
     default, sanitised); check-for-updates job (manual, Settings →
     About, never silent auto-update).
   - `IDMFirebaseMessagingService` is NOT built (no Firebase, §27).
-  - Start-page wiring only: reverse-image search in the omnibox menu +
-    voice search result delivery. Nothing else from 1DM's start page
+  - Start-page wiring only: reverse-image search in the omnibox menu.
+    Voice search result delivery already ships in Beta.6 (gap audit
+    L-1) — struck from Batch L. Nothing else from 1DM's start page
     (news feed, tile icons, VPAID wrapper, start-page bridge methods,
     start-page input handling, start-page assets — all recorded as
     not-built in the parity list).
@@ -582,7 +679,8 @@ independent of each other once A/B/D exist.
   backup/restore round-trip test; manifest-flag audit (compare the
   full `configChanges` set against 1DM's list exactly).
   Scoped runs only.
-- **Exit criteria:** all §24 + §25 rows ticked.
+- **Exit criteria:** all §24 + §25 rows + UX-07/08/42/44/45/46/47/49
+  ticked.
 
 ## Batch M — Torrent (PLAN ONLY)
 
@@ -613,7 +711,7 @@ independent of each other once A/B/D exist.
 | # | Item | Handling | Batch |
 |---|---|---|---|
 | 1 | Filter-list default on/off per list (seed `enabled` column not fully decoded) | Small decompile follow-up: trace the insert binds to read the per-list `enabled` values. Until then, default-enable the core set (1DM filters, EasyList, uBlock filters, AdGuard Base, EasyPrivacy, OISD Abp Full, FFAdblock) and leave the rest OFF (open question 2). | C |
-| 2 | `i.x73` setup call + exact `i.m70` static URL check — identified by call site, not fully decoded | Best-effort: implement the observable behaviour (a WebView setup call with the URL + flags; a static/internal-URL check that returns early). Do not chase the helper. The pipeline order is confirmed; the helper's internals are not load-bearing. | A (§1 step 1), B (§2 step 3) |
+| 2 | `i.x73` setup call + exact `i.m70` static URL check — identified by call site, not fully decoded | Best-effort: implement the observable behaviour (a WebView setup call with the URL + flags; a static/internal-URL check that returns early). Do not chase the helper. The pipeline order is confirmed; the helper's internals are not load-bearing. **CLOSED 2026-12-03 (F-B4-SURROGATE; gap audit G-13):** the `i.m70` check decoded as the ad-block surrogate/redirect factory and is now WIRED (`SurrogateResponses` + `WebPageClient.kt:340`); the §2 step-3 row is done. The dex list's trailing '…' (more filenames may exist) is a future dex pass, not an unplaced batch. | A (§1 step 1), B (§2 step 3) |
 | 3 | Firebase (`idmf-20146.firebaseio.com`) — what is fetched at runtime | No action. NeoDM does not need it (§27). List updates come from the public list URLs (§7), not from a vendor backend. | — |
 | 4 | jadx gaps (59 errors; `i.j12`/`i.et6` smali-only; `LightningView.initWebView` not decompiled to Java) | Re-read smali when the implementation lane hits a gap; do not guess. The filter engine is implemented from observable behaviour (Batch C); `initWebView` is covered by the §1 applier + the §2 pipeline order, both confirmed. | C, A |
 | 5 | classes10/classes3 jadx runs finished | Informational — no action. | — |
@@ -667,6 +765,13 @@ independent of each other once A/B/D exist.
    Batch I ships the player without the muxing path and the A/V split
    ships as download-only until FFmpeg lands — say so in the handover,
    do not fake it.
+   **Status 2026-12-03 (gap audit G-8): the G2 deadline was MISSED —
+   G2 did not resolve the acquisition route
+   (proof-batch-g2h.md:498-499: "MediaMuxer covers MP4-holdable
+   codecs; non-holdable codecs get `conversionNeeded=true` until
+   FFmpeg lands"). Batch I must name the acquisition step + owner
+   before it starts, or record the no-muxing fallback in its exit
+   criteria — see Batch I.**
 4. **AdGuard scriptlet resources (§7).** Use the public AdGuard
    resources, not APK copies; verify their licence before shipping.
    **Recommendation:** same licence check as (1), in Batch C.
@@ -688,6 +793,20 @@ independent of each other once A/B/D exist.
     questions, but the owner must see them): mixed content NEVER_ALLOW
     + media-gesture true (§1), tab placement current+1 (§12), popup
     default BLOCK (§8) — all deliberate 1DM parity, but visible.
+11. **UX-audit OQ-1 — Dropbox token's consumer untraced (UX-49).**
+    The token exists but which feature consumes it (backup destination
+    vs cloud download source) was never traced. **Owner decision
+    needed:** run the small decompile follow-up first; until then
+    UX-49 is NOT built (Batch L lists it as gated).
+12. **UX-audit OQ-2 — Save tokens' exact use unconfirmed (UX-48).**
+    Most likely site login tokens, but unconfirmed.
+    **Owner decision needed:** run the small decompile follow-up
+    first; until then UX-48 is listed in Batch J with the open
+    question — it may belong in K1's token store instead.
+13. **UX-audit OQ-5 — Bookmarklets need a security review (UX-01).**
+    A bookmarklet runs script in the page's context.
+    **Gate (not a decision):** no bookmarklet execution ships without
+    the review; Batch J's UX-01 scope carries this gate.
 
 ## Coverage audit — every FEATURE_MAP section → batch → rows
 
@@ -697,7 +816,7 @@ independent of each other once A/B/D exist.
 | §1 WebView engine settings | A | 38 | build |
 | §2 Request pipeline | B | 23 | build |
 | §3 Document-start scripts | D | 29 | build |
-| §4 Service-worker downloads | E | 34 | build |
+| §4 Service-worker downloads | E | 37 | build |
 | §5 Media detection | F | 25 | build |
 | §6 Grabber + PageResourceList | F | 14 | build |
 | §7 Ad-blocker | C | 57 | build |
@@ -705,25 +824,25 @@ independent of each other once A/B/D exist.
 | §9 Download hand-off | G1 | 40 | build |
 | §10 Expired-link refresh | G1 | 6 | build |
 | §11 Resume / boot / scheduler | G2 | 13 | build |
-| §12 Tabs | H | 14 | build |
-| §13 Renderer crash | H | 11 | build |
-| §14 SSL errors | H | 8 | build |
+| §12 Tabs | H | 15 | build |
+| §13 Renderer crash | H | 13 | build |
+| §14 SSL errors | H | 11 | build |
 | §15 Permissions | H | 12 | build |
-| §16 Overlay video player | I | 21 | build |
+| §16 Overlay video player | I | 22 | build |
 | §17 Password manager | K1 | 9 | build |
 | §18 Userscripts | K2 | 9 | build |
 | §19 Translator + reader + misc | K3 | 13 | build |
 | §20 VPN / custom DNS | K4 | 7 | build |
-| §21 Per-site settings model | A (1) + J (14) | 15 | build |
+| §21 Per-site settings model | A (1) + J (15) | 16 | build |
 | §22 Settings inventory | J | 11 | build |
 | §23 Torrent | M | 8 | plan only |
 | §24 Services / tiles / backup | L | 12 | build |
 | §25 Start page / NTP | L | 7 | build |
-| §26 Download engine model | G2 | 17 | build |
+| §26 Download engine model | G2 + gap-fix 2026-12-03 | 18 | build |
 | §27 What NOT to build | all batches (constraints) | 9 | enforced |
 | §28 Still-unconfirmed | handling table above | 8 | tracked |
 | §29 UX-audit additions (UX-01–UX-49) | C/D/F/G1/G2/H/J/K1/K2/K3/L | 49 | build |
-| **Total** | | **538** | |
+| **Total** | | **550** | |
 
 ## Rules for implementation lanes (standing rules, non-negotiable)
 

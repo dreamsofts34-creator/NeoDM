@@ -2,6 +2,8 @@ package com.dreamsofts.neodm.browser
 
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.SourceType
+import com.dreamsofts.neodm.engine.SwPreparedDrain
+import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -9,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -93,6 +96,35 @@ class LinkRefreshFlowTest {
         assertEquals("film.mp4", refreshed?.fileName)
         assertEquals(104_857_600L, refreshed?.totalBytes)
         assertNull("ETag is not observable from DownloadListener (D-4B-5)", refreshed?.etag)
+    }
+
+    /** A recording drain: never streams, counts `close()` calls. */
+    private class RecordingDrain(override val id: String = "sw-refresh-1") : SwPreparedDrain {
+        override val expectedLength: Long = 104_857_600L
+        override fun drain(out: OutputStream, isCancelled: () -> Boolean, onProgress: (Int) -> Unit): Long = 0L
+        override fun close() {}
+    }
+
+    @Test
+    fun refreshedLinkCarriesTheSwDrain() = runBlocking {
+        // Spec 025 §10 (final re-audit F-1, 2026-12-03): the AUTO
+        // refresh — a capture the worker served carries its drain
+        // into the engine's RefreshedLink, so the resume drains
+        // instead of fetching over HTTP.
+        val events = MutableSharedFlow<CapturedDownload>(replay = 1)
+        val r = refresher(events = events)
+        val drain = RecordingDrain()
+        val job = async { r.refresh(storedRow()) }
+        events.emit(
+            CapturedDownload(
+                url = "https://cdn.example.com/fresh/film.mp4?sig=new",
+                contentDisposition = "attachment; filename=\"film.mp4\"",
+                contentLength = 104_857_600L,
+                swPrepared = drain,
+            ),
+        )
+        val refreshed = withTimeout(5_000) { job.await() }
+        assertSame("the drain rides the capture into the engine", drain, refreshed?.swPrepared)
     }
 
     @Test

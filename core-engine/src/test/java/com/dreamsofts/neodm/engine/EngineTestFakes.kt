@@ -419,6 +419,14 @@ class FakeEngineSettings(
         skipDownloadEditorGlobalState.value = enabled
     }
 
+    // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 14): same default as
+    // DataStoreEngineSettings (blocked-download notice ON).
+    private val showBlockedDownloadNoticeState = MutableStateFlow(true)
+    override val showBlockedDownloadNotice: Flow<Boolean> = showBlockedDownloadNoticeState
+    override suspend fun setShowBlockedDownloadNotice(enabled: Boolean) {
+        showBlockedDownloadNoticeState.value = enabled
+    }
+
     private val showDownloadProgressAtBottomState = MutableStateFlow(false)
     override val showDownloadProgressAtBottom: Flow<Boolean> = showDownloadProgressAtBottomState
     override suspend fun setShowDownloadProgressAtBottom(enabled: Boolean) {

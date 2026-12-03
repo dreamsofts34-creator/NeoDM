@@ -285,14 +285,24 @@ class AdBlock(
 
     /**
      * Step 13: the loadurl/skip target for a main-frame navigation,
-     * or null. The navigation URL is its own page here (the pipeline
-     * has no previous page for a fresh navigation), so it is passed
-     * as both the URL and the page URL; [blocked] is the step 12
-     * decision's flag (kept for the 1DM signature shape — the skip
-     * check itself does not depend on it).
+     * or null. The 3-arg shape is kept for the host lambda until it
+     * switches to the 4-arg form; it passes the navigation URL as
+     * its own page (the old behaviour — third-party /
+     * domain-restricted skip rules cannot match that way). [blocked]
+     * is the step 12 decision's flag (kept for the 1DM signature
+     * shape — the skip check itself does not depend on it).
      */
     fun getUrlSkipTarget(tabId: String, url: String, blocked: Boolean): String? =
-        engine.getUrlSkipTarget(url, url)
+        getUrlSkipTarget(tabId, url, url, blocked)
+
+    /**
+     * Step 13 with the REAL page URL (gap fix 2026-12-03, Gap 12):
+     * 1DM's `AdBlock.getUrlSkipTarget` resolves the skip against
+     * the tab's document request (its delegate's page state), never
+     * against the request URL as its own page.
+     */
+    fun getUrlSkipTarget(tabId: String, url: String, pageUrl: String, blocked: Boolean): String? =
+        engine.getUrlSkipTarget(url, pageUrl)
 
     /** Step 15: the hiding selectors for a page. */
     fun getCosmeticsFilters(pageUrl: String): List<String> = cosmetics.getCosmeticsFilters(pageUrl)

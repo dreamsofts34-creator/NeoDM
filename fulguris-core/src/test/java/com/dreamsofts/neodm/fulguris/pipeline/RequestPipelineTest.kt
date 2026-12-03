@@ -5,6 +5,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
 import com.dreamsofts.neodm.fulguris.adblock.NetworkDecision
+import com.dreamsofts.neodm.fulguris.adblock.SurrogateResponses
 import java.io.ByteArrayInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,6 +105,14 @@ class RequestPipelineTest {
         override fun getUrlSkipTarget(tabId: String, url: String, blocked: Boolean): String? =
             skipTargets[url]
 
+        /** The page URL each 4-arg skip call received (Gap 12). */
+        val skipPageUrls = mutableListOf<String>()
+
+        override fun getUrlSkipTarget(tabId: String, url: String, pageUrl: String, blocked: Boolean): String? {
+            skipPageUrls.add(pageUrl)
+            return skipTargets[url]
+        }
+
         override fun cacheCosmeticFiltersInfo(pageUrl: String) {
             cosmeticCalls.add(pageUrl)
         }
@@ -118,6 +127,9 @@ class RequestPipelineTest {
         staticUrlResponse: (String) -> WebResourceResponse? = { null },
         localhostProcessor: LocalhostProcessor = NoOpLocalhostProcessor,
         userScriptDocumentGeneration: () -> Int = { -1 },
+        reportedHintFor: (String) -> ResourceTypeHint? = { null },
+        awaitReportedHint: ((String, Long) -> ResourceTypeHint?)? = null,
+        httpsEverywhereForPage: (String) -> Boolean = { false },
         relay: (WebResourceRequest) -> WebResourceResponse? = { null },
         onMainFrameNavigation: (String) -> Unit = {},
         onBlocked: (String, String, Boolean) -> Unit = { _, _, _ -> },
@@ -131,6 +143,9 @@ class RequestPipelineTest {
         staticUrlResponse = staticUrlResponse,
         localhostProcessor = localhostProcessor,
         userScriptDocumentGeneration = userScriptDocumentGeneration,
+        reportedHintFor = reportedHintFor,
+        awaitReportedHint = awaitReportedHint,
+        httpsEverywhereForPage = httpsEverywhereForPage,
         relay = relay,
         onMainFrameNavigation = onMainFrameNavigation,
         onBlocked = onBlocked,
@@ -192,6 +207,49 @@ class RequestPipelineTest {
         })
         val result = p.intercept(request("neodm://internal"), "https://example.com/")
         assertTrue(result === static)
+    }
+
+    // Gap fix 2026-12-03 (B4): the step-3 seam finally has a
+    // producer — the surrogate factory. A known tracker/ad filename
+    // is answered at step 3, before the engine is ever consulted;
+    // a normal URL passes through untouched.
+
+    @Test
+    fun `step 3 surrogate factory answers a known tracker filename before the engine`() {
+        val engine = FakeEngine()
+        val list = TabResourceList()
+        val p = pipeline(
+            engine,
+            resourceList = list,
+            staticUrlResponse = SurrogateResponses::responseFor,
+        )
+        val result = p.intercept(
+            request("https://cdn.example.com/js/google-analytics_analytics.js"),
+            "https://example.com/",
+        )
+        assertNotNull(result)
+        assertEquals("application/javascript", result!!.mimeType)
+        assertTrue(body(result).contains("window.ga"))
+        // Step 3 answered it: the engine was never consulted and
+        // nothing was recorded in the resource list.
+        assertTrue(engine.networkCalls.isEmpty())
+        assertTrue(list.resources.isEmpty())
+    }
+
+    @Test
+    fun `step 3 a normal url passes through the surrogate factory untouched`() {
+        val engine = FakeEngine()
+        val list = TabResourceList()
+        val p = pipeline(
+            engine,
+            resourceList = list,
+            staticUrlResponse = SurrogateResponses::responseFor,
+        )
+        assertNull(
+            p.intercept(request("https://example.com/app.js"), "https://example.com/")
+        )
+        assertEquals(1, engine.networkCalls.size)
+        assertEquals(1, list.resources.size)
     }
 
     // -- Step 4 ------------------------------------------------------------
@@ -320,6 +378,64 @@ class RequestPipelineTest {
         assertTrue(list.lastResources.isEmpty())
     }
 
+    // Gap fix 2026-12-03 (B2): the httpsEverywhere upgrade — a
+    // new main-frame `http:` navigation for a site that opts in is
+    // answered with the self-redirecting skip page to `https:`.
+    @Test
+    fun `step 6 httpsEverywhere upgrades a new main-frame http navigation`() {
+        val engine = FakeEngine()
+        val p = pipeline(engine, httpsEverywhereForPage = { true })
+        val result = p.intercept(
+            request("http://example.com/", mainFrame = true),
+            "http://example.com/",
+        )
+        assertNotNull(result)
+        val page = body(result!!)
+        assertTrue(page.contains("location.replace"))
+        assertTrue(page.contains("https&#58;&#47;&#47;example&#46;com&#47;"))
+        assertTrue(page.contains("https\\u003a\\u002f\\u002fexample\\u002ecom\\u002f"))
+        // The upgrade answers before the engine decide (step 12).
+        assertTrue(engine.networkCalls.isEmpty())
+    }
+
+    @Test
+    fun `step 6 httpsEverywhere leaves https navigations alone`() {
+        val engine = FakeEngine()
+        val p = pipeline(engine, httpsEverywhereForPage = { true })
+        assertNull(
+            p.intercept(request("https://example.com/", mainFrame = true), "https://example.com/"),
+        )
+        assertEquals(1, engine.networkCalls.size)
+    }
+
+    @Test
+    fun `step 6 httpsEverywhere does nothing when the site opts out`() {
+        val engine = FakeEngine()
+        val p = pipeline(engine, httpsEverywhereForPage = { false })
+        assertNull(
+            p.intercept(request("http://example.com/", mainFrame = true), "http://example.com/"),
+        )
+        assertEquals(1, engine.networkCalls.size)
+    }
+
+    @Test
+    fun `step 6 httpsEverywhere does not upgrade subresources`() {
+        val engine = FakeEngine()
+        val p = pipeline(engine, httpsEverywhereForPage = { true })
+        assertNull(p.intercept(request("http://example.com/a.js"), "https://example.com/"))
+        assertEquals(1, engine.networkCalls.size)
+    }
+
+    @Test
+    fun `step 6 https upgrade preserves host path and query`() {
+        assertEquals(
+            "https://example.com/a/b?x=1#frag",
+            pipeline().upgradeToHttps("http://example.com/a/b?x=1#frag"),
+        )
+        assertNull(pipeline().upgradeToHttps("https://example.com/"))
+        assertNull(pipeline().upgradeToHttps("neodm://home"))
+    }
+
     // -- Step 7 ------------------------------------------------------------
 
     @Test
@@ -357,6 +473,87 @@ class RequestPipelineTest {
         assertNull(engine.networkCalls.single().hint)
     }
 
+    // Gap fix 2026-12-03 (B2): the §3.5 reported hints are
+    // consulted before the engine's hint — an extension-less URL
+    // the hints script reported as a script keeps the SCRIPT type
+    // (the extension hint alone would say OTHER), even when
+    // ad-blocking is off (the hint is about the TYPE, not about
+    // blocking).
+    @Test
+    fun `step 11 reported hint wins over the extension hint`() {
+        val engine = FakeEngine()
+        val p = pipeline(
+            engine,
+            reportedHintFor = { url ->
+                if (url == "https://cdn.example.com/app") ResourceTypeHint.SCRIPT else null
+            },
+        )
+        p.intercept(request("https://cdn.example.com/app"), "https://example.com/")
+        assertEquals(ResourceTypeHint.SCRIPT, engine.networkCalls.single().hint)
+    }
+
+    @Test
+    fun `step 11 reported hint applies when ad-block is off`() {
+        val engine = FakeEngine(isBlockAdValue = false)
+        val p = pipeline(
+            engine,
+            reportedHintFor = { url ->
+                if (url == "https://cdn.example.com/theme") ResourceTypeHint.STYLESHEET else null
+            },
+        )
+        p.intercept(request("https://cdn.example.com/theme"), "https://example.com/")
+        assertEquals(ResourceTypeHint.STYLESHEET, engine.networkCalls.single().hint)
+    }
+
+    // Gap fix 2026-12-03 (B5): when ad-block is on and nothing
+    // was reported yet, step 11 awaits the fresh document's
+    // script report (bounded) instead of falling straight through
+    // to the engine hint — the first subresource intercepts can
+    // arrive before the document-start script runs.
+    @Test
+    fun `step 11 awaited hint wins when nothing was reported yet`() {
+        val engine = FakeEngine()
+        val awaited = mutableListOf<Pair<String, Long>>()
+        val p = pipeline(
+            engine,
+            userScriptDocumentGeneration = { 2 },
+            awaitReportedHint = { url, generation ->
+                awaited.add(url to generation)
+                if (url == "https://cdn.example.com/app") ResourceTypeHint.SCRIPT else null
+            },
+        )
+        p.intercept(request("https://cdn.example.com/app"), "https://example.com/")
+        assertEquals(ResourceTypeHint.SCRIPT, engine.networkCalls.single().hint)
+        assertEquals(listOf("https://cdn.example.com/app" to 2L), awaited)
+    }
+
+    @Test
+    fun `step 11 await is not consulted when ad-block is off`() {
+        val engine = FakeEngine(isBlockAdValue = false)
+        var awaitCalls = 0
+        val p = pipeline(
+            engine,
+            awaitReportedHint = { _, _ ->
+                awaitCalls++
+                ResourceTypeHint.SCRIPT
+            },
+        )
+        p.intercept(request("https://cdn.example.com/app"), "https://example.com/")
+        assertEquals(0, awaitCalls)
+        assertNull(engine.networkCalls.single().hint)
+    }
+
+    @Test
+    fun `step 11 await falling through uses the engine hint`() {
+        val engine = FakeEngine()
+        val p = pipeline(
+            engine,
+            awaitReportedHint = { _, _ -> null },
+        )
+        p.intercept(request("https://cdn.example.com/app.js"), "https://example.com/")
+        assertEquals(ResourceTypeHint.SCRIPT, engine.networkCalls.single().hint)
+    }
+
     // -- Step 9 ------------------------------------------------------------
 
     @Test
@@ -389,6 +586,108 @@ class RequestPipelineTest {
         p.xhrConsumed.markConsumed("https://example.com/frame.html", "GET")
         p.intercept(request("https://example.com/frame.html"), "https://example.com/")
         assertEquals(listOf(false, false), engine.networkCalls.map { it.isSubdocument })
+    }
+
+    // -- Step 9 (fix 2026-12-03, audit A9 / re-audit R-2): the
+    // platform destination decides; Accept/extension is only the
+    // fallback when no Fetch Metadata header is present. --------
+
+    @Test
+    fun `step 9 html fetch with sec-fetch-dest empty is not a subdocument`() {
+        val engine = FakeEngine()
+        val p = pipeline(engine)
+        p.intercept(
+            request(
+                "https://example.com/page.html",
+                headers = mapOf(
+                    "Accept" to "text/html,application/xhtml+xml",
+                    "Sec-Fetch-Dest" to "empty",
+                    "Sec-Fetch-Mode" to "cors",
+                ),
+            ),
+            "https://example.com/",
+        )
+        assertFalse(engine.networkCalls.single().isSubdocument)
+    }
+
+    @Test
+    fun `step 9 iframe load with sec-fetch-dest iframe is a subdocument without html markers`() {
+        val engine = FakeEngine()
+        val p = pipeline(engine)
+        p.intercept(
+            request(
+                "https://example.com/embed",
+                headers = mapOf("Sec-Fetch-Dest" to "iframe", "Sec-Fetch-Mode" to "navigate"),
+            ),
+            "https://example.com/",
+        )
+        assertTrue(engine.networkCalls.single().isSubdocument)
+    }
+
+    @Test
+    fun `step 9 sec-fetch-dest frame and nested-document are subdocuments`() {
+        val engine = FakeEngine()
+        val p = pipeline(engine)
+        p.intercept(
+            request("https://example.com/frame1", headers = mapOf("Sec-Fetch-Dest" to "frame")),
+            "https://example.com/",
+        )
+        p.intercept(
+            request("https://example.com/frame2", headers = mapOf("Sec-Fetch-Dest" to "nested-document")),
+            "https://example.com/",
+        )
+        assertEquals(listOf(true, true), engine.networkCalls.map { it.isSubdocument })
+    }
+
+    @Test
+    fun `step 9 sec-fetch-mode navigate marks a subdocument when dest is absent`() {
+        val engine = FakeEngine()
+        val p = pipeline(engine)
+        p.intercept(
+            request("https://example.com/embed", headers = mapOf("Sec-Fetch-Mode" to "navigate")),
+            "https://example.com/",
+        )
+        assertTrue(engine.networkCalls.single().isSubdocument)
+    }
+
+    @Test
+    fun `step 9 sec-fetch-mode cors is not a subdocument even with html accept`() {
+        val engine = FakeEngine()
+        val p = pipeline(engine)
+        p.intercept(
+            request(
+                "https://example.com/page.html",
+                headers = mapOf(
+                    "Accept" to "text/html,application/xhtml+xml",
+                    "Sec-Fetch-Mode" to "cors",
+                ),
+            ),
+            "https://example.com/",
+        )
+        assertFalse(engine.networkCalls.single().isSubdocument)
+    }
+
+    @Test
+    fun `step 9 blocked html fetch gets the cors empty response not noopframe`() {
+        val engine = FakeEngine(
+            blockUrls = setOf("https://ads.example.com/page.html"),
+            blockWithoutResponse = true,
+        )
+        val p = pipeline(engine)
+        val result = p.intercept(
+            request(
+                "https://ads.example.com/page.html",
+                headers = mapOf(
+                    "Accept" to "text/html,application/xhtml+xml",
+                    "Sec-Fetch-Dest" to "empty",
+                ),
+            ),
+            "https://example.com/",
+        )
+        assertNotNull(result)
+        assertEquals("text/plain", result!!.mimeType)
+        assertEquals("*", result.responseHeaders["Access-Control-Allow-Origin"])
+        assertEquals(0, result.data.readBytes().size)
     }
 
     // -- Step 13 -----------------------------------------------------------
@@ -425,6 +724,43 @@ class RequestPipelineTest {
         val p = pipeline(engine)
         assertNull(p.intercept(request("https://example.com/a.js"), "https://example.com/"))
         assertNull(p.urlSkipPage)
+    }
+
+    // Gap fix 2026-12-03 (Gap 12): the skip target is resolved
+    // with the page the navigation came FROM (the pipeline's page
+    // URL — the source page for a link click), never with the
+    // request URL as its own page.
+    @Test
+    fun `step 13 skip target is resolved with the source page`() {
+        val engine = FakeEngine(
+            skipTargets = mapOf("https://tracker.example.com/out" to "https://example.com/landing"),
+        )
+        val p = pipeline(engine)
+        val result = p.intercept(
+            request("https://tracker.example.com/out", mainFrame = true),
+            "https://news.example.com/article",
+        )
+        assertNotNull(result)
+        assertEquals(listOf("https://news.example.com/article"), engine.skipPageUrls)
+        assertEquals("https://tracker.example.com/out", p.urlSkipPage)
+    }
+
+    @Test
+    fun `step 13 skip target uses the destination for a typed navigation`() {
+        // A typed URL sets the tab URL first, so the page URL IS
+        // the destination — the skip still answers, with the
+        // destination as its page context.
+        val engine = FakeEngine(
+            skipTargets = mapOf("https://tracker.example.com/out" to "https://example.com/landing"),
+        )
+        val p = pipeline(engine)
+        assertNotNull(
+            p.intercept(
+                request("https://tracker.example.com/out", mainFrame = true),
+                "https://tracker.example.com/out",
+            ),
+        )
+        assertEquals(listOf("https://tracker.example.com/out"), engine.skipPageUrls)
     }
 
     // -- Step 14 -----------------------------------------------------------
@@ -641,6 +977,75 @@ class RequestPipelineTest {
         assertNull(p2.intercept(request("https://example.com/a.js"), "https://example.com/"))
     }
 
+    // Gap fix 2026-12-03 (F-RELAY): step 18 now has a real
+    // producer — the §3.1 relay transport. A request the AJAX
+    // script registered (an XHR/fetch the relay took) is answered
+    // with the relay's response, after the engine decide and the
+    // resource recording; anything unmarked passes through.
+
+    @Test
+    fun `step 18 a relay-marked request is served by the relay after the engine decide`() {
+        val relay = com.dreamsofts.neodm.fulguris.documentstart.WebResourceRelay(
+            fetcher = { _, _ ->
+                com.dreamsofts.neodm.fulguris.documentstart.RelayResponse(
+                    200, "OK",
+                    mapOf("Content-Type" to listOf("application/json")),
+                    "{\"relayed\":true}".toByteArray(Charsets.UTF_8),
+                    "https://api.example.com/data",
+                )
+            },
+            cookieFor = { null },
+            cookieSink = { _, _ -> },
+        )
+        val engine = FakeEngine()
+        val list = TabResourceList()
+        assertTrue(
+            relay.register(
+                com.dreamsofts.neodm.fulguris.documentstart.RelayJob(
+                    url = "https://api.example.com/data", method = "GET",
+                ),
+            ),
+        )
+        val p = pipeline(engine, resourceList = list, relay = { request -> relay.serve(request) })
+        val result = p.intercept(request("https://api.example.com/data"), "https://example.com/")
+        assertNotNull(result)
+        assertEquals("{\"relayed\":true}", result!!.data.readBytes().toString(Charsets.UTF_8))
+        // The relay is the LAST step: the engine decide ran and
+        // the resource was recorded before it.
+        assertEquals(1, engine.networkCalls.size)
+        assertEquals("https://api.example.com/data", list.resources.single().url)
+        assertEquals(0, relay.pendingCount())
+    }
+
+    @Test
+    fun `step 18 an unmarked request passes through the relay`() {
+        val relay = com.dreamsofts.neodm.fulguris.documentstart.WebResourceRelay(
+            fetcher = { _, _ -> null },
+            cookieFor = { null },
+            cookieSink = { _, _ -> },
+        )
+        val p = pipeline(relay = { request -> relay.serve(request) })
+        assertNull(p.intercept(request("https://api.example.com/data"), "https://example.com/"))
+    }
+
+    @Test
+    fun `step 18 a declined relay job passes through`() {
+        val relay = com.dreamsofts.neodm.fulguris.documentstart.WebResourceRelay(
+            fetcher = { _, _ -> null },
+            cookieFor = { null },
+            cookieSink = { _, _ -> },
+        )
+        assertTrue(
+            relay.register(
+                com.dreamsofts.neodm.fulguris.documentstart.RelayJob(
+                    url = "https://api.example.com/data", method = "GET",
+                ),
+            ),
+        )
+        val p = pipeline(relay = { request -> relay.serve(request) })
+        assertNull(p.intercept(request("https://api.example.com/data"), "https://example.com/"))
+    }
+
     @Test
     fun `order probe beats block page`() {
         val engine = FakeEngine(
@@ -686,6 +1091,84 @@ class RequestPipelineTest {
         assertEquals(norm("https://example.com/a/../b"), norm("https://example.com/b"))
         assertEquals("not a url", norm("not a url"))
     }
+
+    // -- Fail-open (crash fix, spec 025 §13) ------------------------------
+    //
+    // The pipeline runs on the WebView's network threads, where an
+    // uncaught throw kills the whole app process. A search page fires
+    // dozens of intercepts, so one throwing step is a crash on the
+    // first load and a crash loop on every restore. Every step must
+    // fail open to null (the WebView loads the request normally).
+
+    @Test
+    fun `fail-open a throwing engine decision returns null`() {
+        val p = RequestPipeline(
+            tabId = "tab-1",
+            resourceList = TabResourceList(),
+            requestContext = InMemoryRequestContextStore(),
+            networkAdBlock = ThrowingEngine(),
+            blockWebsiteForPage = { false },
+        )
+        assertNull(
+            p.intercept(
+                request("https://www.google.com/search?q=test", mainFrame = true),
+                "https://www.google.com/search?q=test",
+            )
+        )
+    }
+
+    @Test
+    fun `fail-open a throwing hint waiter returns null`() {
+        val engine = object : NetworkAdBlock by ThrowingEngine() {
+            override fun getResourceTypeHint(url: String): ResourceTypeHint =
+                throw RuntimeException("hint boom")
+        }
+        val p = RequestPipeline(
+            tabId = "tab-1",
+            resourceList = TabResourceList(),
+            requestContext = InMemoryRequestContextStore(),
+            networkAdBlock = engine,
+            blockWebsiteForPage = { false },
+        )
+        assertNull(p.intercept(request("https://example.com/a.js"), "https://example.com/"))
+    }
+
+    @Test
+    fun `fail-open a throwing sw probe returns null`() {
+        val p = pipeline(swProbe = { throw RuntimeException("probe boom") })
+        assertNull(
+            p.intercept(
+                request("https://www.google.com/search?q=test", mainFrame = true),
+                "https://www.google.com/search?q=test",
+            )
+        )
+    }
+
+    @Test
+    fun `fail-open a throwing block-website check returns null`() {
+        val p = pipeline(blockWebsiteForPage = { throw RuntimeException("block boom") })
+        assertNull(
+            p.intercept(
+                request("https://www.google.com/search?q=test", mainFrame = true),
+                "https://www.google.com/search?q=test",
+            )
+        )
+    }
+
+    @Test
+    fun `fail-open a throwing blocked-notice hook returns null`() {
+        val engine = FakeEngine(
+            blockUrls = setOf("https://ads.example.com/a.js"),
+            blockWithoutResponse = true,
+        )
+        val p = pipeline(
+            engine,
+            onBlocked = { _, _, _ -> throw RuntimeException("notify boom") },
+        )
+        assertNull(
+            p.intercept(request("https://ads.example.com/a.js"), "https://example.com/")
+        )
+    }
 }
 
 /**
@@ -695,3 +1178,27 @@ class RequestPipelineTest {
  */
 private fun emptyResponse(): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+
+/**
+ * An engine whose decision throws (a bad rule, a corrupt list, a
+ * failed compile surfacing at match time). The pipeline must fail
+ * open to null on it, never propagate the throw to the WebView's
+ * network thread — that is the crash this test pins.
+ */
+private class ThrowingEngine : NetworkAdBlock {
+    override fun isBlockAd(pageUrl: String): Boolean = true
+    override fun getResourceTypeHint(url: String): ResourceTypeHint =
+        ResourceTypeHint.fromUrl(url)
+
+    override fun getNetworkResponse(
+        request: WebResourceRequest,
+        pageUrl: String,
+        isMainFrame: Boolean,
+        isSubdocument: Boolean,
+        xhrConsumed: Boolean,
+        resourceTypeHint: ResourceTypeHint?,
+    ): NetworkDecision = throw RuntimeException("engine boom")
+
+    override fun getUrlSkipTarget(tabId: String, url: String, blocked: Boolean): String? = null
+    override fun cacheCosmeticFiltersInfo(pageUrl: String) = Unit
+}

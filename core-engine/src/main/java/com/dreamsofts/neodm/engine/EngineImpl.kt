@@ -19,7 +19,9 @@ import com.dreamsofts.neodm.data.PublishState
 import com.dreamsofts.neodm.data.QueueEntity
 import com.dreamsofts.neodm.data.SegmentEntity
 import com.dreamsofts.neodm.data.SegmentState
+import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.data.TransferKind
+import com.dreamsofts.neodm.network.ContentDisposition
 import com.dreamsofts.neodm.network.FileNameSanitizer
 import com.dreamsofts.neodm.network.FtpProbeClient
 import com.dreamsofts.neodm.network.OkHttpProbeClient
@@ -70,6 +72,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -1061,6 +1064,20 @@ class EngineImpl(
     }
 
     private val workers = ConcurrentHashMap<Long, WorkerHandle>()
+    /**
+     * Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1 — the SW drain):
+     * pending service-worker drains, one per download id. Set at
+     * enqueue when the request carries a [SwPreparedDrain]; taken
+     * (removed) once by the worker that drains it — the drain is
+     * single-use, so a second run (a resume after a pause, an
+     * engine restart) finds nothing here and falls back to the
+     * plain HTTP path. [cancel] removes + closes a drain whose
+     * download never started, so a cancelled SW download never
+     * leaks the page-side stream. In-memory only, never persisted:
+     * a drain cannot survive a process death, and the HTTP fallback
+     * is the honest outcome then.
+     */
+    private val swDrains = ConcurrentHashMap<Long, SwPreparedDrain>()
     /** Live segment handles, keyed per download+segment (pause/cancel reach them here). */
     private val segmentHandles = ConcurrentHashMap<SegmentKey, SegmentHandle>()
     /**
@@ -1098,7 +1115,31 @@ class EngineImpl(
      * lifetime rather than reaped at fan-out end.
      */
     private val peakLiveWorkers = ConcurrentHashMap<Long, Int>()
-    private val events = MutableSharedFlow<Pair<Long, DownloadEvent>>(extraBufferCapacity = 256)
+    /**
+     * Spec 025 gap-fix (2026-12-03, P0): the event bus must NEVER stall
+     * a download worker. It used to be a plain SUSPEND-overflow flow:
+     * a RUNNING download with a slow live consumer (detail screen open,
+     * or a notifier collecting the row) filled the 256 buffer and the
+     * next `emit` suspended indefinitely — inside
+     * `DownloadProgress.maybeEmit` WHILE HOLDING its mutex (segment
+     * path: that worker's segment never advanced, every other worker's
+     * `maybeEmit` failed `tryLock()`, live rate + 8-segment bar froze,
+     * the download could never complete) and inside the read loop
+     * (single-stream path: the whole transfer stalled; playlist shares
+     * it via `host.emit`). `DROP_OLDEST` makes `emit` never suspend:
+     * the stalest event is dropped instead. Progress is lossy by nature
+     * (the worker-handle fields are updated before the emit, and Room
+     * checkpoints keep the aggregate % moving), so dropping a Progress
+     * event is always the right trade; state events are rare and the
+     * detail screen re-syncs from Room on subscribe. (Note: with NO
+     * collector at all a replay=0 SharedFlow drops values anyway, so
+     * the stall needs a live slow consumer — verified by standalone
+     * probes on kotlinx-coroutines 1.11.0, the project's version.)
+     */
+    private val events = MutableSharedFlow<Pair<Long, DownloadEvent>>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
 
     /**
      * Phase 2.5 (contracts §1.9): live read of the full-speed-when-away
@@ -1884,6 +1925,43 @@ class EngineImpl(
             "proxyHost and proxyPort must both be set or both null"
         }
         val now = nowMs()
+        // Spec 025 §9.1 (gap fix 2026-12-03, Gap 2 — session
+        // cookies): the hand-off's session cookie value travels on
+        // the request as a CharArray, never a String (a data class's
+        // toString would print a String into logs). It is moved into
+        // the credential store HERE, under a random alias, and only
+        // the alias lands on the row — the value never reaches Room,
+        // a log, or an IPC extra. The array is wiped immediately
+        // after the store (the store copies the value — see
+        // KeystoreTinkCredentialStore / InMemoryCredentialStore).
+        // A caller-supplied cookieRef wins; no store wired, or a
+        // store failure, means the cookie is dropped, never faked.
+        val sessionCookieAlias: String? = request.sessionCookie?.let { cookie ->
+            try {
+                val store = credentialStore
+                if (cookie.isEmpty() || store == null) {
+                    null
+                } else {
+                    val alias = "browser-cookie-" + java.util.UUID.randomUUID().toString()
+                    val stored = runCatching { store.store(CredentialRef(alias), cookie) }.isSuccess
+                    if (stored) alias else null
+                }
+            } finally {
+                cookie.fill('\u0000')
+            }
+        }
+        val effectiveCookieRef = request.cookieRef
+            ?: sessionCookieAlias?.let { CredentialRef(it) }
+        // Spec 025 §9.1 (gap fix 2026-12-03, Gap 2 — page headers):
+        // the page's request headers for this URL, stored on the row
+        // as `additionalHeadersJson` (the column existed since v6
+        // and was never written). Credential-bearing names are
+        // stripped here (the hand-off strips them too — defence in
+        // depth); the session cookie above is the only cookie the
+        // row ever carries.
+        val additionalHeadersJson = HeaderProfiles.encodeAdditionalHeaders(
+            request.additionalHeaders.filterKeys { it.lowercase() !in HeaderProfiles.SENSITIVE_HEADER_NAMES },
+        )
         // Phase 3.4 (T034): a null queueId means Main, but it must not
         // stay null on the row — the v3→v4 migration backfills old rows'
         // NULL to Main's id, so a new row left NULL would split Main into
@@ -1897,7 +1975,11 @@ class EngineImpl(
         // Phase 5.3 (FR-511/512, T114): a playlist never probes and
         // never plans byte ranges — its own enqueue path below.
         if (request.transferKind == TransferKind.PLAYLIST) {
-            return enqueuePlaylist(request, url, queueId)
+            return enqueuePlaylist(
+                request, url, queueId,
+                playlistCookieRef = effectiveCookieRef?.alias,
+                playlistAdditionalHeadersJson = additionalHeadersJson,
+            )
         }
         val id = repository.insert(
             DownloadEntity(
@@ -1940,9 +2022,15 @@ class EngineImpl(
                 // Phase 4.2 (FR-411): the browser handoff fields — the
                 // row columns already exist; the request carries them.
                 // cookieRef is the alias only, never a cookie value.
+                // (Gap 2, 2026-12-03: the alias is the hand-off's
+                // session cookie moved into the credential store above,
+                // when one was carried; a caller-supplied ref wins.)
                 referrer = request.referrer,
-                cookieRef = request.cookieRef?.alias,
+                cookieRef = effectiveCookieRef?.alias,
                 userAgent = request.userAgent,
+                // Spec 025 §9.1 (gap fix 2026-12-03, Gap 2): the
+                // page's request headers, stored as JSON (see above).
+                additionalHeadersJson = additionalHeadersJson,
                 sourceType = request.sourceType,
                 // Spec 022 (S-4 / A-02): the incognito bit — the row
                 // column exists since schema v4 (FR-3.13-09); enqueue
@@ -1971,6 +2059,37 @@ class EngineImpl(
             .copy(partPath = partFile.absolutePath, status = DownloadStatus.PROBING, updatedAt = nowMs())
         repository.update(row)
         emit(id, DownloadEvent.StateChanged(DownloadStatus.PROBING))
+
+        // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1 — the SW drain):
+        // a prepared service-worker stream means the bytes only exist
+        // behind the page's worker — there is NO probe (a probe would
+        // fetch the URL over plain HTTP and 404, or fetch the wrong
+        // body). The row carries the drain's expected length as its
+        // total (when known) and its source as SERVICE_WORKER, and
+        // the drain waits in [swDrains] for the worker. A "Later"
+        // add rests PAUSED with the drain still held (a resume
+        // drains it then — or falls back to HTTP when it is gone).
+        if (request.swPrepared != null) {
+            val drain = request.swPrepared
+            swDrains[id] = drain
+            row = row.copy(
+                totalBytes = drain.expectedLength.takeIf { it > 0 },
+                finalUrl = url,
+                sourceType = SourceType.SERVICE_WORKER,
+                status = DownloadStatus.QUEUED,
+                updatedAt = nowMs(),
+            )
+            repository.update(row)
+            if (!request.startNow) {
+                transition(row, DownloadStatus.PAUSED)
+                noteStateChange()
+                return id
+            }
+            emit(id, DownloadEvent.StateChanged(DownloadStatus.QUEUED))
+            promoteQueue(row.queueId)
+            noteStateChange()
+            return id
+        }
 
         val probe = probeWithRetry(url, request.ftpCredentialRef, proxyConfigFor(row), row)
         if (probe == null || probe.failureReason != null) {
@@ -2034,7 +2153,7 @@ class EngineImpl(
                 return id
             }
         }
-        row = applyProbeAndPlan(row, probe, request.fileNameOverride, request.requestedConnections)
+        row = applyProbeAndPlan(row, probe, request.fileNameOverride, request.requestedConnections, request.contentDisposition)
         if (!request.startNow) {
             // Phase 3.1 (FR-3.1-02): "Later" — the row rests PAUSED
             // via the QUEUED → PAUSED hold (see DownloadStateMachine)
@@ -2073,6 +2192,11 @@ class EngineImpl(
         request: EnqueueRequest,
         url: String,
         queueId: Long?,
+        // Spec 025 §9.1 (gap fix 2026-12-03, Gap 2): the session
+        // cookie alias + page headers, computed by [enqueue] before
+        // the branch (the playlist path shares the caller).
+        playlistCookieRef: String? = null,
+        playlistAdditionalHeadersJson: String? = null,
     ): Long {
         val segments = request.segments
         require(!segments.isNullOrEmpty()) {
@@ -2110,7 +2234,12 @@ class EngineImpl(
                 wifiOnly = request.wifiOnly,
                 allowMetered = request.allowMetered,
                 referrer = request.referrer,
-                cookieRef = request.cookieRef?.alias,
+                // Spec 025 §9.1 (gap fix 2026-12-03, Gap 2): the
+                // session-cookie alias + page headers, same as the
+                // file path (passed in — the playlist enqueue shares
+                // the caller). A caller-supplied cookieRef wins.
+                cookieRef = playlistCookieRef ?: request.cookieRef?.alias,
+                additionalHeadersJson = playlistAdditionalHeadersJson,
                 userAgent = request.userAgent,
                 sourceType = request.sourceType,
                 // Spec 022 (S-4 / A-02): the incognito bit (same choke
@@ -2364,6 +2493,18 @@ class EngineImpl(
         return removed
     }
 
+    /**
+     * Spec 025 §10 (final re-audit F-1, 2026-12-03): holds a
+     * service-worker drain for a manual refresh confirm — the
+     * next worker start takes it from [swDrains] instead of
+     * fetching over HTTP. Called by the refresh confirm only
+     * after the row was read, so a drain is never stored for a
+     * row that no longer exists.
+     */
+    override fun attachSwDrain(id: Long, drain: SwPreparedDrain) {
+        swDrains[id] = drain
+    }
+
     override suspend fun cancel(id: Long) {
         ready.await()
         // Phase 2.4 (T027/T030): cancelling a download parked in
@@ -2375,6 +2516,12 @@ class EngineImpl(
         // way, and resets the resume backoff.
         resumeJobs[id]?.cancel()
         resumeAttempts.remove(id)
+        // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1): a pending
+        // service-worker drain whose download never started is
+        // released here — a cancelled SW download must never leak
+        // the page-side stream (a running drain closes itself in
+        // its finally; only the never-started one needs this).
+        swDrains.remove(id)?.let { drain -> runCatching { drain.close() } }
         val handle = workers[id]
         val row = repository.get(id) ?: return
         if (DownloadStateMachine.isTerminal(row.status)) return
@@ -2730,6 +2877,28 @@ class EngineImpl(
             if (row.transferKind == TransferKind.PLAYLIST) {
                 runPlaylist(row, handle)
                 return
+            }
+
+            // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1 — the SW
+            // drain): a pending service-worker drain serves this
+            // download instead of HTTP — the worker already agreed
+            // to serve the bytes, and a plain fetch would 404. The
+            // pressure gate, network gate, and limiter setup above
+            // apply unchanged; the drain runs instead of the
+            // parallel/single-stream dispatch. A drain that fails
+            // (the page navigated away, the worker dropped it)
+            // falls back to the normal HTTP path below — the SW
+            // stream is an optimisation, never a dead end. A drain
+            // that is gone (a resume, an engine restart) skips
+            // straight to the normal path. NOTE: the drain bypasses
+            // the per-download rate limiter (the worker pulls
+            // chunks; the limiter only throttles HTTP reads) — the
+            // row's speed cap does not apply to a drained download.
+            val swDrain = swDrains.remove(id)
+            if (swDrain != null) {
+                if (runServiceWorker(row, handle, swDrain)) return
+                row = repository.get(id) ?: return
+                if (DownloadStateMachine.isTerminal(row.status)) return
             }
 
             // Parallel fan-out (T030): RANGE with >1 planned segments runs
@@ -5577,10 +5746,20 @@ class EngineImpl(
                 val refresher = linkRefresher
                     ?: run { failRow(row, "LINK_EXPIRED"); return@launch }
                 val fresh = refresher.refresh(row)
-                val current = repository.get(id) ?: return@launch
+                val current = repository.get(id) ?: run {
+                    // The row is gone — nobody will consume the
+                    // drain the refresh carried, so close it here
+                    // instead of leaking the page-side stream.
+                    fresh?.swPrepared?.close()
+                    return@launch
+                }
                 // A cancelled download never resumes: a fresh link that
-                // arrives for it is discarded (FR-009 edge case).
-                if (current.status != DownloadStatus.REFRESHING_LINK) return@launch
+                // arrives for it is discarded (FR-009 edge case) — and
+                // its drain with it (the engine never stored it).
+                if (current.status != DownloadStatus.REFRESHING_LINK) {
+                    fresh?.swPrepared?.close()
+                    return@launch
+                }
                 if (fresh == null) {
                     failRow(current, "LINK_EXPIRED")
                     return@launch
@@ -5619,9 +5798,25 @@ class EngineImpl(
         // totalBytes/etag are null ("not observed"), so the generic check
         // below would always pass and resume with stale segment URLs.
         if (current.transferKind == TransferKind.PLAYLIST) {
+            // Spec 025 §10 (final re-audit F-1, 2026-12-03): a
+            // playlist row cannot use a drain — runPlaylist runs
+            // before the drain take in runWorker, so a stored drain
+            // would strand in swDrains until a cancel. Close it;
+            // the playlist refresh still completes over HTTP.
+            fresh.swPrepared?.close()
             applyPlaylistRefresh(current, fresh)
             return
         }
+        // Spec 025 §10 (final re-audit F-1, 2026-12-03): a refreshed
+        // link the page's worker served carries its drain — the
+        // worker is the only source for the bytes, so the resume
+        // drains it instead of re-fetching over HTTP (which 404s
+        // for worker-only content). Stored BEFORE the validator
+        // decision: both branches resume through runWorker, which
+        // takes the drain first. restartDownload does not touch
+        // swDrains, so a mismatch restart keeps it; a drain failure
+        // falls back to HTTP in runServiceWorker.
+        fresh.swPrepared?.let { swDrains[id] = it }
         val mismatch = (fresh.fileName != null && fresh.fileName != current.fileName) ||
             (fresh.totalBytes != null && fresh.totalBytes != current.totalBytes) ||
             (fresh.etag != null && fresh.etag != current.etag)
@@ -5926,6 +6121,16 @@ class EngineImpl(
         probe: ProbeResult,
         fileNameOverride: String?,
         requestedConnections: Int?,
+        /**
+         * Spec 025 §9 (gap fix 2026-12-03, Gap 17): the
+         * Content-Disposition the server sent for this download
+         * (from the WebView's `DownloadListener`). The filename
+         * fallback when there is no override and the probe yields
+         * no filename — the probe's own Content-Disposition still
+         * wins when it has one (its filename is the response's
+         * truth at probe time).
+         */
+        contentDisposition: String? = null,
     ): DownloadEntity {
         val manyConnections = try {
             engineSettings?.manyConnections?.first() ?: false
@@ -5949,7 +6154,20 @@ class EngineImpl(
             etag = probe.etag,
             etagWeak = probe.etagWeak,
             lastModified = probe.lastModified,
+            // Spec 025 §9 (gap fix 2026-12-03, Gap 17): the
+            // filename precedence is override → probe → the
+            // listener's Content-Disposition → the probe's
+            // "download" fallback. The probe already prefers the
+            // RESPONSE's Content-Disposition, so its filename wins
+            // whenever it derived one (it followed redirects; the
+            // listener's header is pre-redirect) — the listener's
+            // header only names the file when the probe found
+            // nothing better than its "download" fallback.
             fileName = fileNameOverride
+                ?: FileNameSanitizer.sanitize(probe.fileName)
+                    .takeUnless { it == "download" }
+                ?: ContentDisposition.parseFileName(contentDisposition)
+                    ?.let { FileNameSanitizer.sanitize(it) }
                 ?: FileNameSanitizer.sanitize(probe.fileName),
             mimeType = probe.mimeType,
             // Phase 2.9: the stored transport follows the probed URL
@@ -5987,6 +6205,124 @@ class EngineImpl(
             }
         }
         return updated
+    }
+
+    /**
+     * Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1 — the SW drain):
+     * drains a prepared service-worker stream into the `.part`
+     * file, then publishes exactly like a finished single-stream
+     * download.
+     *
+     * The drain is blocking I/O (the bridge polls its chunk queue
+     * with a 10 s budget per chunk), so it runs on [ioDispatcher]
+     * while this coroutine polls its progress and emits it through
+     * the same [emit] choke point every other path uses
+     * (`DROP_OLDEST` + `tryEmit` for Progress — a slow consumer
+     * never stalls the drain). Progress reads the `.part` length,
+     * not the callback counter (the bridge's progress callback is
+     * an `Int` and saturates past 2 GiB).
+     *
+     * Returns true when the run is complete (published — or paused
+     * / cancelled, via the `CancellationException` the worker's
+     * catch finalizes; the drain closed itself in its `finally`).
+     * Returns false when the drain failed (timeout, truncation,
+     * invalid chunk, the page closed the stream): the caller falls
+     * back to the normal HTTP path. The fallback resets the part
+     * ([restartDownload]) AND clears `totalBytes` — the drain's
+     * expected length is not the HTTP file's length, and the
+     * publisher fails a publish whose bytes do not match a known
+     * total, so a stale total must not survive the fallback.
+     * The drain is NOT retried: it is single-start, and a second
+     * drain of the same stream is a protocol error.
+     */
+    private suspend fun runServiceWorker(
+        row: DownloadEntity,
+        handle: WorkerHandle,
+        drain: SwPreparedDrain,
+    ): Boolean {
+        val id = row.id
+        val partFile = File(row.partPath)
+        val totalBytes = drain.expectedLength.takeIf { it > 0 } ?: row.totalBytes
+        try {
+            val written = coroutineScope {
+                val drainJob = async(ioDispatcher) {
+                    java.io.FileOutputStream(partFile).use { out ->
+                        drain.drain(
+                            out,
+                            isCancelled = { handle.cancelRequested || handle.pauseRequested },
+                            onProgress = { /* progress reads the .part length (see below) */ },
+                        )
+                    }
+                }
+                // Poll progress while the drain runs. `coroutineScope`
+                // waits for the drain job (and propagates a parent
+                // cancellation only after it ends — the drain notices
+                // the pause/cancel flags itself and throws within one
+                // chunk wait, so the wait is bounded).
+                while (drainJob.isActive) {
+                    val done = partFile.length()
+                    if (done > 0) {
+                        val elapsedMs = (nowMs() - handle.transferStartedAtMs).coerceAtLeast(1L)
+                        emit(
+                            id,
+                            DownloadEvent.Progress(
+                                done, totalBytes,
+                                done * 1_000 / elapsedMs,
+                                0, emptyList(), emptyMap(),
+                            ),
+                        )
+                    }
+                    delay(200)
+                }
+                drainJob.await()
+            }
+            val fresh = repository.get(id) ?: return true
+            repository.update(
+                fresh.copy(downloadedBytes = written, totalBytes = totalBytes, updatedAt = nowMs()),
+            )
+            emit(id, DownloadEvent.Progress(written, totalBytes, 0, 0, emptyList(), emptyMap()))
+            publishStep(repository.get(id) ?: return true, handle)
+            return true
+        } catch (e: CancellationException) {
+            // Pause / cancel: the worker's catch finalizes (the drain
+            // closed itself in its finally). Rethrow, never swallow.
+            throw e
+        } catch (e: java.io.InterruptedIOException) {
+            // The drain noticed a pause/cancel (its isCancelled fired)
+            // but the coroutine was not cancelled yet — convert, so
+            // the same finalize path runs. Otherwise the page closed
+            // the stream mid-drain: fall back to HTTP.
+            if (handle.cancelRequested || handle.pauseRequested) {
+                throw CancellationException("sw drain interrupted")
+            }
+            // Spec 025 §4 (re-audit R-7, 2026-12-03): name the drain
+            // failure on the row — the HTTP fallback below is the
+            // specified behaviour, but a silent fallback hides a dead
+            // worker stream from every bug report. The code survives
+            // the fallback (it is not a network-wait reason, so the
+            // gate-pass does not clear it); a completed fallback
+            // clears it at publish, an HTTP failure overwrites it
+            // with the HTTP reason.
+            runCatching {
+                val reset = restartDownload(repository.get(id) ?: row, reason = "SW_DRAIN_FAILED")
+                repository.update(reset.copy(totalBytes = null, updatedAt = nowMs()))
+            }
+            return false
+        } catch (e: Exception) {
+            // A drain failure (timeout, truncation, invalid chunk):
+            // the page is gone or the worker dropped the stream.
+            // Reset the part, clear the stale total, fall back.
+            // Spec 025 §4 (re-audit R-7, 2026-12-03): record the
+            // drain failure on the row (see the
+            // InterruptedIOException branch above for the lifecycle).
+            runCatching {
+                val reset = restartDownload(repository.get(id) ?: row, reason = "SW_DRAIN_FAILED")
+                repository.update(reset.copy(totalBytes = null, updatedAt = nowMs()))
+            }
+            return false
+        } finally {
+            runCatching { drain.close() }
+        }
     }
 
     /**
@@ -7237,7 +7573,22 @@ class EngineImpl(
         if (event is DownloadEvent.Progress) {
             workers[id]?.lastBytesPerSecond = event.bytesPerSecond
             workers[id]?.lastPerPartPercents = event.perPartPercents
+            // Spec 025 gap-fix (2026-12-03, P0): a Progress emit must
+            // NEVER suspend a worker — `tryEmit` returns immediately
+            // (dropping the stalest buffered event when full) instead of
+            // parking the caller. The fields above are already updated,
+            // so a dropped event loses nothing the UI cannot re-derive.
+            // This covers all three Progress paths, which all funnel
+            // through here: segment `maybeEmit` (which holds its mutex
+            // across this call), the single-stream read loop, and the
+            // playlist tier emitter via `host.emit`.
+            events.tryEmit(id to event)
+            return
         }
+        // Non-Progress events keep the suspending emit: under
+        // DROP_OLDEST it never suspends either (oldest drops instead),
+        // but the call still delivers to an active collector before
+        // returning whenever the buffer has room.
         events.emit(id to event)
     }
 

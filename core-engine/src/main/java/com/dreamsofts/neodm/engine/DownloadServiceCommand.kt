@@ -2,6 +2,8 @@ package com.dreamsofts.neodm.engine
 
 import com.dreamsofts.neodm.data.DownloadRepository
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.runtime.CredentialRef
+import com.dreamsofts.neodm.runtime.CredentialStore
 
 /**
  * Spec 025 G2 (§11): the service command protocol — 1DM's
@@ -115,6 +117,13 @@ class DownloadServiceCommandDispatcher(
     private val engine: DownloadEngine,
     private val repository: DownloadRepository,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    /**
+     * Spec 025 §9.1 (re-audit R-5, 2026-12-03): the credential store
+     * behind the row's session-cookie alias — the service delete path
+     * removes the alias with the row, same as [DownloadCommands].
+     * Null = no store wired (tests); the rows are still deleted.
+     */
+    private val credentialStore: CredentialStore? = null,
 ) {
 
     suspend fun dispatch(command: DownloadServiceCommand): CommandResult = when (command) {
@@ -197,8 +206,18 @@ class DownloadServiceCommandDispatcher(
      */
     private suspend fun delete(ids: List<Long>): CommandResult {
         for (id in ids) {
+            // Spec 025 §9.1 (re-audit R-5, 2026-12-03): read the row
+            // first — its session-cookie alias dies with it (one
+            // `browser-cookie-<uuid>` per row, minted at enqueue; no
+            // other row shares it). Best-effort, never fails the
+            // delete; FTP / proxy refs are user-owned shared
+            // credentials and are left alone.
+            val cookieRef = runCatching { repository.get(id) }.getOrNull()?.cookieRef
             runCatching { engine.cancel(id) }
             runCatching { repository.delete(id) }
+            cookieRef?.takeIf { it.isNotBlank() }?.let { alias ->
+                runCatching { credentialStore?.remove(CredentialRef(alias)) }
+            }
         }
         return CommandResult.Done()
     }

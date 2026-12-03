@@ -4,6 +4,8 @@ import android.os.Looper
 import android.webkit.PermissionRequest
 import com.dreamsofts.neodm.browser.PermissionGrant
 import com.dreamsofts.neodm.browser.SitePermission
+import com.dreamsofts.neodm.browser.SiteSettings
+import com.dreamsofts.neodm.fulguris.DomainSettings
 import com.neodm.ui.model.NeoState
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
@@ -96,5 +98,41 @@ class FulgurisBrowserHostEdgeStateTest {
             }
         }
         assertEquals(PermissionGrant.DENY, stored)
+    }
+
+    /**
+     * The host's production [DomainSettings] — the private
+     * `NeoDomainSettings` field, reached via reflection (same
+     * pattern as `FulgurisBrowserHandoffTest`'s `serviceWorkerBridge`
+     * read). There is no public accessor; the field is the exact
+     * object the production `JsBridge` reads per navigation.
+     */
+    private fun hostDomainSettings(host: FulgurisBrowserHost): DomainSettings {
+        val field = FulgurisBrowserHost::class.java.getDeclaredField("domainSettings")
+        field.isAccessible = true
+        return field.get(host) as DomainSettings
+    }
+
+    @Test
+    fun `stored ajax override mode reaches the production host domain settings`() {
+        val app = RuntimeEnvironment.getApplication()
+        val state = NeoState()
+        val host = FulgurisBrowserHost(app, state)
+        awaitReady(host)
+        assertTrue("host must finish init before the mode is driven", host.tabsReady)
+
+        // Spec 025 relay activation (§3.1): the production host
+        // override — a site stored with mode 4 yields 4 from the
+        // PRODUCTION `NeoDomainSettings` (not the `DomainSettings`
+        // seam fake); an unset site yields the default 1, and a
+        // subdomain inherits the parent row. Driven through the
+        // site-info sheet's production path
+        // (`onSiteSettingsChanged`), which refreshes the host's
+        // in-memory cache synchronously.
+        state.onSiteSettingsChanged?.invoke("ajax-mode.example", SiteSettings(ajaxOverrideMode = 4))
+        val domainSettings = hostDomainSettings(host)
+        assertEquals(4, domainSettings.getAjaxOverrideMode("ajax-mode.example"))
+        assertEquals(4, domainSettings.getAjaxOverrideMode("sub.ajax-mode.example"))
+        assertEquals(1, domainSettings.getAjaxOverrideMode("unset.example"))
     }
 }

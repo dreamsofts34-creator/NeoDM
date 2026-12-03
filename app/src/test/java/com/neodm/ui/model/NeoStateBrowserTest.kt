@@ -42,6 +42,10 @@ class NeoStateBrowserTest {
         // "Allow" — the hand-off re-opens the editor bypassing the
         // ad-block check for this one download.
         override fun allowBlockedDownload(url: String) {}
+        var lastLinkEditor: Triple<String, String?, Long?>? = null
+        override fun openLinkDownloadEditor(url: String, mimeType: String?, sizeBytes: Long?) {
+            lastLinkEditor = Triple(url, mimeType, sizeBytes)
+        }
 
         override fun openTab(url: String?, incognito: Boolean): BrowserTab =
             BrowserTab(1, "New tab", engineTabId = "eng-1").also {
@@ -552,6 +556,31 @@ class NeoStateBrowserTest {
     }
 
     @Test
+    fun `blocked pop-up notice carries the queued count and clears it on action (spec 025 Gap 13, R-3)`() {
+        val state = NeoState()
+        val fake = FakeBridge()
+        state.browserBridge = fake
+        state.showBlockedPopup("example.com", "https://example.com/pop", queuedCount = 2)
+        assertEquals("example.com", state.blockedPopupDomain)
+        assertEquals("https://example.com/pop", state.blockedPopupUrl)
+        assertEquals(2, state.blockedPopupQueuedCount)
+        state.dismissBlockedPopup()
+        assertNull(state.blockedPopupDomain)
+        assertNull(state.blockedPopupUrl)
+        assertEquals(0, state.blockedPopupQueuedCount)
+        assertEquals(1, fake.dismissBlockedPopupCalls)
+        // The count resets on every action, not just Dismiss.
+        state.showBlockedPopup("example.com", queuedCount = 1)
+        state.showBlockedPopupOnce()
+        assertEquals(0, state.blockedPopupQueuedCount)
+        assertEquals(1, fake.showBlockedPopupCalls)
+        state.showBlockedPopup("example.com", queuedCount = 1)
+        state.allowBlockedPopupForSite()
+        assertEquals(0, state.blockedPopupQueuedCount)
+        assertEquals(1, fake.allowPopupsCalls)
+    }
+
+    @Test
     fun `add to home screen edits the name before pinning (spec 021 B-08)`() {
         val state = NeoState()
         val fake = FakeBridge()
@@ -980,6 +1009,20 @@ class NeoStateBrowserTest {
         state.dismissTabCreateFailed()
         assertFalse(state.tabCreateFailed)
         assertEquals(1, bridge.tabCreateFailedDismissCalls)
+    }
+
+    @Test
+    fun `tab creation failure carries the exception detail and clears it on dismiss (audit A7)`() {
+        val state = stateWithTab()
+        state.showTabCreateFailed("WebView constructor failed (IllegalStateException)")
+        assertTrue(state.tabCreateFailed)
+        assertEquals(
+            "WebView constructor failed (IllegalStateException)",
+            state.tabCreateFailedDetail,
+        )
+        state.dismissTabCreateFailed()
+        assertFalse(state.tabCreateFailed)
+        assertNull(state.tabCreateFailedDetail)
     }
 
     @Test

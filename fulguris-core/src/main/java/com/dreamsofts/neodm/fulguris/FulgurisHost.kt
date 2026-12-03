@@ -109,6 +109,19 @@ interface FulgurisHost {
     /** A tab started loading a page. */
     fun onPageStarted(tab: WebPageTab)
 
+    /**
+     * Re-arm ONLY the crash-loop startup marker for [tab] (spec 025
+     * §13, N2 residual, final re-audit tabs-crash 2026-12-03): the
+     * core calls this at the START of `onPageStarted`, before the
+     * fallible per-site settings work, so a throw later in the
+     * start still leaves the marker armed for that load. The full
+     * [onPageStarted] call at the end of the start re-arms again
+     * (idempotent) and does the rest of the start bookkeeping.
+     * Default no-op; the app host overrides it to re-arm SafeMode
+     * for the current tab.
+     */
+    fun rearmCrashMarker(tab: WebPageTab) = Unit
+
     /** A tab finished loading a page. */
     fun onPageFinished(tab: WebPageTab)
 
@@ -181,6 +194,21 @@ interface FulgurisHost {
 
     /** Show a short message (snackbar / toast). */
     fun showMessage(message: String)
+
+    /**
+     * Spec 025 H (§12) + 2026-12-03 gap audit A6/A7: tab-view
+     * construction failed (e.g. a broken system WebView throws from
+     * the WebView constructor) on a restore / duplicate / import /
+     * recover path — the non-cancelable tab-creation error dialog,
+     * with the exception detail ([detail] = error message +
+     * exception class, 1DM's dialog content). Its dismiss closes
+     * the browser when zero tabs remain. The default falls back to
+     * a plain message (hosts without the dialog surface); the app
+     * host overrides it with the real dialog.
+     */
+    fun onTabCreateFailed(detail: String?) {
+        showMessage(detail?.takeIf { it.isNotBlank() } ?: "The tab couldn't be created.")
+    }
 
     /** A `file://` URL was blocked: confirm before loading it.
      *  [onNegativeClick] runs when the user declines (used by the

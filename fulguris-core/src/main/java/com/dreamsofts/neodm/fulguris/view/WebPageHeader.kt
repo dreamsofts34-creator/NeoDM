@@ -51,6 +51,20 @@ class WebPageHeader(context: Context, newTabTitle: String? = null) {
         }
     }
 
+    /**
+     * Audit A6 (2026-12-03): the default title resolves lazily —
+     * the old eager `context.getString(R.string.action_new_tab)`
+     * ran at construction, so a missing string (or a
+     * resource-less environment) killed tab creation before the
+     * WebView even existed, and the tab-creation failure path
+     * could never be exercised for the real failure class (a
+     * throwing WebView constructor). The first [getTitle] resolves
+     * the same string and caches it; a supplied or set title still
+     * wins. Behaviour on device is unchanged.
+     */
+    private val appContext = context.applicationContext
+    private var title: String? = newTabTitle
+
     private var favicon: Bitmap = defaultFavicon!!
 
     /**
@@ -60,7 +74,6 @@ class WebPageHeader(context: Context, newTabTitle: String? = null) {
      */
     var hasCustomFavicon: Boolean = false
         private set
-    private var title = newTabTitle ?: context.getString(R.string.action_new_tab)
 
     /**
      * Set the current favicon to a new Bitmap.
@@ -86,7 +99,8 @@ class WebPageHeader(context: Context, newTabTitle: String? = null) {
      *
      * @return the non-null title.
      */
-    fun getTitle(): String = title
+    fun getTitle(): String =
+        title ?: appContext.getString(R.string.action_new_tab).also { title = it }
 
     /**
      * Set the current title to a new title. If the title is null, an empty title will be used.

@@ -57,8 +57,8 @@ object FacebookSource {
                 filename = name,
                 sizeBytes = link.sizeBytes,
                 durationMs = link.durationMs,
-                resolution = link.resolution,
-                language = link.language,
+                resolution = link.resolution ?: deriveResolutionFromFilename(name),
+                language = link.language ?: deriveLanguageFromFilename(name),
                 type = MediaKind.VIDEO,
                 selected = false,
             )

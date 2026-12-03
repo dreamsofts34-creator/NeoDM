@@ -136,6 +136,58 @@ class TabsManager @Inject constructor(
     var isInitialized = false
     private var postInitializationWorkList = mutableListOf<InitializationListener>()
 
+    /**
+     * Crash-loop guard (spec 025 §13): when true, [initializeTabs]
+     * drops the tab that was current when the previous process died
+     * from the restored session instead of re-loading it. The host
+     * sets this from `SafeMode.lastStartCrashed` before [setupTabs]
+     * runs; it is consumed once by [initializeTabs] (a later session
+     * switch re-reads the session file, so the flag must not leak
+     * into it). Default false — a normal start restores everything.
+     */
+    var dropCrashedTabOnRestore: Boolean = false
+
+    /**
+     * Spec 025 H (§13) + 2026-12-03 gap audit A1: the crash card's
+     * "Close browser" action deletes the saved tabs (1DM's
+     * `deleteSavedTabs` semantics). Once set, NO later save may
+     * re-persist them — [saveState] / [saveIfNeeded] delete instead
+     * of saving, and an already-launched async session write aborts
+     * — so the next launch cannot restore the crashed tab (the
+     * crash loop). Set by [deleteSavedTabs]; a normal start never
+     * sets it. Public like [dropCrashedTabOnRestore]: the host owns
+     * the close-browser action and the tests assert it.
+     */
+    var discardSavedTabs: Boolean = false
+
+    /**
+     * Spec 025 H (§13) + audit A1: deletes the saved tabs from
+     * disk NOW (the current session file + the legacy default
+     * session file + any in-flight temp/backup variants) and arms
+     * [discardSavedTabs] so a later save cannot resurrect them.
+     * The in-memory tabs are untouched — the activity finishes
+     * right after this, and the next launch finds no session to
+     * restore. Called by the host's `closeBrowser()` before it
+     * finishes the activity.
+     */
+    fun deleteSavedTabs() {
+        discardSavedTabs = true
+        deleteSessionFiles()
+    }
+
+    private fun deleteSessionFiles() {
+        val current = sessionsManager.currentSessionName()
+        if (current.isNotBlank()) {
+            val session = sessionsManager.fileNameFromSessionName(current)
+            FileUtils.deleteBundleInStorage(application, session)
+            FileUtils.deleteBundleInStorage(application, FILENAME_TEMP_PREFIX + current)
+            FileUtils.deleteBundleInStorage(application, FILENAME_BACKUP_PREFIX + current)
+        }
+        FileUtils.deleteBundleInStorage(application, FILENAME_SESSION_DEFAULT)
+        FileUtils.deleteBundleInStorage(application, FILENAME_TEMP_PREFIX + FILENAME_SESSION_DEFAULT)
+        FileUtils.deleteBundleInStorage(application, FILENAME_BACKUP_PREFIX + FILENAME_SESSION_DEFAULT)
+    }
+
     init {
 
         addTabNumberChangedListener {
@@ -275,23 +327,61 @@ class TabsManager @Inject constructor(
         val list = mutableListOf<WebPageTab>()
 
         if (host.isIncognito()) {
-            list.add(newTab(incognitoPageInitializer, NewTabPosition.END_OF_TAB_LIST))
+            // Audit A6: the incognito branch had no failure path —
+            // a throwing WebView constructor propagated uncaught.
+            // The dialog is the 1DM failure surface (its dismiss
+            // closes the browser when zero tabs remain).
+            runCatching { list.add(newTab(incognitoPageInitializer, NewTabPosition.END_OF_TAB_LIST)) }
+                .onFailure { ex ->
+                    FulgurisLog.e(ex, "Failed to create incognito tab")
+                    host.onTabCreateFailed(formatTabCreateFailureDetail(ex))
+                }
         } else {
             val tabInitializers = tryRestorePreviousTabs()
 
-            tabInitializers.forEach { initializer ->
+            // Crash-loop guard (spec 025 §13): the previous process
+            // died before its startup marker was cleared, so the tab
+            // that was current then is the prime crash suspect — drop
+            // it from the restore instead of loading its URL again
+            // (that is the loop: restore → load → crash → restore).
+            // The other tabs restore normally; the dropped tab's
+            // index leaves `savedRecentTabsIndices` too, so
+            // `setupTabs` switches to the previous tab (or home when
+            // nothing is left). One-shot: a session switch re-reads
+            // the file and must restore everything.
+            val (initializers, recentIndices) =
+                if (dropCrashedTabOnRestore) {
+                    dropCrashedCurrentTab(tabInitializers, savedRecentTabsIndices.toList())
+                } else {
+                    tabInitializers to savedRecentTabsIndices.toList()
+                }
+            dropCrashedTabOnRestore = false
+            savedRecentTabsIndices.clear()
+            savedRecentTabsIndices.addAll(recentIndices)
+            initializers.forEach { initializer ->
                 try {
                     list.add(newTab(initializer, NewTabPosition.END_OF_TAB_LIST))
                 } catch (ex: Throwable) {
                     FulgurisLog.e(ex, "Failed to create tab for ${initializer.url()}")
-                    // That's a corrupted session file, can happen when importing garbage.
-                    host.showMessage(application.getString(R.string.error_session_file_corrupted))
+                    // Audit A6: the restore path showed a toast for a
+                    // tab-view construction failure — 1DM shows the
+                    // non-cancelable tab-creation error dialog (with
+                    // the exception detail, A7) instead. A corrupt
+                    // session entry is the same failure class: the
+                    // tab could not be created.
+                    host.onTabCreateFailed(formatTabCreateFailureDetail(ex))
                 }
             }
 
             // Make sure we have one tab
             if (list.isEmpty()) {
-                list.add(newTab(homePageInitializer, NewTabPosition.END_OF_TAB_LIST))
+                // Audit A6: the home-tab fallback was unwrapped too —
+                // a broken WebView throws here just as on restore.
+                runCatching { list.add(newTab(homePageInitializer, NewTabPosition.END_OF_TAB_LIST)) }
+                    .onFailure { ex ->
+                        FulgurisLog.e(ex, "Failed to create home tab")
+                        host.onTabCreateFailed(formatTabCreateFailureDetail(ex))
+                    }
             }
         }
 
@@ -524,6 +614,12 @@ class TabsManager @Inject constructor(
     /**
      * Create and return a new tab. The tab is automatically added to the tabs list.
      *
+     * Audit A8 (2026-12-03): this used to insert inline while
+     * [newTabAt] sat unused (zero production callers). The position
+     * enum now resolves to an explicit index and the insert goes
+     * through [newTabAt] — one insertion path, one clamp rule
+     * ([clampTabInsertIndex]), for every tab creation.
+     *
      * @param tabInitializer the initializer to run on the tab after it's been created.
      * @return a valid initialized tab.
      */
@@ -531,38 +627,24 @@ class TabsManager @Inject constructor(
         tabInitializer: TabInitializer,
         newTabPosition: NewTabPosition
     ): WebPageTab {
-        FulgurisLog.i("New tab")
-        val tab = createTab(tabInitializer)
-
-        // Add our new tab at the specified position
         val currentIndex = indexOfCurrentTab()
-        when (newTabPosition) {
-            NewTabPosition.BEFORE_CURRENT_TAB -> {
-                if (currentIndex >= 0) {
-                    tabList.add(currentIndex, tab)
-                } else {
-                    tabList.add(tab)
-                }
-            }
-            NewTabPosition.AFTER_CURRENT_TAB -> {
-                if (currentIndex >= 0) {
-                    tabList.add(currentIndex + 1, tab)
-                } else {
-                    tabList.add(tab)
-                }
-            }
-            NewTabPosition.START_OF_TAB_LIST -> tabList.add(0, tab)
-            NewTabPosition.END_OF_TAB_LIST -> tabList.add(tab)
+        val index = when (newTabPosition) {
+            NewTabPosition.BEFORE_CURRENT_TAB -> if (currentIndex >= 0) currentIndex else tabList.size
+            NewTabPosition.AFTER_CURRENT_TAB -> if (currentIndex >= 0) currentIndex + 1 else tabList.size
+            NewTabPosition.START_OF_TAB_LIST -> 0
+            NewTabPosition.END_OF_TAB_LIST -> tabList.size
         }
-
-        tabNumberListeners.forEach { it(size()) }
-        return tab
+        return newTabAt(tabInitializer, index)
     }
 
     /**
      * Spec 025 H (§12): creates a tab at an explicit index — an
      * out-of-range index appends (1DM's rule: `i3 < 0` or `i3 >=
-     * size` → append, else insert at `i3`).
+     * size` → append, else insert at `i3`). Audit A8: this is the
+     * single insertion primitive — [newTab] resolves its position
+     * enum to an index and inserts here, so the explicit-index
+     * behaviour is exercised by every tab creation, not only by
+     * direct callers.
      */
     fun newTabAt(tabInitializer: TabInitializer, index: Int): WebPageTab {
         FulgurisLog.i("New tab")
@@ -669,6 +751,15 @@ class TabsManager @Inject constructor(
     fun saveState() {
         FulgurisLog.d("saveState")
 
+        // Spec 025 H (§13) + audit A1: the saved tabs were deleted
+        // (crash card "Close browser") — a later save must not
+        // resurrect them; delete (again — a save may already have
+        // been in flight) instead of writing.
+        if (discardSavedTabs) {
+            deleteSessionFiles()
+            return
+        }
+
         // Fix bug where all tabs would get lost
         // See: https://github.com/Slion/Fulguris/issues/193
         if (!isInitialized) {
@@ -713,6 +804,10 @@ class TabsManager @Inject constructor(
 
         // Write our bundle to disk
         iScopeThreadPool.launch {
+            // Audit A1: the saved tabs were deleted while this write
+            // was queued — abort, so the delete is not undone by a
+            // stale snapshot landing after it.
+            if (discardSavedTabs) return@launch
             val temp = FILENAME_TEMP_PREFIX + aName
             val backup = FILENAME_BACKUP_PREFIX + aName
             val session = sessionsManager.fileNameFromSessionName(aName)
@@ -863,11 +958,17 @@ class TabsManager @Inject constructor(
         iScopeMainThread.launch {
             delay(1L)
             val tabs = initializeTabs()
-            // At this point we always have at least one tab in the tab manager
+            // Audit A6: every restore can fail (a broken WebView
+            // throws on every construction) — an empty restore must
+            // not crash on `tabs.last()` below; the failure dialog
+            // is already showing, and its dismiss closes the browser
+            // when zero tabs remain (1DM's dismiss rule).
             host.notifyTabViewInitialized()
             host.updateTabNumber(size())
-            // Switch to persisted current tab
-            tabChanged(if (savedRecentTabsIndices.isNotEmpty()) savedRecentTabsIndices.last() else positionOf(tabs.last()), false, false)
+            if (tabs.isNotEmpty()) {
+                // Switch to persisted current tab
+                tabChanged(if (savedRecentTabsIndices.isNotEmpty()) savedRecentTabsIndices.last() else positionOf(tabs.last()), false, false)
+            }
         }
     }
 
@@ -1011,16 +1112,25 @@ class TabsManager @Inject constructor(
      */
     fun recoverClosedTab(show: Boolean = true) {
         closedTabs.popLast()?.let { bundle ->
-            TabModelFromBundle(bundle, application.createDefaultFavicon()).let {
-                if (it.url.isSpecialUrl()) {
-                    // That's a special URL
-                    newTab(tabInitializerForSpecialUrl(it.url), show)
-                } else {
-                    // That's an actual WebView bundle
-                    newTab(FreezableBundleInitializer(it), show)
+            // Audit A6: the closed-tab recovery had no failure path
+            // — a throwing WebView constructor propagated uncaught.
+            // The dialog is the 1DM failure surface; the entry stays
+            // popped (a retry re-opens it from Recently closed).
+            try {
+                TabModelFromBundle(bundle, application.createDefaultFavicon()).let {
+                    if (it.url.isSpecialUrl()) {
+                        // That's a special URL
+                        newTab(tabInitializerForSpecialUrl(it.url), show)
+                    } else {
+                        // That's an actual WebView bundle
+                        newTab(FreezableBundleInitializer(it), show)
+                    }
                 }
+                host.showMessage(application.getString(R.string.reopening_recent_tab))
+            } catch (ex: Throwable) {
+                FulgurisLog.e(ex, "Failed to recover closed tab")
+                host.onTabCreateFailed(formatTabCreateFailureDetail(ex))
             }
-            host.showMessage(application.getString(R.string.reopening_recent_tab))
         }
     }
 
@@ -1137,3 +1247,44 @@ fun clampTabInsertIndex(index: Int, size: Int): Int =
  */
 fun shouldPersistTabInSession(isIncognito: Boolean, excludeFromSession: Boolean): Boolean =
     !isIncognito && !excludeFromSession
+
+/**
+ * Crash-loop guard (spec 025 §13): drop the tab that was current
+ * when the previous process died from a restored session.
+ *
+ * [initializers] are the restored tabs in order;
+ * [recentIndices] are the persisted recent-tab indices into them
+ * (the LAST one is the current tab — the one whose load was in
+ * flight when the process died, 1DM's `delete from browser_tab_urls
+ * where tab_id = ?` applied to the current tab). Returns the
+ * surviving initializers + the re-indexed recent list (the dropped
+ * index removed, indices above it decremented). An empty/invalid
+ * current index (blank, -1, out of range) changes nothing — the
+ * restore proceeds as-is. Pure, so the guard is testable without a
+ * tab manager fixture.
+ */
+fun dropCrashedCurrentTab(
+    initializers: List<TabInitializer>,
+    recentIndices: List<Int>,
+): Pair<List<TabInitializer>, List<Int>> {
+    val current = recentIndices.lastOrNull() ?: return initializers to recentIndices
+    if (current < 0 || current >= initializers.size) return initializers to recentIndices
+    val kept = initializers.filterIndexed { index, _ -> index != current }
+    val keptRecent = recentIndices
+        .filter { it != current }
+        .map { if (it > current) it - 1 else it }
+    return kept to keptRecent
+}
+
+/**
+ * Spec 025 H (§12) + 2026-12-03 gap audit A7: the tab-creation
+ * failure dialog's detail — 1DM's dialog content is the error
+ * message + the exception class. A blank message falls back to the
+ * class name alone, so the dialog never shows an empty detail.
+ * Pure, so the format is testable without a tab manager fixture.
+ */
+fun formatTabCreateFailureDetail(ex: Throwable): String {
+    val message = ex.message?.trim().orEmpty()
+    val className = ex.javaClass.simpleName.ifBlank { "Exception" }
+    return if (message.isEmpty()) className else "$message ($className)"
+}

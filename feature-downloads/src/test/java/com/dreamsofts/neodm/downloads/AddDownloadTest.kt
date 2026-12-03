@@ -338,6 +338,8 @@ class AddDownloadTest {
         override suspend fun moveFile(id: Long, destinationFolder: String): FileOpResult = FileOpResult.Unavailable
         override suspend fun exportLinks(ids: List<Long>): List<Pair<String, String>> = emptyList()
         override suspend fun replaceUrlAndResume(id: Long, newUrl: String, fileName: String, folder: String?): Boolean = false
+        // Spec 025 §26 (`fileMissing`): the add sheet never scans published files.
+        override suspend fun scanMissingFiles(): Int = 0
 
         override suspend fun get(id: Long): com.dreamsofts.neodm.data.DownloadEntity? = null
 

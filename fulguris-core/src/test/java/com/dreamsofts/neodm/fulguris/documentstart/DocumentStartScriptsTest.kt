@@ -74,6 +74,18 @@ class DocumentStartScriptsTest {
         assertTrue(combined.contains("__ndm_text_selection_installed"))
         assertTrue(combined.contains("__ndm_hints_installed"))
         assertTrue(combined.contains("__ndm_ddos_installed"))
+        // Gap fix 2026-12-03 (A3/L-5): the WebRTC leak guard rides
+        // in every combined script, mask 127 included.
+        assertTrue(combined.contains("__ndm_webrtc_guard_installed"))
+    }
+
+    @Test
+    fun `every mask contains the webrtc guard and the blob registry`() {
+        for (mask in 0..127) {
+            val combined = DocumentStartScripts.getCombined(mask)
+            assertTrue("mask $mask must contain the blob registry", combined.contains("__ndm_blobs"))
+            assertTrue("mask $mask must contain the webrtc guard", combined.contains("__ndm_webrtc_guard_installed"))
+        }
     }
 
     @Test
@@ -126,6 +138,58 @@ class DocumentStartScriptsTest {
         assertTrue(script.contains("accept-charset"))
         assertTrue(script.contains("sec-"))
         assertTrue(script.contains("proxy-"))
+        // Gap fix 2026-12-03 (A6/A12/A13/D1/D2/D3): the prototype
+        // patch (no factory constructor), the overrideMimeType
+        // wrap, the byte-accurate cap, the per-send epoch, and the
+        // original-URL reporting.
+        assertTrue(script.contains("overrideMimeType"))
+        assertTrue(script.contains("prototype"))
+        assertTrue(script.contains("__ndm_xhr_state"))
+        assertTrue(script.contains("originalUrl"))
+        assertTrue(script.contains("reportedEpoch"))
+        assertTrue(script.contains("TextEncoder"))
+        assertTrue(script.contains("TextDecoder"))
+        assertTrue(script.contains("Promise.reject"))
+        assertFalse(script.contains("PatchedXHR"))
+    }
+
+    @Test
+    fun `the AJAX script carries the relay transport markers`() {
+        val script = DocumentStartScripts.AJAX_SCRIPT
+        // Gap fix 2026-12-03 (F-RELAY): the native relay object,
+        // the JS transport (detach / restore / send / abort /
+        // fetch) and the XHR state save/restore.
+        assertTrue(script.contains("__ndmWebResourceRelay"))
+        assertTrue(script.contains("takeNdmXhrRequestState"))
+        assertTrue(script.contains("restoreNdmXhrRequestState"))
+        assertTrue(script.contains("detachXHR"))
+        assertTrue(script.contains("restoreXHR"))
+        assertTrue(script.contains("sendXHR"))
+        assertTrue(script.contains("abortXHR"))
+        assertTrue(script.contains("abortDetachedXHR"))
+        assertTrue(script.contains("shouldRelay"))
+        assertTrue(script.contains("relayShouldRelay"))
+        assertTrue(script.contains("relayRegister"))
+        assertTrue(script.contains("relayAbort"))
+        assertTrue(script.contains("relayEligible"))
+        assertTrue(script.contains("relayRequestUrl"))
+        assertTrue(script.contains("relayMethod"))
+        // The relay object is created only when mode bit 4 is set.
+        assertTrue(script.contains("(mode & 4) !== 0"))
+        // The relay is NOT the VPN relay: no VPN/DNS reference.
+        assertFalse(script.contains("VPN"))
+        assertFalse(script.contains("vpn"))
+    }
+
+    @Test
+    fun `the WebRTC guard script carries the required markers`() {
+        val script = DocumentStartScripts.WEBRTC_GUARD_SCRIPT
+        assertTrue(script.contains("isWebRtcLeakProtectionEnabled"))
+        assertTrue(script.contains("__ndm_webrtc_guard_installed"))
+        assertTrue(script.contains("RTCPeerConnection"))
+        assertTrue(script.contains("webkitRTCPeerConnection"))
+        assertTrue(script.contains("SecurityError"))
+        assertTrue(script.contains("RTCPeerConnection is blocked for this site."))
     }
 
     @Test
@@ -202,6 +266,16 @@ class DocumentStartScriptsTest {
         assertTrue(script.contains("getMetadata"))
         assertTrue(script.contains("retain"))
         assertTrue(script.contains("release"))
+        // Gap fix 2026-12-03 (D4): a re-put is an LRU touch —
+        // `put` deletes the existing key before setting it, so the
+        // entry moves to the newest position instead of keeping
+        // its original insertion order.
+        val putAt = script.indexOf("put: function")
+        assertTrue(putAt >= 0)
+        val putBody = script.substring(putAt)
+        val deleteAt = putBody.indexOf("store.delete(key);")
+        val setAt = putBody.indexOf("store.set(key, entry);")
+        assertTrue(deleteAt >= 0 && setAt > deleteAt)
     }
 
     @Test

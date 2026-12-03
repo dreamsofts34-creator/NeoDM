@@ -180,6 +180,37 @@ class AdBlockFacadeTest {
     }
 
     @Test
+    fun `loadurl skip target resolves with the real page url (Gap 12)`() = runBlocking {
+        // The 4-arg form passes the page the navigation came FROM
+        // (here a news page) as the rule-matching context, instead
+        // of the tracker URL as its own page. The fixture rule has
+        // no domain restriction, so the target is the same — the
+        // point is the page URL is threaded, not dropped.
+        val dir = Files.createTempDirectory("neodm-facade-test").toFile()
+        try {
+            val store = FakeStore(dir)
+            val adBlock = facade(dir, store)
+            adBlock.start()
+            assertEquals(
+                "https://example.com",
+                adBlock.getUrlSkipTarget(
+                    "tab-1", "https://tracker.example.com/out?u=1",
+                    "https://news.example.com/article", false,
+                ),
+            )
+            assertEquals(
+                adBlock.getUrlSkipTarget("tab-1", "https://tracker.example.com/out?u=1", false),
+                adBlock.getUrlSkipTarget(
+                    "tab-1", "https://tracker.example.com/out?u=1",
+                    "https://tracker.example.com/out?u=1", false,
+                ),
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `whitelist exempts a page`() = runBlocking {
         val dir = Files.createTempDirectory("neodm-facade-test").toFile()
         try {

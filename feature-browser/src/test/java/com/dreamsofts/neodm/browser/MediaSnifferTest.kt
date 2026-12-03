@@ -7,6 +7,7 @@ import com.dreamsofts.neodm.network.ProbeResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -327,6 +328,104 @@ class MediaSnifferTest {
         assertFalse(sniffer.prepareServiceWorkerDownload(null, link) {})
     }
 
+    // ---- Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1) ----
+
+    @Test
+    fun markServedByServiceWorkerUpgradesTheStoredLink() {
+        val link = CapturedLink(
+            url = "https://cdn.example.com/clip.mp4",
+            pageUrl = "https://example.com/page",
+            kind = MediaKind.VIDEO,
+            mimeType = "video/mp4",
+            sizeBytes = 1024L,
+            filename = "clip.mp4",
+            origin = CaptureOrigin.INTERCEPT,
+        )
+        sniffer.addCapturedLink("tab-1", link)
+        assertFalse(sniffer.capturedLinksFor("tab-1").first().servedByServiceWorker)
+        sniffer.markServedByServiceWorker("tab-1", link.url)
+        val marked = sniffer.capturedLinksFor("tab-1").first()
+        assertTrue(marked.servedByServiceWorker)
+        assertEquals(CaptureOrigin.SERVICE_WORKER, marked.origin)
+        // The merge keeps the stored entry's other fields.
+        assertEquals("clip.mp4", marked.filename)
+        assertEquals(1024L, marked.sizeBytes)
+        // Idempotent: a second mark leaves the entry alone.
+        sniffer.markServedByServiceWorker("tab-1", link.url)
+        assertEquals(1, sniffer.capturedLinksFor("tab-1").size)
+    }
+
+    @Test
+    fun markServedByServiceWorkerIsANoOpWithoutAStoredLink() {
+        // No stored link for the URL (or the tab): nothing to mark,
+        // nothing crashes, no phantom link appears.
+        sniffer.markServedByServiceWorker("tab-9", "https://cdn.example.com/missing.mp4")
+        assertTrue(sniffer.capturedLinksFor("tab-9").isEmpty())
+    }
+
+    // ---- Spec 025 §4 (SW trigger fix 2026-12-03, R-1) ----
+    // The flag means the worker CAN serve the URL, not that it HAS:
+    // a link is marked at capture time when the tab's worker can
+    // serve it, so a first-seen link is SW-servable on first sight.
+
+    private fun servableLink() = CapturedLink(
+        url = "https://example.com/clip.mp4",
+        pageUrl = "https://example.com/page",
+        kind = MediaKind.VIDEO,
+        mimeType = "video/mp4",
+        sizeBytes = 1024L,
+        filename = "clip.mp4",
+        origin = CaptureOrigin.INTERCEPT,
+    )
+
+    @Test
+    fun captureMarksAServableLinkAtCaptureTime() {
+        val marking = MediaSniffer(swServable = { _, url -> url == "https://example.com/clip.mp4" })
+        marking.addCapturedLink("tab-1", servableLink())
+        val stored = marking.capturedLinksFor("tab-1").first()
+        assertTrue(stored.servedByServiceWorker)
+        assertEquals(CaptureOrigin.SERVICE_WORKER, stored.origin)
+        // The merge keeps the stored entry's other fields.
+        assertEquals("clip.mp4", stored.filename)
+        assertEquals(1024L, stored.sizeBytes)
+    }
+
+    @Test
+    fun captureLeavesANonServableLinkUnmarked() {
+        val marking = MediaSniffer(swServable = { _, _ -> false })
+        marking.addCapturedLink("tab-1", servableLink())
+        val stored = marking.capturedLinksFor("tab-1").first()
+        assertFalse(stored.servedByServiceWorker)
+        assertEquals(CaptureOrigin.INTERCEPT, stored.origin)
+    }
+
+    @Test
+    fun captureTimeMarkSurvivesAnUpgrade() {
+        val marking = MediaSniffer(swServable = { _, _ -> true })
+        marking.addCapturedLink("tab-1", servableLink())
+        // A later probe capture upgrades the MIME/size but must not
+        // drop the mark (the merge ORs the flag; SERVICE_WORKER
+        // outranks PROBE as the origin).
+        marking.addCapturedLink(
+            "tab-1",
+            servableLink().copy(origin = CaptureOrigin.PROBE, sizeBytes = 2048L),
+        )
+        val stored = marking.capturedLinksFor("tab-1").first()
+        assertEquals(1, marking.capturedLinksFor("tab-1").size)
+        assertTrue(stored.servedByServiceWorker)
+        assertEquals(CaptureOrigin.SERVICE_WORKER, stored.origin)
+        assertEquals(2048L, stored.sizeBytes)
+    }
+
+    @Test
+    fun throwingServabilityPredicateNeverBreaksCapture() {
+        val marking = MediaSniffer(swServable = { _, _ -> throw RuntimeException("boom") })
+        val stored = marking.addCapturedLink("tab-1", servableLink())
+        assertNotNull(stored)
+        assertFalse(stored!!.servedByServiceWorker)
+        assertEquals(1, marking.capturedLinksFor("tab-1").size)
+    }
+
     @Test
     fun playlistDurationSumsExtinf() {
         assertEquals(15_500L, MediaSniffer.parsePlaylistDurationMs("#EXTM3U\n#EXTINF:10.0,\na\n#EXTINF:5.5,\nb\n"))
@@ -360,5 +459,60 @@ class MediaSnifferTest {
         val scoped = MediaSniffer(scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default))
         val job = scoped.executeOnService { throw RuntimeException("boom") }
         runBlocking { job?.join() }
+    }
+
+    // ---- Gap fix 2026-12-03 (Gap 5): fragments never listed ----
+
+    @Test
+    fun tsFragmentRecordIsNotCapturedEvenWithAMediaHint() {
+        // The leak: the pipeline maps `.ts` to a MEDIA hint, and
+        // the old `classifyKind` trusted the hint — the fragment
+        // landed in the media sheet / Grabber as a "video".
+        assertNull(sniffer.observeRecord("tab-a", record("https://cdn.example.com/seg0.ts")))
+        assertTrue(sniffer.capturedLinksFor("tab-a").isEmpty())
+    }
+
+    @Test
+    fun m4sFragmentRecordIsNotCapturedEvenWithAVideoMime() {
+        assertNull(sniffer.classifyKind("https://cdn.example.com/seg0.m4s", ResourceTypeHint.MEDIA, "video/iso.segment"))
+        assertNull(sniffer.observeRecord("tab-a", record("https://cdn.example.com/seg0.m4s")))
+        assertTrue(sniffer.capturedLinksFor("tab-a").isEmpty())
+    }
+
+    @Test
+    fun fragmentGuardDoesNotBlockRealMedia() {
+        assertEquals(MediaKind.VIDEO, sniffer.classifyKind("https://cdn.example.com/clip.mp4", ResourceTypeHint.MEDIA, "video/mp4"))
+        assertEquals(MediaKind.PLAYLIST, sniffer.classifyKind("https://cdn.example.com/stream.m3u8", null, "application/vnd.apple.mpegurl"))
+    }
+
+    // ---- Gap fix 2026-12-03 (Gap 6): captured request headers ----
+
+    @Test
+    fun ajaxMediaLinkCarriesTheCapturedRequestHeaders() {
+        val sink = sniffer.captureSink("tab-a")
+        sink.onMediaLinkFound(
+            "https://cdn.example.com/clip.mp4",
+            "clip.mp4",
+            "video/mp4",
+            12_345L,
+            "https://example.com/page",
+            mapOf("Authorization" to "Bearer abc"),
+        )
+        val link = sniffer.capturedLinksFor("tab-a").single()
+        assertEquals("Bearer abc", link.headers["Authorization"])
+    }
+
+    @Test
+    fun ajaxPlaylistCarriesTheCapturedRequestHeaders() {
+        val sink = sniffer.captureSink("tab-a")
+        sink.onPlaylistFound(
+            "https://cdn.example.com/stream.m3u8",
+            "#EXTM3U\n",
+            "application/vnd.apple.mpegurl",
+            "https://example.com/page",
+            mapOf("Referer" to "https://example.com/"),
+        )
+        val link = sniffer.capturedLinksFor("tab-a").single()
+        assertEquals("https://example.com/", link.headers["Referer"])
     }
 }

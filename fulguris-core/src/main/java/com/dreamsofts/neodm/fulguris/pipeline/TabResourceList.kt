@@ -98,4 +98,30 @@ class TabResourceList {
             resourcesInternal.add(record)
         }
     }
+
+    /**
+     * The guarded restore (spec 025 §9.1, gap fix 2026-12-03,
+     * Gap 9): restores the snapshot after a download is confirmed,
+     * but ONLY when the download's own navigation cleared the list
+     * — the current list holds at most the download record (or
+     * nothing) and a snapshot exists. That is the state a download
+     * tap leaves: the main-frame navigation attempt snapshots the
+     * page's resources and clears the list, the download record is
+     * the only entry (or nothing was recorded), and the restore
+     * brings the page's resources back with the download record
+     * kept. When the page's resources are still live (an overlay /
+     * SW / refresh capture with no navigation), there is nothing to
+     * restore — an unconditional restore would WIPE the live list
+     * and replace it with the previous page's snapshot, so the list
+     * is left alone. Returns true when the snapshot was restored.
+     */
+    @Synchronized
+    fun restoreAfterDownloadConfirmIfCleared(record: InterceptedResource): Boolean {
+        val cleared = lastResourcesInternal.isNotEmpty() &&
+            (resourcesInternal.isEmpty() ||
+                (resourcesInternal.size == 1 && resourcesInternal[0].url == record.url))
+        if (!cleared) return false
+        restoreFromLastAfterDownloadConfirm(record)
+        return true
+    }
 }

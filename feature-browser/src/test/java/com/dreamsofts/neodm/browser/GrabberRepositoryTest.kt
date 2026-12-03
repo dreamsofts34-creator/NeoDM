@@ -179,6 +179,105 @@ class GrabberRepositoryTest {
     }
 
     @Test
+    fun search4kTokenMatchesFilenameAndExplicitResolution() {
+        val grabber = repo()
+        grabber.addAll(
+            tabId,
+            listOf(
+                file("https://cdn.example.com/movie4k.mp4", filename = "movie.4k.mp4", resolution = null, language = null),
+                file("https://cdn.example.com/clip2160.mp4", filename = "clip.3840x2160.mp4", resolution = null, language = null),
+                file("https://cdn.example.com/plain.mp4", filename = "plain.mp4", resolution = "3840x2160", language = null),
+                file("https://cdn.example.com/show.mp4", filename = "show.1080p.mp4", resolution = null, language = null),
+            ),
+        )
+        // The 4K file (filename token), the 3840x2160 file (filename
+        // dimensions), and the file whose resolution is stored as
+        // 3840x2160 — but not the 1080p file.
+        val fourK = grabber.search(tabId, "4k")
+        assertEquals(3, fourK.size)
+        assertTrue(fourK.any { it.filename == "movie.4k.mp4" })
+        assertTrue(fourK.any { it.filename == "clip.3840x2160.mp4" })
+        assertTrue(fourK.any { it.filename == "plain.mp4" })
+        assertEquals(3, grabber.search(tabId, "4K").size)
+        assertEquals(3, grabber.search(tabId, "2160p").size)
+        assertEquals(1, grabber.search(tabId, "1080p").size)
+    }
+
+    @Test
+    fun searchLangTokenMatchesFilename() {
+        val grabber = repo()
+        grabber.addAll(
+            tabId,
+            listOf(
+                file("https://cdn.example.com/movie.mp4", filename = "movie.en.srt", resolution = null, language = null),
+                file("https://cdn.example.com/film.mp4", filename = "film.fr.1080p.mp4", resolution = null, language = null),
+                file("https://cdn.example.com/clip.mp4", filename = "clip.eng.720p.mp4", resolution = null, language = null),
+                file("https://cdn.example.com/doc.mp4", filename = "doc.german.1080p.mp4", resolution = null, language = null),
+                file("https://cdn.example.com/show.mp4", filename = "show.1080p.mp4", resolution = null, language = null),
+                file("https://cdn.example.com/it.mp4", filename = "It.2017.1080p.mp4", resolution = null, language = null),
+                file("https://cdn.example.com/plain.mp4", filename = "plain.mp4", resolution = null, language = "fr"),
+            ),
+        )
+        // 2-letter, 3-letter (normalised to 639-1), and full-name
+        // filename tags all match; a stored language still matches.
+        assertEquals(2, grabber.search(tabId, "lang:en").size)
+        assertEquals(2, grabber.search(tabId, "lang:fr").size)
+        assertEquals(1, grabber.search(tabId, "lang:de").size)
+        assertEquals(0, grabber.search(tabId, "lang:es").size)
+        // "It" is the title, not an Italian tag (first-token guard).
+        assertEquals(0, grabber.search(tabId, "lang:it").size)
+    }
+
+    @Test
+    fun search720p1080pFilenameFallbackIntact() {
+        val grabber = repo()
+        grabber.addAll(
+            tabId,
+            listOf(
+                file("https://cdn.example.com/a.mp4", filename = "a.1080p.mp4", resolution = null, language = null),
+                file("https://cdn.example.com/b.mp4", filename = "b.720p.mp4", resolution = null, language = null),
+                file("https://cdn.example.com/c.mp4", filename = "c.mp4", resolution = null, language = null),
+            ),
+        )
+        assertEquals(1, grabber.search(tabId, "1080p").size)
+        assertEquals(1, grabber.search(tabId, "720p").size)
+        assertEquals(0, grabber.search(tabId, "4k").size)
+        assertEquals(3, grabber.search(tabId, "").size)
+    }
+
+    @Test
+    fun refreshFromSnifferPopulatesResolutionAndLanguageFromFilename() {
+        val sniffer = MediaSniffer()
+        sniffer.observeRecord(tabId, record("https://cdn.example.com/movie.2160p.en.mp4"))
+        val grabber = GrabberRepository(sniffer, null)
+        grabber.refreshFromSniffer(tabId)
+        val files = grabber.filesFor(tabId)
+        assertEquals(1, files.size)
+        assertEquals("2160p", files[0].resolution)
+        assertEquals("en", files[0].language)
+        assertEquals(1, grabber.search(tabId, "4k").size)
+        assertEquals(1, grabber.search(tabId, "lang:en").size)
+    }
+
+    @Test
+    fun deriveResolutionAndLanguageFromFilename() {
+        assertEquals("3840x2160", deriveResolutionFromFilename("movie.4k.mp4"))
+        assertEquals("3840x2160", deriveResolutionFromFilename("clip.3840x2160.mp4"))
+        assertEquals("1080p", deriveResolutionFromFilename("show.1080p.mp4"))
+        assertEquals("3840x2160", deriveResolutionFromFilename("film.UHD.mkv"))
+        assertEquals("7680x4320", deriveResolutionFromFilename("film.8k.mkv"))
+        assertEquals(null, deriveResolutionFromFilename("show.1080px.mp4"))
+        assertEquals(null, deriveResolutionFromFilename("a4k.mp4"))
+        assertEquals(null, deriveResolutionFromFilename("plain.mp4"))
+        assertEquals("en", deriveLanguageFromFilename("movie.en.srt"))
+        assertEquals("en", deriveLanguageFromFilename("clip.eng.720p.mp4"))
+        assertEquals("de", deriveLanguageFromFilename("doc.german.1080p.mp4"))
+        assertEquals("fr", deriveLanguageFromFilename("film [fr].mp4"))
+        assertEquals(null, deriveLanguageFromFilename("It.2017.1080p.mp4"))
+        assertEquals(null, deriveLanguageFromFilename("plain.mp4"))
+    }
+
+    @Test
     fun filterMatchesSizeBoundsAndNeverExcludesUnknown() {
         val grabber = repo()
         grabber.addAll(

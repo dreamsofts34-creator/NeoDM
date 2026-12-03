@@ -914,6 +914,255 @@ class EngineHarnessTest {
         }
     }
 
+    // ---- Spec 025 gap-fix (2026-12-03, P0): progress events must
+    // never stall the download. The event bus used to be a
+    // SUSPEND-overflow flow, so a Progress emit could suspend a worker
+    // — inside maybeEmit holding its mutex (segment path) or inside
+    // the read loop (single-stream path; playlist shares it via
+    // host.emit).
+    //
+    // Measured correction to the audit's mechanism (2026-12-03,
+    // standalone probes on kotlinx-coroutines 1.11.0 = the project's
+    // version): a SUSPEND-overflow SharedFlow with replay=0 does NOT
+    // suspend the emitter when NOBODY is collecting — unconsumed
+    // values are dropped, so 300 emits into a 256-event bus complete
+    // with no collector. The stall needs a LIVE, SLOW collector: with
+    // a collector taking one event per 500 ms the same 300 emits time
+    // out. In production the collectors are the detail screen (while
+    // open) and the two notifiers (LinkExpired/CaptivePortal); a
+    // stalled or overloaded one is what parks the worker. The fix
+    // (DROP_OLDEST + tryEmit for Progress) removes the stall for every
+    // consumer speed, including none.
+    //
+    // These tests force the overflow deterministically instead of
+    // waiting minutes. The emit rate is bounded by the READ rate (an
+    // emit happens at most once per read chunk), so a throttled
+    // download does NOT overflow: one slow worker reads ~8 chunks/s
+    // and emits ~50 events total (a 2 ms-tick throttled run passes
+    // even pre-fix — measured 2026-12-03). The reliable lever is the
+    // opposite: a FAST download with a 0 ms progress tick and LOW-tier
+    // 32 KiB read buffers, so EVERY chunk read emits — 64 MiB / 32 KiB
+    // = 2048 emits (8x the 256-event bus) on the segmented path,
+    // 16 MiB / 32 KiB = 512 on single-stream. Re-splitting is off so
+    // a parked victim cannot be rescued by a thief, and the stall
+    // watchdog is set past every timeout so it cannot mask the stall
+    // by restarting the parked worker.
+    //
+    // The DISCRIMINATING tests are the slow-consumer ones: pre-fix the
+    // worker advances one 32 KiB chunk per collector tick (500 ms),
+    // so its ~14 MiB remainder needs ~220 s (segment) / ~8 MiB in
+    // ~128 s (single-stream) and withTimeout fires; post-fix both
+    // complete in seconds. The no-consumer tests pass pre- and
+    // post-fix (nothing ever blocks with no collector) and stay as
+    // guards that an overflowing bus still completes the download.
+
+    /** A fast multi-MiB download on its own fake server (the shared 1 MiB server stays single-stream). */
+    private fun overflowKit(fileSize: Long): Pair<FakeHarness, EngineTestKit> {
+        val overflowServer = FakeHarness(size = fileSize)
+        val overflowKit = EngineTestKit(
+            overflowServer,
+            // LOW tier: 32 KiB read buffers (more reads per MiB) +
+            // 0 ms progress tick (every read emits) + no re-splitting
+            // (a stalled worker's segment is never stolen) + a stall
+            // watchdog past every test timeout (it must not mask the
+            // stall by restarting the parked worker).
+            deviceProfile = DeviceProfile(DeviceTier.LOW, 3_000).copy(progressTickIntervalMs = 0),
+            stallWatchdogThresholdMs = 300_000,
+            resplittingEnabled = false,
+        )
+        return overflowServer to overflowKit
+    }
+
+    /**
+     * Runs one overflowing download with a collector that takes 500 ms
+     * per Progress event (a stalled/overloaded UI). Returns the
+     * collected Progress events. Pre-fix the emitting worker parks
+     * behind the slow collector and the download never finishes;
+     * post-fix the engine never blocks on delivery and it completes.
+     * No assertion here on the final emission equalling the file size:
+     * a slow collector legitimately receives a subsample.
+     */
+    private suspend fun runWithSlowConsumer(
+        overflowServer: FakeHarness,
+        overflowKit: EngineTestKit,
+        url: String,
+        requestedConnections: Int?,
+        timeoutMs: Long,
+    ): Pair<Long, List<DownloadEvent.Progress>> {
+        val progress = java.util.Collections.synchronizedList(mutableListOf<DownloadEvent.Progress>())
+        val id = overflowKit.engine.enqueue(
+            EnqueueRequest(url, requestedConnections = requestedConnections),
+        )
+        val collectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            overflowKit.engine.observe(id).collect { event ->
+                if (event is DownloadEvent.Progress) {
+                    progress.add(event)
+                    delay(500)
+                }
+            }
+        }
+        try {
+            withTimeout(timeoutMs) {
+                while (overflowKit.repository.get(id)?.status != DownloadStatus.COMPLETED) delay(50)
+            }
+        } finally {
+            collectJob.cancel()
+        }
+        return id to progress.toList()
+    }
+
+    private fun assertProgressMonotonic(progress: List<DownloadEvent.Progress>) {
+        assertTrue("at least one Progress emission expected", progress.isNotEmpty())
+        var maxSeen = 0L
+        for (event in progress) {
+            assertTrue(
+                "progress must never decrease (saw ${event.downloadedBytes} after $maxSeen)",
+                event.downloadedBytes >= maxSeen,
+            )
+            maxSeen = maxOf(maxSeen, event.downloadedBytes)
+        }
+    }
+
+    @Test
+    fun `segmented download completes with no progress consumer - overflowing the event bus never stalls workers`() = runBlocking {
+        val (overflowServer, overflowKit) = overflowKit(64 * miB)
+        try {
+            // No observe(id) collector anywhere: ~2048 Progress emits
+            // into a 256-event bus nobody reads. Passes pre- and
+            // post-fix (an unconsumed SharedFlow drops values); kept
+            // as the guard that an overflowing bus still completes.
+            val id = overflowKit.engine.enqueue(
+                EnqueueRequest(overflowServer.url("range-ok"), requestedConnections = 4),
+            )
+            withTimeout(120_000) {
+                while (overflowKit.repository.get(id)?.status != DownloadStatus.COMPLETED) delay(50)
+            }
+            val row = overflowKit.repository.get(id)!!
+            assertEquals(overflowServer.expectedHash(1), row.actualHash)
+            assertEquals(overflowServer.fileSize(), row.downloadedBytes)
+            assertTrue(
+                "must have run segmented (got ${overflowKit.repository.getSegments(id).size} segments)",
+                overflowKit.repository.getSegments(id).size >= 4,
+            )
+        } finally {
+            overflowKit.close()
+            overflowServer.close()
+        }
+    }
+
+    @Test
+    fun `single-stream download completes with no progress consumer - overflowing the event bus never stalls the read loop`() = runBlocking {
+        val (overflowServer, overflowKit) = overflowKit(16 * miB)
+        try {
+            // "no-range" serves AcceptRanges: none, so the 16 MiB file
+            // stays single-stream: ~512 Progress emits into a 256-event
+            // bus nobody reads. Same guard as the segmented case above.
+            val id = overflowKit.engine.enqueue(EnqueueRequest(overflowServer.url("no-range")))
+            withTimeout(60_000) {
+                while (overflowKit.repository.get(id)?.status != DownloadStatus.COMPLETED) delay(50)
+            }
+            val row = overflowKit.repository.get(id)!!
+            assertEquals(overflowServer.expectedHash(1), row.actualHash)
+            assertEquals(overflowServer.fileSize(), row.downloadedBytes)
+        } finally {
+            overflowKit.close()
+            overflowServer.close()
+        }
+    }
+
+    @Test
+    fun `segmented download completes with a slow progress consumer - the engine never blocks on delivery`() = runBlocking {
+        val (overflowServer, overflowKit) = overflowKit(64 * miB)
+        try {
+            // THE discriminating segment test: a collector taking
+            // 500 ms per event. Pre-fix the worker parked inside
+            // maybeEmit (holding its mutex) after the 256-event bus
+            // filled, advancing one 32 KiB chunk per collector tick —
+            // its ~14 MiB remainder needs ~220 s, so withTimeout fires.
+            // Post-fix tryEmit/DROP_OLDEST never parks the worker.
+            val (id, progress) = runWithSlowConsumer(
+                overflowServer, overflowKit,
+                overflowServer.url("range-ok"), requestedConnections = 4, timeoutMs = 120_000,
+            )
+            val row = overflowKit.repository.get(id)!!
+            assertEquals(overflowServer.expectedHash(1), row.actualHash)
+            assertEquals(overflowServer.fileSize(), row.downloadedBytes)
+            assertTrue(
+                "must have run segmented (got ${overflowKit.repository.getSegments(id).size} segments)",
+                overflowKit.repository.getSegments(id).size >= 4,
+            )
+            assertProgressMonotonic(progress)
+        } finally {
+            overflowKit.close()
+            overflowServer.close()
+        }
+    }
+
+    @Test
+    fun `single-stream download completes with a slow progress consumer - the engine never blocks on delivery`() = runBlocking {
+        val (overflowServer, overflowKit) = overflowKit(16 * miB)
+        try {
+            // THE discriminating single-stream test: same slow
+            // collector. Pre-fix the read loop parked on the emit,
+            // advancing 32 KiB per 500 ms tick — the ~8 MiB remainder
+            // needs ~128 s, so withTimeout fires. Post-fix it finishes
+            // in seconds.
+            val (id, progress) = runWithSlowConsumer(
+                overflowServer, overflowKit,
+                overflowServer.url("no-range"), requestedConnections = null, timeoutMs = 60_000,
+            )
+            val row = overflowKit.repository.get(id)!!
+            assertEquals(overflowServer.expectedHash(1), row.actualHash)
+            assertEquals(overflowServer.fileSize(), row.downloadedBytes)
+            assertProgressMonotonic(progress)
+        } finally {
+            overflowKit.close()
+            overflowServer.close()
+        }
+    }
+
+    @Test
+    fun `progress still reaches a consumer while the event bus overflows`() = runBlocking {
+        val (overflowServer, overflowKit) = overflowKit(64 * miB)
+        val progress = java.util.Collections.synchronizedList(mutableListOf<DownloadEvent.Progress>())
+        try {
+            // Same overflowing segmented download, but with a collector
+            // attached (detail screen open): progress must still arrive,
+            // monotonic, ending at the whole file. The fix drops only
+            // what nobody reads.
+            val id = overflowKit.engine.enqueue(
+                EnqueueRequest(overflowServer.url("range-ok"), requestedConnections = 4),
+            )
+            val collectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                overflowKit.engine.observe(id).collect { event ->
+                    if (event is DownloadEvent.Progress) progress.add(event)
+                }
+            }
+            try {
+                withTimeout(120_000) {
+                    while (overflowKit.repository.get(id)?.status != DownloadStatus.COMPLETED) delay(50)
+                }
+            } finally {
+                collectJob.cancel()
+            }
+            val row = overflowKit.repository.get(id)!!
+            assertEquals(overflowServer.expectedHash(1), row.actualHash)
+            assertTrue("at least one Progress emission expected", progress.isNotEmpty())
+            var maxSeen = 0L
+            for (event in progress) {
+                assertTrue(
+                    "progress must never decrease (saw ${event.downloadedBytes} after $maxSeen)",
+                    event.downloadedBytes >= maxSeen,
+                )
+                maxSeen = maxOf(maxSeen, event.downloadedBytes)
+            }
+            assertEquals("the final emission must be the whole file", overflowServer.fileSize(), progress.last().downloadedBytes)
+        } finally {
+            overflowKit.close()
+            overflowServer.close()
+        }
+    }
+
     @Test
     fun `progress emissions carry the post-split segment table`() = runBlocking {
         requireRealHarness()

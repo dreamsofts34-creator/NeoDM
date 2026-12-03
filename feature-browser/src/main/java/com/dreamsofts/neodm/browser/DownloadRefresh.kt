@@ -46,6 +46,12 @@ object DownloadRefresh {
             .setRefererOriginal(download.refererOriginal)
             .setContentDisposition(captured.contentDisposition)
             .setRefreshDownloadId(download.id)
+            // Spec 025 §10 (final re-audit F-1, 2026-12-03): the
+            // capture's SW drain rides the editor info — the
+            // confirm hands it to the engine, a dismiss closes it.
+            .setServiceWorker(captured.swPrepared != null)
+            .setPreparedId(captured.swPrepared?.id)
+            .setSwPrepared(captured.swPrepared)
             .build()
     }
 
@@ -73,6 +79,12 @@ object DownloadRefresh {
             .setContentDisposition(captured.contentDisposition)
             .setRefreshDownloadId(info.refreshDownloadId)
             .setFolder(info.folder)
+            // Spec 025 §10 (final re-audit F-1, 2026-12-03): the
+            // capture's SW drain rides the editor info — the
+            // confirm hands it to the engine, a dismiss closes it.
+            .setServiceWorker(captured.swPrepared != null)
+            .setPreparedId(captured.swPrepared?.id)
+            .setSwPrepared(captured.swPrepared)
             .build()
     }
 

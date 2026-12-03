@@ -89,4 +89,22 @@ class BrowserPrefsSiteSettingsTest {
         assertEquals(SiteSettings().cookies, back.cookies)
         assertEquals(SiteSettings().httpsEverywhere, back.httpsEverywhere)
     }
+
+    @Test
+    fun `get walks up to a parent domain setting (B3)`() = runBlocking {
+        // A setting stored for `example.com` applies to
+        // `a.b.example.com` (and `b.example.com`); an exact-host
+        // row still wins over the parent.
+        val prefs = store("site-settings-walkup")
+        prefs.set("example.com", SiteSettings(javaScriptEnabled = false, textZoom = 150))
+        assertEquals(false, prefs.get("a.b.example.com").javaScriptEnabled)
+        assertEquals(150, prefs.get("a.b.example.com").textZoom)
+        assertEquals(false, prefs.get("b.example.com").javaScriptEnabled)
+        // An exact row wins over the parent row.
+        prefs.set("a.b.example.com", SiteSettings(javaScriptEnabled = true, textZoom = 100))
+        assertEquals(true, prefs.get("a.b.example.com").javaScriptEnabled)
+        assertEquals(100, prefs.get("a.b.example.com").textZoom)
+        // An unrelated host gets the defaults, not the parent's.
+        assertEquals(SiteSettings(), prefs.get("other.org"))
+    }
 }

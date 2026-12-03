@@ -3,11 +3,14 @@ package com.dreamsofts.neodm.neo
 import com.dreamsofts.neodm.browser.CapturedDownload
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.SourceType
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -48,6 +51,22 @@ class BrowserRefreshCoordinatorTest {
         assertEquals("Download", info.folder)
         assertEquals("https://example.com/page", info.referer)
         assertEquals(7L, info.refreshDownloadId)
+    }
+
+    @Test
+    fun attachmentForMarksAServiceWorkerServedRow() {
+        // Spec 025 §10 (final re-audit F-1, 2026-12-03): the
+        // attachment describes the OLD download — its SW flag is
+        // the old row's source. No live Prepared exists when the
+        // tab opens, so preparedId stays null (the hand-off
+        // attaches the live Prepared at capture time).
+        val coordinator = BrowserRefreshCoordinator()
+        val sw = coordinator.attachmentFor(entity().copy(sourceType = SourceType.SERVICE_WORKER))
+        assertTrue(sw.isServiceWorker)
+        assertNull(sw.preparedId)
+        val plain = coordinator.attachmentFor(entity())
+        assertFalse(plain.isServiceWorker)
+        assertNull(plain.preparedId)
     }
 
     @Test
@@ -120,5 +139,45 @@ class BrowserRefreshCoordinatorTest {
     @Test
     fun refreshReturnsNullWhenTabCannotOpen() = runTest {
         assertNull(BrowserRefreshCoordinator().refresh(entity()))
+    }
+
+    // ---- Spec 025 §4/§9 (gap fix 2026-12-03, Gap 15) ----
+
+    @Test
+    fun batchOpenerOpensOneTabPerDownloadWithItsOwnManualSession() {
+        val coordinator = BrowserRefreshCoordinator()
+        var n = 0
+        coordinator.openReferrerPage = { _, _ -> "tab-${++n}" }
+        val tabs = coordinator.openRefreshTabsForBatch(listOf(entity(7), entity(8), entity(9)))
+        assertEquals(listOf("tab-1", "tab-2", "tab-3"), tabs)
+        assertEquals(7L, coordinator.sessionForTab("tab-1")?.downloadId)
+        assertEquals(8L, coordinator.sessionForTab("tab-2")?.downloadId)
+        assertEquals(9L, coordinator.sessionForTab("tab-3")?.downloadId)
+        assertEquals(false, coordinator.sessionForTab("tab-1")?.auto)
+        assertEquals(false, coordinator.sessionForTab("tab-2")?.auto)
+        assertEquals(false, coordinator.sessionForTab("tab-3")?.auto)
+    }
+
+    @Test
+    fun batchOpenerKeepsPositionsAlignedWhenATabCannotOpen() {
+        val coordinator = BrowserRefreshCoordinator()
+        var n = 0
+        coordinator.openReferrerPage = { _, _ ->
+            n++
+            // The second download's referer tab cannot open.
+            if (n == 2) null else "tab-$n"
+        }
+        val tabs = coordinator.openRefreshTabsForBatch(listOf(entity(7), entity(8), entity(9)))
+        assertEquals(listOf("tab-1", null, "tab-3"), tabs)
+        assertEquals(7L, coordinator.sessionForTab("tab-1")?.downloadId)
+        assertNull(coordinator.sessionForTab("tab-2"))
+        assertEquals(9L, coordinator.sessionForTab("tab-3")?.downloadId)
+    }
+
+    @Test
+    fun batchOpenerWithNoDownloadsOpensNothing() {
+        val coordinator = BrowserRefreshCoordinator()
+        coordinator.openReferrerPage = { _, _ -> "tab-1" }
+        assertEquals(emptyList<String?>(), coordinator.openRefreshTabsForBatch(emptyList()))
     }
 }

@@ -51,6 +51,10 @@ class SiteSettingsDefaultsTest {
         assertEquals(false, defaults.blockWebsite)
         assertEquals(false, defaults.blockImages)
         assertEquals(0, defaults.popupHandling)
+        // Spec 025 relay activation (2026-12-03, §3.1): the
+        // AJAX-override mode defaults to 1 (capture-only, today's
+        // behaviour) — bit 4 (relay) is opt-in per site.
+        assertEquals(1, defaults.ajaxOverrideMode)
         // Spec 025 Batch F (§5 rows 22–24): capture on by default
         // (1DM's m9076 default true — DECOMPILE.md:258). Batch A's
         // false would leave the Grabber permanently empty.
@@ -86,11 +90,14 @@ class SiteSettingsDefaultsTest {
             darkMode = true,
             cookies = false,
             ignoreSSLErrors = true,
+            ajaxOverrideMode = 5,
         )
         assertTrue(settings.blockImages)
         assertEquals(2, settings.useragent)
         assertTrue(settings.darkMode)
         assertFalse(settings.cookies)
         assertTrue(settings.ignoreSSLErrors)
+        // Relay activation (§3.1): capture + relay bits together.
+        assertEquals(5, settings.ajaxOverrideMode)
     }
 }

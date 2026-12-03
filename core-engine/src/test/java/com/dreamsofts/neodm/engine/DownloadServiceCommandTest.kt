@@ -4,6 +4,7 @@ import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.network.ProbeResult
 import com.dreamsofts.neodm.runtime.CredentialRef
+import com.dreamsofts.neodm.runtime.InMemoryCredentialStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
@@ -75,6 +76,7 @@ class DownloadServiceCommandTest {
         retryCount: Int = 0,
         nextRetryAt: Long? = null,
         systemDownloadId: Long? = null,
+        cookieRef: String? = null,
     ): Long = repository.insert(
         DownloadEntity(
             url = "http://127.0.0.1/file.bin",
@@ -86,6 +88,7 @@ class DownloadServiceCommandTest {
             retryCount = retryCount,
             nextRetryAt = nextRetryAt,
             systemDownloadId = systemDownloadId,
+            cookieRef = cookieRef,
             createdAt = 1_700_000_000_000L,
             updatedAt = 1_700_000_000_000L,
         ),
@@ -144,6 +147,27 @@ class DownloadServiceCommandTest {
         assertEquals(listOf(a, b), engine.cancelled)
         assertNull(repository.get(a))
         assertNull(repository.get(b))
+    }
+
+    @Test
+    fun `delete list removes the rows session-cookie aliases`() = runBlocking {
+        val store = InMemoryCredentialStore()
+        val aliasA = "browser-cookie-00000000-0000-0000-0000-000000000011"
+        val aliasB = "browser-cookie-00000000-0000-0000-0000-000000000012"
+        store.store(CredentialRef(aliasA), "session=aaa".toCharArray())
+        store.store(CredentialRef(aliasB), "session=bbb".toCharArray())
+        val a = seed(cookieRef = aliasA)
+        val b = seed(status = DownloadStatus.PAUSED, cookieRef = aliasB)
+        // The service path (ACTION_DELETE_LIST) removes aliases the
+        // same as the UI path — the alias must not survive a delete
+        // that bypasses DownloadCommands.
+        val withStore = DownloadServiceCommandDispatcher(engine, repository, credentialStore = store)
+        assertEquals(CommandResult.Done(), withStore.dispatch(DownloadServiceCommand.DeleteList(listOf(a, b))))
+        assertEquals(listOf(a, b), engine.cancelled)
+        assertNull(repository.get(a))
+        assertNull(repository.get(b))
+        assertNull("row a's alias must die with the row", store.resolve(CredentialRef(aliasA)))
+        assertNull("row b's alias must die with the row", store.resolve(CredentialRef(aliasB)))
     }
 
     @Test
