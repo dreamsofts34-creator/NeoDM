@@ -80,6 +80,40 @@ sealed class NeoDMDestination(val route: String) {
     }
 
     companion object {
+        /**
+         * The NavHost start destination (MainActivity). MUST be a route
+         * with a `composable()` in MainActivity's NavHost — see
+         * [navHostRoutes]. Browser and Settings have NO NavHost entry:
+         * they render inside NeoDmApp, switched by NeoState.navTab.
+         * Setting the start to Browser threw IllegalArgumentException
+         * ("navigation destination browser is not a direct child of
+         * this NavGraph") on EVERY launch — fresh install or upgrade,
+         * immune to clear-data (2026-12-03, fixed the same day). The
+         * visible launch tab is still Browser, via the navTab default.
+         */
+        val START_DESTINATION: NeoDMDestination = Downloads
+
+        /**
+         * Routes with a `composable()` in MainActivity's NavHost.
+         * Keep in sync when adding a destination: a route NOT in this
+         * set can never be a NavHost start destination or a
+         * [navigateToBottomTab] target. Browser, Settings, History and
+         * Onboarding are deliberately absent — they render inside the
+         * shell (NeoDmApp / sub-pages), not as NavHost destinations.
+         */
+        val navHostRoutes: Set<String> = setOf(
+            Downloads.route,
+            Add.route,
+            Detail.route,
+            Queues.route,
+            Categories.route,
+            Scheduler.route,
+            Storage.route,
+            Help.route,
+            Diagnostics.route,
+            Extractor.route,
+        )
+
         /** The three bottom-tab destinations, in display order. */
         val bottomTabs: List<NeoDMDestination> = listOf(Browser, Downloads, Settings)
 
@@ -93,8 +127,13 @@ sealed class NeoDMDestination(val route: String) {
  * Bottom-tab navigation (research Decision 3.0-1): `launchSingleTop`
  * (no duplicate tab on the stack) + `popUpTo` the start destination
  * (a tab tap never deepens the stack) + `restoreState` (a tab keeps
- * its scroll position). The start destination is Downloads — the tab
- * the app opens on.
+ * its scroll position). Only call with a destination in
+ * [NeoDMDestination.navHostRoutes] — Browser and Settings have no
+ * NavHost entry, so navigating to them throws IllegalArgumentException;
+ * reach them through the shell (start destination) + NeoState.navTab.
+ * The NavHost start is [NeoDMDestination.START_DESTINATION]
+ * (Downloads, the shell host); the visible launch tab is Browser, via
+ * the navTab default.
  */
 fun NavController.navigateToBottomTab(destination: NeoDMDestination) {
     navigate(destination.route) {

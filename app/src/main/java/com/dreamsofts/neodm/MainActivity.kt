@@ -116,6 +116,7 @@ import com.dreamsofts.neodm.neo.collectNeoSettingsSync
 import com.neodm.ui.NeoDmApp
 import com.neodm.ui.model.FeedMedia
 import com.neodm.ui.model.FileChooserSource
+import com.neodm.ui.model.NavTab
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.model.shouldOfferCamera
 import com.dreamsofts.neodm.onboarding.OnboardingHost
@@ -990,9 +991,15 @@ class MainActivity : FragmentActivity() {
                 // link is tapped.
                 LaunchedEffect(pendingBrowserUrl) {
                     val url = pendingBrowserUrl ?: return@LaunchedEffect
-                    if (navController.currentDestination?.route != NeoDMDestination.Browser.route) {
-                        navController.navigateToBottomTab(NeoDMDestination.Browser)
+                    // Browser has NO NavHost entry (it renders inside
+                    // NeoDmApp via navTab) — navigating to its route
+                    // threw IllegalArgumentException on every tap
+                    // (2026-12-03). Go to the shell host, then switch
+                    // the visible tab.
+                    if (navController.currentDestination?.route != NeoDMDestination.Downloads.route) {
+                        navController.navigateToBottomTab(NeoDMDestination.Downloads)
                     }
+                    neoState.go(NavTab.Browser)
                     val refreshId = pendingRefreshDownloadId
                     val refreshIds = pendingRefreshDownloadIds
                     if (refreshIds != null) {
@@ -1112,17 +1119,23 @@ class MainActivity : FragmentActivity() {
                         }
                         NavHost(
                             navController = navController,
-                            startDestination = NeoDMDestination.Browser.route,
+                            startDestination = NeoDMDestination.START_DESTINATION.route,
                             modifier = Modifier.weight(1f),
                         ) {
                             // UI v2 (2026-11-30): the new shell is the
                             // NavHost start destination — Browser /
                             // Downloads / Settings with the preview
-                            // design, real data via NeoViewModel. Browser
-                            // is the launch tab (owner call 2026-12-03,
-                            // 1DM parity: 1DM opens straight into the
-                            // browser); Downloads stays one tap away on
-                            // the bottom bar. A row tap opens the
+                            // design, real data via NeoViewModel. The
+                            // start MUST be Downloads (see
+                            // NeoDMDestination.START_DESTINATION):
+                            // Browser and Settings have NO NavHost
+                            // entry — they render inside NeoDmApp,
+                            // switched by NeoState.navTab. Setting the
+                            // start to Browser threw
+                            // IllegalArgumentException on every launch
+                            // (2026-12-03, fixed the same day). The
+                            // visible launch tab is still Browser, via
+                            // the navTab default. A row tap opens the
                             // download's Detail route; the media sheet
                             // overlays when open. The debug row sits
                             // above the shell in debug builds only. The
