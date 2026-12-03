@@ -38,13 +38,15 @@
 #   "1MB.zip" — the file name, 25sp title row.
 #   "Host" — the DetailRow label (detail_host), value
 #   "download.thinkbroadband.com" (hostOf(row.url)).
-#   "1.0 MiB" — the progress total: progress text is
-#   "<downloaded> / <total> (<percent>%)" with formatBytes
-#   (DownloadFormat.kt: "%.1f %s", MiB units), and the server
-#   reports Content-Length 1048576, so the total renders
-#   "1.0 MiB". Depends on the total being known at open time —
-#   it is, from the enqueue probe; if the total were unknown the
-#   screen would show "<bytes> downloaded" instead.
+#   ".*1\.0 MiB.*" — the progress total, as a partial match: the
+#   progress node text is "<downloaded> / <total> (<percent>%)"
+#   with formatBytes (DownloadFormat.kt: "%.1f %s", MiB units), and
+#   the server reports Content-Length 1048576, so the total renders
+#   "1.0 MiB" inside "0 B / 1.0 MiB (0%)". Maestro text is a
+#   FULL-node regex (run 3, S-5), so the bare "1.0 MiB" never
+#   matches. Depends on the total being known at open time — it is,
+#   from the enqueue probe; if the total were unknown the screen
+#   would show "<bytes> downloaded" instead.
 #   "Back" — the detail_back TextButton (top of the screen).
 # - NOT asserted (no fixed text exists to assert): the status
 #   line is the engine's status verbatim ("RUNNING" /
@@ -124,6 +126,7 @@ name: 09 - Download detail screen
 - assertVisible: "1MB.zip"
 - assertVisible: "Host"
 - assertVisible: "download.thinkbroadband.com"
-- assertVisible: "1.0 MiB"
+- assertVisible:
+    text: ".*1\\.0 MiB.*"
 - assertVisible: "^Back$"
 - takeScreenshot: 09-download-detail

@@ -147,6 +147,13 @@ name: 07 - Bookmarks, history, new-tab page
 - waitForAnimationToEnd
 - assertVisible: "Search Google or type URL"
 - assertVisible: "Incognito"
+# The "Add" tile is the 5th shortcut tile — four tiles fill the row,
+# so it starts exactly at the right edge, fully hidden at rest (run 3).
+# Scroll the row left to bring it into view before asserting.
+- scrollUntilVisible:
+    element: "Add"
+    direction: LEFT
+    timeout: 10000
 - assertVisible:
     text: "^Add$"
 - takeScreenshot: 07-bookmarks-history

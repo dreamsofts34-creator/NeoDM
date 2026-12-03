@@ -448,6 +448,11 @@ class MediaSnifferTest {
         val scoped = MediaSniffer(scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default))
         val job = scoped.executeOnService { latch.countDown() }
         assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        // The latch fires inside the launched coroutine, but the Job is
+        // not marked complete until the coroutine returns — under load
+        // the test thread can read isCompleted before that happens.
+        // join() is deterministic: it returns only once the job is done.
+        runBlocking { job?.join() }
         assertEquals(true, job?.isCompleted)
     }
 

@@ -2092,6 +2092,14 @@ class EngineImpl(
         }
 
         val probe = probeWithRetry(url, request.ftpCredentialRef, proxyConfigFor(row), row)
+        // E2E run 3 (F09-P0): the probe is a NeoDM-only choke point —
+        // 1DM has no pre-transfer probe gate (its engine starts the
+        // transfer with length -1 when unknown; FEATURE_MAP §9.2/§11).
+        // A transport-only probe failure therefore falls through to a
+        // transfer attempt with unknown size (stream mode) instead of
+        // FAILED; definitive failures keep their paths below (404 →
+        // failRow, 403 → refresh, trap → park).
+        val effectiveProbe: ProbeResult
         if (probe == null || probe.failureReason != null) {
             val reason = probe?.failureReason ?: "NETWORK_ERROR"
             // Phase 2.4 (T020/FR-006): a 403/410 on the very first request
@@ -2111,12 +2119,34 @@ class EngineImpl(
                 failRow(row, reason)
                 return id
             }
-            row = row.copy(status = DownloadStatus.FAILED, errorReason = reason, updatedAt = nowMs())
-            repository.update(row)
-            emit(id, DownloadEvent.Failed(reason))
-            return id
+            if (probe == null || reason == "NETWORK_ERROR") {
+                healLog.log(
+                    "core-engine", "PROBE_TRANSPORT_FAILED", "FALLTHROUGH_STREAM",
+                    "host=${HostWaitRegistry.hostOf(url)} reason=$reason",
+                )
+                effectiveProbe = ProbeResult(
+                    finalUrl = url,
+                    redirectTrail = emptyList(),
+                    totalBytes = null,
+                    rangeSupported = false,
+                    etag = null,
+                    etagWeak = null,
+                    lastModified = null,
+                    fileName = row.fileName,
+                    mimeType = null,
+                    isTrap = false,
+                    failureReason = null,
+                )
+            } else {
+                row = row.copy(status = DownloadStatus.FAILED, errorReason = reason, updatedAt = nowMs())
+                repository.update(row)
+                emit(id, DownloadEvent.Failed(reason))
+                return id
+            }
+        } else {
+            effectiveProbe = probe
         }
-        if (probe.isTrap) {
+        if (effectiveProbe.isTrap) {
             // Phase 2.11 (T067, contracts §7.5): the probe answered
             // HTML where a non-HTML file was expected — a captive
             // portal, not a trap file. The download parks in
@@ -2137,7 +2167,7 @@ class EngineImpl(
             // failure for expected-HTML rows is removed — it
             // contradicted T066, which requires a genuine .html
             // download to complete, not fail.
-            val genuineHtml = isHtmlExpected(row) || isHtmlFileName(probe.fileName)
+            val genuineHtml = isHtmlExpected(row) || isHtmlFileName(effectiveProbe.fileName)
             if (!genuineHtml) {
                 val running = transition(row, DownloadStatus.RUNNING) ?: return id
                 if (!request.startNow) {
@@ -2153,7 +2183,7 @@ class EngineImpl(
                 return id
             }
         }
-        row = applyProbeAndPlan(row, probe, request.fileNameOverride, request.requestedConnections, request.contentDisposition)
+        row = applyProbeAndPlan(row, effectiveProbe, request.fileNameOverride, request.requestedConnections, request.contentDisposition)
         if (!request.startNow) {
             // Phase 3.1 (FR-3.1-02): "Later" — the row rests PAUSED
             // via the QUEUED → PAUSED hold (see DownloadStateMachine)
@@ -2950,7 +2980,15 @@ class EngineImpl(
             maybeStopHost()
         } catch (e: Exception) {
             reportHealth(Health.FAILED, "WORKER_FAILED")
-            healLog.log("core-engine", "WORKER_FAILED", "REPORTED", "APP_ALIVE")
+            // E2E run 3 (F09-P0): the worker failure logged a fixed
+            // "APP_ALIVE" outcome with no cause — the same silent
+            // pattern as the probe. Record the exception (truncated;
+            // the HealLog redacts URLs) so a transfer-side failure is
+            // diagnosable from the heal log / Diagnostics export.
+            healLog.log(
+                "core-engine", "WORKER_FAILED", "REPORTED",
+                "${e::class.simpleName}: ${e.message}".take(200),
+            )
             val row = runCatching { repository.get(id) }.getOrNull()
             if (row != null && !DownloadStateMachine.isTerminal(row.status)) {
                 val reason = if (e is IOException && e.message?.contains("injected: db open") == true) {
@@ -7408,7 +7446,17 @@ class EngineImpl(
                 probeFor(url, credential, proxyConfig, row)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                // E2E run 3 (F09-P0): the probe used to fail silently —
+                // the exception vanished and the row just went FAILED /
+                // NETWORK_ERROR with no cause anywhere. Record the
+                // transport cause (host + exception class/message; the
+                // HealLog redacts any URL) so the next run can tell an
+                // emulator-network failure from a host or engine one.
+                healLog.log(
+                    "core-engine", "PROBE_FAILED", "EXCEPTION",
+                    "host=${HostWaitRegistry.hostOf(url)} ${e::class.simpleName}: ${e.message}",
+                )
                 return null
             }
             val failureReason = result.failureReason ?: return result

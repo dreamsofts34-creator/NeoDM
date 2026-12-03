@@ -114,6 +114,18 @@ fun StorageScreen(
         }
         Text(text = stringResource(R.string.storage_folder_note), style = MaterialTheme.typography.bodySmall)
         Text(text = stringResource(R.string.storage_biggest), style = MaterialTheme.typography.titleMedium)
+        // E2E run 3 (UI-4): with no files the LazyColumn below rendered
+        // nothing while still taking all remaining space (weight 1f) —
+        // a large empty void under the heading. An empty state line
+        // names the situation instead (hardcoded English, same pattern
+        // as the Downloads empty state — no strings.xml change).
+        if (biggest.isEmpty() && duplicates.isEmpty()) {
+            Text(
+                text = "No downloaded files yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp),

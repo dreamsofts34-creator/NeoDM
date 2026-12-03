@@ -145,7 +145,7 @@ fun TabSwitcherScreen(state: NeoState, modifier: Modifier = Modifier) {
                         state.tabsOpen = false
                     },
                 contentAlignment = Alignment.Center,
-            ) { Ico(NeoIcon.Plus, size = 24.dp, tint = Color.White, description = "New tab") }
+            ) { Ico(NeoIcon.Plus, size = 24.dp, tint = Color.White, description = "Add new tab") }
             Spacer(Modifier.width(12.dp))
             Row(
                 Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(c.card)

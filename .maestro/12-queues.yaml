@@ -44,9 +44,10 @@
 #   seeded by Migrations.kt; QueueRepository.kt). "Synchronization"
 #   is the second seeded built-in (QueueEntity.SYNCHRONIZATION_NAME)
 #   but is not asserted (below-the-fold risk, see above).
-# - "0 running" — substring of the live counts line "0 running ·
-#   0 queued" on a fresh install (QueueScreen.kt: R.string
-#   .queue_counts = "%1$d running · %2$d queued").
+# - "0 running · 0 queued" — the full live counts line on a fresh
+#   install (QueueScreen.kt: R.string.queue_counts = "%1$d running ·
+#   %2$d queued"). Run 3: the bare "0 running" was a substring and
+#   could never match (Maestro text is a full-node regex, S-5).
 # - "Queue name" — the create dialog's text-field label
 #   (QueueScreen.kt: R.string.queue_name = "Queue name"); tapping
 #   it focuses the field, then inputText types the name.
@@ -97,10 +98,17 @@ name: 12 - Queues screen composes, create a queue
 # view. Scroll the Settings list down to it before tapping.
 # (Maestro tapOn does NOT scroll to its target — run 2 failed here
 # after ~17 s with no scroll attempt in maestro.log.)
+# S-6 (E2E run 3): scrollUntilVisible stops as soon as ANY part of the
+# row enters the viewport — run 3 left a 6 px sliver at the viewport
+# bottom edge and the tap hit the Downloads bottom tab. centerElement
+# puts the row in the middle of the viewport; the settle wait lets the
+# scroll finish before the tap.
 - scrollUntilVisible:
     element: "Queues & schedule"
     direction: DOWN
-    timeout: 10000
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - tapOn:
     text: "^Queues & schedule$"
 - extendedWaitUntil:
@@ -109,7 +117,7 @@ name: 12 - Queues screen composes, create a queue
 - assertVisible: "New queue"
 - assertVisible: "Scheduler"
 - assertVisible: "Main"
-- assertVisible: "0 running"
+- assertVisible: "0 running · 0 queued"
 - tapOn:
     text: "^New queue$"
 - extendedWaitUntil:
@@ -127,7 +135,9 @@ name: 12 - Queues screen composes, create a queue
 - scrollUntilVisible:
     element: "E2E Test Queue"
     direction: DOWN
-    timeout: 10000
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - tapOn: "E2E Test Queue"
 - assertVisible: "E2E Test Queue"
 - takeScreenshot: 12-queues

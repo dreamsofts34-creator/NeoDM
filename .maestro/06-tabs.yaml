@@ -61,6 +61,11 @@
 #   same card — header title + placeholder body — but both are
 #   inside the one clickable card, so either match switches to
 #   that tab.)
+#   Run 3 correction: "^New tab$" ALSO matched the switcher header's
+#   "+" button — its contentDescription was "New tab", an exact match
+#   via the accessibility tree, so the tap created a third tab instead
+#   of switching. Fixed in the app (TabSwitcherScreen.kt: the "+"
+#   button is now "Add new tab"); the anchored selector is unchanged.
 # - "^Back$" / "^Forward$" — the toolbar Back / Forward buttons:
 #   they have NO visible text, only contentDescriptions "Back" /
 #   "Forward" (BrowserScreen.kt: BrowserToolbar, shown only when

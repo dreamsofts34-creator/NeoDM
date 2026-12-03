@@ -105,8 +105,16 @@ name: 10 - Sniffer detects embedded video
 # Grabber: the sniffer's full list for the current page, via the
 # browser menu. At least one row must show the detected file —
 # never an exact count (the page embeds the mp4 twice; see header).
-- tapOn: "Menu"
+# Run 3: the unanchored "Menu" tap hit the page's own Menu button, so
+# the app menu never opened. Anchored now; Grabber is 9th in the
+# ~20-item menu (run-2 hierarchy), so scroll it into view first.
+- tapOn:
+    text: "^Menu$"
 - waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Grabber"
+    direction: DOWN
+    timeout: 10000
 - tapOn:
     text: "^Grabber$"
 - waitForAnimationToEnd

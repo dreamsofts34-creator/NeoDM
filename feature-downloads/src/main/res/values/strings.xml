@@ -6,6 +6,7 @@
     <string name="detail_downloaded">downloaded</string>
     <string name="detail_pause">Pause</string>
     <string name="detail_resume">Resume</string>
+    <string name="detail_retry">Retry</string>
     <string name="detail_remove">Remove</string>
     <string name="detail_host">Host</string>
     <string name="detail_expected_hash">Expected hash</string>

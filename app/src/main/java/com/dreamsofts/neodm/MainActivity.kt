@@ -1263,6 +1263,9 @@ class MainActivity : FragmentActivity() {
                                         // through neoState.onRemoveConfirmed.
                                         neoState.requestRemove(detailId)
                                     },
+                                    // E2E run 3 (F09d): FAILED rows retry via
+                                    // a fresh enqueue (redownload).
+                                    onRetry = { neoViewModel.redownload(detailId) },
                                     onBack = { navController.navigateUp() },
                                 )
                             }

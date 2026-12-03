@@ -120,7 +120,9 @@ name: 14 - Settings list composes, three sub-screens
 - scrollUntilVisible:
     element: "Queues & schedule"
     direction: DOWN
-    timeout: 10000
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - tapOn:
     text: "^Queues & schedule$"
 - extendedWaitUntil:
@@ -135,7 +137,9 @@ name: 14 - Settings list composes, three sub-screens
 - scrollUntilVisible:
     element: "Queues & schedule"
     direction: DOWN
-    timeout: 10000
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - assertVisible: "Queues & schedule"
 # Sub-screen 2: Search engine picker dialog (Browser).
 # S-3, same class: "Search engine" is the 2nd BROWSER row, below
@@ -144,7 +148,9 @@ name: 14 - Settings list composes, three sub-screens
 - scrollUntilVisible:
     element: "Search engine"
     direction: DOWN
-    timeout: 10000
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - tapOn: "Search engine"
 - extendedWaitUntil:
     visible: "Google"
@@ -162,7 +168,9 @@ name: 14 - Settings list composes, three sub-screens
 - scrollUntilVisible:
     element: "Debug logs"
     direction: DOWN
-    timeout: 10000
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - tapOn: "Debug logs"
 - extendedWaitUntil:
     visible: "Save .txt"

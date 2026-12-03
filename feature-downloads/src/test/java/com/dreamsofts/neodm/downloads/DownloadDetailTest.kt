@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.dreamsofts.neodm.data.BranchQueryBuilder
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadRepository
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.rules.RuleChain
 import org.junit.Test
@@ -64,6 +66,7 @@ class DownloadDetailTest {
     private val pausedCalls = mutableListOf<Long>()
     private val resumedCalls = mutableListOf<Long>()
     private val removedCalls = mutableListOf<Long>()
+    private val retriedCalls = mutableListOf<Long>()
 
     private val engine = object : DownloadEngine {
         override suspend fun enqueue(request: EnqueueRequest): Long = id
@@ -166,6 +169,7 @@ class DownloadDetailTest {
         status: DownloadStatus = DownloadStatus.RUNNING,
         downloadedBytes: Long = 0L,
         totalBytes: Long? = 8L * 1024 * 1024,
+        errorReason: String? = null,
     ) {
         rows.value = mapOf(
             id to DownloadEntity(
@@ -176,6 +180,7 @@ class DownloadDetailTest {
                 totalBytes = totalBytes,
                 downloadedBytes = downloadedBytes,
                 status = status,
+                errorReason = errorReason,
                 expectedHash = "a".repeat(64),
                 createdAt = 1_700_000_000_000L,
                 updatedAt = 1_700_000_000_000L,
@@ -193,6 +198,7 @@ class DownloadDetailTest {
                     onPause = { pausedCalls.add(id) },
                     onResume = { resumedCalls.add(id) },
                     onRemove = { removedCalls.add(id) },
+                    onRetry = { retriedCalls.add(id) },
                     onBack = {},
                 )
             }
@@ -257,5 +263,27 @@ class DownloadDetailTest {
         composeRule.onNodeWithText("PAUSED").assertIsDisplayed()
         composeRule.onNodeWithText("120.6 KiB downloaded", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Resume").assertIsDisplayed()
+    }
+
+    @Test
+    fun `failed row shows Retry and Remove, and Retry calls onRetry`() {
+        // E2E run 3 (F09d): a FAILED row was a dead end — no action at
+        // all (Resume only for PAUSED, Remove hidden for FAILED). The
+        // detail screen must offer Retry (fresh enqueue) + Remove.
+        seedRow(
+            status = DownloadStatus.FAILED,
+            downloadedBytes = 0L,
+            totalBytes = null,
+            errorReason = "NETWORK_ERROR",
+        )
+        setContent()
+        composeRule.onNodeWithText("FAILED").assertIsDisplayed()
+        composeRule.onNodeWithText("NETWORK_ERROR").assertIsDisplayed()
+        composeRule.onNodeWithText("Retry").assertIsDisplayed()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed()
+        composeRule.onNodeWithText("Retry").performClick()
+        assertEquals(listOf(id), retriedCalls)
+        composeRule.onNodeWithText("Remove").performClick()
+        assertEquals(listOf(id), removedCalls)
     }
 }

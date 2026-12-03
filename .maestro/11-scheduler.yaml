@@ -101,10 +101,17 @@ name: 11 - Scheduler screen composes, enable a window
 # view. Scroll the Settings list down to it before tapping.
 # (Maestro tapOn does NOT scroll to its target — run 2 failed here
 # after ~17 s with no scroll attempt in maestro.log.)
+# S-6 (E2E run 3): scrollUntilVisible stops as soon as ANY part of the
+# row enters the viewport — run 3 left a 6 px sliver at the viewport
+# bottom edge and the tap hit the Downloads bottom tab. centerElement
+# puts the row in the middle of the viewport; the settle wait lets the
+# scroll finish before the tap.
 - scrollUntilVisible:
     element: "Queues & schedule"
     direction: DOWN
-    timeout: 10000
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - tapOn:
     text: "^Queues & schedule$"
 - extendedWaitUntil:

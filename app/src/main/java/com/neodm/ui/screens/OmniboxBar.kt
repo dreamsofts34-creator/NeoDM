@@ -41,6 +41,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -318,7 +320,18 @@ fun OmniboxBar(
                 singleLine = true,
                 textStyle = TextStyle(color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium),
                 cursorBrush = SolidColor(c.pri),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                // E2E run 3 (F08b): a URL field must never let the IME
+                // mutate what was typed — autocapitalize turned
+                // "pdf.pdf" into "PDF.pdf" and the case-sensitive host
+                // then served its homepage instead of the file. Uri
+                // keyboard + no capitalization + no autocorrect (Chrome's
+                // omnibox behaves the same way).
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Go,
+                ),
                 keyboardActions = KeyboardActions(onGo = { submit(field.text) }),
                 modifier = Modifier.weight(1f)
                     .focusRequester(focusRequester)

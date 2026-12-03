@@ -417,6 +417,10 @@ private fun DownloadRow(
                 WrapBetween(Modifier.fillMaxWidth().padding(top = 7.dp)) {
                     Text(
                         if (done) formatSize(d.sizeMb)
+                        // E2E run 3 (UI-5): an unknown total (sizeMb == 0)
+                        // rendered "0 MB / 0 MB" — the total is unknown,
+                        // not zero.
+                        else if (d.sizeMb <= 0f) formatSize(d.sizeMb * d.progress / 100f) + " / —"
                         else formatSize(d.sizeMb * d.progress / 100f) + " / " + formatSize(d.sizeMb),
                         style = mono(11.5f, c.mute), maxLines = 1,
                     )

@@ -33,15 +33,17 @@
 #   `https://www.google.com/search?q=$encoded`
 #   (NeoState.kt:590-597, proven by
 #   OmniboxTest.searchUrlSubstitutesTheQuery).
-# - "example+domain" — the URL-encoded query as it appears in the
-#   omnibox field once the search loads: on a page the omnibox
-#   field shows state.pageUrl (OmniboxBar.kt), i.e. the full search
-#   URL. Asserted as a substring (Maestro text matching is
-#   contains-based; flows 03-04 use ^...$ when exactness matters).
+# - "example domain" — the Google results page's own search-box node
+#   (exact text). Run 3 tried "example+domain" and failed twice over:
+#   Maestro text is a FULL-node regex (S-5), so a substring never
+#   matches, and "+" is a regex quantifier, so the pattern meant
+#   "exampledomain". The omnibox field shows the full search URL but
+#   is too narrow to expose the query text.
 # - "Google" — the loaded search page's own branding.
-# - Network suggestions are OFF by default (OmniboxBar.kt:
-#   searchSuggestEnabled), and a fresh clearState launch has no
-#   history, so no suggestion dropdown can swallow the Enter key.
+# - Network suggestions are ON by default (NeoState.kt:
+#   searchSuggestEnabled = true); a fresh clearState launch has no
+#   history, and run 3 submitted fine with suggestions on, so no
+#   suggestion dropdown swallows the Enter key.
 # - Page load waits up to 60 s (ARM translation on the x86_64
 #   emulator is slow; the APK is ARM-only).
 appId: com.dreamsofts.neodm
@@ -69,8 +71,8 @@ name: 05 - Omnibox search query
 - inputText: "example domain"
 - pressKey: enter
 - extendedWaitUntil:
-    visible: "example+domain"
+    visible: "example domain"
     timeout: 60000
-- assertVisible: "example+domain"
+- assertVisible: "example domain"
 - assertVisible: "Google"
 - takeScreenshot: 05-search

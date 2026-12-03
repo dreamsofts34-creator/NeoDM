@@ -3813,6 +3813,12 @@ class NeoState(private val engine: NeoEngine? = null) {
                 NeoLog.i(LogTags.DOWNLOAD, "Added: ${d.name} (${d.ext})")
             } else if (prev != d.status) {
                 when {
+                    // E2E run 3 (DlLog): a failed row maps to DlStatus.Paused
+                    // (the enum has no Failed variant), so without this
+                    // branch a failure logged as "Waiting → Paused" — the
+                    // exact line that misled run-2 analysis. Say FAILED.
+                    d.isFailed ->
+                        NeoLog.w(LogTags.DOWNLOAD, "Failed: ${d.name} (${d.errorReason ?: "unknown"})")
                     d.status == DlStatus.Done ->
                         NeoLog.i(LogTags.DOWNLOAD, "Completed: ${d.name}")
                     prev == DlStatus.Running && d.status == DlStatus.Paused ->
@@ -3872,6 +3878,14 @@ class NeoState(private val engine: NeoEngine? = null) {
         if (i < 0) return
         val d = downloads[i]
         if (d.status == DlStatus.Done) return
+        // E2E run 3 (F09d): engine.resume() is a no-op on terminal rows,
+        // so a failed row's Play button did nothing. A retry after FAILED
+        // is a fresh enqueue — redownload() (NeoViewModel), a no-op in
+        // demo mode like the rest of this function.
+        if (d.isFailed) {
+            redownload(id)
+            return
+        }
         val running = d.status == DlStatus.Running
         val current = engine
         if (current != null) {

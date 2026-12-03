@@ -157,9 +157,16 @@ name: 08 - Downloads manage - queue, pause, resume, remove
           label: "Confirm mobile-data download"
 - waitForAnimationToEnd
 # --- Download 2: pdf.pdf, from a NEW tab so the omnibox is fresh. ---
-- tapOn: "Menu"
+# Run 3 (F08b): the omnibox IME uppercased the typed "pdf.pdf" to
+# "PDF.pdf" and the case-sensitive host served its homepage instead of
+# the file. Fixed in the app (OmniboxBar KeyboardOptions: Uri + no
+# capitalization + no autocorrect); the Menu/New-tab taps are anchored
+# so they cannot hit page content (run 3, flow 10).
+- tapOn:
+    text: "^Menu$"
 - waitForAnimationToEnd
-- tapOn: "New tab"
+- tapOn:
+    text: "^New tab$"
 - waitForAnimationToEnd
 - tapOn: "Search Google or type URL"
 - inputText: "https://www.pdf995.com/samples/pdf.pdf"

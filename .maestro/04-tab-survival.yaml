@@ -21,8 +21,11 @@
 # - "Example Domain" — the <h1> of example.com, exposed through
 #   the WebView's accessibility tree.
 # - "Nothing here yet" — empty Downloads list text
-#   (DownloadsScreen.kt: "Nothing here yet.\nTap + to add a link."),
-#   asserted to prove we actually arrived on the Downloads screen
+#   (DownloadsScreen.kt: "Nothing here yet.\nTap + to add a link.").
+#   Maestro text is a FULL-node regex (run 3, S-5), so the assert is
+#   the partial pattern .*Nothing here yet.* — the bare phrase never
+#   matches the two-line node.
+#   Asserted to prove we actually arrived on the Downloads screen
 #   (a fresh clearState launch has no downloads). This also proves
 #   the Downloads screen itself composes.
 # - "^Downloads$" / "^Browser$" — anchored regex for the bottom-tab
@@ -62,7 +65,8 @@ name: 04 - Page survives tab switch
 - tapOn:
     text: "^Downloads$"
 - waitForAnimationToEnd
-- assertVisible: "Nothing here yet"
+- assertVisible:
+    text: ".*Nothing here yet.*"
 - tapOn:
     text: "^Browser$"
 - extendedWaitUntil:

@@ -1,14 +1,18 @@
 package com.dreamsofts.neodm.engine
 
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.network.ProbeClient
+import com.dreamsofts.neodm.network.ProbeResult
 import com.dreamsofts.neodm.runtime.DeviceProfile
 import com.dreamsofts.neodm.runtime.DeviceTier
+import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -173,6 +177,80 @@ class DirectLinkStartTest {
         awaitStatus(id, DownloadStatus.FAILED, timeoutMs = 120_000)
         val reason = assertVisibleRowWithReason(id, DownloadStatus.FAILED)
         assertTrue("a failed start must name its cause, was '$reason'", reason.isNotEmpty())
+    }
+
+    @Test
+    fun `probe that throws falls through to a transfer with unknown size`() = runBlocking {
+        // E2E run 3 (F09-P0): the probe is not a gate — when the probe
+        // itself throws, the download must still start (stream mode,
+        // unknown size) instead of failing. 1DM has no pre-transfer
+        // probe gate (its engine starts the transfer with length -1
+        // when unknown). The throwing probe returns null at once (no
+        // retry on exceptions), so this leg is fast.
+        val throwingProbeKit = EngineTestKit(
+            srv(),
+            deviceProfile = DeviceProfile(DeviceTier.MID, 100),
+            probeClientOverride = object : ProbeClient {
+                override suspend fun probe(url: String, headers: Map<String, String>): ProbeResult =
+                    throw IOException("simulated transport failure")
+            },
+        )
+        try {
+            val id = throwingProbeKit.engine.enqueue(EnqueueRequest(srv().url("range-ok")))
+            withTimeout(60_000) {
+                while (throwingProbeKit.repository.get(id)?.status != DownloadStatus.RUNNING) delay(10)
+            }
+            withTimeout(180_000) {
+                while (throwingProbeKit.repository.get(id)?.status != DownloadStatus.COMPLETED) delay(10)
+            }
+            val row = throwingProbeKit.repository.get(id)!!
+            assertEquals(srv().expectedHash(), row.actualHash)
+            assertNull("total stays unknown — the probe never answered", row.totalBytes)
+        } finally {
+            throwingProbeKit.close()
+        }
+    }
+
+    @Test
+    fun `probe answering NETWORK_ERROR falls through to a transfer with unknown size`() = runBlocking {
+        // E2E run 3 (F09-P0), the exact run-3 shape: the probe answers
+        // NETWORK_ERROR (both GET and HEAD threw IOException) after its
+        // retries. The download must still start and complete as a
+        // single stream — never fail at the probe. The 120 s RUNNING
+        // bound covers the probe's retry backoff (5 attempts).
+        val failingProbeKit = EngineTestKit(
+            srv(),
+            deviceProfile = DeviceProfile(DeviceTier.MID, 100),
+            probeClientOverride = FakeProbeClient(
+                ProbeResult(
+                    finalUrl = "http://127.0.0.1/nope/file.bin",
+                    redirectTrail = emptyList(),
+                    totalBytes = null,
+                    rangeSupported = false,
+                    etag = null,
+                    etagWeak = null,
+                    lastModified = null,
+                    fileName = "file.bin",
+                    mimeType = null,
+                    isTrap = false,
+                    failureReason = "NETWORK_ERROR",
+                ),
+            ),
+        )
+        try {
+            val id = failingProbeKit.engine.enqueue(EnqueueRequest(srv().url("range-ok")))
+            withTimeout(120_000) {
+                while (failingProbeKit.repository.get(id)?.status != DownloadStatus.RUNNING) delay(10)
+            }
+            withTimeout(180_000) {
+                while (failingProbeKit.repository.get(id)?.status != DownloadStatus.COMPLETED) delay(10)
+            }
+            val row = failingProbeKit.repository.get(id)!!
+            assertEquals(srv().expectedHash(), row.actualHash)
+            assertNull("total stays unknown — the probe never answered", row.totalBytes)
+        } finally {
+            failingProbeKit.close()
+        }
     }
 
     @Test

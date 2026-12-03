@@ -68,6 +68,10 @@ fun DownloadDetailScreen(
     onResume: () -> Unit,
     onRemove: () -> Unit,
     onBack: () -> Unit,
+    // E2E run 3 (F09d): a FAILED row had no action at all. Retry is a
+    // fresh enqueue (redownload); defaults to no-op for previews/tests
+    // that do not wire it.
+    onRetry: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val row by rowFlow.collectAsState(initial = null)
@@ -228,10 +232,17 @@ fun DownloadDetailScreen(
                         Text(text = stringResource(R.string.detail_resume))
                     }
                 }
+                // E2E run 3 (F09d): a FAILED row is a dead end without
+                // this — Retry re-enqueues from scratch (redownload),
+                // Remove lets the user clear the failed row.
+                DownloadStatus.FAILED -> {
+                    Button(onClick = onRetry, shape = RoundedCornerShape(16.dp)) {
+                        Text(text = stringResource(R.string.detail_retry))
+                    }
+                }
                 else -> Unit
             }
             if (status != DownloadStatus.COMPLETED &&
-                status != DownloadStatus.FAILED &&
                 status != DownloadStatus.CANCELLED
             ) {
                 OutlinedButton(onClick = onRemove, shape = RoundedCornerShape(16.dp)) {
