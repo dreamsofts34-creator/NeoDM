@@ -221,6 +221,12 @@ class NeoStateBrowserTest {
     }
 
     @Test
+    fun `app launches on the Browser tab (owner call 2026-12-03)`() {
+        val state = NeoState()
+        assertEquals(NavTab.Browser, state.navTab)
+    }
+
+    @Test
     fun `starting a download from the browser stays in the browser (phone-failure UX)`() {
         val state = NeoState()
         state.go(NavTab.Browser)

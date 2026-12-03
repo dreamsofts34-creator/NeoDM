@@ -1112,19 +1112,22 @@ class MainActivity : FragmentActivity() {
                         }
                         NavHost(
                             navController = navController,
-                            startDestination = NeoDMDestination.Downloads.route,
+                            startDestination = NeoDMDestination.Browser.route,
                             modifier = Modifier.weight(1f),
                         ) {
                             // UI v2 (2026-11-30): the new shell is the
-                            // NavHost start destination — Downloads /
-                            // Browser / Settings with the preview
-                            // design, real data via NeoViewModel. A row
-                            // tap opens the download's Detail route;
-                            // the media sheet overlays when open. The
-                            // debug row sits above the shell in debug
-                            // builds only. The old DownloadsListScreen
-                            // is superseded (kept in the tree, no
-                            // longer hosted).
+                            // NavHost start destination — Browser /
+                            // Downloads / Settings with the preview
+                            // design, real data via NeoViewModel. Browser
+                            // is the launch tab (owner call 2026-12-03,
+                            // 1DM parity: 1DM opens straight into the
+                            // browser); Downloads stays one tap away on
+                            // the bottom bar. A row tap opens the
+                            // download's Detail route; the media sheet
+                            // overlays when open. The debug row sits
+                            // above the shell in debug builds only. The
+                            // old DownloadsListScreen is superseded
+                            // (kept in the tree, no longer hosted).
                             composable(NeoDMDestination.Downloads.route) {
                                 Column(modifier = Modifier.fillMaxSize()) {
                                     if (BuildConfig.DEBUG) {

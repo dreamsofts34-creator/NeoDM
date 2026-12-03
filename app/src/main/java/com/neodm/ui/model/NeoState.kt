@@ -781,7 +781,7 @@ class NeoState(private val engine: NeoEngine? = null) {
         BrowserTab(3, "Ubuntu downloads", url = ShortcutUrls.getValue("Ubuntu")),
     )
 
-    var navTab by mutableStateOf(NavTab.Downloads)
+    var navTab by mutableStateOf(NavTab.Browser)
         private set
     var filter by mutableStateOf(DlFilter.All)
     /** Wi-Fi transport is available (from NetworkAvailabilitySource). */
@@ -2785,8 +2785,10 @@ class NeoState(private val engine: NeoEngine? = null) {
      * composable BackHandler so it is unit-testable. Back navigates
      * the tab's WebView history first (Chrome) — only at the tab's
      * first entry does Back drop to the NTP, and only from the NTP
-     * does it return to the Downloads tab (NeoDM is a download
-     * manager; Downloads is the app's home, not the browser).
+     * does it return to the Downloads tab. Browser is the launch
+     * home (owner call 2026-12-03, 1DM parity: 1DM opens straight
+     * into the browser); Downloads stays the back-navigation home,
+     * one tap away on the bottom bar.
      * Fullscreen, sheets, menus, the tab switcher and sub-pages
      * are dismissed before any navigation. The page branches run
      * only on the Browser tab (phone-failure UX audit, 2026-12-03):
