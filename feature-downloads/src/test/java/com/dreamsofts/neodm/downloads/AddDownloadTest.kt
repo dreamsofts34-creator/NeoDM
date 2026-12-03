@@ -28,6 +28,7 @@ import com.dreamsofts.neodm.downloads.ui.AddDownloadViewModel
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.ProxyOverride
+import com.dreamsofts.neodm.engine.SwPreparedDrain
 import com.dreamsofts.neodm.network.ProbeResult
 import com.dreamsofts.neodm.runtime.CredentialRef
 import kotlinx.coroutines.Dispatchers
@@ -337,7 +338,7 @@ class AddDownloadTest {
         override suspend fun copyFile(id: Long): FileOpResult = FileOpResult.Unavailable
         override suspend fun moveFile(id: Long, destinationFolder: String): FileOpResult = FileOpResult.Unavailable
         override suspend fun exportLinks(ids: List<Long>): List<Pair<String, String>> = emptyList()
-        override suspend fun replaceUrlAndResume(id: Long, newUrl: String, fileName: String, folder: String?): Boolean = false
+        override suspend fun replaceUrlAndResume(id: Long, newUrl: String, fileName: String, folder: String?, swPrepared: SwPreparedDrain?): Boolean = false
         // Spec 025 §26 (`fileMissing`): the add sheet never scans published files.
         override suspend fun scanMissingFiles(): Int = 0
 

@@ -44,6 +44,7 @@ import com.dreamsofts.neodm.downloads.ui.parseTimeOfDay
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.ProxyOverride
+import com.dreamsofts.neodm.engine.SwPreparedDrain
 import com.dreamsofts.neodm.runtime.CredentialRef
 import com.dreamsofts.neodm.runtime.LinkHealth
 import com.dreamsofts.neodm.runtime.LinkHealthStore
@@ -1166,7 +1167,7 @@ class DownloadsListTest {
         override suspend fun moveFile(id: Long, destinationFolder: String): FileOpResult = fileOpResult
         override suspend fun exportLinks(ids: List<Long>): List<Pair<String, String>> = exportLinksResult
         var exportLinksResult: List<Pair<String, String>> = emptyList()
-        override suspend fun replaceUrlAndResume(id: Long, newUrl: String, fileName: String, folder: String?): Boolean = false
+        override suspend fun replaceUrlAndResume(id: Long, newUrl: String, fileName: String, folder: String?, swPrepared: SwPreparedDrain?): Boolean = false
 
         override suspend fun get(id: Long): com.dreamsofts.neodm.data.DownloadEntity? = null
     }
