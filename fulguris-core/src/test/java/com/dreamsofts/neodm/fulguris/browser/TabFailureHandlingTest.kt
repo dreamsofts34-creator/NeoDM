@@ -38,6 +38,7 @@ import com.dreamsofts.neodm.fulguris.view.WebPageTab
 import com.dreamsofts.neodm.fulguris.view.webrtc.WebRtcPermissionsModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -513,5 +514,68 @@ class PhoneFailureThawAndLoadTest {
         // load still goes out with the current settings.
         tab.loadUrl("https://www.google.com/search?q=test")
         assertEquals("https://www.google.com/search?q=test", tab.url)
+    }
+}
+
+/**
+ * E2E run 2 (F08): a tab whose WebView was destroyed must not
+ * silently drop a navigation. The run proved the Compose disposal
+ * layer destroyed the NEW tab's live view on a tab switch, so the
+ * submit-time `loadUrl` hit a dead view (and `getUrl` in
+ * `syncTabsToState` read the same dead view) — no page load, no
+ * download hand-off, no editor. The fix rebuilds the view before
+ * the load and never reads a URL off a destroyed view; a rebuild
+ * that fails surfaces the failure instead of a quiet no-op.
+ */
+@RunWith(RobolectricTestRunner::class)
+class DestroyedWebViewTabTest {
+
+    private val fixture = TabFailureFixture()
+
+    @Before
+    fun setUp() = fixture.setUp()
+
+    @Test
+    fun `loadUrl on a destroyed WebView rebuilds and loads`() {
+        val tab = fixture.newTab()
+        val destroyed = tab.webView!!
+        destroyed.destroy()
+        // Must not throw, must rebuild the view, and the navigation
+        // must reach the new view (the URL is the tab's target).
+        tab.loadUrl("https://example.com/page")
+        val rebuilt = tab.webView
+        assertNotNull("the view must be rebuilt, not left destroyed", rebuilt)
+        assertTrue("the rebuilt view must be a new view", rebuilt !== destroyed)
+        assertEquals("https://example.com/page", tab.url)
+    }
+
+    @Test
+    fun `url getter on a destroyed WebView returns the target without touching it`() {
+        val tab = fixture.newTab()
+        tab.loadUrl("https://example.com")
+        tab.webView!!.destroy()
+        assertEquals("https://example.com", tab.url)
+    }
+
+    @Test
+    fun `url getter on a tab with no WebView returns the target`() {
+        val tab = fixture.newTab()
+        tab.loadUrl("https://example.com")
+        tab.destroy()
+        assertNull(tab.webView)
+        assertEquals("https://example.com", tab.url)
+    }
+
+    @Test
+    fun `loadUrl surfaces the failure when the rebuild fails`() {
+        val tab = fixture.newTab()
+        tab.webView!!.destroy()
+        fixture.host.throwOnTabWebViewCreated =
+            IllegalStateException("WebView constructor failed")
+        tab.loadUrl("https://example.com/page")
+        assertTrue(
+            "the user must be told the tab could not be restored",
+            fixture.host.messages.any { it.contains("could not be restored") },
+        )
     }
 }

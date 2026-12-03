@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -657,8 +658,25 @@ class MainActivity : FragmentActivity() {
         // super.onCreate() (the library's documented order) so the
         // splash shows the NeoDM mark on cream from the first frame.
         // No keep-on-screen condition and no delay: it shows only for
-        // the natural cold-start time, then Theme.NeoDM takes over.
-        installSplashScreen()
+        // E2E run 2 (S-1): keep the system splash up until the
+        // onboarding gate resolves (Android Developers, "Splash
+        // screens": setKeepOnScreenCondition keeps the splash
+        // on-screen while small local data — e.g. in-app settings
+        // from disk — loads). The first DataStore read can take
+        // seconds on a slow device; without this the app composes
+        // live UI first and onboarding pops in over it mid-flow.
+        // The condition reads a plain flag flipped by a Main-scope
+        // coroutine the moment the first value arrives; the app UI
+        // composes underneath meanwhile, so when the splash lifts
+        // the user sees onboarding (fresh) or the app (returning)
+        // — never live UI first.
+        val splashScreen = installSplashScreen()
+        var onboardingGateResolved = false
+        lifecycleScope.launch {
+            (application as NeoDMApplication).onboardingStore.onboardingCompleted.first()
+            onboardingGateResolved = true
+        }
+        splashScreen.setKeepOnScreenCondition { !onboardingGateResolved }
         super.onCreate(savedInstanceState)
         // T038 (Phase 8.2): edge-to-edge — target SDK 36 enforces it,
         // so the app draws behind the system bars and the Scaffold's
@@ -961,8 +979,10 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 // Phase 3.9 (T066): first-run onboarding — null while
-                // the store loads (no flash of onboarding on a
-                // returning install), false on a fresh install.
+                // the store loads; the system splash is held until
+                // the first value arrives (E2E run 2, S-1), so the
+                // overlay can only ever appear at launch, never
+                // mid-flow over live UI. False on a fresh install.
                 var onboardingDone by remember { mutableStateOf(false) }
                 val onboardingCompleted by (application as NeoDMApplication)
                     .onboardingStore.onboardingCompleted.collectAsState(initial = null)
@@ -1538,14 +1558,27 @@ class MainActivity : FragmentActivity() {
                 }
                 // Phase 3.9 (T066): first-run onboarding overlay — a
                 // full-screen cover (background = theme background) so
-                // the list and bottom bar never show through it. While
-                // the store loads (null) nothing is overlaid (no flash
-                // of onboarding on a returning install). Finish/Skip
-                // marks it completed and shows Downloads.
+                // the list and bottom bar never show through it. The
+                // system splash is held until the gate resolves (E2E
+                // run 2, S-1), so this overlay only ever appears at
+                // launch, never mid-flow. Finish/Skip marks it
+                // completed and shows Downloads.
                 if (onboardingCompleted == false && !onboardingDone) {
                     Box(
                         modifier = Modifier.fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background),
+                            .background(MaterialTheme.colorScheme.background)
+                            // E2E run 2 (S-4): the overlay is
+                            // touch-modal — a tap anywhere on it is
+                            // consumed here and never reaches the UI
+                            // underneath (a tap on the covered bottom
+                            // bar used to switch tabs behind it).
+                            // No ripple: the tap is a swallow, not an
+                            // action. The overlay's own buttons still
+                            // receive their taps first (child-first).
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) { /* consume */ },
                     ) {
                         OnboardingHost(
                             store = (application as NeoDMApplication).onboardingStore,

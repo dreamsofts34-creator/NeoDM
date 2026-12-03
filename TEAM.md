@@ -164,3 +164,8 @@ features; these four own the ongoing workstreams.
   batch_delivery_verification.
 - **Rules:** small test files only (~1 MB max); full-app coverage; one full
   run → one complete bug list → dev team fixes all in one batch → re-test.
+  Once a run is zero-bug, HARDEN the testing: vary the flows in different
+  ways (orders, paths, inputs, edge cases, repeats, back-navigation,
+  interruptions) so no bug of any kind remains. Every run also hunts UI/UX
+  bugs in the screenshots (overlap, glitches, gaps, spacing, clipped text,
+  anything that looks wrong); those get fixed alongside the functional bugs.

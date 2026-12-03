@@ -515,4 +515,38 @@ class MediaSnifferTest {
         val link = sniffer.capturedLinksFor("tab-a").single()
         assertEquals("https://example.com/", link.headers["Referer"])
     }
+
+    // ---- E2E run 2 (F10): the flow-10 record ----
+
+    @Test
+    fun flow10RecordCapturesMovBbbAndFiresOnCaptured() {
+        // The exact flow-10 intercept: the w3schools HTML5 video
+        // page fetched mov_bbb.mp4 four times (logcat 14:13:36–39)
+        // and no capture ever surfaced. The record must capture
+        // and the host callback must fire — that is the link the
+        // run-2 logging now traces.
+        val captured = mutableListOf<CapturedLink>()
+        val traced = MediaSniffer(onCaptured = { _, link -> captured += link })
+        val link = traced.observeRecord(
+            "tab-10",
+            record(
+                "https://www.w3schools.com/html/mov_bbb.mp4",
+                pageUrl = "https://www.w3schools.com/html/html5_video.asp",
+            ),
+        )
+        assertEquals(MediaKind.VIDEO, link?.kind)
+        assertEquals(CaptureOrigin.INTERCEPT, link?.origin)
+        assertEquals(1, traced.capturedLinksFor("tab-10").size)
+        assertEquals(1, captured.size)
+        assertEquals("https://www.w3schools.com/html/mov_bbb.mp4", captured.single().url)
+        // A repeat fetch of the same URL does not fire again.
+        traced.observeRecord(
+            "tab-10",
+            record(
+                "https://www.w3schools.com/html/mov_bbb.mp4",
+                pageUrl = "https://www.w3schools.com/html/html5_video.asp",
+            ),
+        )
+        assertEquals(1, captured.size)
+    }
 }

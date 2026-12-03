@@ -86,6 +86,21 @@ name: 03 - Direct download via omnibox
 - launchApp:
     clearState: true
 - waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
 - tapOn: "Search Google or type URL"
 - inputText: "https://download.thinkbroadband.com/1MB.zip"
 - pressKey: enter
@@ -93,6 +108,9 @@ name: 03 - Direct download via omnibox
     visible: "1MB.zip"
     timeout: 60000
 - assertVisible: "1MB.zip"
+# No hideKeyboard here: the editor no longer auto-focuses (F09 app
+# fix), so BACK would dismiss the dialog instead of hiding a keyboard.
+- waitForAnimationToEnd
 - tapOn:
     text: "^Start$"
 - waitForAnimationToEnd

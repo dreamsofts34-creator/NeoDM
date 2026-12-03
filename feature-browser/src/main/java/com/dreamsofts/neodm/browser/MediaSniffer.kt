@@ -5,6 +5,7 @@ import com.dreamsofts.neodm.fulguris.documentstart.MediaUrlClassifier
 import com.dreamsofts.neodm.fulguris.pipeline.InterceptedResource
 import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
 import com.dreamsofts.neodm.fulguris.sw.ServiceWorkerDownloadBridge
+import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -306,6 +307,13 @@ class MediaSniffer(
             }
         }
         if (isNew) {
+            // E2E run 2 (F10): one line per new capture so the next
+            // E2E run can see the capture reach the store. The URL
+            // is logged without query/fragment.
+            FulgurisLog.i(
+                "sniffer: captured ${stored.url.substringBefore('?').substringBefore('#')} " +
+                    "kind=${stored.kind} origin=${stored.origin} tab=$tabId",
+            )
             try {
                 onCaptured?.invoke(tabId, stored)
             } catch (_: Exception) {

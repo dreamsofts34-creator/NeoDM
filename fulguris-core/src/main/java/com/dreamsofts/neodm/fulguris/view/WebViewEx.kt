@@ -285,7 +285,31 @@ class WebViewEx : WebView {
     }
 
     /**
-     * We shied away from overriding [WebView.destroy] so here we have that function instead.
+     * E2E run 2 (F08): whether this view has been destroyed.
+     * [WebView] exposes no destroyed state, yet every call on a
+     * destroyed view (loadUrl, getUrl, …) is silently dropped by
+     * Chromium with a `cr_AwContents` warning — the tab must be
+     * able to tell a dead view from a live one and rebuild it
+     * instead of loading into it. Set by [destroy] (every destroy
+     * path funnels through it, including [destruction]).
+     */
+    @Volatile
+    var isDestroyedView: Boolean = false
+        private set
+
+    /**
+     * Marks the view destroyed before the platform destroy runs —
+     * the flag must be set even if the platform call throws, so a
+     * half-destroyed view is never mistaken for a live one.
+     */
+    override fun destroy() {
+        isDestroyedView = true
+        super.destroy()
+    }
+
+    /**
+     * The destruction protocol (stop, pause, clear, detach, then
+     * [destroy] — which marks [isDestroyedView], E2E run 2 F08).
      */
     private fun destruction() {
         FulgurisLog.d("destruction")
@@ -361,8 +385,18 @@ class WebViewEx : WebView {
 
     /**
      * Overrides [WebView.loadUrl(String)].
+     *
+     * E2E run 2 (F08): a load into a destroyed view is silently
+     * dropped by Chromium — log it as an error and return instead
+     * of calling through (the tab rebuilds a dead view before
+     * loading, see [WebPageTab.loadUrl]; this guard is the last
+     * line so no other caller can load into a dead view quietly).
      */
     override fun loadUrl(url: String) {
+        if (isDestroyedView) {
+            FulgurisLog.e("$ihs : loadUrl refused: WebView is destroyed, dropping $url")
+            return
+        }
         FulgurisLog.i("$ihs : loadUrl: $url")
         super.loadUrl(url)
     }
@@ -371,6 +405,10 @@ class WebViewEx : WebView {
      * Overrides [WebView.loadUrl(String, Map)].
      */
     override fun loadUrl(url: String, additionalHttpHeaders: MutableMap<String, String>) {
+        if (isDestroyedView) {
+            FulgurisLog.e("$ihs : loadUrl refused: WebView is destroyed, dropping $url")
+            return
+        }
         FulgurisLog.i("$ihs : loadUrl: $url (${additionalHttpHeaders.size} headers)")
         super.loadUrl(url, additionalHttpHeaders)
     }

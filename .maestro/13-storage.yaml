@@ -65,12 +65,36 @@ name: 13 - Storage screen composes (empty state)
 - launchApp:
     clearState: true
 - waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
 - tapOn:
     text: "^Settings$"
 - extendedWaitUntil:
     visible: "DOWNLOADS"
     timeout: 30000
 - assertVisible: "DOWNLOADS"
+# S-3 (E2E run 2): "Download folder" is the 9th DOWNLOADS row
+# (SettingsScreen.kt:143, after "Queues & schedule") — below the
+# fold on the 320x640 screen and not composed until scrolled into
+# view. Scroll the Settings list down to it before tapping.
+# (Maestro tapOn does NOT scroll to its target.)
+- scrollUntilVisible:
+    element: "Download folder"
+    direction: DOWN
+    timeout: 10000
 - tapOn:
     text: "^Download folder$"
 - extendedWaitUntil:

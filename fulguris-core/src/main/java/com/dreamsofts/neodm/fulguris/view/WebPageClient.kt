@@ -88,6 +88,7 @@ import com.dreamsofts.neodm.fulguris.R
 import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
 import com.dreamsofts.neodm.fulguris.adblock.SurrogateResponses
 import com.dreamsofts.neodm.fulguris.adblock.hostOf
+import com.dreamsofts.neodm.fulguris.documentstart.MediaUrlClassifier
 import com.dreamsofts.neodm.fulguris.documentstart.WebResourceRelay
 import com.dreamsofts.neodm.fulguris.extensions.ihs
 import com.dreamsofts.neodm.fulguris.js.JsScripts
@@ -475,11 +476,27 @@ class WebPageClient(
             // sniffer/Grabber). The tab's target URL is the view's URL
             // as the client knows it — set by loadUrl and by the
             // pipeline's step 6 callback.
-            pipeline.intercept(request, webPageTab.targetUrl.toString())?.let { return it }
+            //
+            // E2E run 2 (F10): trace media URLs through the sniffer
+            // chain — one line per link, no per-byte spam. The URL is
+            // logged without query/fragment.
+            val traceUrl = request.url.toString().substringBefore('?').substringBefore('#')
+            val traceMedia =
+                MediaUrlClassifier.extensionOf(traceUrl) in MediaUrlClassifier.DOWNLOADABLE_EXTENSIONS
+            val pipelineResponse = pipeline.intercept(request, webPageTab.targetUrl.toString())
+            if (traceMedia) {
+                FulgurisLog.i(
+                    "$ihs : sniffer: pipeline ${if (pipelineResponse == null) "passed through" else "answered"} $traceUrl",
+                )
+            }
+            pipelineResponse?.let { return it }
 
             // The pipeline passed the request through: give the host's
             // media sniffer a look (it may answer the request itself;
             // usually null).
+            if (traceMedia) {
+                FulgurisLog.i("$ihs : sniffer: reaching host.onPageResource $traceUrl")
+            }
             host.onPageResource(request, currentUrl)?.let { return it }
 
             // Let WebView handle the request normally

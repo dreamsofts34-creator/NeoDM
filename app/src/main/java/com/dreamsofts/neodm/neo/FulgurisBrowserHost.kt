@@ -268,7 +268,17 @@ class FulgurisBrowserHost(
         prober = mediaProber,
         scope = hostScope,
         onCaptured = { tabId, _ ->
-            if (currentTabId?.toString() == tabId) refreshDetectedMedia()
+            // E2E run 2 (F10): refresh on the main thread. The old
+            // code called refreshDetectedMedia() directly — and this
+            // callback fires on the WebView's network thread
+            // (addCapturedLink is called from shouldInterceptRequest),
+            // so it mutated Compose snapshot state off-main. The same
+            // write is already posted to hostScope in onPageResource
+            // with an audit note saying it belongs on main; make the
+            // capture path match. Off-main snapshot writes are
+            // fragile in practice (SnapshotStateException from a
+            // background thread is a documented Compose crash class).
+            if (currentTabId?.toString() == tabId) hostScope.launch { refreshDetectedMedia() }
         },
         // Spec 025 §4 (SW trigger fix 2026-12-03, R-1): the
         // capture-time SW-servability predicate — a link is marked
@@ -1467,10 +1477,29 @@ class FulgurisBrowserHost(
         val alreadySeen = sniffer.isUrlCaptured(tabId, requestUrl)
         val record = currentTab()?.resourceList?.resources
             ?.lastOrNull { it.url == requestUrl && it.method == request.method }
+        // E2E run 2 (F10): trace media URLs through the sniffer
+        // chain — one line per link, no per-byte spam. The URL is
+        // logged without query/fragment. The media gate reuses the
+        // sniffer's own classification so the log follows the
+        // classifier exactly.
+        val traceMedia = sniffer.classify(requestUrl, request.method) != null
+        if (traceMedia) {
+            NeoLog.i(
+                LogTags.BROWSER,
+                "sniffer: intercept ${NeoLog.sanitizeUrl(requestUrl)} tab=$tabId " +
+                    "record=${record != null} blocked=${record?.blocked} mainFrame=${record?.isMainFrame}",
+            )
+        }
         val captured = if (record != null) {
             sniffer.observeRecord(tabId, record) != null
         } else {
             sniffer.observe(tabId, requestUrl, request.method) != null
+        }
+        if (traceMedia) {
+            NeoLog.i(
+                LogTags.BROWSER,
+                "sniffer: observe ${NeoLog.sanitizeUrl(requestUrl)} captured=$captured alreadySeen=$alreadySeen",
+            )
         }
         if (captured && !alreadySeen && currentTabId?.toString() == tabId) {
             // Phone-failure audit (spec 025, 2026-12-03): this runs
@@ -4022,8 +4051,18 @@ class FulgurisBrowserHost(
         // (the core owns it); detaching from the AndroidView is enough
         // here — except when the renderer died, in which case the dead
         // view must be destroyed now that it has no parent.
+        //
+        // E2E run 2 (F08): destroy ONLY a view that is live for NO
+        // tab. The old check (`tab.webView !== view`) destroyed any
+        // view that was not ITS tab's live view — and the page's
+        // disposal used to call this with the host's *current* view
+        // (the new tab's, registered after the old tab's effect was
+        // created), so a tab switch destroyed the NEW tab's live
+        // WebView and the next loadUrl silently dropped into it.
         val tab = tabById(tabId)
-        if (tab != null && tab.webView !== view) {
+        if (tab != null && tab.webView !== view &&
+            tabsManager.allTabs.none { it.webView === view }
+        ) {
             runCatching { view.destroy() }
         }
     }
@@ -4047,6 +4086,14 @@ class FulgurisBrowserHost(
             ?: media.firstOrNull()?.toFeedMedia()
         if (feedCandidate != null) lastFeedMedia = feedCandidate
         state.updateDetectedMedia(media, lastFeedMedia)
+        // E2E run 2 (F10): the last link of the sniffer chain — log
+        // what the UI actually received, including whether the
+        // capture notification is visible.
+        NeoLog.i(
+            LogTags.BROWSER,
+            "sniffer: refresh tab=$currentTabId media=${media.size} " +
+                "notificationVisible=${state.captureNotificationVisible}",
+        )
     }
 
     /** The site's settings for the site-info sheet (read from the store). */

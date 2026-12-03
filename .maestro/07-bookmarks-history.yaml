@@ -74,6 +74,21 @@ name: 07 - Bookmarks, history, new-tab page
 - launchApp:
     clearState: true
 - waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
 # Visit example.com.
 - tapOn: "Search Google or type URL"
 - inputText: "https://example.com"
@@ -85,6 +100,16 @@ name: 07 - Bookmarks, history, new-tab page
 # Bookmark it from the overflow menu.
 - tapOn:
     text: "^Menu$"
+# S-3 (E2E run 2): "Bookmark this page" is 14th in the ~20-item
+# scrollable overflow menu (Overlays.kt) — below the fold on the
+# 320x640 screen and not composed until scrolled into view. Scroll
+# the menu down to it before tapping. (Maestro tapOn does NOT scroll
+# to its target — run 2 failed here after 17 s with no scroll
+# attempt in maestro.log.)
+- scrollUntilVisible:
+    element: "Bookmark this page"
+    direction: DOWN
+    timeout: 10000
 - tapOn:
     text: "^Bookmark this page$"
 - waitForAnimationToEnd

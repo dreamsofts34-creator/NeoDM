@@ -74,13 +74,34 @@
 # NOTE on asserts: assertVisible does not scroll, so this flow only
 # asserts list rows that sit at the top of the list ("Mobile data"
 # through "Pause on mobile data"). Rows further down are reached
-# with tapOn, which scrolls to its target.
+# with scrollUntilVisible before the tap — tapOn does NOT scroll to
+# its target (CORRECTED 2026-12-03, E2E run 2: the earlier claim
+# that tapOn scrolls was false; run 2 failed on the Queues tap
+# after ~16 s with no scroll attempt). The same applies after a
+# Back from a sub-screen: the list's scroll position may reset to
+# the top when the list recomposes, so every below-fold row is
+# scrolled into view again before it is tapped or asserted.
 appId: com.dreamsofts.neodm
 name: 14 - Settings list composes, three sub-screens
 ---
 - launchApp:
     clearState: true
 - waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
 - tapOn:
     text: "^Settings$"
 - extendedWaitUntil:
@@ -92,6 +113,14 @@ name: 14 - Settings list composes, three sub-screens
 - assertVisible: "Speed limit"
 - assertVisible: "Pause on mobile data"
 # Sub-screen 1: Queues & schedule (Downloads).
+# S-3 (E2E run 2): "Queues & schedule" is the 8th DOWNLOADS row
+# (SettingsScreen.kt:141) — below the fold on the 320x640 screen
+# and not composed until scrolled into view. Scroll the Settings
+# list down to it before tapping.
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 10000
 - tapOn:
     text: "^Queues & schedule$"
 - extendedWaitUntil:
@@ -101,8 +130,21 @@ name: 14 - Settings list composes, three sub-screens
 - assertVisible: "Main"
 - pressKey: back
 - waitForAnimationToEnd
+# The list's scroll position may have reset to the top on Back, so
+# scroll "Queues & schedule" into view again before asserting it.
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 10000
 - assertVisible: "Queues & schedule"
 # Sub-screen 2: Search engine picker dialog (Browser).
+# S-3, same class: "Search engine" is the 2nd BROWSER row, below
+# the fold from the current scroll position — scroll it into view
+# before tapping. No-op when it is already visible.
+- scrollUntilVisible:
+    element: "Search engine"
+    direction: DOWN
+    timeout: 10000
 - tapOn: "Search engine"
 - extendedWaitUntil:
     visible: "Google"
@@ -113,6 +155,14 @@ name: 14 - Settings list composes, three sub-screens
     text: "^Cancel$"
 - waitForAnimationToEnd
 # Sub-screen 3: Debug logs (Reliability). Ends here; no final Back.
+# S-3, same class: "Debug logs" is the 4th RELIABILITY row
+# (SettingsScreen.kt:250), far below the fold from the current
+# scroll position — scroll it into view before tapping. No-op when
+# it is already visible.
+- scrollUntilVisible:
+    element: "Debug logs"
+    direction: DOWN
+    timeout: 10000
 - tapOn: "Debug logs"
 - extendedWaitUntil:
     visible: "Save .txt"

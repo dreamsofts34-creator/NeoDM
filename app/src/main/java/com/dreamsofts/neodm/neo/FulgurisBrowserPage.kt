@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -107,12 +106,15 @@ fun FulgurisBrowserPage(
     }
 
     key(tabId, generation) {
-        DisposableEffect(tabId, generation) {
-            onDispose {
-                host.currentView?.let { host.unregisterView(it, tabId) }
-            }
-        }
-
+        // E2E run 2 (F08): NO DisposableEffect unregister here. The
+        // old effect unregistered `host.currentView` on dispose —
+        // whatever view was current THEN, not the view this
+        // composition owned. When a tab switch composed the new
+        // tab's AndroidView first (registering the new live view as
+        // current) and the old tab's effect disposed after, it
+        // destroyed the NEW tab's live WebView. AndroidView's
+        // onRelease below already unregisters exactly the view it
+        // owned — that is the only disposal this page needs.
         BrowserPullToRefresh(
             isRefreshing = state.isPullRefreshing,
             onRefresh = {

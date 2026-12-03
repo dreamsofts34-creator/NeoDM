@@ -104,6 +104,21 @@ name: 15 - Help and Diagnostics compose, Debug logs export
 - launchApp:
     clearState: true
 - waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
 - tapOn:
     text: "^Settings$"
 - extendedWaitUntil:
@@ -111,6 +126,16 @@ name: 15 - Help and Diagnostics compose, Debug logs export
     timeout: 30000
 - assertVisible: "DOWNLOADS"
 # Help screen (Settings -> "Keep downloads running").
+# S-3 (E2E run 2): "Keep downloads running" is the 1st RELIABILITY
+# row (SettingsScreen.kt:234), furthest below the fold of the three
+# rows this flow taps — below the fold on the 320x640 screen and
+# not composed until scrolled into view. Scroll the Settings list
+# down to it before tapping. (Maestro tapOn does NOT scroll to its
+# target — run 2 failed here after ~17 s with no scroll attempt.)
+- scrollUntilVisible:
+    element: "Keep downloads running"
+    direction: DOWN
+    timeout: 10000
 - tapOn:
     text: "^Keep downloads running$"
 - extendedWaitUntil:
@@ -121,8 +146,21 @@ name: 15 - Help and Diagnostics compose, Debug logs export
 - assertVisible: "Open battery settings"
 - pressKey: back
 - waitForAnimationToEnd
+# The list's scroll position may have reset to the top on Back, so
+# scroll "Keep downloads running" into view again before asserting
+# it.
+- scrollUntilVisible:
+    element: "Keep downloads running"
+    direction: DOWN
+    timeout: 10000
 - assertVisible: "Keep downloads running"
 # Diagnostics screen (Settings -> "Self-heal activity").
+# S-3, same class: the next RELIABILITY row — scroll it into view
+# before tapping. No-op when it is already visible.
+- scrollUntilVisible:
+    element: "Self-heal activity"
+    direction: DOWN
+    timeout: 10000
 - tapOn:
     text: "^Self-heal activity$"
 - extendedWaitUntil:
@@ -136,8 +174,22 @@ name: 15 - Help and Diagnostics compose, Debug logs export
 - assertVisible: "What self-heal cannot fix"
 - pressKey: back
 - waitForAnimationToEnd
+# Same scroll-reset caveat as above: scroll "Self-heal activity"
+# into view again before asserting it.
+- scrollUntilVisible:
+    element: "Self-heal activity"
+    direction: DOWN
+    timeout: 10000
 - assertVisible: "Self-heal activity"
 # Debug logs screen (Settings -> "Debug logs") and the Save .txt export.
+# S-3, same class: "Debug logs" is the 4th RELIABILITY row
+# (SettingsScreen.kt:250), below the fold from the current scroll
+# position — scroll it into view before tapping. No-op when it is
+# already visible.
+- scrollUntilVisible:
+    element: "Debug logs"
+    direction: DOWN
+    timeout: 10000
 - tapOn: "Debug logs"
 - extendedWaitUntil:
     visible: "Save .txt"

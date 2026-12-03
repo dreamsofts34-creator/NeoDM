@@ -671,11 +671,19 @@ class WebPageTab(
      */
     val url: String
         get() {
-            //TODO: One day find a way to write this expression without !! and without duplicating iTargetUrl.toString(), Kotlin is so weird
-            return if (webView == null || webView!!.url.isNullOrBlank() || webView!!.url.isSpecialUrl()) {
+            // E2E run 2 (F08): never read the URL off a destroyed
+            // WebView — Chromium logs a warning and returns nothing
+            // useful, and syncTabsToState calls this on every tab
+            // switch. A dead/missing view falls back to the target
+            // URL (the same fallback a null view already used).
+            val view = webView
+            return if (view == null ||
+                (view is WebViewEx && view.isDestroyedView) ||
+                view.url.isNullOrBlank() || view.url.isSpecialUrl()
+            ) {
                 iTargetUrl.toString()
-            } else  {
-                webView!!.url as String
+            } else {
+                view.url as String
             }
         }
 
@@ -1729,6 +1737,53 @@ class WebPageTab(
      * Will be executed once and then cleared automatically.
      */
     /**
+     * E2E run 2 (F08): the tab's WebView must be alive before a
+     * load. A new tab's view was destroyed between creation and
+     * the omnibox submit — the old tab's Compose disposal
+     * unregistered the host's *current* view (the new tab's) and
+     * destroyed it as "stale" — and `loadUrl` silently dropped
+     * the navigation into the dead view. True when the view is
+     * live after this call. A missing/destroyed view is rebuilt
+     * (a frozen tab thaws from its bundle, exactly like the
+     * foreground setter; a live tab rebuilds its view in place —
+     * the per-site settings are re-applied by [loadUrl] before
+     * the load, so the rebuilt view loads with the right UA and
+     * headers). The dead view itself is never touched again (no
+     * listener/view call on it — those only log warnings); its
+     * bridge is destroyed and its download listener dropped.
+     */
+    private fun ensureLiveWebView(url: String): Boolean {
+        val view = webView
+        if (view != null && !(view is WebViewEx && view.isDestroyedView)) return true
+        FulgurisLog.e(
+            "Tab $id: WebView was ${if (view == null) "missing" else "destroyed"} — " +
+                "rebuilding before loading $url",
+        )
+        runCatching { serviceWorkerBridge?.destroy() }
+        serviceWorkerBridge = null
+        downloadListener = null
+        webView = null
+        return runCatching {
+            val initializer = latentTabInitializer
+            if (initializer != null) {
+                createWebView()
+                initializeContent(initializer)
+                latentTabInitializer = null
+            } else {
+                createWebView()
+            }
+            val rebuilt = webView
+            rebuilt != null && !(rebuilt is WebViewEx && rebuilt.isDestroyedView)
+        }.onFailure { ex ->
+            FulgurisLog.e(ex, "Tab $id: WebView rebuild failed for $url")
+            runCatching { serviceWorkerBridge?.destroy() }
+            serviceWorkerBridge = null
+            downloadListener = null
+            webView = null
+        }.getOrDefault(false)
+    }
+
+    /**
      * Load [aUrl] in this tab's WebView. [applySettings] applies
      * the per-site settings for the URL first (gap fix 2026-12-03,
      * A1): the first request of a navigation must already carry
@@ -1760,6 +1815,16 @@ class WebPageTab(
                 host.onSpecialUrl(aUrl)
             }
         } else {
+            // E2E run 2 (F08): never load into a dead view — a
+            // destroyed (or missing) WebView is rebuilt first, so
+            // the navigation is never silently dropped. A rebuild
+            // that fails keeps the previous state and surfaces the
+            // failure (error log + toast) instead of a quiet no-op.
+            if (!ensureLiveWebView(aUrl)) {
+                isLoading = false
+                host.showMessage("Could not open the page — the tab could not be restored")
+                return
+            }
             // Phone-failure audit (spec 025, 2026-12-03): this is the
             // search-submit path (omnibox → openOrLoadUrl → here), and
             // both calls below used to run unguarded on the main

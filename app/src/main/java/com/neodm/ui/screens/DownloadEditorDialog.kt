@@ -8,12 +8,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +110,18 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
         state.safDownloadFolderUri = uri.toString()
         safFolderName(uri)?.let { folder = it }
     }
+    // E2E run 2 (F09): the editor must NOT auto-focus the Name
+    // field on open. The first focusable child used to take focus
+    // and pop the soft keyboard, which covered the dialog's own
+    // Cancel/Start row — a tap on Start then typed into Name
+    // ("1MB.zip" → "m1MB.zip") and the download never started.
+    // The content column is focusable and takes the initial focus
+    // (first in traversal order, plus this effect as a backstop),
+    // so the keyboard stays closed until the user taps a field.
+    // The text stays scrollable, so a long editor still reaches
+    // every field when the keyboard IS open (user-tapped Name).
+    val editorFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { editorFocus.requestFocus() }
     AlertDialog(
         onDismissRequest = { state.closeDownloadEditor() },
         title = {
@@ -117,7 +135,12 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+                    .focusRequester(editorFocus)
+                    .focusable(),
+            ) {
                 // The media (name + type + size, when known).
                 Text(
                     buildString {
