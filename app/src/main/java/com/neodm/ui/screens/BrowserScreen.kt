@@ -248,7 +248,7 @@ private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
         Spacer(Modifier.width(12.dp))
         TabCountButton(state)
         Spacer(Modifier.width(6.dp))
-        IconBtn(NeoIcon.Dots, "Menu", onClick = { state.menuOpen = true }, tint = iconTint)
+        IconBtn(NeoIcon.Dots, "Browser menu", onClick = { state.menuOpen = true }, tint = iconTint)
     }
 }
 
@@ -298,7 +298,7 @@ private fun BrowserToolbar(state: NeoState, isPage: Boolean) {
         }
         OmniboxBar(state, showLock = isPage, modifier = Modifier.weight(1f))
         TabCountButton(state)
-        IconBtn(NeoIcon.Dots, "Menu", onClick = { state.menuOpen = true })
+        IconBtn(NeoIcon.Dots, "Browser menu", onClick = { state.menuOpen = true })
     }
 }
 

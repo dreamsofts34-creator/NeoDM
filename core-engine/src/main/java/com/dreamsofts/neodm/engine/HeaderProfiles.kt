@@ -43,11 +43,16 @@ object HeaderProfiles {
      * @param credentialStore resolves aliases to values, or null when
      *   no store is available (credential headers are then skipped —
      *   never faked).
+     * @param fallbackUserAgent the browser UA sent only when neither
+     *   the row, the site rule, nor the page's stored headers carry
+     *   one (CI-fix-30, F09 — a host that 403s UA-less clients must
+     *   never see a request with no User-Agent).
      */
     suspend fun headersFor(
         row: DownloadEntity,
         rule: SiteRuleEntity?,
         credentialStore: CredentialStore?,
+        fallbackUserAgent: String? = null,
     ): Map<String, String> {
         val headers = LinkedHashMap<String, String>()
         // Spec 025 §9.1 (gap fix 2026-12-03, Gap 2): the page's
@@ -73,7 +78,16 @@ object HeaderProfiles {
         if (referrer != null) headers["Referer"] = referrer
         val userAgent = row.userAgent?.takeIf { it.isNotBlank() }
             ?: rule?.uaProfile?.takeIf { it.isNotBlank() }
-        if (userAgent != null) headers["User-Agent"] = userAgent
+        if (userAgent != null) {
+            headers["User-Agent"] = userAgent
+        } else if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            // CI-fix-30 (F09): no UA from the row, the rule, or the
+            // page's stored headers — fall back to the browser UA so
+            // the request never goes out UA-less to a host that 403s
+            // such clients. The stored page UA (when present) is a
+            // real browser UA, so it is kept over the fallback.
+            fallbackUserAgent?.takeIf { it.isNotBlank() }?.let { headers["User-Agent"] = it }
+        }
         val cookieRef = row.cookieRef?.takeIf { it.isNotBlank() }
         if (cookieRef != null && credentialStore != null) {
             val value = credentialStore.resolve(CredentialRef(cookieRef))

@@ -339,4 +339,32 @@ class ProbeTest {
         }
         assertTrue(factory.requests.isEmpty())
     }
+
+    // ---- CI-fix-30 (F09): the exact HTTP status on the result ----
+
+    @Test
+    fun `successful probe records the 206 status`() = runTest {
+        val factory = FakeFactory { req ->
+            response(req, 206, mapOf("Content-Range" to "bytes 0-0/100"))
+        }
+        val result = OkHttpProbeClient(factory).probe("http://h.test/file.bin")
+        assertEquals(206, result.httpStatus)
+        assertNull(result.failureReason)
+    }
+
+    @Test
+    fun `forbidden probe records the 403 status`() = runTest {
+        val factory = FakeFactory { req -> response(req, 403) }
+        val result = OkHttpProbeClient(factory).probe("http://h.test/file.bin")
+        assertEquals(403, result.httpStatus)
+        assertEquals("FORBIDDEN", result.failureReason)
+    }
+
+    @Test
+    fun `transport failure records no status`() = runTest {
+        val factory = FakeFactory { req -> throw java.io.IOException("no route") }
+        val result = OkHttpProbeClient(factory).probe("http://h.test/file.bin")
+        assertNull(result.httpStatus)
+        assertEquals("NETWORK_ERROR", result.failureReason)
+    }
 }

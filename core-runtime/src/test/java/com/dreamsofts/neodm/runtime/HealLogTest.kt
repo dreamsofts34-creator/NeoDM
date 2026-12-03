@@ -38,9 +38,9 @@ class HealLogTest {
     @Test
     fun `every heal is recorded with module, failure, action and outcome`() = runTest {
         val recorded = mutableListOf<List<String?>>()
-        val log = HealLog { module, event, action, outcome ->
+        val log = HealLog(sink = HealLogSink { module, event, action, outcome ->
             recorded.add(listOf(module, event, action, outcome))
-        }
+        })
         log.log("core-engine", "STALL_DETECTED", "RECYCLE_CONNECTION", "RECOVERED")
         log.log("core-engine", "DB_CORRUPT", "REBUILD_FROM_SNAPSHOT", "RECOVERED: 2 restored")
 
@@ -61,7 +61,7 @@ class HealLogTest {
 
     @Test
     fun `a throwing sink never breaks the caller`() = runTest {
-        val log = HealLog { _, _, _, _ -> throw IllegalStateException("injected: sink down") }
+        val log = HealLog(sink = HealLogSink { _, _, _, _ -> throw IllegalStateException("injected: sink down") })
         log.log("core-engine", "STALL_DETECTED", "RECYCLE_CONNECTION", "RECOVERED")
     }
 

@@ -18,8 +18,13 @@ import okhttp3.Protocol
  *   (research Decision 10): `maxRequests = 512`, `maxRequestsPerHost =
  *   128`, pool 128 idle connections / 5 min keep-alive — the defaults
  *   (64 / 5 / 5 idle) would silently serialize parallel workers.
- * - [probe]: default protocols, 10 s connect/read timeouts (the probe is
- *   one small request). Both clients have `followRedirects = false` — the
+ * - [probe]: HTTP/1.1-only like [download] (CI-fix-30, F09 — the
+ *   probe used the default protocols incl. HTTP/2 and threw
+ *   `IOException` / NETWORK_ERROR against hosts the HTTP/1.1-only
+ *   download client reaches; 1DM has no probe gate at all, so the
+ *   probe must at least share the download client's proven-working
+ *   transport config), 10 s connect/read timeouts (the probe is one
+ *   small request). Both clients have `followRedirects = false` — the
  *   probe and the worker implement their own redirect loop (max 20 hops,
  *   trail recorded, cross-host credential stripping).
  */
@@ -56,6 +61,7 @@ object DownloadHttpClient {
 
     fun createProbeClient(dns: Dns? = null): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
             .retryOnConnectionFailure(false)
             .followRedirects(false)
             .followSslRedirects(false)

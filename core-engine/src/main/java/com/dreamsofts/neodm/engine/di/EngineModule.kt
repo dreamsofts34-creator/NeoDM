@@ -36,6 +36,7 @@ import com.dreamsofts.neodm.network.FtpsTransport
 import com.dreamsofts.neodm.network.ProbeClient
 import com.dreamsofts.neodm.network.ProxyClientFactory
 import com.dreamsofts.neodm.runtime.BufferPool
+import com.dreamsofts.neodm.runtime.BrowserUserAgentProvider
 import com.dreamsofts.neodm.runtime.DeviceProfileProvider
 import com.dreamsofts.neodm.runtime.DeviceSignals
 import com.dreamsofts.neodm.runtime.FaultHooks
@@ -82,6 +83,15 @@ abstract class EngineModule {
 
     @BindsOptionalOf
     abstract fun optionalPresenceProvider(): PresenceProvider
+
+    /**
+     * CI-fix-30 (F09): the browser's User-Agent provider is supplied
+     * by `:app` (`AppBrowserUserAgentProvider`); the optional binding
+     * keeps the engine constructible without it (unit tests — the
+     * fallback is then absent and the old behaviour holds).
+     */
+    @BindsOptionalOf
+    abstract fun optionalBrowserUserAgentProvider(): BrowserUserAgentProvider
 
     /**
      * Phase 2.9: the credential store is Phase 3.6 (Keystore+Tink) —
@@ -225,6 +235,9 @@ abstract class EngineModule {
             executionHost: Optional<ExecutionHost>,
             faultHooks: Optional<FaultHooks>,
             presenceProvider: Optional<PresenceProvider>,
+            // CI-fix-30 (F09): the browser UA fallback for probe /
+            // transfer requests whose row and site rule carry no UA.
+            browserUserAgentProvider: Optional<BrowserUserAgentProvider>,
             credentialStore: Optional<CredentialStore>,
             proxyClientFactory: ProxyClientFactory,
             networkPolicy: NetworkPolicy,
@@ -259,6 +272,10 @@ abstract class EngineModule {
             // the Commons Net clients live in :core-network, the
             // interface in :core-engine.
             val store = if (credentialStore.isPresent) credentialStore.get() else null
+            // CI-fix-30 (F09): the browser UA fallback provider (null
+            // when the app graph has no binding — unit-test engines).
+            val browserUaProvider =
+                if (browserUserAgentProvider.isPresent) browserUserAgentProvider.get() else null
             return EngineImpl(
                 repository = repository,
                 probeClient = probeClient,
@@ -301,6 +318,8 @@ abstract class EngineModule {
                 // 2.12 hook finally has one. The headers lambda repeats
                 // the engine's own resolution (the engine does not exist
                 // yet at construction): same inputs, same function.
+                // CI-fix-30 (F09): the mirror probe carries the same
+                // browser-UA fallback as the engine's own headers.
                 mirrorProvider = MirrorProviderImpl(
                     mirrorDao = db.downloadMirrorDao(),
                     probeClient = probeClient,
@@ -311,13 +330,18 @@ abstract class EngineModule {
                             runCatching { db.siteRuleDao().getByHost(it) }.getOrNull()
                         }
                         runCatching {
-                            HeaderProfiles.headersFor(download, rule, store)
+                            HeaderProfiles.headersFor(
+                                download, rule, store,
+                                fallbackUserAgent = runCatching { browserUaProvider?.userAgent() }.getOrNull(),
+                            )
                         }.getOrNull() ?: emptyMap()
                     },
                 ),
                 // Phase 3.14 (T097): the credential store + site rules
                 // behind the request headers.
                 credentialStore = store,
+                // CI-fix-30 (F09): the browser UA fallback.
+                browserUserAgentProvider = browserUaProvider,
                 siteRuleProvider = HeaderProfiles.SiteRuleProvider { host ->
                     runCatching { db.siteRuleDao().getByHost(host) }.getOrNull()
                 },

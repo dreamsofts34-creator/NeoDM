@@ -40,9 +40,13 @@
 #   (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi: title
 #   "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
 #   Both handled exactly as in flow 03, once per download.
-# - "Menu" — browser toolbar overflow button's content
-#   description (BrowserScreen.kt:251,301, IconBtn "Menu");
-#   its menu holds "New tab" (Overlays.kt:103).
+# - "Browser menu" — browser toolbar overflow button's content
+#   description (BrowserScreen.kt:251,301, IconBtn "Browser menu");
+#   its menu holds "New tab" (Overlays.kt:103). Renamed from
+#   "Menu" by Lane B (CI-fix-30, S-9) — the old description
+#   collided exactly with web pages' own Menu buttons (flow 10,
+#   run 4); every flow tapping the toolbar menu uses
+#   "^Browser menu$" now.
 # - Row action button (DownloadsScreen.kt, DownloadRow): the 38dp
 #   icon button at the row's right end calls toggleDownload().
 #   It has NO text — its content description is "Pause" while
@@ -163,7 +167,7 @@ name: 08 - Downloads manage - queue, pause, resume, remove
 # capitalization + no autocorrect); the Menu/New-tab taps are anchored
 # so they cannot hit page content (run 3, flow 10).
 - tapOn:
-    text: "^Menu$"
+    text: "^Browser menu$"
 - waitForAnimationToEnd
 - tapOn:
     text: "^New tab$"

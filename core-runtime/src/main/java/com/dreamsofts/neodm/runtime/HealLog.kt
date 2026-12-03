@@ -27,10 +27,20 @@ fun interface HealLogSink {
  * Redaction is a write-path rule: URLs (and anything that looks like a
  * credential-bearing query string) are scrubbed before the entry reaches
  * the sink, so no URL, token, or cookie can ever land in `heal_log`.
+ *
+ * CI-fix-30 (F09): [logcat] is the logcat mirror for diagnostics the
+ * Room ring buffer cannot prove — the probe/transfer request/response
+ * lines (HTTP status + UA presence, never URLs/cookies) that let the
+ * next E2E run prove the exact transport status from logcat. It is a
+ * plain lambda (not `android.util.Log`) so the engine stays JVM-safe:
+ * unit tests pass null and the call no-ops. Production wires it to
+ * `Log.i` in [com.dreamsofts.neodm.runtime.RuntimeModule].
  */
 class HealLog(
     /** Null in tests / before the database exists: writes are dropped, never crash. */
     private val sink: HealLogSink?,
+    /** Null in tests: diagnostic lines are dropped, never crash. */
+    private val logcat: ((tag: String, message: String) -> Unit)? = null,
 ) {
     suspend fun log(module: String, event: String, action: String?, outcome: String?) {
         val target = sink ?: return
@@ -38,6 +48,21 @@ class HealLog(
             target.write(module, redact(event), action?.let { redact(it) }, outcome?.let { redact(it) })
         } catch (_: Exception) {
             // Heal-log writes never throw.
+        }
+    }
+
+    /**
+     * A redacted diagnostic line to logcat only (never Room): HTTP
+     * status + UA presence, never URLs, cookies, or tokens. Callers
+     * must already have redacted the message; this is a second
+     * [redact] pass as defence in depth. Never throws.
+     */
+    fun logDiagnostic(tag: String, message: String) {
+        val target = logcat ?: return
+        try {
+            target(tag, redact(message))
+        } catch (_: Exception) {
+            // Diagnostic logging never throws.
         }
     }
 

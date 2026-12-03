@@ -53,10 +53,12 @@ import com.dreamsofts.neodm.extractor.GenericManifestExtractor
 import com.dreamsofts.neodm.extractor.OkHttpManifestFetcher
 import com.dreamsofts.neodm.extractor.sites.SiteExtractors
 import com.dreamsofts.neodm.network.ProbeOkHttp
+import com.dreamsofts.neodm.browser.AppBrowserUserAgentProvider
 import com.dreamsofts.neodm.browser.CaptureSink
 import com.dreamsofts.neodm.data.EngineSettings
 import com.dreamsofts.neodm.network.DohResolver
 import com.dreamsofts.neodm.presence.AppPresenceProvider
+import com.dreamsofts.neodm.runtime.BrowserUserAgentProvider
 import com.dreamsofts.neodm.runtime.HealLog
 import com.dreamsofts.neodm.runtime.PresenceProvider
 import dagger.Binds
@@ -125,6 +127,11 @@ abstract class AppModule {
     @Binds
     @Singleton
     abstract fun bindPresenceProvider(provider: AppPresenceProvider): PresenceProvider
+
+    /** CI-fix-30 (F09): the engine's browser-UA fallback is the app provider. */
+    @Binds
+    @Singleton
+    abstract fun bindBrowserUserAgentProvider(provider: AppBrowserUserAgentProvider): BrowserUserAgentProvider
 
     /**
      * Phase 4.2 (T031): the browser→engine handoff sink is the bridge

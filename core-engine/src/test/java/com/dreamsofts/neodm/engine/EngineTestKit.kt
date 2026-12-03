@@ -21,6 +21,7 @@ import com.dreamsofts.neodm.network.OkHttpProbeClient
 import com.dreamsofts.neodm.network.ProbeClient
 import com.dreamsofts.neodm.network.ProxyClientFactory
 import com.dreamsofts.neodm.runtime.BufferPool
+import com.dreamsofts.neodm.runtime.BrowserUserAgentProvider
 import com.dreamsofts.neodm.runtime.DefaultHealthBus
 import com.dreamsofts.neodm.runtime.DeviceProfile
 import com.dreamsofts.neodm.runtime.DeviceSignals
@@ -75,6 +76,11 @@ class EngineTestKit(
     /** Test doubles for the probe/download clients (T027 fakes); null = the real ones. */
     var probeClientOverride: ProbeClient? = null,
     var downloadClientOverride: Call.Factory? = null,
+    /**
+     * CI-fix-30 (F09) test seam: the browser UA fallback provider.
+     * Null = the engine's default (no fallback — the old behaviour).
+     */
+    var browserUserAgentProvider: BrowserUserAgentProvider? = null,
     /** Harness PEM for tls-both tests (T024a); null = cleartext only. */
     var tlsCertPem: File? = null,
     /**
@@ -282,6 +288,8 @@ class EngineTestKit(
         mirrorProvider = mirrorProvider,
         credentialStore = credentialStore,
         siteRuleProvider = siteRuleProvider,
+        // CI-fix-30 (F09): the browser UA fallback (null = no fallback).
+        browserUserAgentProvider = browserUserAgentProvider,
         doctor = doctor,
         journalSnapshot = journalSnapshot,
         // Phase 2.13: the shared buffer pool + live device signals.

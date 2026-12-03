@@ -44,4 +44,12 @@ data class ProbeResult(
      * probe retries (FR-031/FR-032). Null otherwise.
      */
     val retryAfterMs: Long? = null,
+    /**
+     * CI-fix-30 (F09): the final response's HTTP status (200/206 on
+     * success, the failing status otherwise), so the engine can log
+     * the exact status instead of inferring it from the reason.
+     * Null when no response arrived (transport failure, TLS error,
+     * proxy failure) or the probe implementation predates it.
+     */
+    val httpStatus: Int? = null,
 )

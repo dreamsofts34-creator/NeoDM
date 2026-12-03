@@ -78,8 +78,14 @@ class BrowserRefreshCoordinator @Inject constructor() : LinkRefresher {
      * MainActivity once the host exists — the coordinator is created
      * by Hilt before MainActivity, so the callback is a `var` (the
      * same late-binding shape as `NeoState.browserBridge`).
+     *
+     * CI-fix-30 (F11): SUSPEND — the opener runs tab creation on the
+     * Main thread (see `FulgurisBrowserHost.openRefreshTab`), and the
+     * engine drives this from a worker thread, so the open must be
+     * able to suspend onto Main instead of constructing a WebView
+     * on the caller's thread.
      */
-    var openReferrerPage: ((DownloadEntity, BrowserDownloadInfo) -> String?)? = null
+    var openReferrerPage: (suspend (DownloadEntity, BrowserDownloadInfo) -> String?)? = null
 
     /**
      * The attachment for a refresh tab — the OLD row's info (url = the
@@ -149,7 +155,7 @@ class BrowserRefreshCoordinator @Inject constructor() : LinkRefresher {
      * the capture arrives). Returns the engine tab id, null when it
      * could not open.
      */
-    fun openRefreshTabManually(download: DownloadEntity): String? {
+    suspend fun openRefreshTabManually(download: DownloadEntity): String? {
         val info = attachmentFor(download)
         val tabId = openReferrerPage?.invoke(download, info) ?: return null
         sessions[tabId] = RefreshSession(download.id, tabId, info, auto = false)
@@ -166,7 +172,7 @@ class BrowserRefreshCoordinator @Inject constructor() : LinkRefresher {
      * input, so a failed open never shifts the remaining items.
      * Returns the engine tab id per input download, in order.
      */
-    fun openRefreshTabsForBatch(downloads: List<DownloadEntity>): List<String?> =
+    suspend fun openRefreshTabsForBatch(downloads: List<DownloadEntity>): List<String?> =
         downloads.map { download ->
             val info = attachmentFor(download)
             val tabId = openReferrerPage?.invoke(download, info) ?: return@map null

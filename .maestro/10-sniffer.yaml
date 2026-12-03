@@ -50,10 +50,14 @@
 #   fallback "Media found" if the name cannot be derived. A
 #   count badge shows only when more than one item was detected;
 #   no count is asserted (see COUNT RULE).
-# - "Menu" — browser toolbar overflow button's content
-#   description (BrowserScreen.kt:251,301, IconBtn "Menu"); its
-#   menu holds "Grabber" (Overlays.kt:121). Anchored "^Grabber$"
-#   so it cannot match the "Page grabber" item.
+# - "Browser menu" — browser toolbar overflow button's content
+#   description (BrowserScreen.kt:251,301, IconBtn "Browser menu");
+#   its menu holds "Grabber" (Overlays.kt:121). Renamed from
+#   "Menu" by Lane B (CI-fix-30, S-9): the old "Menu" description
+#   collided EXACTLY with the W3Schools page's own Menu button —
+#   anchoring to "^Menu$" could not help, because the collision
+#   is exact-match, not substring (run 3 AND run 4). Anchored
+#   "^Grabber$" so it cannot match the "Page grabber" item.
 # - Grabber (GrabberScreen.kt): title "Grabber", search
 #   placeholder "Search by filename…", and each row
 #   (GrabberRow) shows file.filename + a "Download" button.
@@ -105,12 +109,18 @@ name: 10 - Sniffer detects embedded video
 # Grabber: the sniffer's full list for the current page, via the
 # browser menu. At least one row must show the detected file —
 # never an exact count (the page embeds the mp4 twice; see header).
-# Run 3: the unanchored "Menu" tap hit the page's own Menu button, so
-# the app menu never opened. Anchored now; Grabber is 9th in the
-# ~20-item menu (run-2 hierarchy), so scroll it into view first.
+# S-9 (E2E run 4): the "^Menu$" tap hit the page's own Menu button
+# (W3Schools mobile nav expanded, app menu never opened), so the
+# Grabber scroll timed out. The toolbar button is now "Browser
+# menu" (Lane B rename) — a description no web page uses — and the
+# flow asserts the app menu opened ("New tab" visible) BEFORE
+# scrolling to Grabber. Grabber is 9th in the ~20-item menu
+# (run-2 hierarchy), so scroll it into view first.
 - tapOn:
-    text: "^Menu$"
+    text: "^Browser menu$"
 - waitForAnimationToEnd
+- assertVisible:
+    text: "^New tab$"
 - scrollUntilVisible:
     element: "Grabber"
     direction: DOWN

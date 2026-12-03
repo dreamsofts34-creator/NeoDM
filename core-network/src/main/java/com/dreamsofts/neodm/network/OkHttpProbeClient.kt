@@ -77,17 +77,17 @@ class OkHttpProbeClient(
                 val status = res.code
                 if (status in REDIRECT_STATUSES) {
                     val location = res.header("Location")
-                        ?: return failureResult(currentUrl, trail, "HTTP_$status")
+                        ?: return failureResult(currentUrl, trail, "HTTP_$status", httpStatus = status)
                     // 21st hop: fail without recording it — the trail caps
                     // at 20 (1 initial + 20 followed hops = 21 requests).
                     if (hop == MAX_REDIRECTS) {
-                        return failureResult(currentUrl, trail, "TOO_MANY_REDIRECTS")
+                        return failureResult(currentUrl, trail, "TOO_MANY_REDIRECTS", httpStatus = status)
                     }
                     val next = resolve(currentUrl, location)
                     // Immediate loop: the redirect target is the URL just
                     // requested, and this is the second request to it.
                     if (next == currentUrl && currentUrl == previousUrl) {
-                        return failureResult(currentUrl, trail, "TOO_MANY_REDIRECTS")
+                        return failureResult(currentUrl, trail, "TOO_MANY_REDIRECTS", httpStatus = status)
                     }
                     trail.add(RedirectHop(currentUrl, status))
                     if (isCrossHost(currentUrl, next)) {
@@ -123,7 +123,7 @@ class OkHttpProbeClient(
         }
         return response.use { res ->
             if (res.code !in 200..299) {
-                return failureResult(url, trail, reasonForStatus(res.code))
+                return failureResult(url, trail, reasonForStatus(res.code), httpStatus = res.code)
             }
             buildResult(url, trail, res, rangeProven = false)
         }
@@ -145,7 +145,7 @@ class OkHttpProbeClient(
     ): ProbeResult {
         val status = res.code
         if (status !in 200..299) {
-            return failureResult(url, trail, reasonForStatus(status), res.header("Retry-After"))
+            return failureResult(url, trail, reasonForStatus(status), res.header("Retry-After"), httpStatus = status)
         }
         val contentRange = res.header("Content-Range")
         val is206 = status == 206
@@ -183,6 +183,9 @@ class OkHttpProbeClient(
             mimeType = mimeType,
             isTrap = isTrap,
             failureReason = null,
+            // CI-fix-30 (F09): the exact status, for the engine's
+            // redacted probe logging (run 5 must prove it from logcat).
+            httpStatus = status,
         )
     }
 
@@ -205,6 +208,7 @@ class OkHttpProbeClient(
         trail: List<RedirectHop>,
         reason: String,
         retryAfterHeader: String? = null,
+        httpStatus: Int? = null,
     ): ProbeResult =
         ProbeResult(
             finalUrl = url,
@@ -218,6 +222,7 @@ class OkHttpProbeClient(
             mimeType = null,
             isTrap = false,
             failureReason = reason,
+            httpStatus = httpStatus,
             retryAfterMs = if (reason == "RATE_LIMITED" || reason == "SERVICE_UNAVAILABLE") {
                 RetryAfter.parse(retryAfterHeader, System.currentTimeMillis())
             } else {

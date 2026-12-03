@@ -40,6 +40,18 @@ class NetworkModuleTest {
     }
 
     /**
+     * CI-fix-30 (F09): the probe client is HTTP/1.1-only, aligned
+     * with the download client's proven-working config — the probe
+     * used the default protocols (incl. HTTP/2) and threw IOException
+     * / NETWORK_ERROR against hosts the download client reaches.
+     */
+    @Test
+    fun `probe client is HTTP-1-1 only like the download client`() {
+        val client = NetworkModule.provideProbeClient(Optional.empty())
+        assertEquals(listOf(Protocol.HTTP_1_1), client.protocols)
+    }
+
+    /**
      * OkHttp 5.4.0 exposes no public getter for the pool's max idle
      * connections (verified against the 5.4.0 jar: `ConnectionPool`
      * exposes only `idleConnectionCount`/`connectionCount`/`evictAll`;

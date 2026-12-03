@@ -34,6 +34,7 @@ import com.dreamsofts.neodm.network.ProxyUnsupportedException
 import com.dreamsofts.neodm.network.SpeedLimiter
 import com.dreamsofts.neodm.network.ThrottledSource
 import com.dreamsofts.neodm.runtime.BufferPool
+import com.dreamsofts.neodm.runtime.BrowserUserAgentProvider
 import com.dreamsofts.neodm.runtime.DefaultPresenceProvider
 import com.dreamsofts.neodm.runtime.DeviceProfile
 import com.dreamsofts.neodm.runtime.DeviceSignals
@@ -350,6 +351,15 @@ class EngineImpl(
      */
     private val siteRuleProvider: HeaderProfiles.SiteRuleProvider? = null,
     /**
+     * CI-fix-30 (F09): the browser's User-Agent, consulted only when
+     * neither the row nor its site rule carries one — a probe or
+     * transfer request must never go out with no User-Agent to a
+     * host that 403s UA-less clients (curl-verified 2026-12-03).
+     * Null = no provider wired (unit tests): the old behaviour holds
+     * (no UA sent when the row and rule have none).
+     */
+    private val browserUserAgentProvider: BrowserUserAgentProvider? = null,
+    /**
      * Phase 3.5 (T044, contracts §5.4): the queue data-cap store — the
      * read side of the `queues` cap columns. Null = no cap support
      * wired (engines built before 3.5, and tests that do not construct
@@ -619,11 +629,34 @@ class EngineImpl(
             }
             return probeClient.probe(url)
         }
+        // The headers are built once: the probe and the diagnostic
+        // below read the same map, so the logged UA presence is the
+        // sent one (not a second, possibly different resolution).
+        val headers = headersFor(row)
         if (factory != null && config != null) {
-            return OkHttpProbeClient(factory.probeClientFor(config))
-                .probe(url, headersFor(row))
+            val result = OkHttpProbeClient(factory.probeClientFor(config))
+                .probe(url, headers)
+            logProbeDiagnostic(url, headers, result)
+            return result
         }
-        return probeClient.probe(url, headersFor(row))
+        val result = probeClient.probe(url, headers)
+        logProbeDiagnostic(url, headers, result)
+        return result
+    }
+
+    /**
+     * CI-fix-30 (F09): the redacted probe line run 5 proves the exact
+     * transport status from — HTTP status + UA presence, never the
+     * URL (host only), cookies, or tokens. The Room heal log alone
+     * could not prove the probe's exception or the transfer's status
+     * in run 4, which is why the cause stayed unisolated.
+     */
+    private fun logProbeDiagnostic(url: String, headers: Map<String, String>, result: ProbeResult) {
+        val host = HostWaitRegistry.hostOf(url) ?: "unknown-host"
+        val ua = if (headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) "present" else "absent"
+        val status = result.httpStatus?.toString() ?: "none"
+        val reason = result.failureReason ?: "ok"
+        healLog.logDiagnostic("NeoDM/probe", "host=$host status=$status reason=$reason ua=$ua")
     }
 
     /**
@@ -643,7 +676,11 @@ class EngineImpl(
         } else {
             null
         }
-        return HeaderProfiles.headersFor(row, rule, credentialStore)
+        // CI-fix-30 (F09): the WebView UA is the last-resort UA — the
+        // provider is read per request (it caches the string itself),
+        // so a row that gains a UA later still wins over the fallback.
+        val fallbackUa = runCatching { browserUserAgentProvider?.userAgent() }.getOrNull()
+        return HeaderProfiles.headersFor(row, rule, credentialStore, fallbackUa)
     }
 
     /** A failed [ProbeResult] with [reason] (mirrors the FTP probe's `failed()`). */
@@ -6450,11 +6487,18 @@ class EngineImpl(
         var progressBytes = offset
         var progressAtMs = nowMs()
         try {
+            // CI-fix-30 (F09): the headers are built once — the
+            // transfer and the diagnostic below read the same map, so
+            // the logged UA presence is the sent one. Built inside the
+            // connect try on purpose: a failure here keeps the old
+            // routing (IOException → ioFailure), exactly as before.
+            var headers: Map<String, String> = emptyMap()
             val opened = try {
                 // Blocking connect, on the IO dispatcher exactly as the
                 // old `call.execute()` was (the single-stream worker
                 // does not run on the segment pool).
                 withContext(ioDispatcher) {
+                    headers = headersFor(row)
                     val transport = transportFor(row, row.finalUrl ?: row.url)
                     if (range != null) {
                         transport.openRange(
@@ -6462,10 +6506,10 @@ class EngineImpl(
                             range,
                             credentialFor(row),
                             TransportValidators(row.etag, row.lastModified),
-                            headersFor(row),
+                            headers,
                         )
                     } else {
-                        transport.openStream(row.finalUrl ?: row.url, credentialFor(row), headersFor(row))
+                        transport.openStream(row.finalUrl ?: row.url, credentialFor(row), headers)
                     }
                 }
             } catch (e: RestUnsupportedException) {
@@ -6475,12 +6519,28 @@ class EngineImpl(
                 healLog.log("core-engine", "REST_UNSUPPORTED", "RESTART_FROM_ZERO", "APP_ALIVE")
                 return AttemptOutcome.RestartFromZero("REST_UNSUPPORTED")
             } catch (e: IOException) {
+                // CI-fix-30 (F09): the transfer died with no response
+                // — log the exception class + UA presence to logcat so
+                // run 5 can tell a transport failure from a 403/410.
+                val host = HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "unknown-host"
+                val ua = if (headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) "present" else "absent"
+                healLog.logDiagnostic(
+                    "NeoDM/transfer",
+                    "host=$host status=none reason=EXCEPTION exception=${e::class.simpleName}: ${e.message} ua=$ua",
+                )
                 return ioFailure(e, handle)
             }
             connection = opened
             handle.currentCall.set(opened)
             opened.use { conn ->
                 val status = conn.status
+                // CI-fix-30 (F09): the redacted transfer line — the
+                // exact status + UA presence, host only, never the URL
+                // or cookies. Run 4 inferred 403-vs-410 from the
+                // outcome; run 5 reads it from logcat.
+                val host = HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "unknown-host"
+                val ua = if (headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) "present" else "absent"
+                healLog.logDiagnostic("NeoDM/transfer", "host=$host status=$status ua=$ua")
                 // Phase 2.11 (T067, contracts §7.5): a 2xx answer with
                 // a text/html body where a non-HTML file was expected
                 // is a captive portal — park before the status branches
@@ -7453,9 +7513,17 @@ class EngineImpl(
                 // transport cause (host + exception class/message; the
                 // HealLog redacts any URL) so the next run can tell an
                 // emulator-network failure from a host or engine one.
+                // CI-fix-30: the same cause goes to logcat — run 4's
+                // artifact had the Room entry but no exception class
+                // or message, so the probe failure stayed unisolated.
                 healLog.log(
                     "core-engine", "PROBE_FAILED", "EXCEPTION",
                     "host=${HostWaitRegistry.hostOf(url)} ${e::class.simpleName}: ${e.message}",
+                )
+                healLog.logDiagnostic(
+                    "NeoDM/probe",
+                    "host=${HostWaitRegistry.hostOf(url) ?: "unknown-host"} " +
+                        "status=none reason=EXCEPTION exception=${e::class.simpleName}: ${e.message}",
                 )
                 return null
             }

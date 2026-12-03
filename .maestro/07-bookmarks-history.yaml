@@ -24,10 +24,12 @@
 #   OmniboxBar.kt; default engine Google (NeoState.kt).
 # - "Example Domain" — the <h1> of example.com, exposed through
 #   the WebView's accessibility tree (as in flow 02).
-# - "^Menu$" — the toolbar overflow button: IconBtn(NeoIcon.Dots,
-#   "Menu") in BrowserScreen.kt. Anchored: it is a
-#   contentDescription (no visible text) and "Menu" as a substring
-#   could match web-page text. (See flow 06's header for the
+# - "^Browser menu$" — the toolbar overflow button:
+#   IconBtn(NeoIcon.Dots, "Browser menu") in BrowserScreen.kt.
+#   Renamed from "Menu" by Lane B (CI-fix-30, S-9): the old
+#   description collided exactly with web pages' own Menu buttons
+#   (flow 10, run 4). Anchored: it is a contentDescription (no
+#   visible text). (See flow 06's header for the
 #   contentDescription caveat.)
 # - "Bookmark this page" — the overflow menu's MenuItem text
 #   (Overlays.kt): calls state.toggleBookmarkCurrent(); a fresh
@@ -99,7 +101,7 @@ name: 07 - Bookmarks, history, new-tab page
 - assertVisible: "Example Domain"
 # Bookmark it from the overflow menu.
 - tapOn:
-    text: "^Menu$"
+    text: "^Browser menu$"
 # S-3 (E2E run 2): "Bookmark this page" is 14th in the ~20-item
 # scrollable overflow menu (Overlays.kt) — below the fold on the
 # 320x640 screen and not composed until scrolled into view. Scroll
@@ -115,7 +117,7 @@ name: 07 - Bookmarks, history, new-tab page
 - waitForAnimationToEnd
 # Bookmarks screen lists it (title + host).
 - tapOn:
-    text: "^Menu$"
+    text: "^Browser menu$"
 - tapOn:
     text: "^Bookmarks$"
 - waitForAnimationToEnd
@@ -128,7 +130,7 @@ name: 07 - Bookmarks, history, new-tab page
 - assertVisible: "Example Domain"
 # History screen lists the same visit (title + host).
 - tapOn:
-    text: "^Menu$"
+    text: "^Browser menu$"
 - tapOn:
     text: "^History$"
 - waitForAnimationToEnd
@@ -141,7 +143,7 @@ name: 07 - Bookmarks, history, new-tab page
 - assertVisible: "Example Domain"
 # New tab -> new-tab page content.
 - tapOn:
-    text: "^Menu$"
+    text: "^Browser menu$"
 - tapOn:
     text: "^New tab$"
 - waitForAnimationToEnd
@@ -149,11 +151,34 @@ name: 07 - Bookmarks, history, new-tab page
 - assertVisible: "Incognito"
 # The "Add" tile is the 5th shortcut tile — four tiles fill the row,
 # so it starts exactly at the right edge, fully hidden at rest (run 3).
-# Scroll the row left to bring it into view before asserting.
-- scrollUntilVisible:
-    element: "Add"
+# S-8 (E2E run 4): scrollUntilVisible "Add" LEFT timed out — TWO
+# defects, not one. (a) Direction: scrollUntilVisible's direction
+# names where the hidden content IS (docs.maestro.dev/reference/
+# commands-available/scrolluntilvisible.md + examples/recipes/
+# custom-scrolling-for-screen-fragments.md: DOWN swipes UP from
+# screen centre), so right-side content needs RIGHT, not LEFT.
+# (b) Ancestor: scrollUntilVisible swipes from the SCREEN CENTRE,
+# but the shortcut row sits at ~73% height (shot 07) — the swipe
+# misses the horizontal row entirely and lands on the static NTP
+# header / vertical scroller (same docs recipe: "If the center of
+# your screen isn't scrollable, the native command will simply tap
+# a static element repeatedly"). So a direction flip alone cannot
+# fix it: the gesture must land ON the row. The row's testTag
+# "shortcutRow" is NOT usable as a swipe `from:` id
+# (core-selectors.md: Compose testTags are discoverable as IDs
+# only with testTagsAsResourceId = true, which the app does not
+# set), so the swipe anchors on the rightmost visible tile
+# ("F-Droid") instead — `from:` takes any element selector
+# (swipe.md), and the swipe starts at that tile's centre. Direction
+# LEFT is the FINGER's direction for swipe (swipe.md table: LEFT
+# starts at 90% width and ends at 10% width): the finger moves
+# left, the row content moves left, and the right-side "Add" tile
+# comes into view.
+- swipe:
+    from:
+      text: "^F-Droid$"
     direction: LEFT
-    timeout: 10000
+- waitForAnimationToEnd
 - assertVisible:
     text: "^Add$"
 - takeScreenshot: 07-bookmarks-history

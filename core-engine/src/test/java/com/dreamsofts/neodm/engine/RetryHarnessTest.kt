@@ -4,9 +4,11 @@ import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.network.ProbeClient
 import com.dreamsofts.neodm.network.ProbeResult
+import com.dreamsofts.neodm.runtime.BrowserUserAgentProvider
 import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -93,6 +95,8 @@ class RetryHarnessTest {
         probeClientOverride: ProbeClient? = null,
         downloadClientOverride: Call.Factory? = null,
         stallWatchdogThresholdMs: Long = 2_000,
+        // CI-fix-30 (F09): the browser UA fallback provider.
+        browserUserAgentProvider: BrowserUserAgentProvider? = null,
     ) {
         kit?.close()
         server?.close()
@@ -105,6 +109,7 @@ class RetryHarnessTest {
             probeClientOverride = probeClientOverride,
             downloadClientOverride = downloadClientOverride,
             stallWatchdogThresholdMs = stallWatchdogThresholdMs,
+            browserUserAgentProvider = browserUserAgentProvider,
         )
     }
 
@@ -1113,6 +1118,74 @@ class RetryHarnessTest {
         )
         k().engine.cancel(id)
         awaitStatus(id, DownloadStatus.CANCELLED)
+    }
+
+    // ---- CI-fix-30 (F09): the transfer 403 reaches the refresh flow ----
+
+    @Test
+    fun `forbidden single-stream transfer enters REFRESHING_LINK and calls the refresher`() = runBlocking {
+        // Run 4's shape: the probe succeeds, the transfer's first (and
+        // only) stream answers 403 — a single-stream worker maps 403 to
+        // LinkExpired by definition, so the row must park in
+        // REFRESHING_LINK and the refresher must be invoked (with F11
+        // fixed, the refresh tab opens on Main instead of throwing).
+        val totalBytes = 1L * 1024 * 1024
+        val gate = CompletableDeferred<RefreshedLink?>()
+        val refresherCalled = AtomicBoolean(false)
+        lateinit var factory: ScriptedCallFactory
+        factory = ScriptedCallFactory(totalBytes) { req, _, _ -> factory.error(req, 403) }
+        start(
+            linkRefresher = LinkRefresher { _ ->
+                refresherCalled.set(true)
+                gate.await()
+            },
+            probeClientOverride = FakeProbeClient(
+                probeResult(totalBytes).copy(rangeSupported = false),
+            ),
+            downloadClientOverride = factory,
+        )
+        val id = k().engine.enqueue(EnqueueRequest(srv().url("forbidden-single-stream")))
+        awaitStatus(id, DownloadStatus.REFRESHING_LINK)
+        assertTrue("the 403 transfer must reach the refresh flow", refresherCalled.get())
+        val row = k().repository.get(id)!!
+        assertEquals("LINK_EXPIRED", row.errorReason)
+        // The refresher declines: the row fails LINK_EXPIRED (not a retry loop).
+        gate.complete(null)
+        awaitStatus(id, DownloadStatus.FAILED)
+        assertEquals("LINK_EXPIRED", k().repository.get(id)!!.errorReason)
+    }
+
+    @Test
+    fun `probe carries the browser UA when the row has none`() = runBlocking {
+        // The engine-level half of the UA guarantee: a row enqueued
+        // with no UA (direct enqueue, no browser capture) still sends
+        // the WebView UA on the probe — the host that 403s UA-less
+        // clients must never see a bare request. The probe answers
+        // with the harness's served range-ok URL (resolved at call
+        // time, after start()) so the transfer completes against the
+        // fake server.
+        val browserUa = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"
+        var lastProbeHeaders: Map<String, String> = emptyMap()
+        val probe = object : ProbeClient {
+            override suspend fun probe(url: String, headers: Map<String, String>): ProbeResult {
+                lastProbeHeaders = headers
+                return probeResult(
+                    1L * 1024 * 1024,
+                    finalUrl = srv().url("range-ok"),
+                )
+            }
+        }
+        start(
+            probeClientOverride = probe,
+            browserUserAgentProvider = BrowserUserAgentProvider { browserUa },
+        )
+        val id = k().engine.enqueue(
+            EnqueueRequest(srv().url("range-ok"), userAgent = null),
+        )
+        // The download completes against the harness; the assertion is
+        // on the probe that preceded it.
+        awaitStatus(id, DownloadStatus.COMPLETED)
+        assertEquals(browserUa, lastProbeHeaders["User-Agent"])
     }
 
     // ---- T025 (US2): host-limited segment relaunched after siblings finish ----

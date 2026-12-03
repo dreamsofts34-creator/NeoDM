@@ -23,10 +23,20 @@
 #   OmniboxBar.kt; default engine Google (NeoState.kt).
 # - "Example Domain" — the <h1> of example.com, exposed through
 #   the WebView's accessibility tree (as in flow 02).
-# - "https://example.com" as the omnibox tap target ON A PAGE:
+# - "^https://examp.*$" as the omnibox tap target ON A PAGE:
 #   on a page the omnibox field holds the URL (no placeholder is
 #   visible; the page variant's placeholder is "Search or type a
 #   URL", OmniboxBar.kt, shown only when the field is empty).
+#   S-7 (E2E run 4): the full "https://example.com" NEVER matches —
+#   the BasicTextField node text is TRUNCATED to the visible
+#   "https://examp…" (shot 06), so the tap must match the visible
+#   prefix with a wildcard. The field has NO testTag and NO
+#   contentDescription in source (OmniboxBar.kt — the lock /
+#   "Site info" button is the only labelled neighbour, and tapping
+#   it opens the site-info sheet, not the field), so the
+#   visible-text wildcard is the only stable selector.
+#   "^https://examp.*$" is unique on screen: page body text never
+#   contains "https://examp".
 #   Focus selects all (OmniboxBar.kt: "Select all on focus
 #   (Chrome-like: one tap replaces the URL)"), so inputText after
 #   the tap replaces the URL instead of appending. (The focus
@@ -37,10 +47,12 @@
 #   second page loaded in tab 1 so Back / Forward have somewhere
 #   to go (example.org would be useless here: its <h1> is also
 #   "Example Domain", indistinguishable from example.com).
-# - "^Menu$" — the toolbar overflow button: IconBtn(NeoIcon.Dots,
-#   "Menu") in BrowserScreen.kt (BrowserToolbar / NtpTopRow).
-#   Anchored because it is a contentDescription (no visible text)
-#   and "Menu" as a substring could match web-page text.
+# - "^Browser menu$" — the toolbar overflow button:
+#   IconBtn(NeoIcon.Dots, "Browser menu") in BrowserScreen.kt
+#   (BrowserToolbar / NtpTopRow). Renamed from "Menu" by Lane B
+#   (CI-fix-30, S-9): the old description collided exactly with
+#   web pages' own Menu buttons (flow 10, run 4). Anchored
+#   because it is a contentDescription (no visible text).
 # - "New tab" — the overflow menu's MenuItem text
 #   (Overlays.kt:103: MenuItem(NeoIcon.NewTab, "New tab") calls
 #   state.addTab(announce = true)). The new tab shows the NTP:
@@ -91,7 +103,7 @@
 #   (tabs-list order).
 # - Back / Forward are contentDescription-only buttons; if Maestro
 #   ever stops matching contentDescriptions, these taps (and the
-#   "Menu" tap) are the first to break.
+#   "Browser menu" tap) are the first to break.
 # - The long-press back/forward history menu ("History" dialog,
 #   BrowserDialogs.kt) is NOT tested: the allowed command set for
 #   these flows has no long-press.
@@ -126,7 +138,7 @@ name: 06 - Multi-tab switch, back/forward, close
 - assertVisible: "Example Domain"
 # Tab 2: overflow menu -> "New tab" (NTP, placeholder reappears).
 - tapOn:
-    text: "^Menu$"
+    text: "^Browser menu$"
 - tapOn:
     text: "^New tab$"
 - waitForAnimationToEnd
@@ -158,7 +170,11 @@ name: 06 - Multi-tab switch, back/forward, close
 - extendedWaitUntil:
     visible: "Example Domain"
     timeout: 60000
-- tapOn: "https://example.com"
+# S-7 (E2E run 4): the omnibox node text is truncated to the
+# visible "https://examp…" — tap the visible prefix, never the
+# full URL (see header).
+- tapOn:
+    text: "^https://examp.*$"
 - inputText: "https://www.wikipedia.org"
 - pressKey: enter
 - extendedWaitUntil:

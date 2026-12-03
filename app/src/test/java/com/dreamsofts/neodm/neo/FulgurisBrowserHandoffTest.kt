@@ -847,7 +847,10 @@ class FulgurisBrowserHandoffTest {
                 }.apply { isDaemon = true }.start()
             }
         } else {
-            coordinator.openRefreshTabManually(refreshEntity())
+            // CI-fix-30 (F11): the manual open is suspend (tab
+            // creation hops to Main) — runBlocking on this test's
+            // calling thread, the same shape the AUTO branch uses.
+            runBlocking { coordinator.openRefreshTabManually(refreshEntity()) }
             null
         }
         return RefreshSetup(state, host, engine, coordinator, bridge, platform, tabId, autoResult)

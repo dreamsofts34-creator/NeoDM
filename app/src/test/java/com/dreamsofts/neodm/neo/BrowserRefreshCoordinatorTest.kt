@@ -70,7 +70,7 @@ class BrowserRefreshCoordinatorTest {
     }
 
     @Test
-    fun manualSessionPeeksAndCaptureConsumesIt() {
+    fun manualSessionPeeksAndCaptureConsumesIt() = runTest {
         val coordinator = BrowserRefreshCoordinator()
         coordinator.openReferrerPage = { _, _ -> "tab-1" }
         val tabId = coordinator.openRefreshTabManually(entity())
@@ -92,7 +92,7 @@ class BrowserRefreshCoordinatorTest {
     }
 
     @Test
-    fun openRefreshTabManuallyReturnsNullWhenTabCannotOpen() {
+    fun openRefreshTabManuallyReturnsNullWhenTabCannotOpen() = runTest {
         assertNull(BrowserRefreshCoordinator().openRefreshTabManually(entity()))
     }
 
@@ -144,7 +144,7 @@ class BrowserRefreshCoordinatorTest {
     // ---- Spec 025 §4/§9 (gap fix 2026-12-03, Gap 15) ----
 
     @Test
-    fun batchOpenerOpensOneTabPerDownloadWithItsOwnManualSession() {
+    fun batchOpenerOpensOneTabPerDownloadWithItsOwnManualSession() = runTest {
         val coordinator = BrowserRefreshCoordinator()
         var n = 0
         coordinator.openReferrerPage = { _, _ -> "tab-${++n}" }
@@ -159,7 +159,7 @@ class BrowserRefreshCoordinatorTest {
     }
 
     @Test
-    fun batchOpenerKeepsPositionsAlignedWhenATabCannotOpen() {
+    fun batchOpenerKeepsPositionsAlignedWhenATabCannotOpen() = runTest {
         val coordinator = BrowserRefreshCoordinator()
         var n = 0
         coordinator.openReferrerPage = { _, _ ->
@@ -175,7 +175,7 @@ class BrowserRefreshCoordinatorTest {
     }
 
     @Test
-    fun batchOpenerWithNoDownloadsOpensNothing() {
+    fun batchOpenerWithNoDownloadsOpensNothing() = runTest {
         val coordinator = BrowserRefreshCoordinator()
         coordinator.openReferrerPage = { _, _ -> "tab-1" }
         assertEquals(emptyList<String?>(), coordinator.openRefreshTabsForBatch(emptyList()))

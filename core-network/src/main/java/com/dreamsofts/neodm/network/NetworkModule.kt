@@ -11,7 +11,7 @@ import javax.inject.Singleton
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 
-/** Qualifier for the probe/general OkHttp client (default protocols). */
+/** Qualifier for the probe/general OkHttp client (HTTP/1.1-only, same as the download client). */
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class ProbeOkHttp
@@ -23,7 +23,7 @@ annotation class DownloadOkHttp
 
 /**
  * Hilt bindings for `:core-network` (Phase 1.1, T024): the two OkHttp
- * clients (probe with default protocols, download HTTP/1.1-only) and the
+ * clients (probe HTTP/1.1-only, download HTTP/1.1-only) and the
  * probe client. Replaces the Phase 0 placeholder object.
  */
 @Module

@@ -74,7 +74,12 @@ object RuntimeModule {
     @Provides
     @Singleton
     fun provideHealLog(sink: Optional<HealLogSink>): HealLog =
-        HealLog(if (sink.isPresent) sink.get() else null)
+        HealLog(
+            if (sink.isPresent) sink.get() else null,
+            // CI-fix-30 (F09): the logcat mirror for redacted
+            // probe/transfer diagnostics (status + UA presence only).
+            logcat = { tag, message -> Log.i(tag, message) },
+        )
 
     /**
      * Phase 2.12 (T089): the crash-loop guard — a marker file +

@@ -23,6 +23,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -1143,7 +1144,10 @@ class FulgurisBrowserHost(
         if (tabsManager.size() == 0) {
             nextTabIncognito = false
             runCatching { tabsManager.newTab(HomePageInitializer(), show = true) }
-                .onFailure { ex -> state.showTabCreateFailed(formatTabCreateFailureDetail(ex)) }
+                .onFailure { ex ->
+                    NeoLog.e(LogTags.BROWSER, "Home tab creation failed: ${ex.message} (${ex.javaClass.simpleName})")
+                    state.showTabCreateFailed(formatTabCreateFailureDetail(ex))
+                }
         }
     }
 
@@ -1165,6 +1169,32 @@ class FulgurisBrowserHost(
      */
     override fun onTabCreateFailed(detail: String?) {
         state.showTabCreateFailed(detail)
+    }
+
+    /**
+     * Test hook (CI-fix-30 Lane A): awaits the session file on disk.
+     *
+     * The init's session save is fire-and-forget (`TabsManager`
+     * launches the temp-write + rename on Dispatchers.IO with no
+     * completion signal) and the init can launch it TWICE (the
+     * restore switch's save + a title-change save), whose two
+     * concurrent writes race the shared temp/backup files and can
+     * delete the only copy — the CI failure behind this hook (see
+     * the proof doc `proof-e2e-run4-buglist.md` §CI failure).
+     * Polling the file on a wall clock cannot distinguish "slow
+     * write" from "write lost to the race", so this awaits the
+     * REAL completion instead: first quiescence (the init's own
+     * saves finish — a fresh save launched while one is still
+     * running could race it the same way), then a fresh save
+     * driven here, then quiescence again. After this returns the
+     * file is on disk and no save is in flight to remove it.
+     * Test-only: production code never calls it.
+     */
+    @VisibleForTesting
+    internal suspend fun awaitSessionFileSaved() {
+        tabsManager.awaitPendingSessionSaves()
+        tabsManager.saveState()
+        tabsManager.awaitPendingSessionSaves()
     }
 
     override fun closeBrowser() {
@@ -3001,11 +3031,28 @@ class FulgurisBrowserHost(
      * Returns the engine tab id (null when the tab could not open).
      * The attachment lives in [refreshAttachments] until the
      * capture arrives (or the tab closes).
+     *
+     * CI-fix-30 (F11, E2E run 4): SUSPEND + Main-thread. The engine
+     * calls this from its refresh await, which runs on an engine
+     * worker thread (no Looper) — and `tabsManager.newTab` constructs
+     * a WebView, which Android requires on the UI thread ("Call all
+     * WebView constructors ... on the app's UI thread", developer
+     * .android.com/develop/ui/views/layout/webapps/webview). Run 4
+     * proved the failure: `WebView cannot be initialized on a thread
+     * that has no Looper` → the non-cancelable "Couldn't open tab"
+     * dialog on flows 03/08/09. 1DM does the same open on its UI
+     * thread (FEATURE_MAP §10: `TabsManager.newTab(activity, 0,
+     * ...)` from `BrowserActivity`). The failure is also logged to
+     * logcat now — run 4's silent catch left no call-site evidence
+     * in the artifact.
      */
-    fun openRefreshTab(refererUrl: String, info: BrowserDownloadInfo): String? {
+    suspend fun openRefreshTab(refererUrl: String, info: BrowserDownloadInfo): String? {
         val tab = try {
-            tabsManager.newTab(UrlInitializer(refererUrl), NewTabPosition.START_OF_TAB_LIST)
+            withContext(Dispatchers.Main.immediate) {
+                tabsManager.newTab(UrlInitializer(refererUrl), NewTabPosition.START_OF_TAB_LIST)
+            }
         } catch (e: Throwable) {
+            NeoLog.e(LogTags.BROWSER, "Refresh tab creation failed: ${e.message} (${e.javaClass.simpleName})")
             state.showTabCreateFailed(formatTabCreateFailureDetail(e))
             return null
         }
@@ -3156,6 +3203,7 @@ class FulgurisBrowserHost(
             // error dialog; its dismiss closes the browser when zero
             // tabs remain. The placeholder mirrors the
             // incognito-unavailable path above.
+            NeoLog.e(LogTags.BROWSER, "Tab creation failed: ${e.message} (${e.javaClass.simpleName})")
             state.showTabCreateFailed(formatTabCreateFailureDetail(e))
             return BrowserTab(nextLocalId++, "New tab")
         }
@@ -3182,6 +3230,7 @@ class FulgurisBrowserHost(
         val tab = try {
             tabsManager.newTab(initializer, NewTabPosition.AFTER_CURRENT_TAB)
         } catch (e: Throwable) {
+            NeoLog.e(LogTags.BROWSER, "Background tab creation failed: ${e.message} (${e.javaClass.simpleName})")
             state.showTabCreateFailed(formatTabCreateFailureDetail(e))
             return BrowserTab(nextLocalId++, "New tab")
         }
@@ -3492,6 +3541,7 @@ class FulgurisBrowserHost(
                 tabsManager.newTab(FreezableBundleInitializer(model), show = true)
             }
         } catch (ex: Throwable) {
+            NeoLog.e(LogTags.BROWSER, "Closed-tab restore failed: ${ex.message} (${ex.javaClass.simpleName})")
             state.showTabCreateFailed(formatTabCreateFailureDetail(ex))
             return null
         }
@@ -3545,6 +3595,7 @@ class FulgurisBrowserHost(
             tabsManager.newTab(UrlInitializer(url), NewTabPosition.AFTER_CURRENT_TAB)
         } catch (ex: Throwable) {
             nextTabIncognito = false
+            NeoLog.e(LogTags.BROWSER, "Tab duplicate failed: ${ex.message} (${ex.javaClass.simpleName})")
             state.showTabCreateFailed(formatTabCreateFailureDetail(ex))
             return null
         }

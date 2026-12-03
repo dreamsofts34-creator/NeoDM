@@ -75,9 +75,11 @@ import com.dreamsofts.neodm.fulguris.extensions.createDefaultFavicon
 import com.dreamsofts.neodm.fulguris.ssl.SslState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Collections
 import java.util.Date
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -115,6 +117,21 @@ class TabsManager @Inject constructor(
     // Only use this for operations that do not need the UI thread as they will run on another thread.
     // Typically used for file write or read operations.
     private val iScopeThreadPool = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // CI-fix-30 (Lane A): the session write is fire-and-forget —
+    // [saveCurrentSession] launches the temp-write + rename on
+    // Dispatchers.IO with no completion signal, so a caller that
+    // needs the file on disk (a test asserting on it, or a
+    // close-browser flow) cannot know when it lands. The writes
+    // are also NOT serialized: two overlapping saves race the
+    // shared temp/backup files and can delete the only copy (the
+    // CI failure behind this hook — see the proof doc
+    // `proof-e2e-run4-buglist.md` §CI failure). Track the launched
+    // jobs so a caller can await quiescence ([awaitPendingSessionSaves]);
+    // the write sequence itself is untouched — this is observability
+    // only, not a behaviour change.
+    private val activeSessionSaveJobs =
+        Collections.synchronizedSet(mutableSetOf<Job>())
 
     private val tabList = arrayListOf<WebPageTab>()
     var iRecentTabs = mutableSetOf<WebPageTab>()
@@ -814,7 +831,7 @@ class TabsManager @Inject constructor(
         outState.putIntArray(RECENT_TAB_INDICES, savedRecentTabsIndices.toIntArray())
 
         // Write our bundle to disk
-        iScopeThreadPool.launch {
+        val saveJob = iScopeThreadPool.launch {
             // Audit A1: the saved tabs were deleted while this write
             // was queued — abort, so the delete is not undone by a
             // stale snapshot landing after it.
@@ -833,6 +850,28 @@ class TabsManager @Inject constructor(
             FileUtils.renameBundleInStorage(application, temp, session)
             // Delete session backup
             FileUtils.deleteBundleInStorage(application, backup)
+        }
+        // CI-fix-30 (Lane A): track the write for [awaitPendingSessionSaves].
+        // Add first, then remove on completion: a job that already
+        // finished fires its completion handler immediately on
+        // registration, so no completed job can linger in the set.
+        activeSessionSaveJobs.add(saveJob)
+        saveJob.invokeOnCompletion { activeSessionSaveJobs.remove(saveJob) }
+    }
+
+    /**
+     * CI-fix-30 (Lane A): suspends until no session-file write
+     * launched by [saveCurrentSession] is still running. Loops
+     * because a write launched while joining is itself awaited
+     * on the next round. Returns immediately when nothing is in
+     * flight. Test hook — production callers never need it (the
+     * writes are fire-and-forget by design); it only observes.
+     */
+    suspend fun awaitPendingSessionSaves() {
+        while (true) {
+            val pending = synchronized(activeSessionSaveJobs) { activeSessionSaveJobs.toList() }
+            if (pending.isEmpty()) return
+            pending.forEach { it.join() }
         }
     }
 
