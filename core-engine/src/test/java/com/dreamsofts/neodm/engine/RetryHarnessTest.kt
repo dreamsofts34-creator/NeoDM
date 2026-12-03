@@ -756,6 +756,19 @@ class RetryHarnessTest {
                 }
             },
         )
+        // Gate fix 2026-12-03 (CI-fix-28): the kit's own engine shares
+        // this repository, and its startup promotion (promoteAllQueues
+        // in EngineImpl.ready) is never awaited — if it lands after
+        // the row is QUEUED but before this engine's worker moves it
+        // to PROBING, the kit engine starts a SECOND worker for the
+        // same id (putIfAbsent is per-engine, so nothing stops it)
+        // whose delayMs only records the backoff and never parks, so
+        // the download completes before the gated backoff parks and
+        // the RETRY_WAIT assert sees COMPLETED (CI run 47112077521,
+        // 61 ms). Awaiting the kit engine's readiness here makes it
+        // quiescent before the row exists, so this engine's worker is
+        // the only one and the backoff gate is the only delay.
+        k().engine.awaitReady()
         val id = engine.enqueue(
             EnqueueRequest("http://127.0.0.1/pause-backoff/file.bin", requestedConnections = 1),
         )

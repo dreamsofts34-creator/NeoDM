@@ -63,21 +63,70 @@ jobs:
   emulator-smoke:
     runs-on: ubuntu-latest
     # Timeout arithmetic (v3, 15 flows — recomputed from the v2 bound):
-    # build ~5-10 min + emulator boot ~1-3 min with KVM + stage 1
-    # ~2 min + 15 Maestro flows x ~2-4 min each under ARM translation
-    # (30-60 min) + artifacts ~1 min = ~39-76 min warm. The old
-    # 60-min timeout is now too tight (warm worst case alone is
-    # 76 min); 90 min is the smallest honest bound — it covers the
-    # 76-min warm worst case plus ~14 min headroom for a cold Gradle
-    # cache / slow boot, without jumping to a round 120. The first
-    # real v3 run measures the true total; revisit then.
-    timeout-minutes: 90
+    # Estimated runtime: build ~5-10 min + emulator boot ~1-3 min with
+    # KVM + stage 1 ~2 min + 15 Maestro flows x ~2-4 min each under ARM
+    # translation (30-60 min) + artifacts ~1 min = ~39-76 min warm.
+    # OWNER ORDER 2026-12-03 18:23 PKT: the job is capped at 60 min — do
+    # NOT raise this back to 90. The warm worst case (76 min) can exceed
+    # the cap; if the first real run hits it, trim the slow parts (settle
+    # waits, per-flow overhead), never the coverage — the full bug list
+    # still comes from one run.
+    timeout-minutes: 60
     env:
       # No telemetry from the Maestro CLI on CI.
       MAESTRO_CLI_NO_ANALYTICS: "true"
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # RUN-1 DISK FIX (2026-12-03, CI run 47112077526): the first E2E
+      # run never booted the emulator — `FATAL | Not enough space to
+      # create userdata partition. Available: 5633.95 MB at
+      # /home/runner/.android/avd/test.avd, need 7372.80 MB.` (the
+      # default ~6 GB userdata partition), then adb polled
+      # `device 'emulator-5554' not found` until the boot timeout.
+      # ZERO flows ran — infrastructure failed, not the app. Fix is
+      # two-part: (a) THIS step frees disk first, (b) `disk-size:
+      # 2048M` on the emulator step below shrinks the partition.
+      # Freeing runs FIRST (right after checkout, before the JDK /
+      # SDK / Gradle build consume disk) so the build benefits too.
+      #
+      # What jlumbroso/free-disk-space removes here, and why safe:
+      # - dotnet: true — /usr/share/dotnet (.NET SDK/runtime).
+      #   Nothing in this job uses .NET.
+      # - haskell: true — /opt/ghc + /usr/local/.ghcup (GHC).
+      #   Nothing in this job uses Haskell.
+      # - docker-images: true — `docker image prune --all` (pre-pulled
+      #   runner images). This job runs no Docker.
+      # - large-packages: false — deliberately OFF. It would also
+      #   remove libgl1-mesa-dri (host GL stack) plus Chrome/Firefox;
+      #   the emulator runs on swiftshader_indirect and the freed
+      #   amount from dotnet + haskell + docker images is already
+      #   ample once the partition shrinks (see below), so no reason
+      #   to touch anything near the graphics stack.
+      # - android: false — CRITICAL, do NOT flip. The default (true)
+      #   runs `sudo rm -rf /usr/local/lib/android`, which IS
+      #   $ANDROID_HOME: this job installs its SDK packages into it
+      #   in the next steps.
+      # - preinstalled-runtimes: false — keeps the runner tool cache
+      #   ($AGENT_TOOLSDIRECTORY); actions/setup-java installs
+      #   Temurin 17 into it in the next step.
+      # - swap-storage: false — the action's own warning: jobs that
+      #   need swap can be killed under memory pressure with no error
+      #   mentioning this action; the Gradle build needs its swap.
+      # The Gradle cache (~/.gradle) is NOT touched by this action.
+      # The action prints df BEFORE/AFTER, so the freed amount is in
+      # the run log.
+      - name: Free disk space (run-1 fix)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          preinstalled-runtimes: false
+          swap-storage: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -146,6 +195,24 @@ jobs:
           echo "emulator step did not run" > emulator-smoke/results.txt
           : > emulator-smoke/logcat.txt
 
+      # RUN-1 DISK FIX, part 2 — pre-emulator guard: fail fast with a
+      # clear message instead of the emulator's FATAL + a boot-timeout
+      # of adb polling a device that never existed. The 2 GB userdata
+      # partition (disk-size below) needs ~3.3 GB free at boot
+      # (partition + emulator overhead, scaled from run 1: 7372.80 MB
+      # needed for the ~6 GB default); 4 GB is that need plus headroom
+      # for the APK, downloads, screenshots and logcat. A healthy
+      # runner after the free-disk step has far more than this.
+      - name: Check free disk before emulator
+        run: |
+          df -h /
+          avail_kb=$(df --output=avail -k / | tail -1)
+          echo "Available on /: $((avail_kb / 1024)) MB"
+          if [ "$avail_kb" -lt 4194304 ]; then
+            echo "::error::Less than 4 GB free on / before emulator boot — the 2 GB userdata partition cannot be created (run-1 failure). See the 'Free disk space' step log."
+            exit 1
+          fi
+
       # The emulator only exists inside this step, so EVERYTHING that
       # needs the device lives in the script it runs: stage 1 (adb
       # launch checks) + stage 2 (Maestro flows, one invocation per
@@ -163,6 +230,27 @@ jobs:
           api-level: 29
           target: google_apis
           arch: x86_64
+          # RUN-1 DISK FIX, part 1 — `disk-size` is the action's
+          # documented input for this ("Disk size, or partition size
+          # to use for this AVD. Either in bytes or KB, MB or GB, when
+          # denoted with K, M or G. - e.g. `2048M`" —
+          # reactivecircus/android-emulator-runner README,
+          # Configurations table, verified 2026-12-03). The action
+          # writes it as disk.dataPartition.size in the AVD's
+          # config.ini when it creates the AVD (default AVD name
+          # `test`, same path run 1 failed on). 2048M is the README's
+          # own example value and is ample here: the APK is ~20 MB,
+          # the 15 flows download only ~1 MB test files, and nothing
+          # else writes bulk data to userdata. Run 1 needed 7372.80 MB
+          # for the ~6 GB default partition and had only 5633.95 MB —
+          # a 1.74 GB shortfall; 2048M cuts the requirement by ~5.3 GB.
+          # Do NOT set this via emulator-options or by hand-editing
+          # config.ini — there is no documented emulator-options flag
+          # for it, and the AVD does not exist until this step creates
+          # it, so a config edit would need the action's
+          # pre-emulator-launch-script hook instead; disk-size is the
+          # supported route.
+          disk-size: 2048M
           # Animations off: faster, less flaky launch timing.
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim

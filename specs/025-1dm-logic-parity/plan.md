@@ -381,13 +381,15 @@ independent of each other once A/B/D exist.
 - **Covers:** §16 (22 rows).
 - **Depends on:** F (captured streams feed the player) + G2 (the FFmpeg
   muxing path is shared with §26 — the FFmpeg route is decided in G2;
-  I reuses it, never ships a second copy). **FFmpeg acquisition is
-  UNRESOLVED (gap audit G-8, 2026-12-03): the OQ-3 deadline (resolve
-  in G2) was missed — before Batch I starts, name the acquisition
-  step + owner (VPS/CI fetch vs vendoring, LGPL verification), or
-  record the fallback in the exit criteria (player ships without
-  muxing; A/V download-only; `conversionNeeded=true` until FFmpeg
-  lands).**
+  I reuses it, never ships a second copy). **FFmpeg acquisition
+  RESOLVED 2026-12-03 (Research Team, research_notes/ffmpeg-lgpl-batch-i/REPORT.md):
+  prebuilt `dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9` (FFmpeg
+  n8.1.3, LGPL-3.0, Maven Central) for arm64-v8a + x86_64. Owner
+  decision 18:17 PKT (delegated — "konsa hai wo krlo"): BUILD the
+  armeabi-v7a slice from the same fork's `android.sh` — 32-bit support
+  KEPT, not dropped. Batch I verifies the Gradle resolution + AAR
+  SHA-256 + licence files before committing. Fallback stays: player
+  without muxing; A/V download-only; `conversionNeeded=true`.**
 - **Delivers:**
   - A new `:feature-player` module (recommended — the player is a
     distinct surface; see open question 6) with an in-browser overlay
@@ -756,22 +758,19 @@ independent of each other once A/B/D exist.
    default, not re-add the GPL ones.
 3. **FFmpeg (§16/§26).** Not in the tree. Must be the **LGPL build**
    (ffmpeg-kit-min or equivalent), NOT GPL. Acquisition route is
-   unclear: the sandbox proxy cannot fetch new Maven artifacts (spec
-   024 proof: TLS MITM cert failure; no databinding/RxJava/recyclerview/
-   material/constraintlayout/jsoup/Timber in the Gradle cache) — the
-   VPS/CI build must fetch it or it must be vendored.
-   **Recommendation:** resolve the acquisition route in Batch G2
-   (before Batch I needs it); if no LGPL artifact can be fetched,
+   RESOLVED 2026-12-03 (Research Team, research_notes/ffmpeg-lgpl-batch-i/REPORT.md):
+   prebuilt `dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9` (FFmpeg
+   n8.1.3, LGPL-3.0, Maven Central) for arm64-v8a + x86_64, fetched by
+   the VPS/CI build (the sandbox proxy cannot fetch new Maven
+   artifacts — spec 024 proof). Owner decision 18:17 PKT (delegated):
+   BUILD the armeabi-v7a slice from the same fork's `android.sh` —
+   32-bit support KEPT. Batch I verifies Gradle resolution + AAR
+   SHA-256 + licence files before committing; if the route fails,
    Batch I ships the player without the muxing path and the A/V split
    ships as download-only until FFmpeg lands — say so in the handover,
    do not fake it.
-   **Status 2026-12-03 (gap audit G-8): the G2 deadline was MISSED —
-   G2 did not resolve the acquisition route
-   (proof-batch-g2h.md:498-499: "MediaMuxer covers MP4-holdable
-   codecs; non-holdable codecs get `conversionNeeded=true` until
-   FFmpeg lands"). Batch I must name the acquisition step + owner
-   before it starts, or record the no-muxing fallback in its exit
-   criteria — see Batch I.**
+   **Status 2026-12-03: RESOLVED (gap audit G-8 closed by the
+   Research Team report + owner decision above).**
 4. **AdGuard scriptlet resources (§7).** Use the public AdGuard
    resources, not APK copies; verify their licence before shipping.
    **Recommendation:** same licence check as (1), in Batch C.

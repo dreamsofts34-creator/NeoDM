@@ -356,3 +356,93 @@ stage 1 ~2 + 15 flows × 2–4 under ARM translation + artifacts ~1 =
 - Launcher re-confirmed from source: `.MainActivity`,
   applicationId `com.dreamsofts.neodm`.
 - Nothing pushed, no CI run, no SSH/VPS, no app code touched.
+
+## Run 1 — disk failure, no flows ran (2026-12-03, CI run 47112077526)
+
+Verdict: INFRASTRUCTURE failure, not an app failure. ZERO flows ran;
+no app bug was found or missed.
+
+Evidence (`~/workspace/e2e-run1-logs.zip` — plain text, not a zip;
+`~/workspace/e2e-run1/results.txt` + `logcat.txt`):
+
+- `2026-12-03T13:12:39.3819436Z FATAL | Not enough space to create
+  userdata partition. Available: 5633.95 MB at
+  /home/runner/.android/avd/test.avd, need 7372.80 MB.` (log line
+  1920). The emulator never booted: the default ~6 GB userdata
+  partition needed 7372.80 MB and only 5633.95 MB was free — a
+  1738.85 MB (~1.74 GB) shortfall.
+- adb then polled `device 'emulator-5554' not found` until the boot
+  timeout; `results.txt` still reads "emulator step did not run" and
+  `logcat.txt` is 0 bytes — the script never started.
+- CI run 47112077521 failed separately (2 flaky timing tests) — a
+  different lane's job, not this one.
+
+### What changed to fix it (workflow only, no app/test code)
+
+`.github/workflows/emulator-smoke.yml` only (`scripts/emulator-smoke.sh`
+needed no change — it never ran):
+
+1. **Free disk BEFORE the emulator step** — new step `Free disk space
+   (run-1 fix)` right after Checkout (before JDK / SDK / Gradle
+   consume disk), using `jlumbroso/free-disk-space@main` with:
+   `android: false`, `dotnet: true`, `haskell: true`,
+   `large-packages: false`, `docker-images: true`,
+   `preinstalled-runtimes: false`, `swap-storage: false`.
+   What it removes: /usr/share/dotnet (.NET), /opt/ghc +
+   /usr/local/.ghcup (Haskell), pre-pulled Docker images. What it
+   deliberately does NOT remove, and why: `android: false` — the
+   default `true` deletes `/usr/local/lib/android`, which IS
+   $ANDROID_HOME (this job installs SDK packages into it);
+   `preinstalled-runtimes: false` — keeps the runner tool cache
+   setup-java installs Temurin 17 into; `swap-storage: false` — the
+   action warns swap removal can kill jobs under memory pressure
+   with no error naming the action; `large-packages: false` — it
+   would also remove libgl1-mesa-dri (host GL stack) and the
+   dotnet + haskell + docker freeing is already ample once the
+   partition shrinks. The JDK, the Android SDK packages this job
+   installs, and the Gradle cache are all untouched. Full per-item
+   rationale is in the workflow comments.
+2. **Shrink the userdata partition** — `disk-size: 2048M` on the
+   `reactivecircus/android-emulator-runner@v2` step. Mechanism
+   verified against the action's README (Configurations table,
+   2026-12-03): `disk-size` is the action's documented input —
+   "Disk size, or partition size to use for this AVD. Either in
+   bytes or KB, MB or GB, when denoted with K, M or G. - e.g.
+   `2048M`" — and the action writes it as
+   `disk.dataPartition.size` in the AVD's config.ini at creation
+   time. 2048M is the README's own example value; it cuts the boot
+   requirement by ~5.3 GB versus run 1 and is ample (APK ~20 MB,
+   flows download only ~1 MB test files). No `emulator-options`
+   flag for this exists, and the AVD does not exist until this step
+   creates it, so hand-editing config.ini is not the route —
+   `disk-size` is the supported one.
+3. **Pre-emulator guard** — new step `Check free disk before
+   emulator` (after `Prepare artifact directory`, before the
+   emulator step): prints `df -h /` and fails fast with a clear
+   error if under 4 GB free (2 GB partition need ~3.3 GB incl.
+   overhead, scaled from run 1, plus headroom) instead of
+   repeating run 1's FATAL + boot-timeout adb polling.
+
+Unchanged, as required: API 29, google_apis, x86_64, debug APK,
+no-fail-fast (all 15 flows), 15 flows. `timeout-minutes` verified
+still **60** (owner order 2026-12-03 18:23 PKT) — the v3 addendum
+above saying "90" is stale; the value in the tree is 60 and was
+not touched.
+
+### Verification done locally (this lane)
+
+- Workflow YAML parses (`yaml.safe_load`): one job
+  `emulator-smoke`, `timeout-minutes: 60`, `disk-size: 2048M`
+  present, free-disk + guard steps present.
+- `bash -n scripts/emulator-smoke.sh` clean (script untouched).
+- `ci.yml` untouched: md5 `2d120c1f5a1db367e3f529162310bd91`
+  (unchanged).
+- No push, no CI run, no SSH/VPS, no app code touched.
+
+### What remains unverified — the first real E2E run after push
+
+The first real CI + E2E run after the parent pushes is still the
+verdict: it proves the free-disk step actually frees enough on a
+live runner, the 2 GB partition boots, and all 15 flows run for
+the first time. Nothing in run 1 tested the app — the app's first
+real E2E verdict is still pending.

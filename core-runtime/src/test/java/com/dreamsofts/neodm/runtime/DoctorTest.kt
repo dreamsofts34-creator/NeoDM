@@ -2,6 +2,7 @@ package com.dreamsofts.neodm.runtime
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -169,7 +170,18 @@ class DoctorTest {
 
     @Test
     fun `reconcile over budget hands off to the background and flags it`() = runTest {
-        val background = CoroutineScope(testScheduler)
+        // Gate fix 2026-12-03 (CI-fix-28): a TestCoroutineScheduler is
+        // NOT a CoroutineDispatcher (kotlinx-coroutines-test 1.11.0 has
+        // no dispatch() on it), so CoroutineScope(testScheduler) has no
+        // ContinuationInterceptor and launch falls back to
+        // Dispatchers.Default — a real thread the test scheduler never
+        // sees. advanceUntilIdle() then returns at once and the assert
+        // reads reconcileCalls before the background thread has run
+        // (CI run 47112077521: expected 2 but was 1). A
+        // StandardTestDispatcher over the same scheduler drives the
+        // handoff on the test scheduler, so advanceUntilIdle() runs it
+        // deterministically.
+        val background = CoroutineScope(StandardTestDispatcher(testScheduler))
         var reconcileCalls = 0
         val doc = doctor(
             health = DoctorHealth.HEALTHY,
