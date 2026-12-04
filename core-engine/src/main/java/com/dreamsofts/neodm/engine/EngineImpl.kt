@@ -869,11 +869,16 @@ class EngineImpl(
         @Volatile var flapInjected: Boolean = false,
         /**
          * Phase 2.12 (T083): epoch ms of the last stall-ladder run for
-         * this download. The episode rule: the ladder runs again only
-         * when bytes flowed since the last run (`lastByteAtMs >
-         * stallLadderRunAtMs`) — a stall that never recovers does not
-         * re-run the ladder forever; the normal retry episode ends it.
-         * 0 = the ladder never ran for this run.
+         * the single-stream path, which has one connection — the run
+         * handle IS that connection's episode state. The episode rule:
+         * the ladder runs again only when bytes flowed since the last
+         * run (`lastByteAtMs > stallLadderRunAtMs`) — a stall that
+         * never recovers does not re-run the ladder forever; the normal
+         * retry episode ends it. 0 = the ladder never ran for this run.
+         * Parallel segment workers keep their OWN timestamp on
+         * [SegmentHandle.stallLadderRunAtMs] (CI-fix-37): a shared
+         * per-run timestamp let one segment's ladder run consume the
+         * episode for a sibling stalling at the same time.
          */
         @Volatile var stallLadderRunAtMs: Long = 0,
         /**
@@ -979,6 +984,24 @@ class EngineImpl(
          * ladder; the ladder's Recovered path clears it.
          */
         @Volatile var stallDetected: Boolean = false,
+        /**
+         * CI-fix-37: epoch ms of the last stall-ladder run for THIS
+         * segment's connection — not the download (the single-stream
+         * path keeps its own timestamp on the run handle, which is its
+         * one connection). The episode rule is per connection: the
+         * ladder runs again only when this segment received bytes
+         * since the last run (`lastByteAtMs > stallLadderRunAtMs`) —
+         * a stall that never recovers does not re-run the ladder
+         * forever; the normal retry episode ends it. 0 = the ladder
+         * never ran for this segment. Per-segment because the old
+         * shared per-run timestamp let one segment's ladder run
+         * consume the episode for a sibling stalling at the same time
+         * (a common-cause load stall): the sibling found the ladder
+         * "not due" and paid a normal retry backoff instead of healing
+         * for free — a spurious `delays` entry that failed the
+         * connection-limit leg's "no retry consumed" assertion in CI.
+         */
+        @Volatile var stallLadderRunAtMs: Long = 0,
     )
 
     /** What one segment worker returns to the supervisor. */
@@ -3574,7 +3597,12 @@ class EngineImpl(
                     // twin of the segment ladder hook — a watchdog-
                     // detected stall runs the heal ladder once per stall
                     // episode before the normal retry backoff.
-                    if (handle.stallDetected && stallLadderDue(handle, handle.lastByteAtMs)) {
+                    if (handle.stallDetected && stallLadderDue(handle.stallLadderRunAtMs, handle.lastByteAtMs)) {
+                        // CI-fix-37: stamp the run episode timestamp
+                        // before running the ladder (single-stream has
+                        // one connection, so the run handle IS that
+                        // connection's episode state).
+                        handle.stallLadderRunAtMs = nowMs()
                         when (val healed = runStallLadder(currentRow, handle)) {
                             is StallLadderResult.Recovered -> {
                                 handle.stallDetected = false
@@ -4448,7 +4476,16 @@ class EngineImpl(
                     // retryCount (+1) so a retried completion does not
                     // report retryCount 0 (same reason as the
                     // single-stream ladder hook above).
-                    if (segHandle.stallDetected && stallLadderDue(supervisorHandle, segHandle.lastByteAtMs)) {
+                    if (segHandle.stallDetected && stallLadderDue(segHandle.stallLadderRunAtMs, segHandle.lastByteAtMs)) {
+                        // CI-fix-37: stamp THIS segment's own episode
+                        // timestamp before running the ladder — the
+                        // episode is per connection, so a sibling
+                        // stalling at the same time keeps its own
+                        // episode (the old shared run timestamp let the
+                        // first segment's run consume the sibling's,
+                        // and the sibling paid a retry backoff instead
+                        // of healing for free).
+                        segHandle.stallLadderRunAtMs = nowMs()
                         when (val healed = runStallLadder(row, supervisorHandle)) {
                             is StallLadderResult.Recovered -> {
                                 segHandle.stallDetected = false
@@ -5349,11 +5386,18 @@ class EngineImpl(
      * bytes to have flowed since the last run (`lastByteAtMs` past the
      * ladder's run instant): a stall that never recovers does not
      * re-run the ladder forever; the normal retry episode ends it.
+     * CI-fix-37: the rule is per connection — [lastRunMs] is the
+     * timestamp of the last ladder run for the SAME connection (the
+     * segment's own timestamp, or the run handle's for the
+     * single-stream path, which has one connection). A shared per-run
+     * timestamp is wrong for parallel workers: one segment's ladder
+     * run would consume the episode for a sibling stalling
+     * concurrently, and the sibling would pay a retry backoff for a
+     * watchdog stall the ladder exists to heal for free.
      */
-    private fun stallLadderDue(handle: WorkerHandle, lastByteAtMs: Long): Boolean {
-        val lastRun = handle.stallLadderRunAtMs
-        if (lastRun == 0L) return true
-        return lastByteAtMs > lastRun
+    private fun stallLadderDue(lastRunMs: Long, lastByteAtMs: Long): Boolean {
+        if (lastRunMs == 0L) return true
+        return lastByteAtMs > lastRunMs
     }
 
     /**
@@ -5362,9 +5406,13 @@ class EngineImpl(
      * run-local connection cap (never a learned-limit change, never
      * host-limit evidence — T036). The refresh step applies a fresh
      * link through [applyRefreshedLink] and re-probes it.
+     * CI-fix-37: the caller stamps the episode timestamp on the
+     * connection that stalled (the segment's own timestamp, or the run
+     * handle's for single-stream) before calling — the ladder itself
+     * no longer writes a shared timestamp, so concurrent stalls on
+     * sibling segments each keep their own episode.
      */
     private suspend fun runStallLadder(row: DownloadEntity, handle: WorkerHandle): StallLadderResult {
-        handle.stallLadderRunAtMs = nowMs()
         val ladder = StallLadder(
             healLog = healLog,
             recycleProbe = { download ->

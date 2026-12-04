@@ -690,6 +690,78 @@ class RetryHarnessTest {
         assertNoByteReadTwice(factory.reads, totalBytes)
     }
 
+    // ---- CI-fix-37: two segments stalling at once must EACH heal via the ladder ----
+
+    @Test
+    fun `two stalled segments both heal via the ladder with no retry consumed`() = runBlocking {
+        // CI-fix-37 (RetryHarnessTest connection-limit leg, CI run
+        // 47350486909): the leg failed on `delays.isEmpty()` although
+        // the host-limit path was correct. Root cause was the stall
+        // ladder's once-per-episode gate living on the SHARED run
+        // handle: when two segments stalled at the same time (a
+        // common-cause load stall — the cold-first-byte > 2 s case the
+        // kit documents for shared CPUs), the first segment's ladder
+        // run consumed the episode and the second found the ladder
+        // "not due", so it paid a normal retry backoff instead of
+        // healing for free. The gate is now per segment: both stalls
+        // heal via the ladder, no backoff is recorded, no attempt is
+        // consumed. Under the old shared gate exactly one of the two
+        // segments pays the backoff (the check-then-stamp sequence has
+        // no suspension point, so the second check always sees the
+        // first run's timestamp) and this test fails on `delays`.
+        val totalBytes = 4L * 1024 * 1024
+        val stallAfter = 256L * 1024
+        lateinit var factory: ScriptedCallFactory
+        factory = ScriptedCallFactory(totalBytes) { request, call, callIndex ->
+            val start = factory.rangeStart(request)
+            when {
+                // BOTH segments stall after 256 KiB on their first
+                // attempt (the watchdog cancels each call at 2 s);
+                // each retry serves normally from the durable offset.
+                (start == 0L || start == 2L * 1024 * 1024) && callIndex == 0 ->
+                    factory.serve(request, call, stallAfterBytes = stallAfter)
+                else -> factory.serve(request, call)
+            }
+        }
+        start(
+            probeClientOverride = FakeProbeClient(probeResult(totalBytes)),
+            downloadClientOverride = factory,
+        )
+        val id = k().engine.enqueue(
+            EnqueueRequest("http://127.0.0.1/stall-both/file.bin", requestedConnections = 2),
+        )
+        awaitStatus(id, DownloadStatus.COMPLETED)
+        val row = k().repository.get(id)!!
+        assertEquals(FakeHarness.deterministicSha256(totalBytes, 1), row.actualHash)
+        // Both stalls healed via the ladder: no backoff wait and no
+        // retry attempt consumed for either segment.
+        assertTrue("two ladder-recovered stalls record no backoff wait, delays=${k().delays}", k().delays.isEmpty())
+        assertEquals("two ladder-recovered stalls consume no retry attempt", 0, row.retryCount)
+        // Both segments were attempted twice (first attempt stalled,
+        // retry resumed from the durable offset).
+        val seg0Requests = factory.requests.filter {
+            val start = it.range?.removePrefix("bytes=")?.substringBefore('-')?.trim()?.toLongOrNull()
+            start != null && start < 2L * 1024 * 1024
+        }
+        val seg1Requests = factory.requests.filter {
+            val start = it.range?.removePrefix("bytes=")?.substringBefore('-')?.trim()?.toLongOrNull()
+            start != null && start >= 2L * 1024 * 1024
+        }
+        assertEquals("segment 0 must have been attempted twice", 2, seg0Requests.size)
+        assertEquals("segment 1 must have been attempted twice", 2, seg1Requests.size)
+        assertEquals(
+            "segment 0's retry must resume from the durable offset, not zero",
+            "bytes=${stallAfter}-${2L * 1024 * 1024 - 1}",
+            seg0Requests[1].range,
+        )
+        assertEquals(
+            "segment 1's retry must resume from the durable offset, not zero",
+            "bytes=${2L * 1024 * 1024 + stallAfter}-${4L * 1024 * 1024 - 1}",
+            seg1Requests[1].range,
+        )
+        assertNoByteReadTwice(factory.reads, totalBytes)
+    }
+
     // ---- T056 (US1, FR-015): never-retry failure starts no retry episode, no fail-fast ----
 
     @Test

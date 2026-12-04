@@ -4,6 +4,7 @@ import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.runtime.FakeDeviceSignals
 import com.dreamsofts.neodm.runtime.HealLogSink
 import com.dreamsofts.neodm.runtime.ThermalStatus
+import java.io.File
 import java.util.Collections
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
@@ -27,7 +28,7 @@ import org.junit.Test
  * the dropping step empirically instead of guessing a fix.
  *
  * It replicates the failing leg exactly, then observes (never
- * asserts mid-flight) for 20 s after setThermal(NONE):
+ * asserts mid-flight) for 60 s after setThermal(NONE):
  * - isPressureDeferred(id): still true ⇒ resumePressureDeferred()
  *   never ran ⇒ the thermal collector never fired on NONE.
  * - hasLiveWorker(id): never true ⇒ startWorker() no-op'd (stale
@@ -45,6 +46,12 @@ import org.junit.Test
  * The probe never times out itself: it records the timeline and
  * fails at the end with the full timeline in the message, so one
  * parent run names the dropping step whatever it is.
+ *
+ * CI-fix-37: the 60 s window is the awaitStatus default the sibling
+ * deferred leg uses for this exact RUNNING/COMPLETED transition —
+ * the old 20 s bound had no basis in any chain interval (no
+ * retry-after, poll, or collector interval is 20 s), and the
+ * probe's job is to say whether the chain ran, not how fast.
  */
 class PressureGateResumeProbeTest {
 
@@ -108,6 +115,35 @@ class PressureGateResumeProbeTest {
         return false
     }
 
+    /**
+     * CI-fix-37: the setup's old `delay(500)` after RUNNING assumed the
+     * first bytes land within 500 ms of the RUNNING transition — but
+     * RUNNING is written before the connect, and first-byte latency
+     * (worker scheduling + OkHttp connect + the fake's first 8 KiB
+     * chunk) is unbounded under CI load, while the pause checkpoint
+     * commits exactly the bytes that arrived before the pause. A
+     * fixed sleep is therefore a load lottery for the durable-offset
+     * assert below. Observe the precondition instead: the `.part`
+     * file grows the moment the first chunk is written through
+     * (SegmentWriter.write is an unbuffered positional FileChannel
+     * write), and the read loop increments its in-memory `downloaded`
+     * count right after that write, so a non-empty `.part` proves the
+     * pause checkpoint below will commit > 0. Bound 60 s — the same
+     * bound this file already uses for the download's status
+     * transitions (awaitStatus default); the nominal flight is 4 s
+     * (1 MiB at 256 KiB/s), so the bound covers CI scheduling delay,
+     * not behaviour. The offset assert itself is unchanged.
+     */
+    private suspend fun awaitPartBytes(id: Long, timeoutMs: Long = 60_000): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            val path = kit!!.repository.get(id)?.partPath.orEmpty()
+            if (path.isNotEmpty() && File(path).length() > 0) return true
+            delay(50)
+        }
+        return false
+    }
+
     @Test
     fun `probe thermal deferred resume chain after setThermal NONE`() = runBlocking {
         val timeline = StringBuilder()
@@ -119,7 +155,7 @@ class PressureGateResumeProbeTest {
         val k = buildKit()
         val id = k.engine.enqueue(EnqueueRequest(server.url("slow")))
         assertTrue("setup: must reach RUNNING", awaitStatus(id, DownloadStatus.RUNNING))
-        delay(500)
+        assertTrue("setup: transfer must have landed bytes before pause", awaitPartBytes(id))
         signals.setThermal(ThermalStatus.MODERATE)
         delay(300)
         k.engine.pause(id)
@@ -145,7 +181,7 @@ class PressureGateResumeProbeTest {
 
             // The transition under test.
             signals.setThermal(ThermalStatus.NONE)
-            val deadline = System.currentTimeMillis() + 20_000
+            val deadline = System.currentTimeMillis() + 60_000
             var sawRunning = false
             var sawLiveWorker = false
             var sawDeferredCleared = false
@@ -158,14 +194,29 @@ class PressureGateResumeProbeTest {
                 if (events.any { it is DownloadEvent.StateChanged && it.status == DownloadStatus.RUNNING }) {
                     sawRunning = true
                 }
-                if (row?.status == DownloadStatus.RUNNING || row?.status == DownloadStatus.COMPLETED) break
+                // CI-fix-37: the row reaching RUNNING/COMPLETED IS the
+                // observation that the deferred resume ran — it must
+                // count as sawRunning on its own. transition() writes
+                // the status (repository.setStatus) BEFORE emitting
+                // StateChanged, and the event reaches this collector
+                // only on a later event-loop turn; breaking here on
+                // the row without a final yield let the loop exit
+                // with sawRunning false although the chain had
+                // worked — the event is a redundant delivery channel,
+                // not the signal. The event check above stays as a
+                // second channel; the row is the source of truth,
+                // the same signal the sibling deferred leg awaits.
+                if (row?.status == DownloadStatus.RUNNING || row?.status == DownloadStatus.COMPLETED) {
+                    sawRunning = true
+                    break
+                }
                 delay(100)
                 if (System.currentTimeMillis() % 1000 < 100) {
                     log("status=${row?.status} err=${row?.errorReason} deferred=$deferred live=$live")
                 }
             }
             val rowAfter = k.repository.get(id)
-            log("after20s status=${rowAfter?.status} err=${rowAfter?.errorReason} deferred=${k.engine.isPressureDeferred(id)} live=${k.engine.hasLiveWorker(id)} sawDeferredCleared=$sawDeferredCleared sawLiveWorker=$sawLiveWorker sawRunning=$sawRunning")
+            log("after60s status=${rowAfter?.status} err=${rowAfter?.errorReason} deferred=${k.engine.isPressureDeferred(id)} live=${k.engine.hasLiveWorker(id)} sawDeferredCleared=$sawDeferredCleared sawLiveWorker=$sawLiveWorker sawRunning=$sawRunning")
             log("healTail=${healEntries.takeLast(6)}")
             log("events=${events.map { it::class.simpleName }}")
 

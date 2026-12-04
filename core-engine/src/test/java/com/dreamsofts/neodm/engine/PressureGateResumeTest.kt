@@ -97,6 +97,56 @@ class PressureGateResumeTest {
     }
 
     /**
+     * CI-fix-37: same load lottery as the probe's setup (the probe's
+     * awaitPartBytes helper documents it — the fixed `delay(500)`
+     * after RUNNING assumed first bytes land within 500 ms of a
+     * transition that precedes the connect). Observe the `.part`
+     * file growing instead of sleeping: the first chunk written
+     * through proves the pause checkpoint below will commit
+     * a durable offset > 0. Bound 60 s, the awaitStatus default.
+     */
+    private suspend fun awaitPartBytes(id: Long, timeoutMs: Long = 60_000): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            val path = kit!!.repository.get(id)?.partPath.orEmpty()
+            if (path.isNotEmpty() && File(path).length() > 0) return true
+            delay(50)
+        }
+        return false
+    }
+
+    /**
+     * CI-fix-37: in the refusal gate block the HealLog write comes
+     * FIRST, then `repository.update(errorReason)`, then the
+     * `PressureDeferred` emit — so observing the HealLog entry does
+     * not prove the write / emit that follow it have landed, and
+     * asserting them immediately races a worker descheduled between
+     * those three statements under load. Poll for each follow-on
+     * effect with the same 10 s bound the HealLog await uses.
+     */
+    private suspend fun awaitRowReason(id: Long, reason: String, timeoutMs: Long = 10_000): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            if (kit!!.repository.get(id)?.errorReason == reason) return true
+            delay(50)
+        }
+        return false
+    }
+
+    private suspend fun awaitPressureDeferred(
+        events: MutableList<DownloadEvent>,
+        reason: String,
+        timeoutMs: Long = 10_000,
+    ): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            if (events.any { it is DownloadEvent.PressureDeferred && it.reason == reason }) return true
+            delay(50)
+        }
+        return false
+    }
+
+    /**
      * A slow single-stream download, paused mid-flight with durable
      * bytes, so the resume below goes through the real worker path.
      * The pressure is raised AFTER the download is running (the
@@ -107,7 +157,7 @@ class PressureGateResumeTest {
         val k = buildKit()
         val id = k.engine.enqueue(EnqueueRequest(server.url("slow")))
         awaitStatus(id, DownloadStatus.RUNNING)
-        delay(500)
+        assertTrue("transfer must have landed bytes before pause", awaitPartBytes(id))
         signals.setThermal(ThermalStatus.MODERATE)
         delay(300)
         k.engine.pause(id)
@@ -140,10 +190,18 @@ class PressureGateResumeTest {
             awaitHealEntry("core-engine|PRESSURE_DEFERRED|DEFERRED|THERMAL_LIMIT")
             val row = kit!!.repository.get(id)!!
             assertEquals(DownloadStatus.PAUSED, row.status)
-            assertEquals("THERMAL_LIMIT", row.errorReason)
+            // CI-fix-37: the errorReason write and the event emit
+            // follow the HealLog log in the same gate block — await
+            // each effect instead of asserting it the instant the
+            // HealLog entry is observed (see awaitRowReason /
+            // awaitPressureDeferred).
+            assertTrue(
+                "the refusal must name THERMAL_LIMIT on the row",
+                awaitRowReason(id, "THERMAL_LIMIT"),
+            )
             assertTrue(
                 "the refusal must emit PressureDeferred(THERMAL_LIMIT)",
-                events.any { it is DownloadEvent.PressureDeferred && it.reason == "THERMAL_LIMIT" },
+                awaitPressureDeferred(events, "THERMAL_LIMIT"),
             )
             // No worker started: the row stays PAUSED well past the
             // point a started worker would have reached RUNNING.
@@ -200,10 +258,16 @@ class PressureGateResumeTest {
             awaitHealEntry("core-engine|PRESSURE_DEFERRED|DEFERRED|CHARGING_REQUIRED")
             val row = k.repository.get(id)!!
             assertEquals(DownloadStatus.PAUSED, row.status)
-            assertEquals("CHARGING_REQUIRED", row.errorReason)
+            // CI-fix-37: same HealLog-first ordering as the thermal
+            // leg — await the row write and the event instead of
+            // asserting them the instant the HealLog entry is seen.
+            assertTrue(
+                "the refusal must name CHARGING_REQUIRED on the row",
+                awaitRowReason(id, "CHARGING_REQUIRED"),
+            )
             assertTrue(
                 "the refusal must emit PressureDeferred(CHARGING_REQUIRED)",
-                events.any { it is DownloadEvent.PressureDeferred && it.reason == "CHARGING_REQUIRED" },
+                awaitPressureDeferred(events, "CHARGING_REQUIRED"),
             )
         } finally {
             collectJob.cancel()
