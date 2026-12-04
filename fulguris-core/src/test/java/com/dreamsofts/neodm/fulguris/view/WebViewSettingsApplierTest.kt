@@ -125,10 +125,15 @@ class WebViewSettingsApplierTest {
         override var currentUrl: String = "https://example.com/"
         override var modifiesHeaders: Boolean = false
         var throwOnTextAutosizing: Boolean = false
+        /** Bug A-1: when set, the named setter throws (a broken platform WebView). */
+        var throwOnCall: String? = null
+        /** Bug A-1: when set, syncHeaders throws (a broken profile-header path). */
+        var throwOnSyncHeaders: Boolean = false
         var colorModeCalls: Int = 0
         var metadataCalls: Int = 0
 
         private fun record(name: String, value: Any?) {
+            if (name == throwOnCall) throw RuntimeException("simulated WebSettings failure: $name")
             calls.add(name)
             values[name] = value
         }
@@ -172,8 +177,15 @@ class WebViewSettingsApplierTest {
         override fun setTextZoom(value: Int) = record("textZoom", value)
         override fun setAcceptThirdPartyCookies(value: Boolean) = record("thirdPartyCookies", value)
         override fun setUserAgentString(value: String) {
-            currentUserAgent = value
+            // CI-fix-36: record first — a throwing setter must not
+            // leave a half-applied value behind. The real
+            // WebSettings.setUserAgentString is one native call: if it
+            // throws, the UA is unchanged. Assigning before record()
+            // made the fake apply DESKTOP_UA and then throw, so the
+            // "throwing setter does not escape" test saw the desktop
+            // UA instead of the mobile one it started with.
             record("ua", value)
+            currentUserAgent = value
         }
 
         override fun applyUserAgentMetadata() {
@@ -182,6 +194,7 @@ class WebViewSettingsApplierTest {
         }
 
         override fun syncHeaders(headers: Map<String, String>) {
+            if (throwOnSyncHeaders) throw RuntimeException("simulated profile-header failure")
             syncedHeaders.add(LinkedHashMap(headers))
             calls.add("syncHeaders")
         }
@@ -233,6 +246,50 @@ class WebViewSettingsApplierTest {
         assertEquals(false, target.values["domStorage"])
         assertEquals(false, target.values["database"])
         assertEquals(WebSettings.LOAD_NO_CACHE, target.values["cacheMode"])
+    }
+
+    // ---- Bug A-1 (phone verdict #3): throwing settings must not escape ----
+
+    @Test
+    fun `base settings throwing setter does not escape and later setters still apply`() {
+        val target = RecordingTarget().also { it.throwOnCall = "mixedContent" }
+        applier().applyBaseSettings(target)
+        // The throw is contained by the per-setter guard: the later
+        // setters still ran, so the tab loads with the rest.
+        assertEquals(true, target.values["domStorage"])
+        assertEquals(true, target.values["supportZoom"])
+        assertEquals(false, target.values["allowFileFromFile"])
+    }
+
+    @Test
+    fun `preferences throwing setter does not escape`() {
+        val target = RecordingTarget().also { it.throwOnCall = "js" }
+        // Must not throw — the failure is logged and the tab keeps
+        // its current settings.
+        applier().applyPreferences(target, "https://example.com/", reload = false)
+        // Steps before the throw ran (step 2 autofill, step 6 encoding).
+        assertEquals(true, target.values["autofill"])
+        assertEquals("UTF-8", target.values["encoding"])
+    }
+
+    @Test
+    fun `preferences throwing syncHeaders does not escape`() {
+        val target = RecordingTarget().also { it.throwOnSyncHeaders = true }
+        applier().applyPreferences(target, "https://example.com/", reload = false)
+        // The step-5 throw is contained by the applier guard; the
+        // earlier steps still ran.
+        assertEquals(true, target.values["autofill"])
+    }
+
+    @Test
+    fun `applyUserAgentForUrl throwing setter does not escape`() {
+        val domains = FakeDomainSettings().also {
+            it.userAgentMode = WebViewSettingsApplier.USER_AGENT_MODE_DESKTOP
+        }
+        val target = RecordingTarget().also { it.throwOnCall = "ua" }
+        applier(domains = domains).applyUserAgentForUrl(target, "https://example.com/")
+        // Must not throw; the UA simply stays mobile.
+        assertEquals(MOBILE_UA, target.currentUserAgent)
     }
 
     // ---- applyPreferences: the 20 steps ----

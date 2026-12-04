@@ -721,7 +721,25 @@ class WebPageTab(
             darkMode = domainSettings.darkMode("")
             // Create our WebView now
             //TODO: it looks like our special URLs don't get frozen for some reason
-            createWebView()
+            // Bug A-1 (phone verdict #3, 2026-12-04): the platform
+            // WebView can throw anywhere in the creation sequence
+            // (the WebViewEx constructor, the settings tables, the
+            // profile headers, the document-start install) and a
+            // throw here used to escape the constructor and kill
+            // the process. Contain it like the thaw path below:
+            // record the failure, destroy the half-built view, keep
+            // webView null. The manager's onTabChanged sees the
+            // null view and reports the 1DM §12 dialog with this
+            // detail instead of the process dying; the restore loop
+            // drops such a tab the same way (TabsManager).
+            try {
+                createWebView()
+            } catch (ex: Throwable) {
+                FulgurisLog.e(ex, "Failed to create WebView for tab $id")
+                thawFailure = ex
+                runCatching { webView?.autoDestruction() }
+                webView = null
+            }
             if (tabInitializer is ResultMessageInitializer) {
                 // target=_blank (spec 020): the transport is NOT
                 // sent here. Delivering it during construction left
@@ -2230,10 +2248,32 @@ class WebPageTab(
             if (WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS) &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
             ) {
-                val profile = WebViewCompat.getProfile(view)
-                for ((name, value) in headers) setProfileHeader(profile, name, value, true)
-                for (name in WebViewSettingsApplier.MANAGED_REQUEST_HEADERS - headers.keys) {
-                    setProfileHeader(profile, name, "", false)
+                // Bug A-1 (phone verdict #3, 2026-12-04): the
+                // getProfile / addCustomHeader path is NeoDM-only —
+                // 1DM has no equivalent (it uses a request-headers
+                // map) — and is unproven on this device/WebView;
+                // the feature check can lie. A throw here degrades
+                // to the navigation-map fallback (the unsupported
+                // branch below), never a crash: the headers still
+                // ride the next loadUrl, just not every subresource.
+                // One bad header must not abort the rest either.
+                val profileApplied = runCatching {
+                    val profile = WebViewCompat.getProfile(view)
+                    for ((name, value) in headers) {
+                        runCatching { setProfileHeader(profile, name, value, true) }
+                            .onFailure { FulgurisLog.w(it, "syncHeaders: header $name failed") }
+                    }
+                    for (name in WebViewSettingsApplier.MANAGED_REQUEST_HEADERS - headers.keys) {
+                        runCatching { setProfileHeader(profile, name, "", false) }
+                            .onFailure { FulgurisLog.w(it, "syncHeaders: clearing header $name failed") }
+                    }
+                }.onFailure {
+                    FulgurisLog.e(it, "syncHeaders: profile headers failed — falling back to navigation headers")
+                }.isSuccess
+                if (!profileApplied) {
+                    requestHeaders.clear()
+                    requestHeaders.putAll(headers.filterKeys { it != HEADER_REQUESTED_WITH })
+                    return
                 }
                 requestHeaders.clear()
             } else {

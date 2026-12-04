@@ -470,6 +470,17 @@ sealed interface DownloadEvent {
     data class RetryScheduled(val reason: String, val attempt: Int, val nextRetryAtMs: Long) : DownloadEvent
     /** Phase 2.4 (FR-011/FR-014): a failure episode (5 attempts) was exhausted. */
     data class EpisodeExhausted(val reason: String, val queueRetryCount: Int) : DownloadEvent
+    /**
+     * Phone-verdict-3 fix (B-2): the pressure gate (thermal ≥ MODERATE
+     * or charging-only without a charger) refused a start. `reason` is
+     * `THERMAL_LIMIT` or `CHARGING_REQUIRED` (the NetworkWaitReason
+     * names, so the list shows the same reason it shows for a
+     * network-policy wait). The row stays PAUSED/QUEUED, the id is
+     * deferred until the signals allow starts again, and the row's
+     * `errorReason` carries the reason so the list says why it waits
+     * (Beta Bug 3 pattern) and the UI can toast on it.
+     */
+    data class PressureDeferred(val reason: String) : DownloadEvent
     /** Phase 2.4 (FR-008/FR-012): the download entered `REFRESHING_LINK`. */
     data class LinkExpired(val referrer: String?, val fileName: String, val totalBytes: Long?, val etag: String?) : DownloadEvent
     /** Phase 2.4 (FR-009): a refreshed link was accepted; 0 means restart from zero. */

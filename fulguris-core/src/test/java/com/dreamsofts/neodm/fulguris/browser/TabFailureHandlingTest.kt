@@ -332,6 +332,74 @@ class TabCreateFailureTest {
 }
 
 /**
+ * Bug A-1 (phone verdict #3, 2026-12-04): a tab whose WebView
+ * creation throws must not kill the process — the constructor
+ * contains the failure (records it, leaves webView null) and the
+ * 1DM §12 dialog surfaces it on the switch, exactly like a failed
+ * thaw. The failure is injected through the host's
+ * [FakeHost.throwOnTabWebViewCreated] hook, which fires inside
+ * tab construction — the same failure class as a broken system
+ * WebView throwing from its constructor.
+ */
+@RunWith(RobolectricTestRunner::class)
+class TabCreationFailureGuardTest {
+
+    private val fixture = TabFailureFixture()
+
+    @Before
+    fun setUp() = fixture.setUp()
+
+    @Test
+    fun `a construction failure does not escape the WebPageTab constructor`() {
+        fixture.host.throwOnTabWebViewCreated =
+            IllegalStateException("WebView constructor failed")
+        val tab = fixture.newTab()
+        // No throw: the tab exists with no WebView and the failure
+        // recorded for the dialog's detail.
+        assertNull(tab.webView)
+        val detail = tab.takeThawFailureDetail()
+        assertNotNull(detail)
+        assertTrue(detail!!.contains("WebView constructor failed"))
+        assertTrue(detail.contains("IllegalStateException"))
+    }
+
+    @Test
+    fun `a construction failure surfaces the dialog on the tab switch`() {
+        fixture.host.throwOnTabWebViewCreated =
+            IllegalStateException("WebView constructor failed")
+        val tab = fixture.manager.newTab(
+            UrlInitializer("https://example.com"),
+            NewTabPosition.END_OF_TAB_LIST,
+        )
+        assertNull(tab.webView)
+        // The openTab switch — the exact call the host makes after
+        // creating a tab. The null view reports the dialog instead
+        // of the old `webView!!` NPE / process death.
+        fixture.manager.tabChanged(0, false, false)
+        assertEquals(1, fixture.host.tabCreateFailedDetails.size)
+        val detail = fixture.host.tabCreateFailedDetails.single()!!
+        assertTrue(detail.contains("WebView constructor failed"))
+        assertTrue(detail.contains("IllegalStateException"))
+    }
+
+    @Test
+    fun `a construction failure is dropped by the restore loop with the dialog`() {
+        fixture.host.throwOnTabWebViewCreated =
+            IllegalStateException("WebView constructor failed")
+        val tabs = fixture.manager.initializeTabs()
+        // The failed restore tab is dropped (not listed) and the
+        // home-tab fallback fails the same way — the restore
+        // contract is unchanged: empty list, dialog reported.
+        assertTrue(tabs.isEmpty())
+        assertTrue(fixture.host.tabCreateFailedDetails.isNotEmpty())
+        fixture.host.tabCreateFailedDetails.forEach { detail ->
+            assertTrue(detail!!.contains("WebView constructor failed"))
+            assertTrue(detail.contains("IllegalStateException"))
+        }
+    }
+}
+
+/**
  * Spec 025 H (§13) + 2026-12-03 gap audit A1: the crash card's
  * "Close browser" action deletes the saved tabs — the session file
  * is gone at once, and a later save cannot resurrect it.
@@ -513,6 +581,32 @@ class PhoneFailureThawAndLoadTest {
         // Must not throw — the settings failure is logged and the
         // load still goes out with the current settings.
         tab.loadUrl("https://www.google.com/search?q=test")
+        assertEquals("https://www.google.com/search?q=test", tab.url)
+    }
+
+    @Test
+    fun `a reload with throwing per-site settings does not kill the tab (A-3)`() {
+        // Bug A-1/A-3: reload() re-applied settings with no
+        // runCatching — the throwing domain settings escaped and
+        // killed the process on reload / pull-to-refresh. The
+        // applier guard now contains it: the reload still goes
+        // out with the current settings.
+        val tab = WebPageTab(
+            fixture.app,
+            UrlInitializer("https://example.com"),
+            false,
+            HomePageInitializer(),
+            IncognitoPageInitializer(),
+            fixture.host,
+            TabFailureFixture.FakePrefs(),
+            ThrowingSearchDomainSettings(),
+            TabFailureFixture.AllowAllNetworkAdBlock(),
+            FaviconModel(fixture.app),
+            WebRtcPermissionsModel(),
+            newTabTitle = "New tab",
+        )
+        tab.loadUrl("https://www.google.com/search?q=test")
+        tab.reload()
         assertEquals("https://www.google.com/search?q=test", tab.url)
     }
 }

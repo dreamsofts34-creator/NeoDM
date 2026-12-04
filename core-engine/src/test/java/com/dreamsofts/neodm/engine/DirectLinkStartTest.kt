@@ -141,7 +141,9 @@ class DirectLinkStartTest {
     fun `valid direct link starts and completes through the Add path`() = runBlocking {
         // The happy path: the exact call the Add sheet makes.
         val id = k().engine.enqueue(EnqueueRequest(srv().url("range-ok")))
-        awaitStatus(id, DownloadStatus.RUNNING, timeoutMs = 60_000)
+        // CI-fix-35: accept COMPLETED — same observation race as the
+        // range-ignored test (RUNNING can be missed between polls).
+        awaitStatus(id, DownloadStatus.RUNNING, DownloadStatus.COMPLETED, timeoutMs = 60_000)
         awaitCompleted(id)
     }
 
@@ -214,8 +216,11 @@ class DirectLinkStartTest {
         )
         try {
             val id = throwingProbeKit.engine.enqueue(EnqueueRequest(srv().url("range-ok")))
+            // CI-fix-35: accept COMPLETED — same observation race
+            // (RUNNING can be missed between 10 ms polls).
             withTimeout(60_000) {
-                while (throwingProbeKit.repository.get(id)?.status != DownloadStatus.RUNNING) delay(10)
+                while (throwingProbeKit.repository.get(id)?.status !in
+                    setOf(DownloadStatus.RUNNING, DownloadStatus.COMPLETED)) delay(10)
             }
             withTimeout(180_000) {
                 while (throwingProbeKit.repository.get(id)?.status != DownloadStatus.COMPLETED) delay(10)
@@ -256,8 +261,11 @@ class DirectLinkStartTest {
         )
         try {
             val id = failingProbeKit.engine.enqueue(EnqueueRequest(srv().url("range-ok")))
+            // CI-fix-35: accept COMPLETED — same observation race
+            // (RUNNING can be missed between 10 ms polls).
             withTimeout(120_000) {
-                while (failingProbeKit.repository.get(id)?.status != DownloadStatus.RUNNING) delay(10)
+                while (failingProbeKit.repository.get(id)?.status !in
+                    setOf(DownloadStatus.RUNNING, DownloadStatus.COMPLETED)) delay(10)
             }
             withTimeout(180_000) {
                 while (failingProbeKit.repository.get(id)?.status != DownloadStatus.COMPLETED) delay(10)
@@ -276,7 +284,11 @@ class DirectLinkStartTest {
         // ignored): the download must still start — as one stream —
         // never sit QUEUED forever because the planner wanted ranges.
         val id = k().engine.enqueue(EnqueueRequest(srv().url("no-range")))
-        awaitStatus(id, DownloadStatus.RUNNING, timeoutMs = 60_000)
+        // CI-fix-35: accept COMPLETED — the 1 MiB localhost download
+        // can finish between 10 ms polls, so RUNNING is never observed
+        // (test-observation race, not a product failure: a COMPLETED
+        // row proves the link started as a single stream).
+        awaitStatus(id, DownloadStatus.RUNNING, DownloadStatus.COMPLETED, timeoutMs = 60_000)
         awaitCompleted(id)
     }
 
@@ -285,7 +297,9 @@ class DirectLinkStartTest {
         // A short link / redirect chain: the probe follows the
         // redirect to the real file and the download starts.
         val id = k().engine.enqueue(EnqueueRequest(srv().url("redirect-chain")))
-        awaitStatus(id, DownloadStatus.RUNNING, timeoutMs = 60_000)
+        // CI-fix-35: accept COMPLETED — same observation race as the
+        // range-ignored test (RUNNING can be missed between polls).
+        awaitStatus(id, DownloadStatus.RUNNING, DownloadStatus.COMPLETED, timeoutMs = 60_000)
         awaitCompleted(id)
     }
 }

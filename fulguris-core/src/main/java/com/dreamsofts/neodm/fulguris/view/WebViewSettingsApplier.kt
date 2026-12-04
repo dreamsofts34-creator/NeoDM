@@ -111,6 +111,23 @@ class WebViewSettingsApplier(
 ) {
 
     /**
+     * Bug A-1 (phone verdict #3, 2026-12-04): a single WebSettings
+     * setter can throw on a broken/old platform WebView (the code
+     * itself admits the feature checks can lie — see applyDarkMode),
+     * and the old table let that throw escape and kill the tab.
+     * Each setter is guarded so one bad setter neither kills the
+     * tab nor skips the rest; the failure is logged and the tab
+     * loads with the remaining settings.
+     */
+    private inline fun guardedSetting(label: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "applyBaseSettings: $label failed")
+        }
+    }
+
+    /**
      * The `initializeSettings` table. API < 17 / API < 19 branches
      * are n/a — NeoDM's minSdk is 29, so they are not present here
      * at all (no dead branches).
@@ -118,10 +135,14 @@ class WebViewSettingsApplier(
     fun applyBaseSettings(target: WebSettingsTarget) {
         // API > 16: a user gesture is required to start media.
         // 1DM: true. NeoDM was false (autoplay) — changed (Batch A).
-        target.setMediaPlaybackRequiresUserGesture(true)
+        guardedSetting("setMediaPlaybackRequiresUserGesture") {
+            target.setMediaPlaybackRequiresUserGesture(true)
+        }
         // Mixed content: NEVER_ALLOW, always, all tabs. 1DM is
         // stricter than NeoDM's old COMPATIBILITY for normal tabs.
-        target.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW)
+        guardedSetting("setMixedContentMode") {
+            target.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW)
+        }
         if (isIncognito) {
             // 1DM: domStorage = !f12931, where f12931 is the global
             // block-images pref — CONFIRMED by dexdump (1DM 20.0):
@@ -134,21 +155,21 @@ class WebViewSettingsApplier(
             // images pref. databaseEnabled is always false in
             // incognito; cache is never used.
             val blockImagesGlobal = !prefs.loadImages
-            target.setDomStorageEnabled(!blockImagesGlobal)
-            target.setDatabaseEnabled(false)
-            target.setCacheMode(WebSettings.LOAD_NO_CACHE)
+            guardedSetting("setDomStorageEnabled") { target.setDomStorageEnabled(!blockImagesGlobal) }
+            guardedSetting("setDatabaseEnabled") { target.setDatabaseEnabled(false) }
+            guardedSetting("setCacheMode") { target.setCacheMode(WebSettings.LOAD_NO_CACHE) }
         } else {
-            target.setDomStorageEnabled(true)
-            target.setCacheMode(WebSettings.LOAD_DEFAULT)
-            target.setDatabaseEnabled(true)
+            guardedSetting("setDomStorageEnabled") { target.setDomStorageEnabled(true) }
+            guardedSetting("setCacheMode") { target.setCacheMode(WebSettings.LOAD_DEFAULT) }
+            guardedSetting("setDatabaseEnabled") { target.setDatabaseEnabled(true) }
         }
-        target.setSupportZoom(true)
-        target.setBuiltInZoomControls(true)
-        target.setDisplayZoomControls(false)
-        target.setAllowContentAccess(true)
-        target.setAllowFileAccess(true)
-        target.setAllowFileAccessFromFileURLs(false)
-        target.setAllowUniversalAccessFromFileURLs(false)
+        guardedSetting("setSupportZoom") { target.setSupportZoom(true) }
+        guardedSetting("setBuiltInZoomControls") { target.setBuiltInZoomControls(true) }
+        guardedSetting("setDisplayZoomControls") { target.setDisplayZoomControls(false) }
+        guardedSetting("setAllowContentAccess") { target.setAllowContentAccess(true) }
+        guardedSetting("setAllowFileAccess") { target.setAllowFileAccess(true) }
+        guardedSetting("setAllowFileAccessFromFileURLs") { target.setAllowFileAccessFromFileURLs(false) }
+        guardedSetting("setAllowUniversalAccessFromFileURLs") { target.setAllowUniversalAccessFromFileURLs(false) }
         // Database path: `setDatabasePath` is API < 19 only — n/a.
     }
 
@@ -158,8 +179,23 @@ class WebViewSettingsApplier(
      * [reload] is true for a reload (step 10 fires only then).
      * The steps are numbered in the comments, matching FEATURE_MAP
      * §1 / the parity checklist.
+     *
+     * Bug A-1 (phone verdict #3, 2026-12-04): the 20 steps below
+     * call direct WebSettings setters that can throw on a broken
+     * platform WebView. Guarding this method also covers A-3
+     * (`WebPageTab.reload()` re-applies settings unguarded): a
+     * throw anywhere in the steps is logged and the tab keeps its
+     * current settings instead of dying. The individually-guarded
+     * steps (syncHeaders, UA metadata, TEXT_AUTOSIZING, dark mode)
+     * still contain their own throws first, so a failure there
+     * does not abort the later steps.
      */
     fun applyPreferences(target: WebSettingsTarget, url: String?, reload: Boolean) {
+        runCatching { applyPreferencesUnsafe(target, url, reload) }
+            .onFailure { FulgurisLog.e(it, "applyPreferences failed — settings partially applied") }
+    }
+
+    private fun applyPreferencesUnsafe(target: WebSettingsTarget, url: String?, reload: Boolean) {
         // Step 1: the `i.x73` WebView setup call with the URL (or
         // the current URL) and flags (false, true). The helper's
         // internals are undecoded (§28.2); the observable part is
@@ -320,7 +356,18 @@ class WebViewSettingsApplier(
      * changes. Called before [applyPreferences] on navigation so
      * step 11's hints are computed from the final UA.
      */
+    /**
+     * Bug A-1 (phone verdict #3, 2026-12-04): same guard as
+     * [applyPreferences] — this is also called directly from
+     * `WebPageTab.applyPerSiteSettingsForNavigation`, outside the
+     * 20 steps, so it guards itself.
+     */
     fun applyUserAgentForUrl(target: WebSettingsTarget, url: String?) {
+        runCatching { applyUserAgentForUrlUnsafe(target, url) }
+            .onFailure { FulgurisLog.e(it, "applyUserAgentForUrl failed") }
+    }
+
+    private fun applyUserAgentForUrlUnsafe(target: WebSettingsTarget, url: String?) {
         val domain = domainOf(url)
         val desktop = resolveDesktopForUrl(
             target.isDesktopMode,

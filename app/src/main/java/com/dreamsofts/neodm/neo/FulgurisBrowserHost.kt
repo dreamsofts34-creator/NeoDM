@@ -3271,7 +3271,18 @@ class FulgurisBrowserHost(
             return BrowserTab(nextLocalId++, "New tab")
         }
         nextTabIncognito = false
-        tabsManager.tabChanged(tabsManager.indexOfTab(tab), false, false)
+        // Bug A-1 (phone verdict #3, 2026-12-04): this post-creation
+        // switch sat outside the try block above — a throw in the
+        // switch (host.setTabView / syncTabsToState) escaped and
+        // killed the process after the tab was created. Guard it:
+        // the tab stays listed and the user can switch to it from
+        // the tab switcher.
+        try {
+            tabsManager.tabChanged(tabsManager.indexOfTab(tab), false, false)
+        } catch (e: Throwable) {
+            NeoLog.e(LogTags.BROWSER, "openTab: tab switch failed after creation: ${e.message} (${e.javaClass.simpleName})")
+            state.toast("Couldn't switch to the new tab")
+        }
         syncTabsToState()
         syncRecentlyClosed()
         state.pageUrl = mappedPageUrl(url)

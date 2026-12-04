@@ -233,7 +233,15 @@ class PressureReactor(
     var batteryFactor: Double = 1.0
         private set
 
-    /** False while thermal ≥ MODERATE — the engine refuses new starts. */
+    /**
+     * False while thermal ≥ MODERATE — the reactor's own view of
+     * whether new starts are allowed (kept for the policy's unit
+     * tests). CI-fix-35: the engine's start gate does NOT read this
+     * flag — it reads the live thermal signal instead, because this
+     * flag is updated by the reactor's collector, which can lag the
+     * signal change that lifts the pressure and strand a deferred
+     * resume. See `EngineImpl.canStartNewDownloads`.
+     */
     @Volatile
     var newStartsAllowed: Boolean = true
         private set

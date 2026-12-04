@@ -4,6 +4,7 @@ import android.webkit.WebView
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
 import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
@@ -1399,7 +1400,17 @@ object DocumentStartScripts {
      */
     fun installStaticDocumentStartScripts(webView: WebView, mask: Int = MASK_ALL): ScriptHandler? {
         if (!isDocumentStartScriptSupported()) return null
-        return WebViewCompat.addDocumentStartJavaScript(webView, getCombined(mask), setOf("*"))
+        // Bug A-1 (phone verdict #3, 2026-12-04): 1DM wraps BOTH
+        // document-start installs in try/catch (LightningView.java);
+        // ours called addDocumentStartJavaScript bare. A throw
+        // degrades to "unsupported" (null) — the caller logs it and
+        // the dependent features fall back to intercept-only —
+        // never a crash.
+        return runCatching {
+            WebViewCompat.addDocumentStartJavaScript(webView, getCombined(mask), setOf("*"))
+        }.onFailure {
+            FulgurisLog.e(it, "installStaticDocumentStartScripts failed")
+        }.getOrNull()
     }
 
     /**
@@ -1410,6 +1421,12 @@ object DocumentStartScripts {
      */
     fun installLongPressCaptureScript(webView: WebView, nonce: String): ScriptHandler? {
         if (!isDocumentStartScriptSupported()) return null
-        return WebViewCompat.addDocumentStartJavaScript(webView, longPressScript(nonce), setOf("*"))
+        // Bug A-1: same guard as installStaticDocumentStartScripts
+        // (1DM wraps this install too).
+        return runCatching {
+            WebViewCompat.addDocumentStartJavaScript(webView, longPressScript(nonce), setOf("*"))
+        }.onFailure {
+            FulgurisLog.e(it, "installLongPressCaptureScript failed")
+        }.getOrNull()
     }
 }

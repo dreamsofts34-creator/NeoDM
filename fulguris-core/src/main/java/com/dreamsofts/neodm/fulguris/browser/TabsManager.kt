@@ -328,6 +328,27 @@ class TabsManager @Inject constructor(
      *
      * TODO: See how you can offload IO to a background thread
      */
+    /**
+     * Bug A-1 (phone verdict #3, 2026-12-04): tab construction no
+     * longer throws — a failed `createWebView` records the failure
+     * on the tab and leaves `webView` null. A restore-loop caller
+     * drops such a tab and reports the §12 dialog, exactly like
+     * the old catch branch. Returns the tab, or null when it was
+     * dropped. A frozen tab (null view, no recorded failure) is
+     * kept: its thaw runs on the restore switch.
+     */
+    private fun dropFailedCreation(tab: WebPageTab): WebPageTab? {
+        val failureDetail = tab.takeThawFailureDetail()
+        if (tab.webView == null && failureDetail != null) {
+            tabList.remove(tab)
+            tabNumberListeners.forEach { it(size()) }
+            runCatching { tab.destroy() }
+            host.onTabCreateFailed(failureDetail)
+            return null
+        }
+        return tab
+    }
+
     fun initializeTabs(): MutableList<WebPageTab> {
         FulgurisLog.d("initializeTabs")
 
@@ -340,7 +361,8 @@ class TabsManager @Inject constructor(
             // a throwing WebView constructor propagated uncaught.
             // The dialog is the 1DM failure surface (its dismiss
             // closes the browser when zero tabs remain).
-            runCatching { list.add(newTab(incognitoPageInitializer, NewTabPosition.END_OF_TAB_LIST)) }
+            runCatching { newTab(incognitoPageInitializer, NewTabPosition.END_OF_TAB_LIST) }
+                .onSuccess { tab -> dropFailedCreation(tab)?.let { list.add(it) } }
                 .onFailure { ex ->
                     FulgurisLog.e(ex, "Failed to create incognito tab")
                     host.onTabCreateFailed(formatTabCreateFailureDetail(ex))
@@ -369,7 +391,8 @@ class TabsManager @Inject constructor(
             savedRecentTabsIndices.addAll(recentIndices)
             initializers.forEach { initializer ->
                 try {
-                    list.add(newTab(initializer, NewTabPosition.END_OF_TAB_LIST))
+                    val tab = newTab(initializer, NewTabPosition.END_OF_TAB_LIST)
+                    dropFailedCreation(tab)?.let { list.add(it) }
                 } catch (ex: Throwable) {
                     FulgurisLog.e(ex, "Failed to create tab for ${initializer.url()}")
                     // Audit A6: the restore path showed a toast for a
@@ -386,7 +409,8 @@ class TabsManager @Inject constructor(
             if (list.isEmpty()) {
                 // Audit A6: the home-tab fallback was unwrapped too —
                 // a broken WebView throws here just as on restore.
-                runCatching { list.add(newTab(homePageInitializer, NewTabPosition.END_OF_TAB_LIST)) }
+                runCatching { newTab(homePageInitializer, NewTabPosition.END_OF_TAB_LIST) }
+                    .onSuccess { tab -> dropFailedCreation(tab)?.let { list.add(it) } }
                     .onFailure { ex ->
                         FulgurisLog.e(ex, "Failed to create home tab")
                         host.onTabCreateFailed(formatTabCreateFailureDetail(ex))

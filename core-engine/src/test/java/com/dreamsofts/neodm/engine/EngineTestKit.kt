@@ -90,6 +90,13 @@ class EngineTestKit(
      * 2 s and the retries would inflate the N+1 connection count.
      */
     var stallWatchdogThresholdMs: Long = 2_000,
+    /**
+     * B-1 (phone verdict #3): the link-refresh await bound for the
+     * engine under test. Default is the production 5 min; the B-1
+     * legs pass a short value (2 s) so the honest-failure leg runs
+     * in seconds instead of minutes.
+     */
+    var refreshTimeoutMs: Long = EngineImpl.DEFAULT_REFRESH_TIMEOUT_MS,
     /** Phase 2.2 test seam: `false` runs the single-split baseline (SC-001). */
     var resplittingEnabled: Boolean = true,
     /**
@@ -278,6 +285,7 @@ class EngineTestKit(
         // not the production 20 s, or the full retry sequence outruns the
         // tests' 60 s observation window (see EngineImpl docs).
         stallWatchdogThresholdMs = stallWatchdogThresholdMs,
+        refreshTimeoutMs = refreshTimeoutMs,
         resplittingEnabled = resplittingEnabled,
         fsyncEnabled = fsyncEnabled,
         engineSettings = engineSettings,
@@ -328,6 +336,7 @@ class EngineTestKit(
         scope = scope,
         delayMs = { delays.add(it) },
         stallWatchdogThresholdMs = stallWatchdogThresholdMs,
+        refreshTimeoutMs = refreshTimeoutMs,
         resplittingEnabled = resplittingEnabled,
         writerFactory = { file -> RecordingSegmentWriter(file, events, fsyncEnabled) },
         fsyncEnabled = fsyncEnabled,

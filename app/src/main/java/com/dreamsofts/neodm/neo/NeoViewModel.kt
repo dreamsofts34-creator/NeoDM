@@ -73,12 +73,49 @@ class NeoViewModel(
     /** The UI state, built on this real engine — never demo mode. */
     val ui: NeoState = NeoState(engine = this)
 
+    /**
+     * Phone-verdict-3 fix (B-2): pressure-deferred rows already
+     * toasted, keyed by (row, status, reason) — a row re-emitted with
+     * the same key (progress ticks, list refreshes) must not toast
+     * again; a row that leaves the key and comes back with it (a fresh
+     * refusal after a successful run) toasts again. Keys for rows no
+     * longer listed are pruned on every emission.
+     */
+    private val toastedPressureKeys = mutableSetOf<Triple<Long, DownloadStatus, String>>()
+
     init {
         // Spec 017 (§2): the session marker in the debug log — the
         // buffer's first line after a cold start.
         NeoLog.i(LogTags.UI, "NeoDM session started")
         viewModelScope.launch {
             downloadCommands.list().collect { summaries ->
+                // Phone-verdict-3 fix (B-2): the engine names a
+                // pressure refusal on the row's errorReason (the list
+                // shows it, Beta Bug 3 pattern) — toast it once, so a
+                // hot-phone resume that waits is explained instead of
+                // looking stuck. The same reason also arrives from a
+                // network-policy thermal/charging park; the toast fits
+                // both (the row resumes when the phone cools / is
+                // plugged in).
+                val pressureKeys = summaries.mapNotNull { summary ->
+                    val reason = summary.errorReason
+                    if (reason == "THERMAL_LIMIT" || reason == "CHARGING_REQUIRED") {
+                        Triple(summary.id, summary.status, reason)
+                    } else {
+                        null
+                    }
+                }.toSet()
+                for (key in pressureKeys - toastedPressureKeys) {
+                    ui.toast(
+                        if (key.third == "THERMAL_LIMIT") {
+                            "The phone is hot — this download will resume when it cools down"
+                        } else {
+                            "Charging required — this download will resume when it is plugged in"
+                        },
+                    )
+                }
+                toastedPressureKeys.retainAll(pressureKeys)
+                toastedPressureKeys.addAll(pressureKeys)
                 ui.updateDownloads(summaries.map { it.toUiDownload() })
             }
         }
@@ -167,13 +204,22 @@ class NeoViewModel(
         viewModelScope.launch {
             // A stale id is a no-op in the engine; the list re-emits
             // the real state either way, so no toast is needed.
-            runCatching { downloadCommands.pause(id) }
+            // Phone-verdict-3 fix (B-7): a real failure (e.g. an
+            // unhealthy database) used to vanish silently — log it.
+            runCatching { downloadCommands.pause(id) }.onFailure {
+                NeoLog.e(LogTags.DOWNLOAD, "Could not pause download $id: ${it.message}")
+            }
         }
     }
 
     override fun resume(id: Long) {
         viewModelScope.launch {
-            runCatching { downloadCommands.resume(id) }
+            // Phone-verdict-3 fix (B-7): same swallow as pause() —
+            // log the failure so a resume that dies inside the engine
+            // is visible in the debug log instead of silent.
+            runCatching { downloadCommands.resume(id) }.onFailure {
+                NeoLog.e(LogTags.DOWNLOAD, "Could not resume download $id: ${it.message}")
+            }
         }
     }
 

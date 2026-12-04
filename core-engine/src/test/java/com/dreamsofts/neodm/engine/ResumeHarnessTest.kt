@@ -1,7 +1,12 @@
 package com.dreamsofts.neodm.engine
 
+import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.SegmentEntity
+import com.dreamsofts.neodm.data.SegmentState
+import com.dreamsofts.neodm.data.TransferKind
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -150,6 +155,242 @@ class ResumeHarnessTest {
                 delay(500)
             }
         }
+    }
+
+    // ---- B-1 (phone verdict #3, 2026-12-04): resume re-probe strands the row in REFRESHING_LINK ----
+
+    /**
+     * Seeds a PAUSED parallel row against [scenario] with durable
+     * bytes, the crafted-row pattern from AvLegTest / the 416 leg:
+     * the 1 MiB fake file is below SegmentPlanner's 2 MiB split floor,
+     * so the two-segment table is seeded by hand (the parallel
+     * supervisor runs only with >1 segment). [partBytes] is how many
+     * deterministic bytes the `.part` file holds: the durable prefix
+     * for the strand legs (they never transfer), the full file for
+     * the re-drive leg (segment 1's durable span must exist on disk
+     * or its worker would leave a hole and the publish hash fail).
+     * The row carries the fake harness's gen-1 validators, so a
+     * 200 re-probe matches and resumes from the checkpointed offset.
+     */
+    private suspend fun seedPausedParallelRow(
+        useKit: EngineTestKit,
+        scenario: String,
+        partBytes: Long = server.fileSize() / 2,
+    ): Long {
+        useKit.engine.awaitReady()
+        val total = server.fileSize()
+        val url = server.url(scenario)
+        val now = System.currentTimeMillis()
+        val id = useKit.repository.insert(
+            DownloadEntity(
+                url = url,
+                finalUrl = url,
+                fileName = "file.bin",
+                mimeType = "application/octet-stream",
+                totalBytes = total,
+                etag = "\"$total-1\"",
+                lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+                transferKind = TransferKind.RANGE,
+                status = DownloadStatus.PAUSED,
+                partPath = "",
+                downloadedBytes = total / 2,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        val partFile = File(useKit.partDir, "$id.part")
+        partFile.writeBytes(FakeHarness.deterministicBytes(total, 1).copyOf(partBytes.toInt()))
+        useKit.repository.update(useKit.repository.get(id)!!.copy(partPath = partFile.absolutePath))
+        val half = total / 2
+        useKit.repository.insertSegment(
+            SegmentEntity(
+                downloadId = id,
+                segmentIndex = 0,
+                startByte = 0,
+                endByte = half - 1,
+                downloadedBytes = half / 2,
+                state = SegmentState.PENDING,
+            ),
+        )
+        useKit.repository.insertSegment(
+            SegmentEntity(
+                downloadId = id,
+                segmentIndex = 1,
+                startByte = half,
+                endByte = total - 1,
+                downloadedBytes = half / 2,
+                state = SegmentState.PENDING,
+            ),
+        )
+        return id
+    }
+
+    /**
+     * B-1 regression: the parallel resume re-probe 403s and the
+     * refresher never resolves. Before the fix the row stranded in
+     * REFRESHING_LINK forever (no worker, no second transfer request,
+     * no timeout); now the bounded refresh await fails honestly as
+     * FAILED / LINK_EXPIRED, visible as "Failed" with a working
+     * Retry. The kit's 2 s refresh timeout stands in for the
+     * production 5 min bound — the leg proves the bound fires, not
+     * the wall-clock value.
+     */
+    @Test
+    fun `parallel resume re-probe 403 with a never-resolving refresher fails honestly instead of stranding`() = runBlocking {
+        val neverRefresher = LinkRefresher { delay(Long.MAX_VALUE); null }
+        val b1kit = EngineTestKit(server, linkRefresher = neverRefresher, refreshTimeoutMs = 2_000)
+        try {
+            val id = seedPausedParallelRow(b1kit, "forbidden-first-request")
+            val logBefore = server.log().size
+            b1kit.engine.resume(id)
+            awaitStatus(id, DownloadStatus.FAILED, timeoutMs = 30_000, useKit = b1kit)
+            val row = b1kit.repository.get(id)!!
+            assertEquals("LINK_EXPIRED", row.errorReason)
+            // The only request after the resume is the re-probe itself
+            // (the 1-byte probe): no segment worker ever opened a
+            // transfer — the strand's "no second transfer request"
+            // signature, now ending in an honest failure instead.
+            val afterResume = server.log().drop(logBefore)
+                .filter { it.path.endsWith("/forbidden-first-request/file.bin") }
+            assertTrue("the resume must have issued its re-probe", afterResume.isNotEmpty())
+            assertTrue(
+                "no transfer request may follow the failed re-probe",
+                afterResume.all { it.range == "bytes=0-0" },
+            )
+        } finally {
+            b1kit.close()
+        }
+    }
+
+    /**
+     * B-1, 410 leg: a re-probe 410 with no refresher registered fails
+     * honestly at once (the `:5927` branch) — pins that the stuck form
+     * needs a present-but-never-resolving refresher. On the real
+     * harness an unsigned `signed-url-expiry` URL answers 403
+     * (invalid signature) instead of 410 — the same AuthExpired
+     * outcome (cf. ErrorHarnessTest's 410 leg) — so the leg is named
+     * for both statuses.
+     */
+    @Test
+    fun `parallel resume re-probe 403 or 410 with null refresher fails honestly`() = runBlocking {
+        val id = seedPausedParallelRow(kit, "signed-url-expiry")
+        kit.engine.resume(id)
+        awaitStatus(id, DownloadStatus.FAILED, timeoutMs = 30_000)
+        val row = kit.repository.get(id)!!
+        assertEquals("LINK_EXPIRED", row.errorReason)
+    }
+
+    /**
+     * B-1, second-resume leg: while the row sits in REFRESHING_LINK
+     * with a never-resolving first refresh, a second manual resume
+     * must NOT silently no-op — it cancels the hung await and
+     * re-drives the refresh, and the fresh link resumes the download
+     * to completion. The kit's 60 s timeout is deliberately long so
+     * the second resume lands while the first await is still pending
+     * (proving the re-drive, not the timeout). The fresh link points
+     * at the working `range-ok` scenario for the same deterministic
+     * file, so the validators match and the resume continues from
+     * the checkpointed offsets.
+     */
+    @Test
+    fun `second manual resume after a refresh strand re-drives the refresh instead of no-op`() = runBlocking {
+        val refreshCalls = AtomicInteger(0)
+        val countingRefresher = LinkRefresher {
+            if (refreshCalls.incrementAndGet() == 1) {
+                delay(Long.MAX_VALUE) // The strand: never resolves.
+                null
+            } else {
+                RefreshedLink(
+                    url = server.url("range-ok"),
+                    fileName = "file.bin",
+                    totalBytes = server.fileSize(),
+                    etag = "\"${server.fileSize()}-1\"",
+                )
+            }
+        }
+        val b1kit = EngineTestKit(server, linkRefresher = countingRefresher, refreshTimeoutMs = 60_000)
+        try {
+            val id = seedPausedParallelRow(b1kit, "forbidden-first-request", partBytes = server.fileSize())
+            b1kit.engine.resume(id)
+            awaitStatus(id, DownloadStatus.REFRESHING_LINK, timeoutMs = 30_000, useKit = b1kit)
+            // The refresh await is launched async: wait until the first
+            // call has actually started (not just the row parked), so
+            // the second resume below provably cancels a live await
+            // instead of racing an unscheduled job.
+            withTimeout(30_000) {
+                while (refreshCalls.get() < 1) delay(50)
+            }
+
+            b1kit.engine.resume(id)
+            awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000, useKit = b1kit)
+            assertEquals("the second resume must have re-driven the refresh", 2, refreshCalls.get())
+            val row = b1kit.repository.get(id)!!
+            assertEquals(server.expectedHash(1), row.actualHash)
+            assertEquals(server.fileSize(), row.downloadedBytes)
+        } finally {
+            b1kit.close()
+        }
+    }
+
+    /**
+     * B-1 control leg: a re-probe 200 with matching validators resumes
+     * from the checkpointed offset with no byte range fetched twice —
+     * the happy path the fix must not change. Single-stream (one
+     * segment) against `range-ok`, crafted-row form of the existing
+     * `:481` leg so it runs on the 1 MiB fake harness too.
+     */
+    @Test
+    fun `resume after pause re-probes once and transfers from the durable offset`() = runBlocking {
+        kit.engine.awaitReady()
+        val total = server.fileSize()
+        val url = server.url("range-ok")
+        val now = System.currentTimeMillis()
+        val id = kit.repository.insert(
+            DownloadEntity(
+                url = url,
+                finalUrl = url,
+                fileName = "file.bin",
+                mimeType = "application/octet-stream",
+                totalBytes = total,
+                etag = "\"$total-1\"",
+                lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+                transferKind = TransferKind.RANGE,
+                status = DownloadStatus.PAUSED,
+                partPath = "",
+                downloadedBytes = total / 2,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        val partFile = File(kit.partDir, "$id.part")
+        partFile.writeBytes(FakeHarness.deterministicBytes(total, 1).copyOf((total / 2).toInt()))
+        kit.repository.update(kit.repository.get(id)!!.copy(partPath = partFile.absolutePath))
+        kit.repository.insertSegment(
+            SegmentEntity(
+                downloadId = id,
+                segmentIndex = 0,
+                startByte = 0,
+                endByte = total - 1,
+                downloadedBytes = total / 2,
+                state = SegmentState.PENDING,
+            ),
+        )
+        val logBefore = server.log().size
+        kit.engine.resume(id)
+        awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000)
+        val row = kit.repository.get(id)!!
+        assertEquals(server.expectedHash(1), row.actualHash)
+        assertEquals(total, row.downloadedBytes)
+        // Exactly one transfer request after the resume, starting at
+        // the checkpointed offset — the 1-byte re-probe excepted — so
+        // no durable byte was fetched twice.
+        val ranges = server.log().drop(logBefore)
+            .filter { it.path.endsWith("/range-ok/file.bin") }
+            .mapNotNull { parseRangeInterval(it.range) }
+            .filterNot { it.first == 0L && it.second == 0L }
+        assertEquals("exactly one transfer range after the resume", 1, ranges.size)
+        assertEquals("the transfer must start at the checkpointed offset", total / 2, ranges[0].first)
+        assertEquals("the transfer must run to the end of the file", total - 1, ranges[0].second)
     }
 
     // ---- T038: parallel pause → resume (SC-005) ----

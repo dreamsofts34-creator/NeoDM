@@ -51,6 +51,7 @@ import com.dreamsofts.neodm.runtime.HealthReport
 import com.dreamsofts.neodm.runtime.JournalSnapshot
 import com.dreamsofts.neodm.runtime.PresenceProvider
 import com.dreamsofts.neodm.runtime.PressureReactor
+import com.dreamsofts.neodm.runtime.ThermalStatus
 import com.dreamsofts.neodm.runtime.QueueCapStore
 import com.dreamsofts.neodm.runtime.RestUnsupportedException
 import com.dreamsofts.neodm.runtime.SnapshotDownload
@@ -88,7 +89,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okio.BufferedSource
@@ -247,6 +250,13 @@ class EngineImpl(
      * threshold (2 s); production keeps the default.
      */
     private val stallWatchdogThresholdMs: Long = StallWatchdog.DEFAULT_THRESHOLD_MS,
+    /**
+     * B-1 (phone verdict #3, 2026-12-04): bound on the link-refresh
+     * await ([launchRefreshAwait]). Production default is
+     * [DEFAULT_REFRESH_TIMEOUT_MS]; tests pass a short value so the
+     * honest-failure leg runs in seconds instead of minutes.
+     */
+    private val refreshTimeoutMs: Long = DEFAULT_REFRESH_TIMEOUT_MS,
     /**
      * Phase 2.2 test seam (research Decision 11): dynamic re-splitting
      * (work stealing) is always on in production. Tests pass `false` for
@@ -1282,14 +1292,43 @@ class EngineImpl(
      * device is not charging. With no signals wired everything is
      * allowed (the pre-2.13 behaviour — a signal we cannot read must
      * not block a download).
+     *
+     * CI-fix-35: the thermal decision reads the LIVE signal value,
+     * never the reactor's cached `newStartsAllowed` flag. That flag
+     * is updated by the reactor's own thermal collector, which
+     * subscribes AFTER the `ready` thermal collector that calls
+     * [resumePressureDeferred] — so on a MODERATE → NONE transition
+     * the resume check could read the still-false flag, skip the
+     * deferred resume, and strand the row (the signal never
+     * re-emits, so nothing re-triggers it; the reactor collector
+     * then flips the flag with no resume). The signal value IS the
+     * flag's source of truth (`PressureReactor.onThermal` derives
+     * the flag from exactly this value), so reading it directly is
+     * the same decision with no cross-collector race. The reactor
+     * still owns the connection-cap factors ([pressureCap]); only
+     * the start decision moved to the live read.
      */
     private fun canStartNewDownloads(): Boolean {
-        if (reactor?.newStartsAllowed == false) return false
+        if (deviceSignals?.thermalStatus?.value?.let { it >= ThermalStatus.MODERATE } == true) return false
         if (chargingOnlyEnabled && deviceSignals?.isCharging?.value == false) return false
         return true
     }
 
-    /** Phase 2.13 (T104): resumes exactly the pressure-deferred ids that are still QUEUED. */
+    /**
+     * Phone-verdict-3 fix (B-2): which pressure rule refused the
+     * start, in the NetworkWaitReason names the list already shows.
+     * Charging first, matching [evaluateNetworkPolicy]'s precedence
+     * (charging, battery, thermal). Only called when
+     * [canStartNewDownloads] is false, so one of the two holds.
+     */
+    private fun pressureRefusalReason(): String =
+        if (chargingOnlyEnabled && deviceSignals?.isCharging?.value == false) {
+            "CHARGING_REQUIRED"
+        } else {
+            "THERMAL_LIMIT"
+        }
+
+    /** Phase 2.13 (T104): resumes exactly the pressure-deferred ids that are still held. */
     private suspend fun resumePressureDeferred() {
         val ids = pressureDeferredIds.toList()
         for (id in ids) {
@@ -1297,7 +1336,27 @@ class EngineImpl(
             val row = repository.get(id) ?: continue
             // Phase 3.4 (T034): a deferred row re-enters its queue's
             // promotion — it competes for a slot like any QUEUED row.
-            if (row.status == DownloadStatus.QUEUED) promoteQueue(row.queueId)
+            if (row.status == DownloadStatus.QUEUED) {
+                promoteQueue(row.queueId)
+            } else if (row.status == DownloadStatus.PAUSED ||
+                row.status == DownloadStatus.RETRY_WAIT ||
+                row.status == DownloadStatus.WAITING_NETWORK ||
+                row.status == DownloadStatus.WAITING_LIMIT
+            ) {
+                // Phone-verdict-3 fix (B-2): a held row deferred by the
+                // pressure gate is a resume the heat refused — a manual
+                // resume tap, a scheduled resume, or a retry restart
+                // that hit the gate. It must re-start when the phone
+                // cools, not strand: promotion has no edge for held
+                // rows, so it starts directly, exactly like resume()
+                // starts held work (PAUSED → RUNNING is legal, as are
+                // RETRY_WAIT / WAITING_* → RUNNING). The worker's own
+                // gates re-check on start, so a still-hot phone or a
+                // still-disallowed network re-defers / re-parks instead
+                // of transferring. RUNNING / PROBING / terminal rows
+                // moved on by another path and need no deferred retry.
+                startWorker(id)
+            }
         }
     }
 
@@ -1312,6 +1371,18 @@ class EngineImpl(
 
     /** Test-visible peak live-worker count for one download (0 when never run). */
     internal fun peakLiveWorkers(downloadId: Long): Int = peakLiveWorkers[downloadId] ?: 0
+
+    /**
+     * CI-fix-36 probe: whether this id is currently held for a
+     * pressure-deferred resume. Test-visible only — no behaviour.
+     */
+    internal fun isPressureDeferred(id: Long): Boolean = pressureDeferredIds.contains(id)
+
+    /**
+     * CI-fix-36 probe: whether a worker handle is currently
+     * registered for this id. Test-visible only — no behaviour.
+     */
+    internal fun hasLiveWorker(id: Long): Boolean = workers.containsKey(id)
 
     /** Records a register: peak = max(peak, live handle count for this download). */
     private fun noteWorkerRegistered(downloadId: Long) {
@@ -2514,6 +2585,30 @@ class EngineImpl(
             return // No-op on terminal rows (a retry after FAILED is a fresh enqueue).
         }
         if (row.status == DownloadStatus.RUNNING || row.status == DownloadStatus.PROBING) return
+        // B-1 (phone verdict #3, 2026-12-04): a second manual resume of
+        // a REFRESHING_LINK row must re-drive the refresh, never silently
+        // no-op against the already-running await (runWorker's
+        // REFRESHING_LINK branch returns at once when an await exists).
+        // Cancel the in-flight await — the row is removed from
+        // refreshJobs first so the fresh await below can register — and
+        // wait briefly for the old refresher to unwind (its finally
+        // cleans the session up) and for the winding-down worker's handle
+        // to clear, like resumeAfterRefresh: startWorker's putIfAbsent
+        // would otherwise drop the new worker against the stale handle.
+        // A stuck refresher is cut off after 5 s either way; the old
+        // job's finally removes by id, so it cannot disturb the fresh
+        // await. When no await is running (orphaned REFRESHING_LINK
+        // row) this is a no-op and startWorker launches one fresh.
+        if (row.status == DownloadStatus.REFRESHING_LINK) {
+            refreshJobs.remove(id)?.let { staleAwait ->
+                staleAwait.cancel()
+                withTimeoutOrNull(5_000) { staleAwait.join() }
+            }
+            withTimeoutOrNull(5_000) {
+                while (workers[id] != null) delay(10)
+            }
+            workers[id]?.let { stale -> workers.remove(id, stale) }
+        }
         if (workers.containsKey(id)) return
         // Phase 3.1 (T006/Q2): a QUEUED row resumes through promotion,
         // never straight to a worker — a direct start would bypass the
@@ -2570,6 +2665,32 @@ class EngineImpl(
             return // No-op on terminal rows (a retry after FAILED is a fresh enqueue).
         }
         if (row.status == DownloadStatus.RUNNING || row.status == DownloadStatus.PROBING) return
+        // CI-fix-35 (forceStart follow-up to B-1): a second force
+        // start of a REFRESHING_LINK row must re-drive the refresh,
+        // never silently no-op against the already-running await
+        // (runWorker's REFRESHING_LINK branch returns at once when an
+        // await exists) — the same strand shape resume() had before
+        // B-1. Cancel the in-flight await — the row is removed from
+        // refreshJobs first so the fresh await below can register —
+        // and wait briefly for the old refresher to unwind (its
+        // finally cleans the session up) and for the winding-down
+        // worker's handle to clear, like resumeAfterRefresh:
+        // startWorker's putIfAbsent would otherwise drop the new
+        // worker against the stale handle. A stuck refresher is cut
+        // off after 5 s either way; the old job's finally removes by
+        // id, so it cannot disturb the fresh await. When no await is
+        // running (orphaned REFRESHING_LINK row) this is a no-op and
+        // startWorker launches one fresh.
+        if (row.status == DownloadStatus.REFRESHING_LINK) {
+            refreshJobs.remove(id)?.let { staleAwait ->
+                staleAwait.cancel()
+                withTimeoutOrNull(5_000) { staleAwait.join() }
+            }
+            withTimeoutOrNull(5_000) {
+                while (workers[id] != null) delay(10)
+            }
+            workers[id]?.let { stale -> workers.remove(id, stale) }
+        }
         if (workers.containsKey(id)) return
         // Spec 025 G1 (UX-14): a force start is the user's explicit
         // override of the queue cap — the worker starts NOW, for a
@@ -2853,12 +2974,23 @@ class EngineImpl(
             // Free-space preflight (FR-018): insufficient → do not start.
             // Phase 2.13 (T104): the pressure gate runs before the
             // preflight — thermal ≥ moderate or charging-only without a
-            // charger refuses the start. The row stays QUEUED and the id
-            // is deferred until the signals allow starts again (the
-            // VERIFYING / REFRESHING_LINK paths above are not gated:
+            // charger refuses the start. The row stays PAUSED/QUEUED and
+            // the id is deferred until the signals allow starts again
+            // (the VERIFYING / REFRESHING_LINK paths above are not gated:
             // finishing a verified publish costs no transfer).
+            // Phone-verdict-3 fix (B-2): the refusal used to be silent
+            // — no event, no HealLog, no toast — so a hot-phone resume
+            // looked exactly like a stuck resume. It now logs, names
+            // the reason on the row (the list shows it, Beta Bug 3
+            // pattern; the worker clears it on the next gate pass,
+            // see the networkWaitReasons clear below), and emits the
+            // refusal so the UI can toast on it.
             if (!canStartNewDownloads()) {
                 pressureDeferredIds.add(id)
+                val refusalReason = pressureRefusalReason()
+                healLog.log("core-engine", "PRESSURE_DEFERRED", "DEFERRED", refusalReason)
+                repository.update(row.copy(errorReason = refusalReason, updatedAt = nowMs()))
+                emit(id, DownloadEvent.PressureDeferred(refusalReason))
                 return
             }
             val totalBytes = row.totalBytes
@@ -3134,11 +3266,11 @@ class EngineImpl(
                 // observable record — emitted before the publish, so
                 // the "remuxing…" state resolves to its result.
                 emit(row.id, DownloadEvent.RemuxFinished(outcome.remuxed, outcome.remuxReason))
-                publishStep(row, handle)
-                val current = repository.get(row.id)
-                if (current?.status == DownloadStatus.COMPLETED) {
-                    downloader.deleteAll(row.id)
-                }
+                // CI-fix-34: the segment cleanup runs inside
+                // publishStep, before the COMPLETED commit (see the
+                // hook there) — a post-commit deleteAll raced the
+                // observer's status poll (CI 47286540017).
+                publishStep(row, handle, onPublished = { downloader.deleteAll(row.id) })
             }
             is PlaylistOutcome.Paused -> {
                 if (outcome.reason != null) pauseWithReason(row.id, outcome.reason)
@@ -5933,10 +6065,19 @@ class EngineImpl(
 
     /**
      * T027 (research Decision 6): the engine-scope refresh await. Holds
-     * no queue run slot, consumes no network, polls nothing, and has no
-     * fixed timeout while the app is alive — it ends on a fresh link, a
-     * failed refresh, or a user cancel. The refresher is called at most
-     * once per expiry; a failed refresh is never retried by looping.
+     * no queue run slot, consumes no network, polls nothing, and ends
+     * on a fresh link, a failed refresh, or a user cancel. The refresher
+     * is called at most once per expiry; a failed refresh is never
+     * retried by looping.
+     *
+     * B-1 (phone verdict #3, 2026-12-04): the wait is BOUNDED by
+     * [refreshTimeoutMs] ([DEFAULT_REFRESH_TIMEOUT_MS] in production).
+     * Before this fix it had no fixed timeout while the app was alive,
+     * so a refresher that never resolved (referer tab dead, capture
+     * never arriving) stranded the row in REFRESHING_LINK forever with
+     * no worker and no further trigger. On timeout the row fails
+     * honestly as FAILED / LINK_EXPIRED — visible as "Failed" with the
+     * working Retry affordance — instead of stranding.
      */
     private fun launchRefreshAwait(row: DownloadEntity) {
         val id = row.id
@@ -5945,7 +6086,25 @@ class EngineImpl(
             try {
                 val refresher = linkRefresher
                     ?: run { failRow(row, "LINK_EXPIRED"); return@launch }
-                val fresh = refresher.refresh(row)
+                val fresh = try {
+                    withTimeout(refreshTimeoutMs) { refresher.refresh(row) }
+                } catch (_: TimeoutCancellationException) {
+                    // B-1: the refresh never came back — fail honestly
+                    // instead of stranding the row in REFRESHING_LINK.
+                    // The timeout cancels the refresher's suspend, so a
+                    // production coordinator unwinds its session in its
+                    // finally; the row is re-read fresh (a cancel that
+                    // landed mid-refresh owns the row now).
+                    healLog.logDiagnostic(
+                        "NeoDM/refresh",
+                        "id=$id reason=REFRESH_TIMEOUT timeoutMs=$refreshTimeoutMs",
+                    )
+                    val current = repository.get(id)
+                    if (current != null && current.status == DownloadStatus.REFRESHING_LINK) {
+                        failRow(current, "LINK_EXPIRED")
+                    }
+                    return@launch
+                }
                 val current = repository.get(id) ?: run {
                     // The row is gone — nobody will consume the
                     // drain the refresh carried, so close it here
@@ -7350,7 +7509,21 @@ class EngineImpl(
         }
     }
 
-    private suspend fun publishStep(row: DownloadEntity, handle: WorkerHandle) {
+    /**
+     * Publishes the finished `.part` and marks the row COMPLETED.
+     *
+     * [onPublished] runs after the published copy exists but before
+     * the COMPLETED commit, for cleanup the terminal status must
+     * already imply (CI-fix-34: a playlist's segment rows + temps).
+     * It is failure-isolated: a cleanup failure is recorded and the
+     * row still completes — it must never turn a successful publish
+     * into PUBLISH_FAILED.
+     */
+    private suspend fun publishStep(
+        row: DownloadEntity,
+        handle: WorkerHandle,
+        onPublished: (suspend () -> Unit)? = null,
+    ) {
         var current = repository.get(row.id) ?: return
         if (handle.cancelRequested) return finalizeCancel(current, handle)
         // Spec 025 G2 (§26): the A/V split — the audio leg downloads
@@ -7447,6 +7620,16 @@ class EngineImpl(
                     }
                 },
             )
+            // CI-fix-34: the published copy exists now, so the
+            // segments are unneeded on every exit path from here
+            // (complete, cancel, or a later publish-step failure) —
+            // and a crash past this point still recovers, because
+            // re-publish reads the `.part`, never the segments.
+            onPublished?.let { cleanup ->
+                runCatching { cleanup() }.onFailure {
+                    healLog.log("core-engine", "PLAYLIST_CLEANUP_FAILED", "REPORTED", "APP_ALIVE")
+                }
+            }
             if (handle.cancelRequested) {
                 publisher.deletePending(result.publishedUri)
                 return finalizeCancel(current, handle)
@@ -7855,6 +8038,27 @@ class EngineImpl(
         /** The fixed 429 back-off — a headerless 429 binds the host for 5 s in the host gate. */
         private const val RATE_LIMIT_BACKOFF_MS = 5_000L
         private const val CHECKPOINT_BYTES = 4L * 1024 * 1024
+        /**
+         * B-1 (phone verdict #3, 2026-12-04): bound on the link-refresh
+         * await ([launchRefreshAwait]) — 5 minutes. Reason: the
+         * production refresher opens the referer tab and waits for a
+         * `DownloadListener` capture, which on a working connection
+         * lands in seconds (probe connect timeout is 10 s; page loads
+         * are seconds to tens of seconds), and even a slow page plus a
+         * user tap stays well inside 5 minutes. Past that the tab is
+         * dead (a tab-load crash ends the wait with no capture and no
+         * tab-closed event — Bug A) or the user walked away, so the
+         * refresh is not coming back: the row fails honestly as
+         * FAILED / LINK_EXPIRED instead of stranding in
+         * REFRESHING_LINK forever, and the user can Retry (fresh
+         * enqueue) or Refresh-link manually (which opens a fresh tab
+         * and is not bounded by this timeout). 1DM has no equivalent
+         * bound to copy — its refresh is user-driven via the browser
+         * (FEATURE_MAP §10), never a background await — so the value
+         * is NeoDM's own: an order of magnitude above any automatic
+         * capture, still bounded inside one session.
+         */
+        const val DEFAULT_REFRESH_TIMEOUT_MS = 300_000L
         /**
          * CI-13: connection-settle grace before a replacement worker
          * (split thief / stranded relaunch) opens its request. A

@@ -8,6 +8,7 @@ import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModel
 import com.dreamsofts.neodm.engine.DownloadSummary
+import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.ProxyOverride
 import com.dreamsofts.neodm.engine.SwPreparedDrain
@@ -176,6 +177,113 @@ class NeoViewModelScheduleTest {
         assertEquals(1, rearms)
     }
 
+    // ---- Phone-verdict-3 fix (B-7): pause/resume failures are logged ----
+
+    @Test
+    fun `a failing pause is logged in the debug log`() = runTest {
+        NeoLog.initForTest(null)
+        try {
+            val commands = ScheduleCommands().also { it.failPause = true }
+            val vm = viewModel(commands)
+
+            vm.pause(7L)
+
+            assertTrue(
+                "the swallowed pause failure must be visible in NeoLog",
+                NeoLog.entries().any {
+                    it.message.contains("Could not pause download 7") &&
+                        it.message.contains("pause failed")
+                },
+            )
+        } finally {
+            NeoLog.initForTest(null)
+        }
+    }
+
+    @Test
+    fun `a failing resume is logged in the debug log`() = runTest {
+        NeoLog.initForTest(null)
+        try {
+            val commands = ScheduleCommands().also { it.failResume = true }
+            val vm = viewModel(commands)
+
+            vm.resume(7L)
+
+            assertTrue(
+                "the swallowed resume failure must be visible in NeoLog",
+                NeoLog.entries().any {
+                    it.message.contains("Could not resume download 7") &&
+                        it.message.contains("resume failed")
+                },
+            )
+        } finally {
+            NeoLog.initForTest(null)
+        }
+    }
+
+    // ---- Phone-verdict-3 fix (B-2): pressure-deferred rows toast once ----
+
+    @Test
+    fun `a thermal-limited row toasts once and does not re-toast on re-emission`() = runTest {
+        val summaries = MutableStateFlow(
+            listOf(
+                DownloadSummary(
+                    id = 7L,
+                    fileName = "file.bin",
+                    status = DownloadStatus.PAUSED,
+                    downloadedBytes = 100L,
+                    totalBytes = 1_000L,
+                    errorReason = "THERMAL_LIMIT",
+                ),
+            ),
+        )
+        val commands = ScheduleCommands().also { it.listFlow = summaries }
+        val vm = viewModel(commands)
+
+        assertEquals(
+            "The phone is hot — this download will resume when it cools down",
+            vm.ui.toastMessage,
+        )
+        val toastKey = vm.ui.toastKey
+
+        // Same row, same key, new emission (progress moved): no second toast.
+        summaries.value = listOf(
+            DownloadSummary(
+                id = 7L,
+                fileName = "file.bin",
+                status = DownloadStatus.PAUSED,
+                downloadedBytes = 200L,
+                totalBytes = 1_000L,
+                errorReason = "THERMAL_LIMIT",
+            ),
+        )
+        assertEquals(toastKey, vm.ui.toastKey)
+    }
+
+    @Test
+    fun `a charging-required row toasts the charging message`() = runTest {
+        val commands = ScheduleCommands().also {
+            it.listFlow = MutableStateFlow(
+                listOf(
+                    DownloadSummary(
+                        id = 7L,
+                        fileName = "file.bin",
+                        status = DownloadStatus.PAUSED,
+                        downloadedBytes = 100L,
+                        totalBytes = 1_000L,
+                        errorReason = "CHARGING_REQUIRED",
+                    ),
+                ),
+            )
+        }
+        val vm = viewModel(commands)
+
+        assertEquals(
+            "Charging required — this download will resume when it is plugged in",
+            vm.ui.toastMessage,
+        )
+    }
+
     /** In-memory [DownloadCommands] — only the schedule store + start/resume recording. */
     private class ScheduleCommands : DownloadCommands {
         private val schedules = mutableMapOf<Long, DownloadScheduleEntity>()
@@ -183,6 +291,9 @@ class NeoViewModelScheduleTest {
         val addCalls = mutableListOf<EnqueueRequest>()
         val resumeCalls = mutableListOf<Long>()
         var failSetSchedule = false
+        var failPause = false
+        var failResume = false
+        var listFlow: Flow<List<DownloadSummary>> = emptyFlow()
 
         fun setScheduleBlocking(entity: DownloadScheduleEntity) {
             schedules[entity.downloadId] = entity
@@ -191,7 +302,7 @@ class NeoViewModelScheduleTest {
 
         fun getScheduleBlocking(downloadId: Long): DownloadScheduleEntity? = schedules[downloadId]
 
-        override fun list(): Flow<List<DownloadSummary>> = emptyFlow()
+        override fun list(): Flow<List<DownloadSummary>> = listFlow
         override fun observeBranch(
             statuses: Set<DownloadStatus>?,
             sort: DownloadSort,
@@ -210,8 +321,12 @@ class NeoViewModelScheduleTest {
             return 1L
         }
 
-        override suspend fun pause(id: Long) = Unit
+        override suspend fun pause(id: Long) {
+            if (failPause) throw IllegalStateException("pause failed")
+        }
+
         override suspend fun resume(id: Long) {
+            if (failResume) throw IllegalStateException("resume failed")
             resumeCalls += id
         }
 
