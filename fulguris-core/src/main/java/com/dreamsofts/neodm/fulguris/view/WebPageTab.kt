@@ -404,6 +404,43 @@ class WebPageTab(
             iTargetUrl = value
         }
 
+    /**
+     * The URL of the last page that finished loading in this tab
+     * (the committed page). Sim run 1 (S08): `WebView.url` reports
+     * the pending navigation once a load starts, so it cannot tell
+     * a committed page from a navigation still in flight — the
+     * session save compares the target against this field instead
+     * (see [pendingNavigationTarget]). Set at construction only
+     * for a frozen tab carrying a restorable bundle, and from
+     * `onPageFinished`'s fully-loaded path; never from
+     * `onPageStarted` (that URL has not committed yet).
+     */
+    var committedUrl: String = ""
+        internal set
+
+    /**
+     * Sim run 1 (S08): the URL a kill mid-load must restore, or
+     * null when no navigation is in flight to a new page. A
+     * navigation is in flight while [isLoading] is true and its
+     * target differs from the last committed page. The returned
+     * target is persisted with NO WebView state bundle: the bundle
+     * `WebView.saveState` captures mid-load holds the uncommitted
+     * pending entry, and `restoreState` "succeeds" on it — the tab
+     * comes back blank (the S08 tab restored to home) and the
+     * `TabModel.url` fallback in the bundle initializer never
+     * fires. Dropping the bundle makes the restore re-load the
+     * target URL instead. A reload (target == committed page) and
+     * a finished load keep the bundle, so committed-state restore
+     * is unchanged.
+     */
+    private fun pendingNavigationTarget(): String? {
+        if (!isLoading) return null
+        val target = targetUrl.toString()
+        if (target.isBlank() || target.isSpecialUrl()) return null
+        if (target == committedUrl) return null
+        return target
+    }
+
     private lateinit var gestureDetector: GestureDetector
     private val paint = Paint()
 
@@ -707,6 +744,20 @@ class WebPageTab(
 
         // Mark our URL
         iTargetUrl = Uri.parse(tabInitializer.url())
+        // Sim run 1 (S08): the tab starts committed to its initial
+        // URL only when a frozen tab carries a restorable bundle
+        // for it — a fresh tab (URL / home / target=_blank
+        // initializer) and a target-only frozen model (no bundle:
+        // saved mid-load, see [pendingNavigationTarget]) have
+        // committed nothing yet, so a kill during their first load
+        // must persist the target, not the empty bundle.
+        committedUrl = if (tabInitializer is FreezableBundleInitializer &&
+            tabInitializer.tabModel.webView != null
+        ) {
+            tabInitializer.url()
+        } else {
+            ""
+        }
 
         if (tabInitializer !is FreezableBundleInitializer) {
             // Set the tab's mode fields BEFORE the WebView is
@@ -1264,9 +1315,20 @@ class WebPageTab(
     }
 
     /**
-     *
+     * The tab's persistable model. A navigation in flight to a new
+     * page (see [pendingNavigationTarget]) persists its target URL
+     * with no WebView state, so a kill at any point in the load
+     * restores the tab by re-loading that URL; every other state
+     * persists exactly as before.
      */
-    fun getModel() = TabModel(url, title, desktopMode, darkMode, favicon, searchQuery, searchActive, webViewState())
+    fun getModel(): TabModel {
+        val pendingTarget = pendingNavigationTarget()
+        return if (pendingTarget != null) {
+            TabModel(pendingTarget, title, desktopMode, darkMode, favicon, searchQuery, searchActive, null)
+        } else {
+            TabModel(url, title, desktopMode, darkMode, favicon, searchQuery, searchActive, webViewState())
+        }
+    }
 
     /**
      * Save the state of this tab and return it as a [Bundle].
@@ -1284,11 +1346,11 @@ class WebPageTab(
         } catch (ex: Exception) {
             FulgurisLog.w(ex, "saveState: full state failed, persisting URL only for $url")
             runCatching {
-                TabModel(url, title, desktopMode, darkMode, favicon, searchQuery, searchActive, null)
+                TabModel(pendingNavigationTarget() ?: url, title, desktopMode, darkMode, favicon, searchQuery, searchActive, null)
                     .toBundle()
             }.getOrElse {
                 Bundle(ClassLoader.getSystemClassLoader()).apply {
-                    putString(TabModel.URL_KEY, url)
+                    putString(TabModel.URL_KEY, pendingNavigationTarget() ?: url)
                     putString(TabModel.TAB_TITLE_KEY, title)
                 }
             }
@@ -1646,6 +1708,13 @@ class WebPageTab(
         val list = webView?.copyBackForwardList() ?: return
         if (targetIndex < 0 || targetIndex >= list.size) return
         val targetUrl = list.getItemAtIndex(targetIndex)?.url ?: return
+        // Sim run 1 (S08): a history step is a navigation too —
+        // record its target the same way `loadUrl` records its own,
+        // so a kill mid-history-navigation restores the stepped-to
+        // URL instead of the stale bundle (see
+        // [pendingNavigationTarget]). `onPageStarted` re-records it
+        // when the step fires, so this is only the early record.
+        iTargetUrl = Uri.parse(targetUrl)
         applyPerSiteSettingsForNavigation(targetUrl)
     }
 

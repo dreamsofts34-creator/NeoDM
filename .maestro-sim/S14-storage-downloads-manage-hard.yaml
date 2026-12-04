@@ -98,9 +98,13 @@
 # - "Biggest files" — section title (StorageScreen.kt:116,
 #   R.string.storage_biggest). Its rows render
 #   "%1$s — %2$s" (strings.xml: storage_file_row_n, e.g.
-#   "pdf.pdf — 423.8 KiB"), so asserting "pdf.pdf" proves the
-#   file is listed. The row sits in a LazyColumn — scrolled
-#   into view first (centerElement, S-6 pattern).
+#   "pdf.pdf — 423.8 KiB") as ONE combined node, and Maestro text
+#   matching is a FULL-node regex — so the Storage-screen asserts
+#   MUST use the wildcard form ".*pdf\.pdf.*" (run-1 fix: bare
+#   "pdf.pdf" can never match the combined node). The bare form
+#   stays correct on the Downloads list and detail screen, where
+#   the filename is its own node. The row sits in a LazyColumn —
+#   scrolled into view first (centerElement, S-6 pattern).
 # - "Auto-delete old files (0)" — action button with zero
 #   candidates (StorageScreen.kt:155, R.string.storage_
 #   autodelete_n). Candidates are completed downloads older
@@ -265,14 +269,17 @@ name: S14 - Storage and downloads manage hard - real file, detail, re-add
 - assertVisible: "Default folder (Downloads)"
 - assertVisible: "Biggest files"
 # The completed file must be listed under Biggest files — scroll
-# the list into view first (S-6 pattern: centerElement).
+# the list into view first (S-6 pattern: centerElement). Run-1 fix:
+# the row is ONE combined node ("pdf.pdf — 423.8 KiB"), so both the
+# scroll and the assert use the wildcard form ".*pdf\.pdf.*".
 - scrollUntilVisible:
-    element: "pdf.pdf"
+    element: ".*pdf\\.pdf.*"
     direction: DOWN
     timeout: 30000
     centerElement: true
 - waitForAnimationToEnd
-- assertVisible: "pdf.pdf"
+- assertVisible:
+    text: ".*pdf\\.pdf.*"
 # Fresh file, not 30 days old: the auto-delete count stays 0.
 - assertVisible: "Auto-delete old files (0)"
 - takeScreenshot: S14-storage-real-files
@@ -282,8 +289,15 @@ name: S14 - Storage and downloads manage hard - real file, detail, re-add
 # --- Open pdf.pdf's detail, back out, open it AGAIN, back out. ---
 # Hesitation beats: the repeated open/back must not corrupt the
 # screen (stale buttons, wrong file, wrong total/host).
+# Bottom-nav "Downloads" by COORDINATE, not text (sim run 1 fix —
+# S05's hazard: on the Settings screen "^Downloads$" matches the
+# "DOWNLOADS" section header — asserted visible just above — before
+# the nav item, so a text tap lands on the non-clickable header and
+# never navigates; an index would be scroll-dependent). Point is
+# the nav label's centre on the 320x640 screen (run-1 hierarchy:
+# [130,617][190,628]).
 - tapOn:
-    text: "^Downloads$"
+    point: "50%, 97%"
 - extendedWaitUntil:
     visible: "pdf.pdf"
     timeout: 30000

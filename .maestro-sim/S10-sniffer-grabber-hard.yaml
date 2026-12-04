@@ -228,16 +228,19 @@ name: S10 - Sniffer hard - no media, search, no-match, Grabber download, direct 
 - assertNotVisible: "mov_bbb.mp4"
 # --- Part 2: a page WITH media — two <video> elements.
 # ALIVE CHECK #2 (page load + sniffer capture). ---
-# Back from the Grabber returns to the example.com PAGE (not the
-# NTP), so the omnibox holds the URL, not the home placeholder —
-# the populated-field tap (right edge, erase, prove empty) is the
-# only correct navigation here (flow 06, S-11). Do NOT tap the NTP
-# placeholder from a loaded page.
-- pressKey: back
+# Close the Grabber with its OWN "Close Grabber" button — do NOT
+# use pressKey: back here. Run 1 proved Back does NOT close the
+# Grabber (NeoState.handleBack has no grabberOpen branch): it fell
+# through to WebView history back, dropping the tab to the NTP
+# while the Grabber sheet stayed open. After the button tap we are
+# back on the example.com PAGE (not the NTP), so the omnibox holds
+# the URL, not the home placeholder — the populated-field tap
+# (centre, erase, prove empty) is the only correct navigation here
+# (flow 06, S-11). Do NOT tap the NTP placeholder from a loaded page.
+- tapOn: "Close Grabber"
 - waitForAnimationToEnd
 - tapOn:
     text: "^https://examp.*$"
-    point: "99%, 50%"
 - eraseText: 64
 - waitForAnimationToEnd
 - assertVisible: "Search or type a URL"

@@ -1,10 +1,10 @@
 # NeoDM emulator SIM E2E — S05: queue + scheduler live — a queue of
-# several downloads, pause/resume the MIDDLE one, scheduler ON with a
+# several downloads, pause/resume the RUNNING one, scheduler ON with a
 # live download running.
 #
 # HUMAN BEHAVIOR IT MODELS: a user who turns a schedule on for Main,
-# then queues three downloads and — while they run — pauses the one
-# in the middle to let the others go first, resumes it, checks the
+# then queues three downloads and — while they run — pauses the big
+# one still running, resumes it, checks the
 # queue counts actually moved, then goes back into the Scheduler and
 # turns the schedule off again mid-download, the way someone fiddles
 # with settings while things run instead of setting everything up
@@ -19,8 +19,9 @@
 # do not move when a row is paused/resumed mid-queue (stale
 # "N running" — the counts are a StateFlow combine, so a broken
 # combine would freeze them); (d) the pause/resume row action
-# hitting the WRONG row in a three-row queue (top row instead of
-# the middle one); (e) the settings round-trip (Scheduler ->
+# hitting the WRONG row in a three-row queue (a completed pdf copy
+# instead of the running 100Mb.dat); (e) the settings round-trip
+# (Scheduler ->
 # Browser -> Downloads -> Queues -> Scheduler) losing navigation
 # state.
 # DOES NOT PROVE: that the schedule pauses, delays, or otherwise
@@ -36,8 +37,10 @@
 # clock advance; engine unit tests cover that), and it does NOT
 # prove the ON/OFF direction of either toggle if a conditional block
 # was skipped (see below). It does NOT prove the 100 MB file
-# completes (S01/S03 prove completion — this flow ends while it is
-# still running, by design, to keep the suite's wall time down).
+# completes (S01/S03 prove completion — this flow ends with the
+# file still running or just completed; the Step 6 asserts only
+# need the row listed and not Paused, by design, to keep the
+# suite's wall time down).
 #
 # NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
 # INDEPENDENT — it launches the app itself (clearState) and drives
@@ -48,35 +51,48 @@
 # TARGETS (all curl-verified by this lane, 2026-12-04):
 # - https://www.pdf995.com/samples/pdf.pdf — 433,994 bytes, HEAD
 #   200, Content-Type application/pdf, Accept-Ranges: bytes.
-#   Started FIRST and THIRD (the duplicate — H03 pattern: the
+#   Started FIRST and SECOND (the duplicate — H03 pattern: the
 #   hand-off path has NO dedupe, so the second start opens the
 #   editor again). Both copies finish in ~0.4 s (run-8 logcat).
 # - https://proof.ovh.net/files/100Mb.dat — 104,857,600 bytes
 #   (exactly 100.0 MiB), application/octet-stream,
 #   Accept-Ranges: bytes, HEAD 200; Range 0-999 returns 206
 #   Partial Content (Content-Range: bytes 0-999/104857600).
-#   Started SECOND — the MIDDLE download in start order AND the
-#   middle row in the list (see below). Owner allowance "100mb
-#   tak" covers THIS file only (see S01's header for the rule
-#   tension + the size/time arithmetic: ~95 s in flight at the
-#   assumed ~1 MB/s, so it is still RUNNING for every step that
-#   needs a live download; SIM RUN 1 WILL MEASURE real emulator
-#   throughput from the detail screen's progress).
-# - THE MIDDLE ONE, EXACTLY: start order is pdf.pdf (#1),
-#   100Mb.dat (#2), pdf.pdf-duplicate (#3). The Downloads list
-#   sorts DATE-newest-first, so list order is pdf#3, 100Mb.dat,
-#   pdf#1 — 100Mb.dat is the middle row in BOTH orderings. The
-#   two pdf copies are Done within ~1 s, so when the flow reaches
-#   the list the ONLY row with a "Pause" action is the middle
-#   100Mb.dat — the row-action tap provably hits the middle
-#   download, not the top or bottom row. (A mov_bbb.mp4 third file
-#   was NOT used: its direct-navigation editor is unproven — H07's
-#   fail-honest risk — and the duplicate pdf keeps this flow free
-#   of that risk while also exercising duplicate-start.)
+#   Started LAST — the top row in the list (newest-first) AND the
+#   only running row when the Pause tap lands (see below). Owner
+#   allowance "100mb tak" covers THIS file only (see S01's header
+#   for the rule tension + the size/time arithmetic: ~24 s in
+#   flight at the measured ~4.1-4.3 MB/s (run 1), so the Pause tap
+#   — ~5-10 s after its Start — lands well inside the flight;
+#   Steps 4-6 need the row listed, not running, so an early
+#   finish breaks nothing — the counts assert is conditional).
+# - THE RUNNING ONE, EXACTLY: start order is pdf.pdf (#1),
+#   pdf.pdf-duplicate (#2), 100Mb.dat (#3, LAST — S02 pattern,
+#   sim run 1 fix: at the measured ~4.1-4.3 MB/s the 100 MiB
+#   flight is only ~24 s, so starting it second put the Pause tap
+#   ~39 s after its Start, already Done). The Downloads list
+#   sorts DATE-newest-first, so list order is 100Mb.dat, pdf#2,
+#   pdf#1 — 100Mb.dat is the TOP row. The two pdf copies are Done
+#   within ~1 s, so when the flow reaches the list the ONLY row
+#   with a "Pause" action is the top 100Mb.dat — the row-action
+#   tap provably hits the running download, not a completed one.
+#   (A mov_bbb.mp4 third file was NOT used: its direct-navigation
+#   editor is unproven — H07's fail-honest risk — and the
+#   duplicate pdf keeps this flow free of that risk while also
+#   exercising duplicate-start.)
 #
 # SELECTORS (from source, not guessed):
 # - "DOWNLOADS" — Settings section header (SettingsScreen.kt:
 #   SectionTitle("DOWNLOADS")).
+# - Bottom-nav taps from the Settings screen are COORDINATE taps,
+#   not text (sim run 1 fix, 2026-12-04): "^Browser$" /
+#   "^Downloads$" match the BROWSER / DOWNLOADS section headers
+#   (and the "Downloads" folder value) before the nav item, so a
+#   text tap can land on a non-clickable header and never navigate
+#   (run 1, S05 step 032). Points are the nav labels' centres on
+#   the 320x640 screen: Browser (53,617) "17%, 96%", Downloads
+#   (160,622) "50%, 97%". An index would be scroll-dependent
+#   (LazyColumn composes only visible rows).
 # - "Queues & schedule" — Settings row -> Queues route
 #   (MainActivity.kt handleNeoItemClick). Scroll into view with
 #   centerElement before tapping (S-3/S-6: tapOn does NOT scroll).
@@ -94,7 +110,7 @@
 #   (flow 11's pattern, reused twice here, as in H12).
 # - "N running · M queued" — the full live counts line
 #   (QueueScreen.kt: queue_counts = "%1$d running · %2$d queued").
-#   With the middle 100Mb.dat RUNNING and both pdf copies Done,
+#   With the top-row 100Mb.dat RUNNING and both pdf copies Done,
 #   Main reads "1 running · 0 queued" (running counts RUNNING or
 #   PROBING rows, queued counts QUEUED rows — QueueViewModel.kt).
 #   The counts assert is CONDITIONAL (H11's pattern): if the
@@ -146,7 +162,7 @@
 # conditional blocks ran — the final assert is composition +
 # downloads-unaffected, never a claimed switch state.
 appId: com.dreamsofts.neodm
-name: S05 - Queue plus scheduler live - middle pause, counts, toggle
+name: S05 - Queue plus scheduler live - pause running row, counts, toggle
 ---
 - launchApp:
     clearState: true
@@ -205,15 +221,28 @@ name: S05 - Queue plus scheduler live - middle pause, counts, toggle
       - waitForAnimationToEnd
       - assertVisible: "Main"
 - takeScreenshot: S05-schedule-enabled
-# --- Step 2: start the queue — pdf.pdf (#1), 100Mb.dat (#2, the
-# middle one), pdf.pdf again (#3, duplicate). Schedule is ON. ---
+# --- Step 2: start the queue — pdf.pdf (#1), pdf.pdf again (#2,
+# duplicate), 100Mb.dat (#3, LAST). Schedule is ON. 100Mb starts
+# last on purpose (S02 pattern, sim run 1 fix): at the measured
+# ~4.1-4.3 MB/s the 100 MiB flight is only ~24 s, so starting it
+# second put the Pause tap ~39 s after its Start — already Done.
+# Started last, the Pause tap lands ~5-10 s after its Start,
+# well inside the flight. ---
 - pressKey: back
 - waitForAnimationToEnd
 - assertVisible: "New queue"
 - pressKey: back
 - waitForAnimationToEnd
+# Bottom-nav "Browser" by COORDINATE, not text (sim run 1 fix):
+# on the Settings screen "^Browser$" matches the "BROWSER" section
+# header FIRST (Maestro text selectors are case-insensitive
+# whole-value regexes — run 1 tapped the header at (46,419) and
+# never left Settings, failing the next step). An index would be
+# scroll-dependent (the header is a LazyColumn row); the point
+# targets the nav item itself (run-1 hierarchy: Browser label
+# [30,610][77,625] on the 320x640 screen -> centre (53,617)).
 - tapOn:
-    text: "^Browser$"
+    point: "17%, 96%"
 - waitForAnimationToEnd
 - tapOn: "Search Google or type URL"
 - inputText: "https://www.pdf995.com/samples/pdf.pdf"
@@ -239,6 +268,38 @@ name: S05 - Queue plus scheduler live - middle pause, counts, toggle
           text: "^Download$"
           label: "Confirm mobile-data download"
 - waitForAnimationToEnd
+# Download 2: pdf.pdf again (duplicate).
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# Download 3: 100Mb.dat — started LAST (see Step 2 header).
 - tapOn:
     text: "^Browser menu$"
 - waitForAnimationToEnd
@@ -269,66 +330,44 @@ name: S05 - Queue plus scheduler live - middle pause, counts, toggle
           text: "^Download$"
           label: "Confirm mobile-data download"
 - waitForAnimationToEnd
-- tapOn:
-    text: "^Browser menu$"
-- waitForAnimationToEnd
-- tapOn:
-    text: "^New tab$"
-- waitForAnimationToEnd
-- tapOn: "Search Google or type URL"
-- inputText: "https://www.pdf995.com/samples/pdf.pdf"
-- pressKey: enter
-- extendedWaitUntil:
-    visible: "pdf.pdf"
-    timeout: 60000
-- assertVisible: "pdf.pdf"
-- waitForAnimationToEnd
-- tapOn:
-    text: "^Start$"
-- waitForAnimationToEnd
-- extendedWaitUntil:
-    notVisible: "^Start$"
-    timeout: 15000
-- waitForAnimationToEnd
-- assertNotVisible: "^Start$"
-- runFlow:
-    when:
-      visible: "Use mobile data?"
-    commands:
-      - tapOn:
-          text: "^Download$"
-          label: "Confirm mobile-data download"
-- waitForAnimationToEnd
 # --- Step 3: Downloads list — the queue of three, schedule ON. ---
 - tapOn:
     text: "^Downloads$"
-- extendedWaitUntil:
-    visible: "100Mb.dat"
-    timeout: 120000
-- assertVisible: "100Mb.dat"
-- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+# Battery prompt "Keep downloads running" (UX-21) is dismissed
+# BEFORE the first row assert (S01/S03/S04 ordering fix, sim run
+# 1): the dialog covers the list, so asserting first fails
+# honestly with the dialog visible.
 - runFlow:
     when:
       visible: "Keep downloads running"
     commands:
       - tapOn: "Later"
 - waitForAnimationToEnd
-# --- PAUSE + RESUME the MIDDLE download (100Mb.dat). The two pdf
-# copies are Done, so the only "Pause" in the hierarchy is the
-# middle row's — the tap provably hits the middle download (see
-# header). Unconditional by design (see S01): if the big file
-# finished first, the wait times out and the flow fails honestly.
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+# --- PAUSE + RESUME the RUNNING download (100Mb.dat). 100Mb is
+# the TOP row now (newest-first) but still the ONLY running row:
+# the two pdf copies are Done, so the only "Pause" in the
+# hierarchy is 100Mb's — the tap provably hits the running
+# download, not a completed one (see header). Unconditional by
+# design (see S01): if the big file finished first, the wait
+# times out and the flow fails honestly.
 - extendedWaitUntil:
     visible: "Pause"
     timeout: 30000
 - tapOn:
     text: "^Pause$"
-    label: "Pause the middle download (only running row: 100Mb.dat)"
+    label: "Pause the running download (only running row: 100Mb.dat)"
 - waitForAnimationToEnd
 - assertVisible: "Paused"
 - tapOn:
     text: "^Resume$"
-    label: "Resume the middle download"
+    label: "Resume the running download"
 - waitForAnimationToEnd
 - assertNotVisible: "Paused"
 # --- Step 4: Queues screen — what did the queue do to Main's counts?
@@ -336,7 +375,7 @@ name: S05 - Queue plus scheduler live - middle pause, counts, toggle
 # hidden): if 100Mb.dat is still RUNNING, Main reads
 # "1 running · 0 queued" — assert it. If it finished early, the
 # block is skipped; the flow still proves queue + schedule +
-# middle pause/resume. The screenshot + log show which branch ran.
+# pause/resume of the running row. The screenshot + log show which branch ran.
 - tapOn:
     text: "^Settings$"
 - extendedWaitUntil:
@@ -387,8 +426,14 @@ name: S05 - Queue plus scheduler live - middle pause, counts, toggle
 - assertVisible: "New queue"
 - pressKey: back
 - waitForAnimationToEnd
+# Bottom-nav "Downloads" by COORDINATE, not text (sim run 1 fix —
+# same hazard as the "^Browser$" tap in Step 2): on the Settings
+# screen "^Downloads$" matches the "DOWNLOADS" section header and
+# the "Downloads" folder-value row before the nav item. The point
+# targets the nav item itself (run-1 hierarchy: Downloads label
+# [130,617][190,628] on the 320x640 screen -> centre (160,622)).
 - tapOn:
-    text: "^Downloads$"
+    point: "50%, 97%"
 - extendedWaitUntil:
     visible: "100Mb.dat"
     timeout: 120000

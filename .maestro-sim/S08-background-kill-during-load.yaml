@@ -105,9 +105,10 @@
 #   content assert), but the exact in-flight depth is not
 #   observable from Maestro.
 # - If the kill lands before the tab's URL was persisted, the
-#   restore may land on the NTP instead of GitHub and the "GitHub"
-#   assert fails LOUDLY — that failure is itself the finding (tab
-#   URL not persisted before the load finished), not a flow typo.
+#   restore may land on the NTP instead of GitHub and the omnibox-URL
+#   assert in ALIVE CHECK #2 fails LOUDLY — that failure is itself
+#   the finding (tab URL not persisted before the load finished),
+#   not a flow typo.
 # - The warm-return load may resume or restart depending on the
 #   WebView's background behaviour; either is acceptable as long
 #   as the page ends up loaded — the 120 s wait covers both.
@@ -163,7 +164,6 @@ name: S08 - Background and kill during load, tab must survive
 # the kill's fault, not a wipe.
 - tapOn:
     text: "^https://www\\.w3schools\\.com.*$"
-    point: "99%, 50%"
 - eraseText: 64
 - eraseText: 64
 - waitForAnimationToEnd
@@ -193,9 +193,16 @@ name: S08 - Background and kill during load, tab must survive
           timeout: 10000
 # ALIVE CHECK #2: the killed-mid-load tab must have survived or
 # recovered cleanly — GitHub loads, never a blank/crashed state.
+# Run-1 fix: gate on the omnibox URL FIRST ("^https://github\.com.*$"
+# can only match a loaded github.com tab — the restored NTP shows
+# the home placeholder, not a URL, and its GitHub shortcut row made
+# the old bare-"GitHub" check pass vacuously). The "GitHub" content
+# assert below it is now meaningful, not vacuous.
 - extendedWaitUntil:
-    visible: "GitHub"
+    visible: "^https://github\\.com.*$"
     timeout: 60000
+- assertVisible:
+    text: "^https://github\\.com.*$"
 - assertVisible: "GitHub"
 # Exactly one tab came back: open the switcher and prove the
 # GitHub card is there, then return to it and prove the page

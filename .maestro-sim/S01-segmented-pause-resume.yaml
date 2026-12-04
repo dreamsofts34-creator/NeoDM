@@ -60,28 +60,25 @@
 #   file GENUINELY exercises the segmented path by construction;
 #   a 1–2 MiB file would be single-stream and prove nothing about
 #   segments).
-# - Emulator throughput is UNMEASURED. The only measurement is
-#   run-8 logcat: pdf.pdf (433,994 bytes) went Started -> Completed
-#   in ~0.4 s, i.e. ~1.1 MB/s single-stream. STATED ASSUMPTION:
-#   ~1 MB/s. At 1 MB/s a 100 MiB file stays in flight ~95 s; even
-#   at 5x that (5 MB/s aggregate across 8 parallel segments) it
-#   stays in flight ~19 s. The flow needs ~4–8 s between Start and
-#   the Pause tap (editor close + tab switch + list render). Margin
-#   is ~2.5x at the pessimistic 5 MB/s assumption, ~12x at the
-#   measured 1 MB/s. A 10 MiB file would give only ~2 s at 5 MB/s
-#   — inside the navigation time — so 10 MiB is NOT enough margin
-#   once segments parallelise the transfer. 100 MiB is the minimum
-#   with real margin.
-# - SIM RUN 1 WILL MEASURE real emulator throughput from the detail
-#   screen's progress (downloaded bytes vs wall clock in the
-#   screenshot/logcat); the size can be tuned after that measurement.
-#   If run 1 shows aggregate throughput above ~15 MB/s, the Pause
-#   tap's race returns and the size must grow or the flow must pause
-#   from the detail screen immediately after Start.
+# - Emulator throughput MEASURED in sim run 1 (2026-12-04, run
+#   47320937859): the 100 MiB file completes in ~24 s in every
+#   flow (S01 24.3 s, S02 26.5 s, S03 24.4 s, S04 24.1 s) —
+#   ~4.1–4.3 MB/s aggregate, NOT the ~1 MB/s assumed before run 1.
+#   The old "~95 s in flight" arithmetic is dead. At ~24 s flight
+#   the Pause tap must land well before ~24 s after Start: the
+#   measured Maestro overhead Start -> Pause is ~16 s (editor-close
+#   waits ~3 s + Downloads tap ~4 s + battery dismiss ~4 s +
+#   row waits/tap ~5 s), so the pause lands with ~8 s of margin.
+#   The ~6.5 s skipped warn-dialog check was REMOVED from this path
+#   (see the note at the Start block below) because at 24 s flight
+#   it would have eaten the margin down to ~2 s. A 10 MiB file
+#   would give only ~2 s at this throughput — inside the
+#   navigation time — so 10 MiB is NOT enough margin. 100 MiB is
+#   the minimum with real margin.
 # - The completion wait after resume is bounded at 420 s (7 min):
-#   at the assumed ~1 MB/s the remaining ~95+ MB need ~95 s; 420 s
-#   covers throughput down to ~0.25 MB/s. Worst-case flow wall time
-#   is ~545 s, inside a 600 s per-flow cap.
+#   at the measured ~4.3 MB/s the remaining ~30 MB after a ~16 s
+#   pause need ~7 s; 420 s covers throughput down to ~0.25 MB/s.
+#   Worst-case flow wall time is ~545 s, inside a 600 s per-flow cap.
 #
 # SELECTORS (from source, not guessed):
 # - Editor dialog: title "Download", confirm "Start"
@@ -115,12 +112,17 @@
 # - Battery prompt "Keep downloads running" (UX-21) is dismissed
 #   with "Later" if it appears (see flow 03).
 #
-# TIMING RACE (stated, not hidden): if the emulator's aggregate
-# throughput exceeds ~15 MB/s, the 100 MiB file can finish before
-# the Pause tap lands; the `extendedWaitUntil visible "Pause"`
-# (30 s) then times out and the flow FAILS HONESTLY — it does not
-# fake a pause. The arithmetic above says this needs >15x the only
-# measured throughput; sim run 1 measures the real number.
+# TIMING RACE (stated, not hidden): the race is REAL at the
+# measured throughput — the 100 MiB file leaves RUNNING ~24 s
+# after Start (then VERIFYING/PUBLISHING, then COMPLETED), so the
+# Pause tap must land by ~16 s after Start with the ~8 s margin
+# above. If a run's overhead grows past that (slower taps, no 429
+# tail to stretch the flight), the `extendedWaitUntil visible
+# "Pause"` (30 s) times out and the flow FAILS HONESTLY — it does
+# not fake a pause. The battery-dismiss ordering (dismiss BEFORE
+# the row assert) and the removed warn check are what keep the
+# margin; do not re-add a conditional check between Start and
+# Pause without re-measuring the margin.
 appId: com.dreamsofts.neodm
 name: S01 - Segmented pause/resume mid-flight (100 MiB)
 ---
@@ -166,32 +168,37 @@ name: S01 - Segmented pause/resume mid-flight (100 MiB)
     timeout: 15000
 - waitForAnimationToEnd
 - assertNotVisible: "^Start$"
-# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
-# emulator's active transport is not Wi-Fi. Conditional per the
-# official Maestro conditions doc; skipped harmlessly otherwise.
-- runFlow:
-    when:
-      visible: "Use mobile data?"
-    commands:
-      - tapOn:
-          text: "^Download$"
-          label: "Confirm mobile-data download"
+# NO warn-before-data check here — DELIBERATE, sim run 1 re-timing
+# (2026-12-04): the "Use mobile data?" dialog appears ONLY on a
+# non-Wi-Fi transport, and this emulator is Wi-Fi — the check was
+# SKIPPED in every run-1 flow. A skipped Maestro conditional costs
+# ~6.5 s (the optional-element timeout, measured in run-1 logs),
+# and at the measured ~24 s flight that 6.5 s sits squarely on the
+# pause-critical path (the pause must land ~16 s after Start). The
+# dialog is therefore NOT checked on this path; if the transport
+# ever stops being Wi-Fi, the download parks in warn-pending, no
+# row appears, and the "100Mb.dat" wait below fails honestly with
+# the dialog visible in the failure screenshot. The warn check is
+# kept everywhere it is NOT pause-critical.
 - waitForAnimationToEnd
 - tapOn:
     text: "^Downloads$"
-- extendedWaitUntil:
-    visible: "100Mb.dat"
-    timeout: 120000
-- assertVisible: "100Mb.dat"
 # Battery-optimization prompt ("Keep downloads running") — appears
-# at most once per session while a download runs. Dismissed with
-# "Later" if it shows up.
+# at most once per session while a download runs. It is MODAL and
+# covers the list, so it MUST be dismissed BEFORE the first row
+# assert: sim run 1 died here because the assert ran first
+# (step 022, 120 s timeout behind the dialog). Dismissed with
+# "Later" if it shows up; skipped harmlessly otherwise.
 - runFlow:
     when:
       visible: "Keep downloads running"
     commands:
       - tapOn: "Later"
 - waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
 # PAUSE MID-FLIGHT — the point of the flow. Wait until a running row
 # exists (its action reads "Pause"; a probing row reads "Resume",
 # a finished row has no Pause at all), then tap it. Unconditional
@@ -235,8 +242,8 @@ name: S01 - Segmented pause/resume mid-flight (100 MiB)
     timeout: 30000
 - assertVisible: "RUNNING"
 # Wait for the resumed download to COMPLETE on the detail screen.
-# Bounded at 420 s: at the assumed ~1 MB/s the remaining ~95+ MB
-# need ~95 s; 420 s covers throughput down to ~0.25 MB/s.
+# Bounded at 420 s: at the measured ~4.3 MB/s the remaining ~30 MB
+# after the pause need ~7 s; 420 s covers throughput down to ~0.25 MB/s.
 - extendedWaitUntil:
     visible: "COMPLETED"
     timeout: 420000

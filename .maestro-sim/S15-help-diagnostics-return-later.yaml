@@ -445,8 +445,15 @@ name: S15 - Help and diagnostics, then return later after kill
 - tapOn:
     text: "^Google$"
 - waitForAnimationToEnd
+# Bottom-nav "Browser" by COORDINATE, not text (sim run 1 fix —
+# S05's hazard: on the Settings screen "^Browser$" can match the
+# "BROWSER" section header before the nav item — the list was just
+# scrolled to "Search engine", inside the BROWSER section, so the
+# header is composed here. An index would be scroll-dependent).
+# Point is the nav label's centre on the 320x640 screen (run-1
+# hierarchy: [30,610][77,625]).
 - tapOn:
-    text: "^Browser$"
+    point: "17%, 96%"
 - waitForAnimationToEnd
 - tapOn:
     text: "^Browser menu$"

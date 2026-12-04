@@ -279,4 +279,69 @@ class DownloadHandoffTest {
             ),
         )
     }
+
+    // ---- Sim run 1 (S15): hand-off suppression ----
+
+    @Test
+    fun suppressRestoredTabReloadWhenTabIsAlreadyOnTheUrl() {
+        // S15: the restored tab sits on the direct PDF URL, so the
+        // listener re-fires with the tab's own URL as the referer.
+        // That reload must not open the editor.
+        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        assertEquals(
+            DownloadHandoff.HandoffSuppression.RestoredTabReload,
+            DownloadHandoff.shouldSuppressHandoff(url = pdf, referer = pdf, hasCompletedDownload = false),
+        )
+    }
+
+    @Test
+    fun suppressCompletedDownloadUrl() {
+        // S15: pdf.pdf was already Done — re-offering the editor
+        // would duplicate the row (re-download lives on the row).
+        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        assertEquals(
+            DownloadHandoff.HandoffSuppression.AlreadyDownloaded,
+            DownloadHandoff.shouldSuppressHandoff(
+                url = pdf,
+                referer = "https://www.pdf995.com/samples/",
+                hasCompletedDownload = true,
+            ),
+        )
+    }
+
+    @Test
+    fun freshNavigationToADirectFileIsNotSuppressed() {
+        // The control: a link tap from a page (referer = the page)
+        // to a file with no completed download still offers it.
+        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        assertEquals(
+            DownloadHandoff.HandoffSuppression.None,
+            DownloadHandoff.shouldSuppressHandoff(
+                url = pdf,
+                referer = "https://www.pdf995.com/samples/",
+                hasCompletedDownload = false,
+            ),
+        )
+        // No referer at all (the host falls back to the tab URL,
+        // which is a page here) — also offered.
+        assertEquals(
+            DownloadHandoff.HandoffSuppression.None,
+            DownloadHandoff.shouldSuppressHandoff(
+                url = pdf,
+                referer = null,
+                hasCompletedDownload = false,
+            ),
+        )
+    }
+
+    @Test
+    fun restoredReloadWinsOverCompletedDownload() {
+        // Both signals true: the reload reason is reported (the
+        // suppression itself is the same either way).
+        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        assertEquals(
+            DownloadHandoff.HandoffSuppression.RestoredTabReload,
+            DownloadHandoff.shouldSuppressHandoff(url = pdf, referer = pdf, hasCompletedDownload = true),
+        )
+    }
 }

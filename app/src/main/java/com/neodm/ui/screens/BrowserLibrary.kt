@@ -85,8 +85,12 @@ fun BookmarksScreen(state: NeoState) {
         isEmpty = state.bookmarks.isEmpty(),
         emptyText = "No bookmarks yet",
         emptyHint = "Tap the star in the address bar to save a page.",
-    ) {
-        item(key = "bookmark-folders") {
+        // Sim run 1 (S11): the folder-chips row lives ABOVE the list,
+        // not inside it — inside the LazyColumn it only composed when
+        // bookmarks were non-empty, so a new user could never create
+        // a folder before saving a first bookmark. The row now renders
+        // above the empty state too.
+        aboveList = {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -102,7 +106,8 @@ fun BookmarksScreen(state: NeoState) {
                 FolderChip("+ New folder", selected = false, onClick = { newFolderOpen = true })
             }
             Spacer(Modifier.height(14.dp))
-        }
+        },
+    ) {
         if (shown.isEmpty()) {
             item(key = "bookmarks-empty-folder") {
                 Text(
@@ -607,6 +612,14 @@ private fun LibraryScreen(
     emptyText: String,
     emptyHint: String,
     headerAction: (@Composable () -> Unit)? = null,
+    /**
+     * Content rendered above the list AND above the empty state
+     * (sim run 1, S11: Bookmarks' folder-chips row — it must be
+     * visible on an empty library so a folder can be created before
+     * the first bookmark; History passes nothing and keeps its
+     * no-chips-on-empty behaviour by design).
+     */
+    aboveList: (@Composable () -> Unit)? = null,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     val c = Neo.colors
@@ -639,6 +652,7 @@ private fun LibraryScreen(
             }
         }
         Spacer(Modifier.height(16.dp))
+        aboveList?.invoke()
         if (isEmpty) {
             Column(
                 Modifier.fillMaxWidth().weight(1f),

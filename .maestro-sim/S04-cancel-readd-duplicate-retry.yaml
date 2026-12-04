@@ -38,10 +38,15 @@
 #   Accept-Ranges: bytes, HEAD 200; Range 0-999 returns 206
 #   Partial Content (Content-Range: bytes 0-999/104857600).
 #   The cancel/re-add target: the 100 MB size is what guarantees
-#   the download is still RUNNING when the cancel lands (a 1 MB
-#   file would be Done first — H07's timing-race lesson). Owner
-#   allowance "100mb tak" covers THIS file only (see S01's header
-#   for the rule tension + arithmetic). The re-added copy is NOT
+#   the download is still RUNNING when the cancel lands — MEASURED
+#   in sim run 1 (2026-12-04): the file completes in ~24 s
+#   (~4.1–4.3 MB/s), so the detail Remove tap must land ~18 s
+#   after Start (measured Maestro overhead); the ~6.5 s skipped
+#   warn-dialog check was removed from this path and the battery
+#   dismiss moved before the row assert (see the notes at the
+#   Start block below) to keep ~6 s of margin. Owner allowance
+#   "100mb tak" covers THIS file only (see S01's header for the
+#   rule tension + re-timed arithmetic). The re-added copy is NOT
 #   waited on to completion in this flow (S01/S03 prove
 #   completion); only its row's return is asserted.
 # - https://www.pdf995.com/samples/pdf.pdf — 433,994 bytes, HEAD
@@ -164,26 +169,35 @@ name: S04 - Cancel, re-add, duplicate, retry on failed
     timeout: 15000
 - waitForAnimationToEnd
 - assertNotVisible: "^Start$"
-- runFlow:
-    when:
-      visible: "Use mobile data?"
-    commands:
-      - tapOn:
-          text: "^Download$"
-          label: "Confirm mobile-data download"
+# NO warn-before-data check here — DELIBERATE, sim run 1 re-timing
+# (2026-12-04; same reasoning as S01): the "Use mobile data?"
+# dialog appears ONLY on a non-Wi-Fi transport, this emulator is
+# Wi-Fi (the check was SKIPPED in every run-1 flow), and a skipped
+# Maestro conditional costs ~6.5 s on the cancel-critical path
+# (the detail Remove tap must land ~18 s after Start at the
+# measured ~24 s flight). ONLY this first check is removed — the
+# warn checks after the re-add / duplicate / retry Starts below
+# are NOT time-critical and are kept. If the transport ever stops
+# being Wi-Fi, the download parks in warn-pending and the
+# "100Mb.dat" wait below fails honestly with the dialog visible
+# in the screenshot.
 - waitForAnimationToEnd
 - tapOn:
     text: "^Downloads$"
-- extendedWaitUntil:
-    visible: "100Mb.dat"
-    timeout: 120000
-- assertVisible: "100Mb.dat"
+# Battery-optimization prompt ("Keep downloads running") — MODAL,
+# covers the list: dismiss BEFORE the first row assert (sim run 1
+# died here with the assert first, step 022, 120 s timeout).
+# Dismissed with "Later" if it shows up.
 - runFlow:
     when:
       visible: "Keep downloads running"
     commands:
       - tapOn: "Later"
 - waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
 # --- CANCEL: open the running row's detail and Remove it. ---
 # Wait for the row to be genuinely RUNNING first (its action reads
 # "Pause"); a finished row would have no Remove button and the

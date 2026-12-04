@@ -68,7 +68,13 @@ interface EngineSettings {
 
     suspend fun setProxyType(type: String?)
 
-    /** Global Wi-Fi-only rule (Phase 2.11, FR-1103). Default false. */
+    /**
+     * Global Wi-Fi-only rule (Phase 2.11, FR-1103). Default true
+     * (sim run 1, S12: the owner's standing decision keeps the
+     * Wi-Fi-only rule — a fresh install pauses on mobile data,
+     * matching `NeoState.pauseOnMobile`'s default and the Settings
+     * footer "Wi-Fi only").
+     */
     val wifiOnlyGlobal: Flow<Boolean>
 
     suspend fun setWifiOnlyGlobal(enabled: Boolean)
@@ -557,8 +563,12 @@ class DataStoreEngineSettings(
         }
     }
 
+    // Sim run 1 (S12): the fresh-install default is Wi-Fi-only ON
+    // (the owner's standing decision keeps the Wi-Fi-only rule) —
+    // it must agree with `NeoState.pauseOnMobile` (default true) so
+    // the sync does not overwrite true -> false on first launch.
     override val wifiOnlyGlobal: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[WIFI_ONLY_GLOBAL_KEY] ?: false }
+        dataStore.data.map { preferences -> preferences[WIFI_ONLY_GLOBAL_KEY] ?: true }
 
     override suspend fun setWifiOnlyGlobal(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[WIFI_ONLY_GLOBAL_KEY] = enabled }

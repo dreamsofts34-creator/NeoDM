@@ -77,6 +77,49 @@ object DownloadHandoff {
     }
 
     /**
+     * Sim run 1 (S15): the hand-off suppression — whether the
+     * listener's request must NOT open the editor / direct-start.
+     *
+     * - [RestoredTabReload]: the tab is already on this URL — the
+     *   request IS the tab's own URL, so this is a reload of the
+     *   page the tab already sits on, not a navigation to a new
+     *   file. A download navigation never commits a page, so in
+     *   normal browsing the tab is never already on the file URL;
+     *   only a session restore puts it there (the saved TabModel
+     *   URL is the file URL, and the restore reload re-fires the
+     *   listener on launch — the editor ambushed the home screen).
+     *   The caller passes the request's referer (the listener sets
+     *   it to the tab's URL) or the tab's URL as fallback.
+     * - [AlreadyDownloaded]: the URL already has a completed
+     *   download — re-offering the editor would duplicate a Done
+     *   row (re-download lives on the Downloads row's menu).
+     * - [None]: a genuine fresh navigation — offer the download.
+     *
+     * The refresh session (§10) is checked by the host BEFORE this
+     * (an engine refresh must never starve behind the dedup), and
+     * this runs before the SW prepare, so a suppressed hand-off
+     * consumes no Prepared.
+     */
+    sealed interface HandoffSuppression {
+        /** Offer the download (editor or direct start, as decided elsewhere). */
+        data object None : HandoffSuppression
+        /** The tab is already on this URL — a restored-tab reload. */
+        data object RestoredTabReload : HandoffSuppression
+        /** The URL already has a completed download. */
+        data object AlreadyDownloaded : HandoffSuppression
+    }
+
+    fun shouldSuppressHandoff(
+        url: String,
+        referer: String?,
+        hasCompletedDownload: Boolean,
+    ): HandoffSuppression {
+        if (referer == url) return HandoffSuppression.RestoredTabReload
+        if (hasCompletedDownload) return HandoffSuppression.AlreadyDownloaded
+        return HandoffSuppression.None
+    }
+
+    /**
      * The skip-editor decision (§9.1 `getSkipDownloadEditorOnBrowserDownload`).
      *
      * - blob / data-URI / service-worker downloads ALWAYS show the

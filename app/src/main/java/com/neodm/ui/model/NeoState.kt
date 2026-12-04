@@ -2801,9 +2801,16 @@ class NeoState(private val engine: NeoEngine? = null) {
      * the page URL is now preserved across bottom-tab switches, so
      * Back on Downloads must never drive the hidden WebView's
      * history — it just returns to Downloads (a no-op there).
+     * Sim run 1 (S10): the Grabber and the Page resources list are
+     * full-screen overlays too — Back closes the topmost one
+     * first (Grabber, then Page resources) instead of falling
+     * through to WebView history back, which used to drop the page
+     * to the NTP while the overlay stayed open.
      */
     fun handleBack() {
         when {
+            grabberOpen -> grabberOpen = false
+            pageResourcesOpen -> pageResourcesOpen = false
             fullscreenActive -> hideFullscreen()
             sheetOpen -> sheetOpen = false
             menuOpen -> menuOpen = false

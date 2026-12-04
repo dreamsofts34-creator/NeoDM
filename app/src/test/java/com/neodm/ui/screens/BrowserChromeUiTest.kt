@@ -403,6 +403,24 @@ class BrowserChromeUiTest {
     }
 
     @Test
+    fun `bookmarks show folder chips on an empty library (sim S11)`() {
+        val state = NeoState()
+        composeRule.setContent { BookmarksScreen(state) }
+
+        // The chips row renders above the empty state: a new user
+        // can create a folder before saving a first bookmark.
+        composeRule.onNodeWithText("All").assertIsDisplayed()
+        composeRule.onNodeWithText("+ New folder").assertIsDisplayed()
+        composeRule.onNodeWithText("No bookmarks yet").assertIsDisplayed()
+        // Creating a folder from the empty library works end to end.
+        composeRule.onNodeWithText("+ New folder").performClick()
+        composeRule.onNodeWithText("New folder").assertIsDisplayed()
+        composeRule.onAllNodes(hasSetTextAction())[0].performTextInput("Work")
+        composeRule.onNodeWithText("Create").performClick()
+        composeRule.onNodeWithText("Work").assertIsDisplayed()
+    }
+
+    @Test
     fun `active download shows a progress row under the toolbar, and tapping it opens Downloads`() {
         val state = ntpState()
         state.downloads.clear()

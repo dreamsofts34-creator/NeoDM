@@ -64,9 +64,12 @@
 #   the omnibox field holding the current URL on a page. The
 #   field has NO testTag and NO contentDescription (OmniboxBar.kt),
 #   so the visible-text wildcard is the only stable selector
-#   (flow 06, S-7). The right-edge tap point ("99%, 50%") puts the
-#   cursor at the END before eraseText (flow 06, S-11): a centre
-#   tap leaves the cursor mid-string and eraseText leaves a tail.
+#   (flow 06, S-7). Tap the field at its CENTRE (no point):
+#   focus selects all and OmniboxBar.kt re-applies full selection
+#   after 150 ms, so eraseText clears the whole URL. Do NOT use a
+#   right-edge point ("99%, 50%") — run 1 proved it positionally
+#   unstable: it landed on the TabCountButton and opened the
+#   switcher (S07 beat 2).
 #   The Google search URL's length is NOT deterministic — Google
 #   appends tracking params that can push it past 64 chars — so
 #   erase TWICE (H02 pattern) and the placeholder assert below
@@ -124,12 +127,11 @@ name: S07 - Search, navigate immediately, typo corrected
     timeout: 30000
 - assertVisible: "example domain"
 # No waitForAnimationToEnd here — on purpose: the human changes
-# their mind the moment the results appear. Populated field, so
-# the tap is at the RIGHT edge (99%): the cursor must land at the
-# END, or eraseText leaves a tail (S-11, flow 06).
+# their mind the moment the results appear. Centre tap on the
+# populated field: focus selects all (see header), so eraseText
+# clears it — no right-edge point (run-1 fix, S07 beat 2).
 - tapOn:
     text: "^https://www\\.google\\.com/search.*$"
-    point: "99%, 50%"
 - eraseText: 64
 - eraseText: 64
 - waitForAnimationToEnd
@@ -151,7 +153,6 @@ name: S07 - Search, navigate immediately, typo corrected
 # loads. ALIVE CHECK #2 is the Wikipedia load that follows. ---
 - tapOn:
     text: "^https://examp.*$"
-    point: "99%, 50%"
 - eraseText: 64
 - waitForAnimationToEnd
 - assertVisible: "Search or type a URL"
@@ -163,7 +164,6 @@ name: S07 - Search, navigate immediately, typo corrected
 # Mid-load: bail to Wikipedia at once, no content wait.
 - tapOn:
     text: "^https://www\\.w3schools\\.com.*$"
-    point: "99%, 50%"
 - eraseText: 64
 - eraseText: 64
 - waitForAnimationToEnd
@@ -179,7 +179,7 @@ name: S07 - Search, navigate immediately, typo corrected
     timeout: 60000
 - assertVisible: "Wikipedia"
 # --- Beat 3: typo search, corrected mid-flow in place. ---
-# Populated field again: right-edge tap, erase the whole Wikipedia
+# Populated field again: centre tap, erase the whole Wikipedia
 # URL, then type the MISSPELLING, prove the box holds it, delete
 # exactly it (14 backspaces; cursor is at the end because
 # inputText just typed it — H05 pattern), retype correctly, prove
@@ -187,7 +187,6 @@ name: S07 - Search, navigate immediately, typo corrected
 # search results page. ---
 - tapOn:
     text: "^https://www\\.wikipedia\\.org.*$"
-    point: "99%, 50%"
 - eraseText: 64
 - eraseText: 64
 - waitForAnimationToEnd

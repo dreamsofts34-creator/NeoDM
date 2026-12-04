@@ -786,8 +786,14 @@ name: S12 - Settings hard - every screen, toggle flips, persistence
 # --- PERSISTENCE ROUND-TRIP: leave, check the engine took, return. ---
 # The new tab's placeholder must name DuckDuckGo — the old tab keeps
 # its page, so only a fresh tab proves the switch (H05 pattern).
+# Bottom-nav "Browser" by COORDINATE, not text (sim run 1 fix —
+# S05's hazard: on the Settings screen "^Browser$" can match the
+# "BROWSER" section header before the nav item, so a text tap can
+# land on the non-clickable header and never navigate; an index
+# would be scroll-dependent). Point is the nav label's centre on
+# the 320x640 screen (run-1 hierarchy: [30,610][77,625]).
 - tapOn:
-    text: "^Browser$"
+    point: "17%, 96%"
 - waitForAnimationToEnd
 - tapOn:
     text: "^Browser menu$"

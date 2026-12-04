@@ -45,14 +45,17 @@
 #   Partial Content (Content-Range: bytes 0-999/104857600),
 #   range support PROVEN by this lane (curl from this VM,
 #   2026-12-04). The 100 MB size is what makes the pause land
-#   mid-flight (~95 s in flight at the assumed ~1 MB/s, ~19 s
-#   even at 5 MB/s aggregate) AND what makes the kill land on a
-#   genuinely partial download — a 1 MB file would be Done before
-#   any kill could interrupt it, so resume-after-kill would be
-#   untestable. Owner allowance "100mb tak" covers THIS file only.
-# - SIM RUN 1 WILL MEASURE real emulator throughput from the
-#   detail screen's progress; the size can be tuned after that
-#   measurement.
+#   mid-flight AND what makes the kill land on a genuinely partial
+#   download — a 1 MB file would be Done before any kill could
+#   interrupt it, so resume-after-kill would be untestable. Owner
+#   allowance "100mb tak" covers THIS file only.
+# - MEASURED throughput (sim run 1, 2026-12-04): the 100 MiB file
+#   completes in ~24 s (~4.1–4.3 MB/s), NOT the ~95 s assumed
+#   before run 1 — so the pause must land ~16 s after Start
+#   (measured Maestro overhead), with ~8 s of margin, and the
+#   ~6.5 s skipped warn-dialog check was removed from this path
+#   (see the note at the Start block below). See S01's header for
+#   the full re-timed arithmetic.
 #
 # SELECTORS (from source, not guessed):
 # - Editor dialog: title "Download", confirm "Start"
@@ -108,9 +111,11 @@
 # A row that comes back FAILED, or is gone entirely, fails the
 # "Done" wait honestly.
 #
-# TIMING RACE (stated, not hidden): same as S01 — if throughput
-# exceeds ~15 MB/s the file finishes before the Pause tap and the
-# wait times out, failing honestly. The completion wait after
+# TIMING RACE (stated, not hidden): same as S01, re-timed for the
+# measured ~24 s flight — the pause must land ~16 s after Start
+# (warn check removed from this path, battery dismiss before the
+# row assert). If the pause lands after the file leaves RUNNING,
+# the wait times out, failing honestly. The completion wait after
 # resume is bounded at 420 s (see S01's arithmetic). Worst-case
 # flow wall time is ~560 s, inside a 600 s per-flow cap.
 appId: com.dreamsofts.neodm
@@ -158,32 +163,31 @@ name: S03 - Pause, kill, relaunch, resume (resume-after-kill)
     timeout: 15000
 - waitForAnimationToEnd
 - assertNotVisible: "^Start$"
-# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
-# emulator's active transport is not Wi-Fi. Conditional per the
-# official Maestro conditions doc; skipped harmlessly otherwise.
-- runFlow:
-    when:
-      visible: "Use mobile data?"
-    commands:
-      - tapOn:
-          text: "^Download$"
-          label: "Confirm mobile-data download"
+# NO warn-before-data check here — DELIBERATE, sim run 1 re-timing
+# (2026-12-04; same reasoning as S01): the "Use mobile data?"
+# dialog appears ONLY on a non-Wi-Fi transport, this emulator is
+# Wi-Fi (the check was SKIPPED in every run-1 flow), and a skipped
+# Maestro conditional costs ~6.5 s on the pause-critical path
+# (measured ~24 s flight). If the transport ever stops being Wi-Fi,
+# the download parks in warn-pending and the "100Mb.dat" wait below
+# fails honestly with the dialog visible in the screenshot.
 - waitForAnimationToEnd
 - tapOn:
     text: "^Downloads$"
-- extendedWaitUntil:
-    visible: "100Mb.dat"
-    timeout: 120000
-- assertVisible: "100Mb.dat"
-# Battery-optimization prompt ("Keep downloads running") — appears
-# at most once per session while a download runs. Dismissed with
-# "Later" if it shows up.
+# Battery-optimization prompt ("Keep downloads running") — MODAL,
+# covers the list: dismiss BEFORE the first row assert (sim run 1
+# died here with the assert first, step 022, 120 s timeout).
+# Dismissed with "Later" if it shows up.
 - runFlow:
     when:
       visible: "Keep downloads running"
     commands:
       - tapOn: "Later"
 - waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
 # PAUSE MID-FLIGHT (unconditional by design — see S01 header).
 - extendedWaitUntil:
     visible: "Pause"
@@ -235,8 +239,8 @@ name: S03 - Pause, kill, relaunch, resume (resume-after-kill)
 # in the screenshot + log; branch B must be reported as
 # auto-resumed, NOT as manual resume proven (see header).
 # Final verdict: the resumed download COMPLETES. Bounded at 420 s
-# (see S01's arithmetic: ~95 s at the assumed ~1 MB/s, 420 s
-# covers down to ~0.25 MB/s).
+# (see S01's arithmetic: ~24 s flight at the measured ~4.3 MB/s,
+# 420 s covers down to ~0.25 MB/s).
 - extendedWaitUntil:
     visible: "Done"
     timeout: 420000

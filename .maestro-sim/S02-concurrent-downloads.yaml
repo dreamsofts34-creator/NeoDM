@@ -36,9 +36,8 @@
 #   Partial Content (Content-Range: bytes 0-999/104857600) —
 #   range support PROVEN by this lane (curl from this VM,
 #   2026-12-04). Owner allowance "100mb tak" covers THIS file
-#   only (see S01's header for the rule tension + the size/time
-#   arithmetic — same numbers apply: ~95 s in flight at the
-#   assumed ~1 MB/s, ~19 s even at 5 MB/s aggregate).
+#   only (see S01's header for the rule tension + the re-timed
+#   arithmetic — MEASURED ~24 s flight at ~4.3 MB/s, not ~95 s).
 # - https://www.pdf995.com/samples/pdf.pdf — 433,994 bytes,
 #   HEAD 200, Content-Type application/pdf, Accept-Ranges: bytes
 #   (re-verified by this lane 2026-12-04). Proven to complete in
@@ -58,15 +57,48 @@
 #   fast. The 100 MB file is the live one: it is the row that is
 #   still RUNNING when pause-all lands, and the row whose completion
 #   is waited on at the end.
+# - START ORDER, sim run 1 re-timing (2026-12-04): the 100 MB file
+#   is started LAST (pdf, mp4, then 100Mb) — NOT first. The old
+#   order (100Mb first) put pause-all ~50 s of Maestro steps after
+#   its Start, long past the measured ~24 s flight; run 1 proved
+#   it (both small files Done before the mp4 step, pause-all with
+#   no live row). Started last, pause-all lands ~15 s after the
+#   100Mb Start, ~9 s inside the flight. The concurrency coverage
+#   is unchanged: three rows are enqueued and listed together, and
+#   pause-all/resume-all act on the one live row.
+# - TAB PRESSURE, sim run 1 (2026-12-04): with 3 live WebView tabs
+#   the emulator renderer failed on the mp4 navigation
+#   (ERR_INSUFFICIENT_RESOURCES, no editor, no Start node). The
+#   flow now closes the pdf tab (switcher, oldest-first) before
+#   opening the 100Mb tab, so at most 2 tabs are ever live at a
+#   navigation. Closing a tab cannot affect its download (the
+#   engine owns downloads, not the tab).
 #
 # SELECTORS (from source, not guessed):
 # - Editor dialog: title "Download", confirm "Start"
 #   (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi: title
 #   "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
-#   Both handled exactly as in flow 03, once per download.
+#   Both handled exactly as in flow 03, once per download — EXCEPT
+#   the warn check after the 100Mb Start, which was removed (see
+#   the note at that block; it sits on the pause-all-critical path
+#   and a skipped conditional costs ~6.5 s).
 #   CI-fix-31 (F12 hardening): after each Start the flow waits for
 #   the editor to actually close (notVisible "^Start$", bounded
 #   15 s) before driving on.
+# - Sniffer chip path for the mp4 (sim run 1 fix): the capture
+#   notification (CaptureNotification.kt, spec 016 §6) shows the
+#   captured filename ("mov_bbb.mp4") top-right; tapping it opens
+#   the "Media on this page" sheet (MediaPanel.kt); the row's
+#   "Download" button opens the download editor
+#   (FulgurisBrowserPage.kt: onDownload -> openDownloadEditor).
+#   The chip tap targets the filename text node (its centre is
+#   clear of the X dismiss at the row's right end). The panel is a
+#   ModalBottomSheet, so the editor is reached through it, never
+#   assumed from the navigation.
+# - Tab switcher (S06/S09 pattern): the count badge ("^2$") opens
+#   it; "Close tab" + index closes a card (cards oldest-first);
+#   Back closes the switcher (NeoState.handleBack: tabsOpen ->
+#   false) onto the current tab.
 # - "^Browser menu$" / "^New tab$" — toolbar overflow button's
 #   contentDescription (BrowserScreen.kt) and its menu item
 #   (Overlays.kt:103). Each download starts from a NEW tab so the
@@ -90,22 +122,24 @@
 #   ("COMPLETED" at the end); ".*100\\.0 MiB.*" progress total
 #   (flow 09 pattern, scaled up — see S01).
 # - Battery prompt "Keep downloads running" (UX-21) is dismissed
-#   with "Later" if it appears (see flow 03).
+#   with "Later" if it appears — BEFORE the first row assert (sim
+#   run 1: the assert-first ordering died behind the modal dialog
+#   in S01/S03/S04; this flow had the same ordering and is fixed
+#   the same way).
 #
-# TIMING RACE (stated, not hidden): the pause-all asserts are
-# UNCONDITIONAL by design (see S01): the 100 MB file is what makes
-# the race near-impossible — at the assumed ~1 MB/s it is in flight
-# ~95 s and the flow reaches pause-all ~45–60 s after its Start.
-# If it finished first (throughput above ~15 MB/s), the "Paused"
-# assert fails honestly. The two small files are EXPECTED to be
-# Done before pause-all lands (pdf.pdf completes in ~0.4 s, run-8
-# logcat) — pause-all pausing only the one live row is the correct
-# outcome, and "Paused" appearing at all proves it bit on the big
-# file. The mov_bbb.mp4 editor risk (H07's note, carried over):
-# if the WebView plays the mp4 inline instead of firing the
-# DownloadListener, the editor wait times out and the flow FAILS
-# HONESTLY — that outcome is itself the finding; do not work
-# around it.
+# TIMING RACE (stated, not hidden — re-timed for the MEASURED
+# ~24 s flight, sim run 1): the pause-all asserts are UNCONDITIONAL
+# by design (see S01): the 100 MB file is started LAST so pause-all
+# lands ~15 s after its Start, ~9 s inside the flight. If it
+# finished first, the "Paused" assert fails honestly. The two small
+# files are EXPECTED to be Done before pause-all lands (pdf.pdf
+# completes in ~0.4 s, run-8 logcat) — pause-all pausing only the
+# one live row is the correct outcome, and "Paused" appearing at
+# all proves it bit on the big file. The mov_bbb.mp4 editor risk
+# (H07's note, carried over) is CLOSED by the chip path above: the
+# editor is never assumed for this URL — the sniffer chip is the
+# entry, and if the chip never appears the flow fails honestly at
+# the chip wait instead of at a phantom Start tap.
 appId: com.dreamsofts.neodm
 name: S02 - Concurrent downloads - pause-all, resume-all, all complete
 ---
@@ -127,14 +161,21 @@ name: S02 - Concurrent downloads - pause-all, resume-all, all complete
 - extendedWaitUntil:
     notVisible: "Welcome to NeoDM"
     timeout: 10000
-# --- Download 1: 100Mb.dat (the live one — see header). ---
+# --- Download 1: pdf.pdf (small, finishes in ~1 s). ---
+# ORDER CHANGE, sim run 1 re-timing (2026-12-04): the 100 MB file
+# is started LAST now, not first — at the measured ~24 s flight a
+# pause-all reached after two more download cycles (~50 s of
+# Maestro steps) would find it already Done (run 1 proved exactly
+# that: both small files Done before the mp4 step, pause-all with
+# no live row). Starting the big file last puts pause-all ~15 s
+# after ITS Start, inside the flight. See header.
 - tapOn: "Search Google or type URL"
-- inputText: "https://proof.ovh.net/files/100Mb.dat"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
 - pressKey: enter
 - extendedWaitUntil:
-    visible: "100Mb.dat"
+    visible: "pdf.pdf"
     timeout: 60000
-- assertVisible: "100Mb.dat"
+- assertVisible: "pdf.pdf"
 # No hideKeyboard here: the editor no longer auto-focuses (F09 app
 # fix), so BACK would dismiss the dialog instead of hiding a keyboard.
 - waitForAnimationToEnd
@@ -154,40 +195,23 @@ name: S02 - Concurrent downloads - pause-all, resume-all, all complete
           text: "^Download$"
           label: "Confirm mobile-data download"
 - waitForAnimationToEnd
-# --- Download 2: pdf.pdf, from a NEW tab so the omnibox is fresh. ---
-- tapOn:
-    text: "^Browser menu$"
-- waitForAnimationToEnd
-- tapOn:
-    text: "^New tab$"
-- waitForAnimationToEnd
-- tapOn: "Search Google or type URL"
-- inputText: "https://www.pdf995.com/samples/pdf.pdf"
-- pressKey: enter
-- extendedWaitUntil:
-    visible: "pdf.pdf"
-    timeout: 60000
-- assertVisible: "pdf.pdf"
-- waitForAnimationToEnd
-- tapOn:
-    text: "^Start$"
-- waitForAnimationToEnd
-- extendedWaitUntil:
-    notVisible: "^Start$"
-    timeout: 15000
-- waitForAnimationToEnd
-- assertNotVisible: "^Start$"
-- runFlow:
-    when:
-      visible: "Use mobile data?"
-    commands:
-      - tapOn:
-          text: "^Download$"
-          label: "Confirm mobile-data download"
-- waitForAnimationToEnd
-# --- Download 3: mov_bbb.mp4, from a NEW tab. ---
-# If the editor never appears (WebView plays the mp4 inline), the
-# wait below times out and the flow FAILS HONESTLY — see header.
+# --- Download 2: mov_bbb.mp4, from a NEW tab — VIA THE SNIFFER
+# CHIP, not the editor (sim run 1 fix, 2026-12-04). ---
+# The direct mp4 URL is served as video/mp4 with NO
+# Content-Disposition: attachment, so the WebView plays it inline
+# (or errors) and the DownloadListener hand-off NEVER fires — the
+# old flow's bare `tapOn "^Start$"` assumed an editor that cannot
+# open for this URL. What DOES fire is the sniffer: intercept +
+# captured=true + the orange capture notification chip showing
+# "mov_bbb.mp4" (proven in the run-1 failure screenshot/hierarchy).
+# The chip opens the "Media on this page" panel; its per-row
+# "Download" button opens the editor; Start enqueues. TWO BRANCHES:
+# (a) no editor is open after navigation (the expected case) — the
+# chip path runs; (b) an editor IS open (defensive only — cannot
+# happen for this URL as served) — the chip path is skipped and
+# Start is tapped directly. The branches are mutually exclusive by
+# construction: the chip path is gated on "^Start$" being absent
+# BEFORE it runs, so it can never double-enqueue behind branch (b).
 - tapOn:
     text: "^Browser menu$"
 - waitForAnimationToEnd
@@ -197,11 +221,41 @@ name: S02 - Concurrent downloads - pause-all, resume-all, all complete
 - tapOn: "Search Google or type URL"
 - inputText: "https://www.w3schools.com/html/mov_bbb.mp4"
 - pressKey: enter
+# The chip label IS the wait target: it appears when the sniffer
+# captures the file, whether the page plays it inline or errors
+# (run 1: the page ERRORED, yet the chip was visible and the
+# intercept had fired). If the chip never appears, this wait times
+# out and the flow FAILS HONESTLY — no download was captured.
 - extendedWaitUntil:
     visible: "mov_bbb.mp4"
     timeout: 60000
 - assertVisible: "mov_bbb.mp4"
 - waitForAnimationToEnd
+# Branch (a): no editor open — drive the chip path.
+- runFlow:
+    when:
+      notVisible: "^Start$"
+    commands:
+      - tapOn:
+          text: "mov_bbb.mp4"
+          label: "Open the sniffer media panel for mov_bbb.mp4"
+      - waitForAnimationToEnd
+      - extendedWaitUntil:
+          visible: "Media on this page"
+          timeout: 30000
+      - assertVisible: "Media on this page"
+      - assertVisible: "mov_bbb.mp4"
+      - tapOn:
+          text: "^Download$"
+          label: "Download the captured mov_bbb.mp4 (opens the editor)"
+      - waitForAnimationToEnd
+      - extendedWaitUntil:
+          visible: "^Start$"
+          timeout: 30000
+# Branch (b) needs no commands: if the editor IS open, the runFlow
+# above is skipped and the unconditional Start tap below lands on
+# it. Either way the editor is open here, or the flow has already
+# failed loudly above.
 - tapOn:
     text: "^Start$"
 - waitForAnimationToEnd
@@ -218,26 +272,88 @@ name: S02 - Concurrent downloads - pause-all, resume-all, all complete
           text: "^Download$"
           label: "Confirm mobile-data download"
 - waitForAnimationToEnd
+# --- Reduce live-tab pressure before the big file (sim run 1:
+# 3 live WebView tabs -> ERR_INSUFFICIENT_RESOURCES on the mp4
+# navigation). Close the pdf tab — its download is engine-side
+# and keeps running — so only 2 tabs are live at the 100Mb
+# navigation. S06's proven switcher pattern: count tap ->
+# "Close tab" index 0 (cards are oldest-first, S09) -> Back
+# closes the switcher (NeoState.handleBack: tabsOpen -> false)
+# onto the mp4 tab.
+- tapOn:
+    text: "^2$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "Close tab"
+    index: 0
+- waitForAnimationToEnd
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible:
+    text: "^1$"
+# --- Download 3: 100Mb.dat (the live one — started LAST, see
+# header). The pause-all below lands ~15 s after its Start,
+# inside the measured ~24 s flight. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://proof.ovh.net/files/100Mb.dat"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 60000
+- assertVisible: "100Mb.dat"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+# NO warn-before-data check here — DELIBERATE, sim run 1 re-timing
+# (2026-12-04; same reasoning as S01): the "Use mobile data?"
+# dialog appears ONLY on a non-Wi-Fi transport, this emulator is
+# Wi-Fi (the check was SKIPPED in every run-1 flow), and a skipped
+# Maestro conditional costs ~6.5 s on the pause-all-critical path
+# (pause-all must land ~15 s after this Start at the measured
+# ~24 s flight). The warn checks after the pdf/mp4 Starts above
+# are NOT time-critical and are kept. If the transport ever stops
+# being Wi-Fi, the download parks in warn-pending and the
+# "100Mb.dat" wait below fails honestly with the dialog visible
+# in the screenshot.
+- waitForAnimationToEnd
 # --- Downloads list: all three rows alive. ---
 - tapOn:
     text: "^Downloads$"
-- extendedWaitUntil:
-    visible: "100Mb.dat"
-    timeout: 120000
-- assertVisible: "100Mb.dat"
-- assertVisible: "pdf.pdf"
-- assertVisible: "mov_bbb.mp4"
+# Battery-optimization prompt ("Keep downloads running") — MODAL,
+# covers the list: dismiss BEFORE the first row assert (same
+# ordering defect as S01/S03/S04 — the assert can never pass while
+# the dialog is up). Dismissed with "Later" if it shows up.
 - runFlow:
     when:
       visible: "Keep downloads running"
     commands:
       - tapOn: "Later"
 - waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
+- assertVisible: "pdf.pdf"
+- assertVisible: "mov_bbb.mp4"
 # --- PAUSE ALL — via the "More" overflow menu (see header: the live
 # screen has no bulk bar; pause-all lives in the menu). The two
 # small files are expected to be Done already; the 100 MB file is
-# the live row the freeze must bite on. Unconditional by design
-# (see header): a finished-before-pause-all fails honestly here.
+# the live row the freeze must bite on — it was started LAST, so
+# pause-all lands ~15 s after its Start, ~9 s inside the measured
+# ~24 s flight. Unconditional by design (see header): a
+# finished-before-pause-all fails honestly here.
 - tapOn: "More"
 - waitForAnimationToEnd
 - tapOn: "Pause all"
@@ -255,8 +371,8 @@ name: S02 - Concurrent downloads - pause-all, resume-all, all complete
 - assertVisible: "Done"
 # --- The big file must COMPLETE after resume-all. Open its detail
 # and wait for the verbatim COMPLETED status (bounded 420 s — see
-# S01's arithmetic: ~95 s at the assumed ~1 MB/s, 420 s covers
-# down to ~0.25 MB/s).
+# S01's re-timed arithmetic: ~24 s flight at the measured
+# ~4.3 MB/s, 420 s covers down to ~0.25 MB/s).
 - tapOn: "100Mb.dat"
 - extendedWaitUntil:
     visible: "Host"

@@ -157,6 +157,10 @@ class DataModuleTest {
             assertTrue(settings.warnBeforeData.first())
             assertTrue(settings.stopOnRoaming.first())
             assertTrue(settings.askBeforeRemove.first())
+            // Sim run 1 (S12): Wi-Fi-only defaults ON (the owner's
+            // standing decision keeps the rule) — it must agree with
+            // NeoState.pauseOnMobile's default (true).
+            assertTrue(settings.wifiOnlyGlobal.first())
             // Spec 023 (B-05): search suggestions default ON (Chrome parity).
             assertTrue(settings.searchSuggestEnabled.first())
             assertNull(settings.dailyMobileDataCapBytes.first())

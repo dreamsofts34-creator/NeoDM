@@ -603,6 +603,12 @@ class WebPageClient(
         // The page is done loading: hide the stop button / progress bar
         webPageTab.isLoading = false
 
+        // Sim run 1 (S08): this URL is now the committed page — the
+        // session save compares the navigation target against it, so
+        // a kill mid-load restores the target instead of the stale
+        // bundle (see `WebPageTab.pendingNavigationTarget`).
+        webPageTab.committedUrl = url
+
         // Audit D2/D3: the load finished — settle this URL's SSL
         // state (spend a surviving one-time bypass; drop a stale
         // error entry for a fixed certificate). Runs on the
@@ -738,10 +744,21 @@ class WebPageClient(
         // flag, which is the safe direction — its entries are kept.)
         sslErrorForCurrentLoad = false
 
-        //TODO: Could update targetUrl?
-        // When opening bbc.com in a new tab resolved as http://bbc.com - onLoadResource for main frame was still the targetUrl http://bbc.com
-        // But onPageStarted is actually https://www.bbc.com so in this case we have like a discreet redirect
-        // However when opening bbc.co.uk we get an actual redirect to bbc.com somehow
+        // Sim run 1 (S08): record the navigation target here too.
+        // A link click / history / cache load never goes through
+        // `WebPageTab.loadUrl`, so the pipeline intercept is the
+        // only other place that records the target — and it is
+        // skipped for cache/history loads (see B2 above).
+        // `onPageStarted` fires for every main-frame navigation,
+        // including redirects, which re-fire it with the final URL
+        // (the old TODO's bbc.com case: the target becomes
+        // https://www.bbc.com, not the http://bbc.com it started
+        // as). A kill at any point in the load must restore this
+        // URL, not the previous page (see
+        // `WebPageTab.pendingNavigationTarget`).
+        if (webPageTab.targetUrl.toString() != url) {
+            webPageTab.targetUrl = url.toUri()
+        }
 
         currentUrl = url
 

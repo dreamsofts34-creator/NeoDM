@@ -108,6 +108,7 @@ import com.neodm.ui.model.BrowserHostBridge
 import com.neodm.ui.model.BrowserTab
 import com.neodm.ui.model.BlobDownloadProgress
 import com.neodm.ui.model.DetectedMedia
+import com.neodm.ui.model.DlStatus
 import com.neodm.ui.model.FeedMedia
 import com.neodm.ui.model.HttpAuthInfo
 import com.neodm.ui.model.JsDialogInfo
@@ -2629,6 +2630,31 @@ class FulgurisBrowserHost(
             if (state.downloadEditorTarget?.url == request.url) {
                 NeoLog.i(LogTags.BROWSER, "Download hand-off: duplicate for open editor, ignored: ${NeoLog.sanitizeUrl(request.url)}")
                 return
+            }
+            // Sim run 1 (S15): suppress the hand-off for a
+            // restored-tab reload (the tab is already on this file
+            // URL — the session restore re-fires the listener on
+            // launch) and for a URL that already has a completed
+            // download (dedup). Before the SW prepare, so a
+            // suppressed hand-off consumes no Prepared; the refresh
+            // session above still wins. A genuine fresh navigation
+            // (referer = the page the link came from) proceeds.
+            when (DownloadHandoff.shouldSuppressHandoff(
+                url = request.url,
+                referer = referer,
+                hasCompletedDownload = state.downloads.any {
+                    it.status == DlStatus.Done && it.url == request.url
+                },
+            )) {
+                DownloadHandoff.HandoffSuppression.RestoredTabReload -> {
+                    NeoLog.i(LogTags.BROWSER, "Download hand-off: restored-tab reload suppressed: ${NeoLog.sanitizeUrl(request.url)}")
+                    return
+                }
+                DownloadHandoff.HandoffSuppression.AlreadyDownloaded -> {
+                    NeoLog.i(LogTags.BROWSER, "Download hand-off: already downloaded, suppressed: ${NeoLog.sanitizeUrl(request.url)}")
+                    return
+                }
+                DownloadHandoff.HandoffSuppression.None -> { /* proceed */ }
             }
             // 2. The SW Prepared for THIS url (SW trigger fix 2026-12-03,
             //    R-1): take an already-prepared stream, else prepare

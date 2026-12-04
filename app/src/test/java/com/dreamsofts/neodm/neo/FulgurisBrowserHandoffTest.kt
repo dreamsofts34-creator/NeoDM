@@ -24,6 +24,8 @@ import com.dreamsofts.neodm.fulguris.sw.SwBridgeDeps
 import com.dreamsofts.neodm.fulguris.sw.SwCancellable
 import com.dreamsofts.neodm.fulguris.sw.SwTimeoutScheduler
 import com.dreamsofts.neodm.fulguris.view.WebPageTab
+import com.neodm.ui.model.DlStatus
+import com.neodm.ui.model.Download
 import com.neodm.ui.model.NeoEngine
 import com.neodm.ui.model.NeoState
 import kotlinx.coroutines.runBlocking
@@ -516,13 +518,13 @@ class FulgurisBrowserHandoffTest {
         }.toString()
 
     /** A listener download request for a worker-served file. */
-    private fun downloadRequest(url: String) = BrowserDownloadRequest(
+    private fun downloadRequest(url: String, referer: String = "https://example.com/watch") = BrowserDownloadRequest(
         url = url,
         filename = "clip.mp4",
         mimeType = "video/mp4",
         contentLength = 1024L,
         userAgent = "TestUA/1.0",
-        referer = "https://example.com/watch",
+        referer = referer,
         cookies = null,
         isBlob = false,
     )
@@ -607,6 +609,51 @@ class FulgurisBrowserHandoffTest {
         assertEquals(1, engine.captures.size)
         assertNull(engine.captures[0].swPrepared)
         assertEquals(SourceType.BROWSER, engine.captures[0].sourceType)
+    }
+
+    // ---- Sim run 1 (S15): restored-tab reload + completed-download dedup ----
+
+    @Test
+    fun `restored-tab reload does not open the editor (sim S15)`() {
+        // S14 left the tab on the direct PDF URL; on relaunch the
+        // restored tab reloads it and the listener re-fires with the
+        // tab's own URL as the referer. That reload must not ambush
+        // the home screen with the editor.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab(parentUrl = pdfUrl)
+        host.onDownloadRequested(downloadRequest(pdfUrl, referer = pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+    }
+
+    @Test
+    fun `completed download url is deduped (sim S15)`() {
+        // pdf.pdf was already Done — re-offering the editor would
+        // duplicate the row (re-download lives on the row's menu).
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        state.updateDownloads(
+            listOf(Download(9, "pdf.pdf", "PDF", 0.4f, 100f, DlStatus.Done, url = pdfUrl)),
+        )
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+    }
+
+    @Test
+    fun `fresh navigation to a direct file still opens the editor (sim S15)`() {
+        // The control: the same PDF URL reached from a page that
+        // links to it (referer = the page, no completed download)
+        // is a genuine fresh navigation and must still offer it.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(pdfUrl, target!!.url)
     }
 
     @Test

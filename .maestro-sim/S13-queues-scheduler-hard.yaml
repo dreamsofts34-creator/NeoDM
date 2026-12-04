@@ -295,6 +295,16 @@ name: S13 - Queues and scheduler hard - two queues, stop/start, flips
 - tapOn:
     text: "^Cancel$"
 - waitForAnimationToEnd
+# Run-1 fix: the list scroll reset to the top on the Rename-dialog
+# Cancel, so "Sim Queue B" (4th row) is below the fold — scroll it
+# into view before asserting (the pattern used at lines 244-249
+# and 426-430); a bare assert fails on an off-screen row.
+- scrollUntilVisible:
+    element: "Sim Queue B"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - assertVisible: "Sim Queue A"
 - assertVisible: "Sim Queue B"
 # --- Open the 2nd queue card: the seeded "Synchronization" card. ---

@@ -81,6 +81,24 @@ class SettingsTest {
     }
 
     @Test
+    fun `fresh install defaults to Wi-Fi-only (sim S12)`() {
+        runBlocking {
+        val dir = File(System.getProperty("java.io.tmpdir"), "neodm-settings-wifionly-test-${System.nanoTime()}")
+        dir.mkdirs()
+        val file = File(dir, "settings.preferences_pb")
+        // No writes: a fresh DataStore must read the Wi-Fi-only rule
+        // as ON — the owner's standing decision keeps the rule, and
+        // it must agree with NeoState.pauseOnMobile's default (true)
+        // so the sync does not overwrite true -> false on first
+        // launch (the S12 failure: the footer showed "Mobile data
+        // allowed" instead of "Wi-Fi only").
+        val settings = DataStoreEngineSettings(PreferenceDataStoreFactory.create { file })
+        assertTrue(settings.wifiOnlyGlobal.first())
+        dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `every settings write survives a restart`() { runBlocking {
         val dir = File(System.getProperty("java.io.tmpdir"), "neodm-settings-test-${System.nanoTime()}")
         dir.mkdirs()

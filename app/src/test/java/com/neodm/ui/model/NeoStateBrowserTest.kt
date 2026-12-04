@@ -327,6 +327,57 @@ class NeoStateBrowserTest {
     }
 
     @Test
+    fun `back with the Grabber open closes the Grabber first and keeps the page (sim run 1 S10)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.canGoBack = true
+        state.openGrabber()
+        state.handleBack()
+        assertFalse(state.grabberOpen)
+        assertEquals(0, bridge.goBackCalls)
+        assertEquals("https://example.com/page", state.pageUrl)
+        assertEquals(NavTab.Browser, state.navTab)
+        // The close consumes exactly one Back: the next Back drives
+        // the WebView history as before.
+        state.handleBack()
+        assertEquals(1, bridge.goBackCalls)
+        assertEquals("https://example.com/page", state.pageUrl)
+    }
+
+    @Test
+    fun `back with Page resources open closes it first and keeps the page (sim run 1 S10)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.canGoBack = true
+        state.openPageResources()
+        state.handleBack()
+        assertFalse(state.pageResourcesOpen)
+        assertEquals(0, bridge.goBackCalls)
+        assertEquals("https://example.com/page", state.pageUrl)
+        state.handleBack()
+        assertEquals(1, bridge.goBackCalls)
+    }
+
+    @Test
+    fun `back with the Grabber open wins over fullscreen (sim run 1 S10)`() {
+        val state = stateWithTab()
+        state.fullscreenActive = true
+        state.pageUrl = "https://example.com"
+        state.canGoBack = true
+        state.openGrabber()
+        state.handleBack()
+        assertFalse(state.grabberOpen)
+        assertTrue(state.fullscreenActive)
+        assertEquals("https://example.com", state.pageUrl)
+    }
+
+    @Test
     fun `close all tabs routes to the bridge (spec 021 A-15)`() {
         val state = stateWithTab()
         val bridge = FakeBridge()

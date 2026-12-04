@@ -85,6 +85,10 @@
 #   a card calls state.switchTab(tab.id). Card taps below:
 #   * "Example Domain" index 0 = example.com; index 1 =
 #     example.org; index 2 = example.net (before the close).
+#     Run-1 fix: index 2 is the 5th card, BELOW THE FOLD on the
+#     320x640 switcher grid (2 columns, 4 cards fit) — scroll it
+#     into view (scrollUntilVisible, centre) before tapping it
+#     or its "Close tab", or the tap fails "Element not found".
 #     Index is 0-based among matches, in hierarchy (= tab) order
 #     — the same index mechanism flow 06 proved for "Close tab".
 #   * "Wikipedia" — unique card title (flow 06 proved the tap).
@@ -279,6 +283,16 @@ name: S09 - Many tabs, non-monotonic switching, back/forward, close middle
 - tapOn:
     text: "^5$"
 - waitForAnimationToEnd
+# Run-1 fix: the 5th card (index 2, example.net) is below the fold
+# on the 320x640 switcher grid — scroll it into view first.
+- scrollUntilVisible:
+    element:
+      text: "Example Domain"
+      index: 2
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - tapOn:
     text: "Example Domain"
     index: 2
@@ -302,11 +316,13 @@ name: S09 - Many tabs, non-monotonic switching, back/forward, close middle
 - assertVisible: "Example Domain"
 # --- Back-navigation chain, on tab 1: example.com -> wikipedia.org
 # -> Back -> Back -> Forward (menu) -> Forward (toolbar). ---
-# Navigate tab 1 to Wikipedia: populated field, so the right-edge
-# tap (99%) puts the cursor at the END before eraseText (S-11).
+# Navigate tab 1 to Wikipedia: populated field, so the tap focuses
+# it — focus selects all (OmniboxBar.kt re-applies full selection
+# after 150 ms), so eraseText clears it. Centre tap, NOT the
+# right-edge (99%) point: that point is positionally unstable and
+# can hit the TabCountButton instead (S07/S10, sim run 1 fix).
 - tapOn:
     text: "^https://examp.*$"
-    point: "99%, 50%"
 - eraseText: 64
 - waitForAnimationToEnd
 - assertVisible: "Search or type a URL"
@@ -362,6 +378,16 @@ name: S09 - Many tabs, non-monotonic switching, back/forward, close middle
 # --- Close the MIDDLE tab (index 2 = example.org of 5 cards). ---
 - tapOn:
     text: "^5$"
+- waitForAnimationToEnd
+# Run-1 fix: the middle card's "Close tab" is below the fold too —
+# scroll it into view first (same grid, same 320x640 limit).
+- scrollUntilVisible:
+    element:
+      text: "Close tab"
+      index: 2
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
 - waitForAnimationToEnd
 - tapOn:
     text: "Close tab"
