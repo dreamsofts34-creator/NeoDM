@@ -245,6 +245,17 @@ name: S02 - Concurrent downloads - pause-all, resume-all, all complete
           timeout: 30000
       - assertVisible: "Media on this page"
       - assertVisible: "mov_bbb.mp4"
+# Sim run 3 fix (2026-12-05): the panel's per-row "Download" button
+# sits below the 640 px fold inside the sheet's LazyColumn
+# (MediaPanel.kt:137, button :196-199) — the row is visible but no
+# "Download" node exists in the hierarchy, so the tap below failed
+# with "Element not found". Scroll the sheet first; no app change.
+      - scrollUntilVisible:
+          element: "Download"
+          direction: DOWN
+          timeout: 30000
+          centerElement: true
+      - waitForAnimationToEnd
       - tapOn:
           text: "^Download$"
           label: "Download the captured mov_bbb.mp4 (opens the editor)"
@@ -365,6 +376,17 @@ name: S02 - Concurrent downloads - pause-all, resume-all, all complete
 - tapOn: "More"
 - waitForAnimationToEnd
 - tapOn: "Start all"
+- waitForAnimationToEnd
+# Sim run 3 fix (2026-12-05): pause-all emptied the running set and
+# start-all refills it, so the "Keep downloads running" prompt
+# re-fires (DownloadsScreen.kt:82-86 — the effect re-arms on every
+# empty→non-empty transition; "Later" never suppresses it). Dismiss
+# before the row asserts, or the modal covers the list.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
 - waitForAnimationToEnd
 - assertNotVisible: "Paused"
 # The small files are Done by now (they were Done before pause-all).

@@ -3,17 +3,22 @@
 #
 # *** THIS FLOW IS DELIBERATELY STATE-DEPENDENT — IT IS NOT
 # INDEPENDENT. IT LAUNCHES WITH clearState: FALSE AND ASSERTS THAT
-# STATE CREATED BY EARLIER SIM FLOWS PERSISTS. DO NOT CLEAR STATE,
-# DO NOT RE-CREATE THE FIXTURE. IF AN EARLIER FLOW FAILED, THIS
-# FLOW FAILS HONESTLY ON THE MISSING STATE — THAT IS THE TEST. ***
+# STATE PERSISTS. THE pdf.pdf FIXTURE STILL COMES FROM S14 — DO
+# NOT CLEAR STATE, DO NOT RE-CREATE THAT FIXTURE. IF S14 FAILED,
+# THIS FLOW FAILS HONESTLY ON THE MISSING STATE — THAT IS THE
+# TEST. THE BOOKMARK FIXTURE IS DIFFERENT: S15 CREATES ITS OWN
+# example.com bookmark in its pre-kill phase (sim run 3 fix,
+# 2026-12-05) — it does NOT rely on S11's bookmarks, which
+# S12/S13/S14 wipe with their clearState launches. ***
 #
 # HUMAN BEHAVIOR IT MODELS: a user who used the app earlier —
-# downloaded a file (S14), bookmarked pages (S11) — comes back
-# later, first checks the Help and Diagnostics screens (and saves
-# the debug logs), changes the search engine to DuckDuckGo, then
-# has the app killed (OS reclaim / force-stop / swipe-away) and
-# relaunches it, expecting everything to still be there: the
-# download, the bookmarks, and the changed setting.
+# downloaded a file (S14), bookmarked a page (this flow's own
+# pre-kill fixture) — comes back later, first checks the Help and
+# Diagnostics screens (and saves the debug logs), changes the
+# search engine to DuckDuckGo, then has the app killed (OS reclaim
+# / force-stop / swipe-away) and relaunches it, expecting
+# everything to still be there: the download, the bookmark, and
+# the changed setting.
 # BUG CLASS IT HUNTS: persistence that only works within one
 # session — Room/DataStore state that is lost, reset, or never
 # reloaded on a fresh process start (cold start after the OS
@@ -33,13 +38,19 @@
 # retention (not asserted here).
 #
 # ORDER DEPENDENCE — THIS FLOW ONLY WORKS BECAUSE THE RUNNER RUNS
-# FLOWS IN ORDER (S11→S15 in the sim suite's flowsOrder, same
+# FLOWS IN ORDER (S14→S15 in the sim suite's flowsOrder, same
 # order the runner uses): it needs the completed pdf.pdf from S14
 # (IMMEDIATELY before it — S14 guarantees a fresh completed
-# pdf.pdf; the S14→S15 order is LOAD-BEARING) and the bookmarks
-# from S11 (Example Domain / example.com). The runner is
-# no-fail-fast, so S15 still runs — and fails honestly — even if
-# an earlier flow failed.
+# pdf.pdf; the S14→S15 order is LOAD-BEARING). CORRECTION (sim run
+# 3, 2026-12-05): the old claim that it also needs "the bookmarks
+# from S11" is UNACHIEVABLE as the suite is ordered — S12, S13 and
+# S14 all launch clearState: true between S11 and S15 and wipe
+# them three times over (run 3 proved it: S15 found the honest
+# empty library). The bookmark fixture is therefore S15's OWN: the
+# pre-kill phase navigates to example.com and stars it (S11's
+# steps), and the kill/relaunch leg proves that fixture persists.
+# The runner is no-fail-fast, so S15 still runs — and fails
+# honestly — even if an earlier flow failed.
 #
 # KILL MECHANISM — VERIFIED, NOT INVENTED: this flow uses the bare
 # `stopApp` command, verified against the official Maestro docs
@@ -64,9 +75,10 @@
 # - Debug logs: level/tag chips row, "Search logs" field, Copy /
 #   Save .txt / Clear buttons in a row, log lines mono and wrapped.
 # - After relaunch: Browser home with the DuckDuckGo placeholder,
-#   Downloads list with pdf.pdf "Done", Bookmarks with the S11
-#   entries, Settings list with the DuckDuckGo engine value — all
-#   identical to before the kill.
+#   Downloads list with pdf.pdf "Done", Bookmarks with the pre-kill
+#   fixture (this flow's own example.com bookmark), Settings list
+#   with the DuckDuckGo engine value — all identical to before the
+#   kill.
 #
 # SELECTORS (from source, not guessed):
 # - "^Downloads$" / "^Browser$" — bottom tabs (NeoDmApp.kt
@@ -88,12 +100,14 @@
 # - "Bookmarks" — overflow menu item (Overlays.kt:109) and screen
 #   title (BrowserLibrary.kt: LibraryScreen title). Rows show
 #   title + host (LibraryRow).
-# - "Example Domain" + "example.com" — the bookmark S11 created.
+# - "Example Domain" + "example.com" — the bookmark THIS flow
+#   creates in its pre-kill phase (sim run 3 fix — NOT S11's:
+#   S12/S13/S14 wipe S11's bookmarks with clearState launches).
 #   ASSUMPTION (reconcile if S11 changes): S11 bookmarks
 #   example.com, the same fixture as normal flow 07 and H06
 #   (NeoState.kt addBookmarkCurrent: tab title "Example Domain",
-#   host "example.com"). If S11 bookmarks a different page,
-#   update these two asserts to that page's title + host.
+#   host "example.com"). The pre-kill fixture uses the same page,
+#   so these asserts are unchanged.
 # - "^Close Bookmarks$" — the LibraryScreen close button
 #   (BrowserLibrary.kt: IconBtn(NeoIcon.Close, "Close $title")).
 # - "Search engine" — BROWSER row (SettingsScreen.kt); the picker
@@ -210,9 +224,10 @@ name: S15 - Help and diagnostics, then return later after kill
 # DataStore flag. A "Welcome to NeoDM" node here would mean the
 # flag itself did not persist — the bottom-tab wait below would
 # fail honestly on it.
-# Pre-kill sanity: the app is up with S14's download + S11's
-# bookmarks. If this fails, the kill below is meaningless — the
-# state was already gone before it.
+# Pre-kill sanity: the app is up with S14's download + this
+# flow's own bookmark fixture (created just below). If this fails,
+# the kill below is meaningless — the state was already gone
+# before it.
 - extendedWaitUntil:
     visible: "^Downloads$"
     timeout: 60000
@@ -228,6 +243,41 @@ name: S15 - Help and diagnostics, then return later after kill
 - waitForAnimationToEnd
 - assertVisible:
     text: "^[0-9]+$"
+# --- Self-fixture the bookmark (sim run 3 fix, 2026-12-05): the
+# bookmarks S11 created were wiped by S12/S13/S14, which all launch
+# clearState: true — so the pre-kill Bookmarks assert below CANNOT
+# check S11's entries. This flow now creates its OWN example.com
+# bookmark first (S11's exact steps: fresh tab, load example.com,
+# overflow menu → "Bookmark this page"), so the pre-kill assert
+# checks the fixture S15 itself created — and the kill/relaunch leg
+# still proves genuine cross-process persistence of a bookmark.
+# clearState is NOT removed from S12/S13/S14 and the suite is NOT
+# reordered (their independence is by design).
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- tapOn:
+    text: "^Browser menu$"
+- scrollUntilVisible:
+    element: "Bookmark this page"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Bookmark this page$"
+- waitForAnimationToEnd
 - tapOn:
     text: "^Browser menu$"
 - tapOn:
@@ -410,7 +460,7 @@ name: S15 - Help and diagnostics, then return later after kill
     visible: "Search DuckDuckGo or type URL"
     timeout: 30000
 - assertVisible: "Search DuckDuckGo or type URL"
-# Bookmarks still show the entries from S11.
+# Bookmarks still show the entry this flow created before the kill.
 - tapOn:
     text: "^Browser menu$"
 - tapOn:

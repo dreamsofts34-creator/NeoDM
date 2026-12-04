@@ -51,9 +51,15 @@
 # TARGETS (all curl-verified by this lane, 2026-12-04):
 # - https://www.pdf995.com/samples/pdf.pdf — 433,994 bytes, HEAD
 #   200, Content-Type application/pdf, Accept-Ranges: bytes.
-#   Started FIRST and SECOND (the duplicate — H03 pattern: the
-#   hand-off path has NO dedupe, so the second start opens the
-#   editor again). Both copies finish in ~0.4 s (run-8 logcat).
+#   Started FIRST and SECOND (the duplicate). CORRECTION (sim run
+#   3, 2026-12-05): the old H03 premise ("the hand-off path has NO
+#   dedupe") is STALE — the hand-off DOES dedupe a completed
+#   download (`AlreadyDownloaded`, DownloadHandoff.kt:120-125,
+#   deliberately kept). The duplicate leg therefore removes the
+#   completed pdf row first (overflow "Remove finished") and THEN
+#   re-adds the same URL — the editor must open again because the
+#   file is no longer completed. Both copies finish in ~0.4 s
+#   (run-8 logcat).
 # - https://proof.ovh.net/files/100Mb.dat — 104,857,600 bytes
 #   (exactly 100.0 MiB), application/octet-stream,
 #   Accept-Ranges: bytes, HEAD 200; Range 0-999 returns 206
@@ -129,7 +135,13 @@
 #   the editor to actually close (notVisible "^Start$", bounded
 #   15 s) before driving on.
 # - Battery prompt "Keep downloads running" (UX-21) is dismissed
-#   with "Later" if it appears (see flow 03).
+#   with "Later" if it appears (see flow 03). CORRECTION (sim run
+#   3, 2026-12-05): it re-fires on EVERY Start that refills an
+#   emptied running set — and on every return to the Downloads
+#   screen while a download runs (the dialog state is local to
+#   DownloadsScreen.kt, so leaving and returning recomposes it) —
+#   so this flow dismisses it after every Downloads navigation AND
+#   after the pause→resume in Step 3, not just once.
 #
 # WHY THE SCHEDULER TOGGLE CANNOT KILL THE LIVE DOWNLOAD
 # (source-read, not assumed — the premise this flow depends on):
@@ -221,9 +233,9 @@ name: S05 - Queue plus scheduler live - pause running row, counts, toggle
       - waitForAnimationToEnd
       - assertVisible: "Main"
 - takeScreenshot: S05-schedule-enabled
-# --- Step 2: start the queue — pdf.pdf (#1), pdf.pdf again (#2,
-# duplicate), 100Mb.dat (#3, LAST). Schedule is ON. 100Mb starts
-# last on purpose (S02 pattern, sim run 1 fix): at the measured
+# --- Step 2: start the queue — pdf.pdf (#1), REMOVE it, pdf.pdf
+# again (#2, the duplicate re-add), 100Mb.dat (#3, LAST). Schedule
+# is ON. 100Mb starts last on purpose (S02 pattern, sim run 1 fix): at the measured
 # ~4.1-4.3 MB/s the 100 MiB flight is only ~24 s, so starting it
 # second put the Pause tap ~39 s after its Start — already Done.
 # Started last, the Pause tap lands ~5-10 s after its Start,
@@ -268,7 +280,40 @@ name: S05 - Queue plus scheduler live - pause running row, counts, toggle
           text: "^Download$"
           label: "Confirm mobile-data download"
 - waitForAnimationToEnd
-# Download 2: pdf.pdf again (duplicate).
+# Download 2: pdf.pdf again (duplicate) — REMOVE the completed
+# pdf #1 first, then re-add the same URL (sim run 3 fix,
+# 2026-12-05 — parent decision option (b)). The hand-off dedupes a
+# COMPLETED download (`AlreadyDownloaded`,
+# DownloadHandoff.kt:120-125), so a bare second navigation is
+# suppressed and no editor opens (run 3 proved it). Removing the
+# completed row first makes the re-add a fresh download again.
+# Removal uses the overflow "Remove finished" (S14's proven
+# pattern) — a completed row has NO detail Remove button
+# (DownloadDetailScreen.kt:245). Selective here by construction:
+# pdf #1 is the ONLY download so far (100Mb has not started yet),
+# so it is the only finished row.
+- tapOn:
+    text: "^Downloads$"
+# The pdf #1 Start re-armed the battery prompt (running went
+# empty→non-empty) — dismiss before the list asserts.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 120000
+- assertVisible: "pdf.pdf"
+- tapOn: "More"
+- waitForAnimationToEnd
+- tapOn: "Remove finished"
+- waitForAnimationToEnd
+- assertNotVisible: "pdf.pdf"
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
 - tapOn:
     text: "^Browser menu$"
 - waitForAnimationToEnd
@@ -370,6 +415,16 @@ name: S05 - Queue plus scheduler live - pause running row, counts, toggle
     label: "Resume the running download"
 - waitForAnimationToEnd
 - assertNotVisible: "Paused"
+# Sim run 3 fix (2026-12-05): the Resume refilled the running set
+# the Pause had emptied, so the battery prompt re-fired right here
+# on the Downloads screen — and the modal would swallow the
+# "^Settings$" tap below. Dismiss before navigating on.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
 # --- Step 4: Queues screen — what did the queue do to Main's counts?
 # TIMING BRANCH (H11's conditional-branch pattern, stated not
 # hidden): if 100Mb.dat is still RUNNING, Main reads
@@ -434,6 +489,16 @@ name: S05 - Queue plus scheduler live - pause running row, counts, toggle
 # [130,617][190,628] on the 320x640 screen -> centre (160,622)).
 - tapOn:
     point: "50%, 97%"
+# Sim run 3 fix (2026-12-05): returning to the Downloads screen
+# recomposes it, and with a download still running the battery
+# prompt fires again (its state is local to DownloadsScreen.kt) —
+# dismiss before the row asserts.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "100Mb.dat"
     timeout: 120000

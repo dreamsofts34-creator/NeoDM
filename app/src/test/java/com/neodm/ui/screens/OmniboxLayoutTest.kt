@@ -1,15 +1,19 @@
 package com.neodm.ui.screens
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyPress
 import androidx.compose.ui.unit.dp
 import com.dreamsofts.neodm.ComponentActivityRule
 import com.neodm.ui.model.BrowserTab
@@ -85,6 +89,58 @@ class OmniboxLayoutTest {
         composeRule.setContent {
             Box(Modifier.width(360.dp).fillMaxHeight()) { BrowserScreen(state) }
         }
+        composeRule.onNodeWithText("Search or type a URL").assertIsDisplayed()
+    }
+
+    @Test
+    fun `placeholder returns after tap then double erase to empty (sim run 3 S07)`() {
+        // Run 3 beat 2: tap the short example.com URL, double-erase
+        // to empty with the history dropdown open — the field was
+        // provably empty (blank-query history rows rendering, pill
+        // visually empty), yet no placeholder composed for 17 s. The
+        // placeholder must come back whenever the field is blank.
+        // Rendered with the Back button (canGoBack) showing, so the
+        // pill is squeezed to the run-3 width; the recorded visits
+        // keep the dropdown open on the blank query, as in the run.
+        // NO shield here (blockedCount left 0): the harness viewport
+        // is 320 px effective (Robolectric's 320x470 display clips
+        // the 360 dp box), and with Back + lock + shield all showing
+        // the pill measures 0 px — the URL can never display (proven
+        // by probe: field bounds 0,0,0,0). That collapse is a REAL
+        // narrow-width layout defect, recorded as an open item in the
+        // run-3 proof doc — it is not the S07 placeholder bug, and
+        // this test must not fail for its sake.
+        val url = "https://example.com/"
+        val state = pageState(url)
+        state.canGoBack = true
+        state.recordVisit("https://www.google.com/search?q=example+domain", "Google Search")
+        state.recordVisit(
+            "https://www.google.com/search?q=example+domain&sei=8g8Ta7qyGvON8L0PzLevmAM",
+            "example domain - Google Search",
+        )
+        state.recordVisit("https://example.com/", "Example Domain")
+        composeRule.setContent {
+            Box(Modifier.width(360.dp).fillMaxHeight()) { BrowserScreen(state) }
+        }
+        val field = composeRule.onNode(hasSetTextAction())
+        composeRule.onNodeWithText(url).assertIsDisplayed()
+        // Centre tap: focus + select-all, like Maestro's tap.
+        field.performClick()
+        field.assertIsFocused()
+        // Let the 150 ms select-all re-apply fire before the first
+        // erase, as in the run (the tap settled ~1.8 s before it).
+        composeRule.mainClock.advanceTimeBy(500)
+        // Double erase, 64 key presses each — the run-3 beat-2
+        // sequence (eraseText: 64 twice). A press is a down + up pair
+        // of hardware DEL keys, like Maestro sends. The first press
+        // clears the selection; the rest are no-ops on the empty field.
+        fun backspace() {
+            field.performKeyPress(KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DEL)))
+            field.performKeyPress(KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DEL)))
+        }
+        repeat(64) { backspace() }
+        repeat(64) { backspace() }
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Search or type a URL").assertIsDisplayed()
     }
 }

@@ -302,7 +302,13 @@ name: S10 - Sniffer hard - no media, search, no-match, Grabber download, direct 
 - waitForAnimationToEnd
 - assertVisible:
     text: ".*Nothing matches these filters.*"
-- assertNotVisible: "mov_bbb.mp4"
+# Sim run 3 fix (2026-12-05): the bare `assertNotVisible:
+# "mov_bbb.mp4"` that stood here is DELETED — the w3schools page
+# itself contains that string in the WebView behind the Grabber
+# sheet, so the assert could never pass on this page by
+# construction. The empty-state assert above already proves the
+# filter (no stale rows). Do NOT "fix" this by closing the Grabber
+# or the keyboard.
 - takeScreenshot: S10-grabber-no-match
 # Search, ROUND 3 — CLEAR + RE-SEARCH: erase the no-match query
 # (32 over-erases the 17-char query safely), prove the field is

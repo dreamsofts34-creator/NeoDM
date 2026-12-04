@@ -78,9 +78,13 @@
 # - Row labels (DownloadsScreen.kt): paused shows "Paused";
 #   finished shows "Done".
 # - Battery prompt "Keep downloads running" (UX-21) is dismissed
-#   with "Later" if it appears (see flow 03). It appears only
-#   while a download RUNS, so it is handled before the pause, not
-#   after the relaunch.
+#   with "Later" if it appears (see flow 03). CORRECTION (sim run
+#   3, 2026-12-05): it re-fires whenever the running set refills
+#   after emptying — and on every return to the Downloads screen
+#   while a download runs (its state is local to
+#   DownloadsScreen.kt) — so it is dismissed after the relaunch's
+#   Downloads navigation AND after the resume below, not just
+#   before the pause.
 #
 # THE TWO POST-RELAUNCH BRANCHES — READ BEFORE EDITING:
 # The smart-download pref ("Resume after reboot", NeoState.kt:
@@ -215,6 +219,16 @@ name: S03 - Pause, kill, relaunch, resume (resume-after-kill)
 # The paused row must have SURVIVED the kill.
 - tapOn:
     text: "^Downloads$"
+# Sim run 3 fix (2026-12-05): if the row auto-resumed on relaunch
+# (Branch B), the running set is non-empty the moment this screen
+# composes and the battery prompt fires at once — dismiss before
+# the row asserts, or the modal covers the list.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "100Mb.dat"
     timeout: 30000
@@ -233,6 +247,17 @@ name: S03 - Pause, kill, relaunch, resume (resume-after-kill)
           label: "Resume the paused download after relaunch (row action button)"
       - waitForAnimationToEnd
       - assertNotVisible: "Paused"
+# Sim run 3 fix (2026-12-05): the Resume above refilled the running
+# set the pause had emptied, so the battery prompt re-fired on this
+# screen — dismiss before the "Done" wait, or the modal covers the
+# list for the whole 420 s. Skipped harmlessly in Branch B (the
+# dialog was already dismissed above, or never fired).
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
 # BRANCH B — no "Paused" visible: the row auto-resumed on relaunch
 # (smart-download re-queued it). Nothing to tap; the "Done" wait
 # below proves completion either way. Which branch ran is visible

@@ -51,10 +51,16 @@
 #   completion); only its row's return is asserted.
 # - https://www.pdf995.com/samples/pdf.pdf — 433,994 bytes, HEAD
 #   200, Content-Type application/pdf, Accept-Ranges: bytes.
-#   The duplicate target (H03 pattern: the hand-off path has NO
-#   dedupe — DownloadHandoff.kt contains no duplicate/overwrite
-#   handling — so the second navigation must open the editor again
-#   and Start must work again).
+#   The duplicate target. CORRECTION (sim run 3, 2026-12-05): the
+#   old H03 premise ("the hand-off path has NO dedupe") is STALE —
+#   the hand-off DOES dedupe a completed download
+#   (`AlreadyDownloaded`, DownloadHandoff.kt:120-125, deliberately
+#   kept): a second navigation to the same URL is suppressed and no
+#   editor opens. The duplicate leg therefore removes the completed
+#   pdf row first (overflow "Remove finished") and THEN re-adds the
+#   same URL — the editor must open again because the file is no
+#   longer completed. Do NOT "fix" this by changing the product
+#   dedup.
 # - https://download.thinkbroadband.com/1MB.zip — the RETRY
 #   fixture. From THIS VM a GET returns 200 (binary zip), but from
 #   the EMULATOR it returns 403 by server policy (UK-only, "we do
@@ -115,7 +121,12 @@
 #   "FAILED" (status?.name) with reason "LINK_EXPIRED" — asserted
 #   there, where the text is exact.
 # - Battery prompt "Keep downloads running" (UX-21) is dismissed
-#   with "Later" if it appears (see flow 03).
+#   with "Later" if it appears (see flow 03). CORRECTION (sim run
+#   3, 2026-12-05): it does NOT appear once per session — it
+#   re-fires on EVERY Start that refills an emptied running set
+#   (DownloadsScreen.kt:82-86; "Later" only closes it, only "Don't
+#   show again" suppresses it), so this flow dismisses it after
+#   EVERY Downloads navigation, not just the first.
 #
 # "Link expired" ASSERT NOTE (H08's pattern, CORRECTED — see the
 # selector note above): the flow waits for the "Link expired"
@@ -262,6 +273,17 @@ name: S04 - Cancel, re-add, duplicate, retry on failed
 - waitForAnimationToEnd
 - tapOn:
     text: "^Downloads$"
+# Sim run 3 fix (2026-12-05): the battery dialog re-appeared here —
+# the cancel emptied the running set and the re-add's Start refilled
+# it (DownloadsScreen.kt:82-86), so the dialog covered the list and
+# the "100Mb.dat" assert below timed out behind it. Dismiss after
+# EVERY Downloads navigation in this flow, not just the first.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "100Mb.dat"
     timeout: 120000
@@ -301,9 +323,42 @@ name: S04 - Cancel, re-add, duplicate, retry on failed
           text: "^Download$"
           label: "Confirm mobile-data download"
 - waitForAnimationToEnd
-# --- DUPLICATE: the SAME file a second time. The editor must open
-# again and Start must work again (no dedupe in the hand-off path —
-# see header). No row count is asserted: two rows share the name.
+# --- DUPLICATE: REMOVE the completed pdf first, then re-add the
+# SAME file a second time (sim run 3 fix, 2026-12-05 — parent
+# decision option (b)). The hand-off dedupes a COMPLETED download
+# (`AlreadyDownloaded`, DownloadHandoff.kt:120-125), so a bare
+# second navigation is suppressed and no editor opens (run 3
+# proved it). Removing the completed row first makes the re-add a
+# fresh download again: the editor must open and Start must work.
+# Removal uses the overflow "Remove finished" (S14's proven
+# pattern) — a completed row has NO detail Remove button
+# (DownloadDetailScreen.kt:245). NOTE: "Remove finished" removes
+# ALL terminal rows, so if the re-added 100Mb.dat has already
+# completed by now it goes too; the conditional re-add below
+# restores it. If it is still running/stalled it is untouched and
+# the branch is skipped.
+- tapOn:
+    text: "^Downloads$"
+# The pdf Start above re-armed the battery prompt (running went
+# empty→non-empty) — dismiss before the list asserts.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 120000
+- assertVisible: "pdf.pdf"
+- tapOn: "More"
+- waitForAnimationToEnd
+- tapOn: "Remove finished"
+- waitForAnimationToEnd
+- assertNotVisible: "pdf.pdf"
+# --- DUPLICATE: the SAME file a second time, after the removal.
+# The editor must open again and Start must work again. No row
+# count is asserted: two rows share the name.
 - tapOn:
     text: "^Browser$"
 - waitForAnimationToEnd
@@ -340,10 +395,70 @@ name: S04 - Cancel, re-add, duplicate, retry on failed
 - waitForAnimationToEnd
 - tapOn:
     text: "^Downloads$"
+# The pdf re-add's Start re-armed the battery prompt — dismiss
+# before the list asserts.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "pdf.pdf"
     timeout: 120000
 - assertVisible: "pdf.pdf"
+# Conditional restore: if "Remove finished" above also took the
+# re-added 100Mb.dat (it had completed by then), re-add it now so
+# the final verdict still sees it. If it is still listed (still
+# running/stalled — as in run 3), this branch is skipped and no
+# duplicate row is ever created. The re-add ends on the Browser
+# (no Downloads tap inside — the unconditional tap below covers
+# both branches); no nested warn check here (Wi-Fi emulator —
+# S01's reasoning: a non-Wi-Fi transport parks the download in
+# warn-pending and the "100Mb.dat" wait below fails honestly).
+- runFlow:
+    when:
+      notVisible: "100Mb.dat"
+    commands:
+      - tapOn:
+          text: "^Browser$"
+      - waitForAnimationToEnd
+      - tapOn:
+          text: "^Browser menu$"
+      - waitForAnimationToEnd
+      - tapOn:
+          text: "^New tab$"
+      - waitForAnimationToEnd
+      - assertVisible: "Search Google or type URL"
+      - tapOn: "Search Google or type URL"
+      - inputText: "https://proof.ovh.net/files/100Mb.dat"
+      - pressKey: enter
+      - extendedWaitUntil:
+          visible: "100Mb.dat"
+          timeout: 60000
+      - assertVisible: "100Mb.dat"
+      - waitForAnimationToEnd
+      - tapOn:
+          text: "^Start$"
+      - waitForAnimationToEnd
+      - extendedWaitUntil:
+          notVisible: "^Start$"
+          timeout: 15000
+      - waitForAnimationToEnd
+      - assertNotVisible: "^Start$"
+- tapOn:
+    text: "^Downloads$"
+# Covers the dialog re-armed by the conditional re-add's Start
+# above; skipped harmlessly when that branch did not run.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
 - assertVisible: "100Mb.dat"
 # --- RETRY: 1MB.zip fails by server policy (see header); its FAILED
 # row is the Retry fixture. ---
@@ -383,6 +498,14 @@ name: S04 - Cancel, re-add, duplicate, retry on failed
 - waitForAnimationToEnd
 - tapOn:
     text: "^Downloads$"
+# Sim run 3 fix: the 1MB.zip Start re-armed the battery prompt —
+# dismiss before the list asserts, as in every other section.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "1MB.zip"
     timeout: 120000
@@ -416,6 +539,15 @@ name: S04 - Cancel, re-add, duplicate, retry on failed
 - assertVisible: "download.thinkbroadband.com"
 - tapOn:
     text: "^Back$"
+- waitForAnimationToEnd
+# Sim run 3 fix: Retry re-enqueued the zip, refilling the running
+# set — the battery prompt can be up over the list again. Dismiss
+# before the "Link expired" wait.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
 - waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "Link expired"

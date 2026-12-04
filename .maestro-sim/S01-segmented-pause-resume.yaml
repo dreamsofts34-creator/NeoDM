@@ -183,12 +183,16 @@ name: S01 - Segmented pause/resume mid-flight (100 MiB)
 - waitForAnimationToEnd
 - tapOn:
     text: "^Downloads$"
-# Battery-optimization prompt ("Keep downloads running") — appears
-# at most once per session while a download runs. It is MODAL and
-# covers the list, so it MUST be dismissed BEFORE the first row
-# assert: sim run 1 died here because the assert ran first
-# (step 022, 120 s timeout behind the dialog). Dismissed with
+# Battery-optimization prompt ("Keep downloads running") — it is
+# MODAL and covers the list, so it MUST be dismissed BEFORE the
+# first row assert: sim run 1 died here because the assert ran
+# first (step 022, 120 s timeout behind the dialog). Dismissed with
 # "Later" if it shows up; skipped harmlessly otherwise.
+# CORRECTION (sim run 3, 2026-12-05): it does NOT appear "at most
+# once per session" — it re-fires on every Start that refills an
+# emptied running set (DownloadsScreen.kt:82-86). This flow needs
+# no second dismiss: it has one Start, one Downloads navigation,
+# and after the resume it stays on the detail screen to the end.
 - runFlow:
     when:
       visible: "Keep downloads running"

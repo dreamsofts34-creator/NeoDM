@@ -2843,8 +2843,30 @@ class NeoState(private val engine: NeoEngine? = null) {
         }
     }
 
+    /**
+     * Sim run 3 S09: Forward from the NTP restores the first entry
+     * instead of skipping it. Back drops to the NTP (`pageUrl =
+     * null`) while the WebView stays at its first entry — the NTP is
+     * a UI overlay, not a history position — so a raw
+     * `goForwardCurrent()` would step idx 0 -> 1 (wikipedia.org) and
+     * skip example.com. The NTP is "before the first entry": Forward
+     * from it restores the current entry (the WebView is already
+     * there, so no navigation is needed) and later Forwards step
+     * normally. Back/Forward stay exact inverses across the NTP drop.
+     * The live `backForwardEntries()` read (not the cached
+     * `canGoForward`) decides: only index 0 restores, anything else
+     * falls through to the raw forward.
+     */
     fun goForward() {
-        browserBridge?.goForwardCurrent()
+        val bridge = browserBridge
+        if (pageUrl == null && bridge != null) {
+            val (entries, index) = bridge.backForwardEntries()
+            if (index == 0 && entries.isNotEmpty() && entries[0].url.isNotBlank()) {
+                pageUrl = entries[0].url
+                return
+            }
+        }
+        bridge?.goForwardCurrent()
     }
 
     fun reloadPage() {
@@ -3911,6 +3933,11 @@ class NeoState(private val engine: NeoEngine? = null) {
         val i = downloads.indexOfFirst { it.id == id }
         if (i < 0) return
         val d = downloads[i]
+        // Sim run 3 (S01/S03): the row Pause tap never paused the
+        // engine and no success-path log existed anywhere in the chain
+        // — this line proves the tap reached the state (id + status)
+        // in the next sim run; the engine call below is the next link.
+        NeoLog.i(LogTags.DOWNLOAD, "Toggle download id=$id status=${d.status}")
         if (d.status == DlStatus.Done) return
         // E2E run 3 (F09d): engine.resume() is a no-op on terminal rows,
         // so a failed row's Play button did nothing. A retry after FAILED

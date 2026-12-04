@@ -398,40 +398,53 @@ private fun DownloadRow(
         else -> ""
     }
     Column {
+        // Sim run 3 (S01/S03): the Pause action was a clickable nested
+        // inside the row's combinedClickable — the one place two gesture
+        // detectors compete for the same down/up, and the run-3 tap on
+        // it did nothing (no pause, no detail, no menu). The action now
+        // sits BESIDE the clickable row instead of inside it, so its
+        // clickable is the only clickable at that point. Row tap
+        // (detail) and long-press (menu) still live on the content row;
+        // the layout is unchanged (same gaps, same centering).
         Row(
-            Modifier.fillMaxWidth()
-                .combinedClickable(onClick = onDownloadClick, onLongClick = onLongPress)
-                .padding(vertical = 15.dp),
+            Modifier.fillMaxWidth().padding(vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            ExtBadge(d.ext, active = running)
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        d.name, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-                if (!done) Segments(d)
-                WrapBetween(Modifier.fillMaxWidth().padding(top = 7.dp)) {
-                    Text(
-                        if (done) formatSize(d.sizeMb)
-                        // E2E run 3 (UI-5): an unknown total (sizeMb == 0)
-                        // rendered "0 MB / 0 MB" — the total is unknown,
-                        // not zero.
-                        else if (d.sizeMb <= 0f) formatSize(d.sizeMb * d.progress / 100f) + " / —"
-                        else formatSize(d.sizeMb * d.progress / 100f) + " / " + formatSize(d.sizeMb),
-                        style = mono(11.5f, c.mute), maxLines = 1,
-                    )
-                    Text(
-                        label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = mono(11.5f, if (done) c.ok else if (running) c.ink else c.mute, FontWeight.Bold),
-                    )
-                }
-                if (linkExpired) {
-                    TextButton(onClick = onRefreshLink) {
-                        Text("Refresh link", color = c.pri, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                Modifier.weight(1f)
+                    .combinedClickable(onClick = onDownloadClick, onLongClick = onLongPress),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                ExtBadge(d.ext, active = running)
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            d.name, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (!done) Segments(d)
+                    WrapBetween(Modifier.fillMaxWidth().padding(top = 7.dp)) {
+                        Text(
+                            if (done) formatSize(d.sizeMb)
+                            // E2E run 3 (UI-5): an unknown total (sizeMb == 0)
+                            // rendered "0 MB / 0 MB" — the total is unknown,
+                            // not zero.
+                            else if (d.sizeMb <= 0f) formatSize(d.sizeMb * d.progress / 100f) + " / —"
+                            else formatSize(d.sizeMb * d.progress / 100f) + " / " + formatSize(d.sizeMb),
+                            style = mono(11.5f, c.mute), maxLines = 1,
+                        )
+                        Text(
+                            label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = mono(11.5f, if (done) c.ok else if (running) c.ink else c.mute, FontWeight.Bold),
+                        )
+                    }
+                    if (linkExpired) {
+                        TextButton(onClick = onRefreshLink) {
+                            Text("Refresh link", color = c.pri, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

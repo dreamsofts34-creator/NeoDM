@@ -1,0 +1,114 @@
+package com.neodm.ui.screens
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
+import com.dreamsofts.neodm.ComponentActivityRule
+import com.neodm.ui.model.DlStatus
+import com.neodm.ui.model.Download
+import com.neodm.ui.model.NeoEngine
+import com.neodm.ui.model.NeoState
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Sim run 3 (S01/S03): the row Pause tap never paused the engine —
+ * the tap landed dead-centre on the Pause button and the download
+ * kept running with zero pause log lines anywhere. The chain below
+ * the tap (`toggleDownload` → `NeoViewModel.pause` →
+ * `DownloadCommands` → `EngineImpl.pause`) is sound on paper and the
+ * engine pause path is unit-tested, so the probe has to be a REAL
+ * touch event on the row action, not a semantic click:
+ * [performTouchInput] + [click] sends a down/up MotionEvent through
+ * the real hit-test + gesture dispatch, exactly like Maestro's tap
+ * in the sim run. A semantic `performClick` would bypass that
+ * dispatch entirely and could not catch a delivery failure.
+ *
+ * The fix under test (same batch): the action button is hoisted out
+ * of the row's `combinedClickable`, so its clickable is the only
+ * clickable at that point.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w800dp-h1400dp")
+class DownloadsScreenPauseTest {
+
+    private val composeRule = createComposeRule()
+
+    @get:Rule
+    val ruleChain: RuleChain = RuleChain.outerRule(ComponentActivityRule()).around(composeRule)
+
+    /** Records pause/resume calls; the list itself never changes (the real status flip comes from the engine's observeAll, not from this seam). */
+    private class RecordingEngine : NeoEngine {
+        val pauseCalls = mutableListOf<Long>()
+        val resumeCalls = mutableListOf<Long>()
+
+        override fun start(url: String) {}
+        override fun pause(id: Long) { pauseCalls += id }
+        override fun resume(id: Long) { resumeCalls += id }
+    }
+
+    private fun stateWithRow(engine: RecordingEngine, status: DlStatus): NeoState {
+        val state = NeoState(engine = engine)
+        state.downloads.clear()
+        state.downloads.add(Download(7, "100Mb.dat", "DAT", 105f, 50f, status))
+        // A Running row would otherwise re-open the battery prompt
+        // (LaunchedEffect on running.isNotEmpty()) and cover the list.
+        state.batteryPromptDismissed = true
+        return state
+    }
+
+    @Test
+    fun `real tap on the row Pause action calls engine pause`() {
+        val engine = RecordingEngine()
+        composeRule.setContent { DownloadsScreen(stateWithRow(engine, DlStatus.Running)) }
+        composeRule.onNodeWithText("100Mb.dat").assertIsDisplayed()
+
+        // The unmerged tree is the Ico itself (22dp, centred in the
+        // 38dp action button) — clicking its centre is the same point
+        // Maestro tapped in sim run 3 (281, 346). A merged-tree lookup
+        // would resolve to the whole row and click the wrong place.
+        composeRule.onNodeWithContentDescription("Pause", useUnmergedTree = true)
+            .performTouchInput { click() }
+
+        assertEquals(listOf(7L), engine.pauseCalls)
+    }
+
+    @Test
+    fun `real tap on the row Resume action calls engine resume`() {
+        val engine = RecordingEngine()
+        composeRule.setContent { DownloadsScreen(stateWithRow(engine, DlStatus.Paused)) }
+
+        composeRule.onNodeWithContentDescription("Resume", useUnmergedTree = true)
+            .performTouchInput { click() }
+
+        assertEquals(listOf(7L), engine.resumeCalls)
+    }
+
+    @Test
+    fun `row tap still opens the detail and never pauses`() {
+        val engine = RecordingEngine()
+        val detailClicks = mutableListOf<Long>()
+        composeRule.setContent {
+            DownloadsScreen(
+                stateWithRow(engine, DlStatus.Running),
+                onDownloadClick = { detailClicks += it },
+            )
+        }
+
+        // Real touch on the row name (inside the content row, clear of
+        // the hoisted action button): the row tap must still fire.
+        composeRule.onNodeWithText("100Mb.dat", useUnmergedTree = true)
+            .performTouchInput { click() }
+
+        assertEquals(listOf(7L), detailClicks)
+        assertEquals(emptyList<Long>(), engine.pauseCalls)
+    }
+}

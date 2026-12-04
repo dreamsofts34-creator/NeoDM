@@ -366,6 +366,16 @@ name: S12 - Settings hard - every screen, toggle flips, persistence
 - waitForAnimationToEnd
 - tapOn: "Blocked download notice"
 - waitForAnimationToEnd
+# Sim run 3 fix (2026-12-05): the scroll above left "Resume after
+# reboot" just above the viewport (row spacing ~82-87 px), so the
+# assert block below failed on its first line. Scroll it back into
+# view first — the flow's own established pattern.
+- scrollUntilVisible:
+    element: "Resume after reboot"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - assertVisible: "Resume after reboot"
 - assertVisible: "Clipboard capture"
 - assertVisible: "Pause on battery saver"

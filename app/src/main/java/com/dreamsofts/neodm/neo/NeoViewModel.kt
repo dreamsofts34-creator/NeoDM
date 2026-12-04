@@ -202,6 +202,10 @@ class NeoViewModel(
 
     override fun pause(id: Long) {
         viewModelScope.launch {
+            // Sim run 3 (S01/S03): the success-path twin of the
+            // toggleDownload log — proves the ViewModel's pause ran
+            // (the failure below only fires when it throws).
+            NeoLog.i(LogTags.DOWNLOAD, "Pause requested id=$id")
             // A stale id is a no-op in the engine; the list re-emits
             // the real state either way, so no toast is needed.
             // Phone-verdict-3 fix (B-7): a real failure (e.g. an

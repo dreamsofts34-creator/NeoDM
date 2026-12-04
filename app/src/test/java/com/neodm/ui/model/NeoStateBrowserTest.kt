@@ -104,7 +104,20 @@ class NeoStateBrowserTest {
         }
         /** Back-history depth the fake models (default: one entry). */
         var goBackEntries = 1
-        override fun goForwardCurrent(): Boolean = false
+        var goForwardCalls = 0
+        /** Forward-history depth the fake models (default: none). */
+        var goForwardEntries = 0
+        override fun goForwardCurrent(): Boolean {
+            goForwardCalls++
+            // Mirror of goBackCurrent: one entry per call until the
+            // forward history is exhausted, then false.
+            return if (goForwardEntries > 0) {
+                goForwardEntries--
+                true
+            } else {
+                false
+            }
+        }
         override fun reloadCurrent() {}
         override fun onTabCreateFailedDismissed() { tabCreateFailedDismissCalls++ }
         override fun closeBrowser() { closeBrowserCalls++ }
@@ -144,8 +157,11 @@ class NeoStateBrowserTest {
         override fun confirmHideElement(domain: String, selector: String) { lastConfirmHideElement = domain to selector }
         override fun dismissHideElementConfirm() { dismissHideElementConfirmCalls++ }
         override fun printCurrentPage() {}
-        override fun backForwardEntries(): Pair<List<com.dreamsofts.neodm.browser.NavHistoryEntry>, Int> =
+        /** The tab's back/forward list the fake models (default: no tab). */
+        var fakeBackForward: Pair<List<com.dreamsofts.neodm.browser.NavHistoryEntry>, Int> =
             emptyList<com.dreamsofts.neodm.browser.NavHistoryEntry>() to -1
+        override fun backForwardEntries(): Pair<List<com.dreamsofts.neodm.browser.NavHistoryEntry>, Int> =
+            fakeBackForward
 
         override fun setPageDarkMode(dark: Boolean) {}
         override fun answerPermissionRequest(allow: Boolean, remember: Boolean) {}
@@ -345,6 +361,60 @@ class NeoStateBrowserTest {
         // swallowing the gesture.
         assertEquals(2, bridge.goBackCalls)
         assertEquals(0, bridge.goBackEntries)
+        assertNull(state.pageUrl)
+    }
+
+    @Test
+    fun `forward from the NTP restores the first entry, then steps forward (sim run 3 S09)`() {
+        // Tab 1's history is [example.com, wikipedia.org]. Back #1
+        // consumes the last entry (back to example.com); Back #2 finds
+        // the tab at its first entry and drops to the NTP — but the
+        // WebView stays at idx 0. Forward #1 must restore example.com,
+        // not skip to wikipedia.org (the raw goForwardCurrent() would
+        // step idx 0 -> 1); Forward #2 must then step to wikipedia.org.
+        // Back/Forward are exact inverses across the NTP drop.
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://www.wikipedia.org"
+        state.canGoBack = true
+        bridge.fakeBackForward = listOf(
+            com.dreamsofts.neodm.browser.NavHistoryEntry("https://example.com", "Example Domain"),
+            com.dreamsofts.neodm.browser.NavHistoryEntry("https://www.wikipedia.org", "Wikipedia"),
+        ) to 0
+        bridge.goForwardEntries = 1
+        // Back #1: consumes the last entry (the live goBack is true,
+        // so the page URL is kept — the host moves the WebView).
+        state.handleBack()
+        assertEquals(1, bridge.goBackCalls)
+        assertEquals("https://www.wikipedia.org", state.pageUrl)
+        // Back #2: at the first entry, drops to the NTP.
+        state.handleBack()
+        assertEquals(2, bridge.goBackCalls)
+        assertNull(state.pageUrl)
+        // Forward #1: restores the first entry — no WebView navigation.
+        state.goForward()
+        assertEquals("https://example.com", state.pageUrl)
+        assertEquals(0, bridge.goForwardCalls)
+        // Forward #2: steps to the second entry.
+        state.goForward()
+        assertEquals(1, bridge.goForwardCalls)
+        assertEquals(0, bridge.goForwardEntries)
+    }
+
+    @Test
+    fun `forward from the NTP with no history falls through to the bridge (sim run 3 S09)`() {
+        // No tab history (fresh tab): there is no first entry to
+        // restore, so Forward keeps the old behaviour — the raw
+        // goForwardCurrent() call, which is a no-op here.
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = null
+        state.goForward()
+        assertEquals(1, bridge.goForwardCalls)
         assertNull(state.pageUrl)
     }
 
