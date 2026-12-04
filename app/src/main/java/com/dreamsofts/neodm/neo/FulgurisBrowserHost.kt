@@ -1327,6 +1327,26 @@ class FulgurisBrowserHost(
         // count for this page has settled.
         refreshBlockedCount()
         syncTabsToState()
+        // CI-fix-32 (UI-9): viewport proof — run 6 shot 06 showed a
+        // fixed-bottom page bar (Wikipedia donate) cut mid-glyph at the
+        // bottom nav's top edge. The Compose shell ends the WebView at
+        // the nav (in-flow Column > Box(weight 1f) + BottomBar), so the
+        // cut should not happen; log the hosted view's measured height
+        // against the page's window.innerHeight so run 7 proves the
+        // geometry (a viewHeightPx well past the nav top means the
+        // viewport really does extend under the nav; equal means the
+        // bar was the page's own animated banner, caught mid-slide).
+        tab.webView?.let { view ->
+            val viewHeight = view.height
+            view.evaluateJavascript(
+                "(function(){return window.innerHeight + '/' + window.innerWidth;})()",
+            ) { value ->
+                NeoLog.i(
+                    LogTags.BROWSER,
+                    "Viewport viewHeightPx=$viewHeight inner=$value url=${NeoLog.sanitizeUrl(url)}",
+                )
+            }
+        }
     }
 
     /**

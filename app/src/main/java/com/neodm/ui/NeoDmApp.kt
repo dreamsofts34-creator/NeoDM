@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dreamsofts.neodm.logging.LogTags
+import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.neo.FulgurisBrowserHost
 import com.dreamsofts.neodm.neo.StoragePermissionGate
 import com.neodm.ui.components.*
@@ -444,25 +446,13 @@ fun NeoDmApp(
                     },
                 )
             }
-            state.pendingRemoveId?.let { id ->
-                val name = state.downloads.firstOrNull { it.id == id }?.name ?: "this download"
-                AlertDialog(
-                    onDismissRequest = { state.cancelRemove() },
-                    title = { Text("Remove download?", fontWeight = FontWeight.Bold) },
-                    text = {
-                        Text(
-                            "Remove \"$name\" from the list?",
-                            color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { state.confirmRemove() }) { Text("Remove") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { state.cancelRemove() }) { Text("Cancel") }
-                    },
-                )
-            }
+            // CI-fix-32 (F13 P0): the "Remove download?" dialog NO LONGER
+            // lives here. It was composed inside NeoDmApp, which only
+            // exists in the Downloads route — so Remove on the Detail
+            // screen set pendingRemoveId and nothing ever rendered it
+            // (run 6, flow 08). It now lives in [RemoveDownloadDialog],
+            // hosted at the Activity root (MainActivity, next to the
+            // NavHost), so it appears from any destination.
 
             // "Tab closed — Undo" (spec 021 A-18) takes the bottom
             // slot over a plain toast while it is showing.
@@ -484,6 +474,44 @@ fun NeoDmApp(
                 }
             }
         }
+    }
+}
+
+/**
+ * CI-fix-32 (F13 P0): the "Remove download?" confirmation — hosted at
+ * the Activity root (MainActivity, next to the NavHost) so it can
+ * appear from ANY destination. It used to live inside [NeoDmApp],
+ * which is only composed in the Downloads route — so Remove on the
+ * Detail screen set pendingRemoveId and nothing ever rendered it
+ * (E2E run 6, flow 08: assert failed after 17.2 s, row not removed).
+ * The dialog itself is unchanged (same copy, same buttons); only the
+ * host moved. The shown-log proves the composition in run 7.
+ */
+@Composable
+fun RemoveDownloadDialog(state: NeoState) {
+    val c = Neo.colors
+    val pendingId = state.pendingRemoveId
+    LaunchedEffect(pendingId) {
+        if (pendingId != null) NeoLog.i(LogTags.UI, "Remove dialog shown id=$pendingId")
+    }
+    pendingId?.let { id ->
+        val name = state.downloads.firstOrNull { it.id == id }?.name ?: "this download"
+        AlertDialog(
+            onDismissRequest = { state.cancelRemove() },
+            title = { Text("Remove download?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove \"$name\" from the list?",
+                    color = c.mute, fontSize = 13.5.sp, lineHeight = 20.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { state.confirmRemove() }) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { state.cancelRemove() }) { Text("Cancel") }
+            },
+        )
     }
 }
 

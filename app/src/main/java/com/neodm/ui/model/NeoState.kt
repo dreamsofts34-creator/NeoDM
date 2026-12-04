@@ -1006,6 +1006,10 @@ class NeoState(private val engine: NeoEngine? = null) {
 
     /** Start the remove flow for [id] (asks first when askBeforeRemove is ON, else removes now). */
     fun requestRemove(id: Long) {
+        // CI-fix-32 (F13): run-7 proof — the Detail screen's Remove tap
+        // lands here; the dialog composing is logged in
+        // RemoveDownloadDialog, the confirm/cancel below.
+        NeoLog.i(LogTags.UI, "Remove requested id=$id askBeforeRemove=$askBeforeRemove")
         if (!askBeforeRemove) {
             onRemoveConfirmed?.invoke(id)
             return
@@ -1015,12 +1019,14 @@ class NeoState(private val engine: NeoEngine? = null) {
 
     /** The user confirmed the pending removal: run the hook, clear the dialog. */
     fun confirmRemove() {
+        NeoLog.i(LogTags.UI, "Remove confirmed id=$pendingRemoveId")
         pendingRemoveId?.let { onRemoveConfirmed?.invoke(it) }
         pendingRemoveId = null
     }
 
     /** The user cancelled the pending removal. */
     fun cancelRemove() {
+        NeoLog.i(LogTags.UI, "Remove cancelled id=$pendingRemoveId")
         pendingRemoveId = null
     }
 

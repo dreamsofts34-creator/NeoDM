@@ -259,6 +259,12 @@ abstract class EngineModule {
             queueCapStore: QueueCapStore,
         ): DownloadEngine {
             val partDir = File(context.filesDir, "parts")
+            // CI-fix-32 (F09 P0): the dir must exist before the first
+            // worker's space preflight — StatFs on a missing dir throws
+            // IllegalArgumentException and fails the worker before any
+            // byte moves. AndroidSpacePreflight also mkdirs + fails
+            // open, but the dir belongs to the engine: create it here.
+            partDir.mkdirs()
             val recovery = Recovery(
                 repository = repository,
                 partDir = partDir,

@@ -64,16 +64,18 @@
 # - Row labels (DownloadsScreen.kt): running shows a live speed
 #   ("0.4 MB/s" — never asserted, it changes every second);
 #   paused shows "Paused"; finished shows "Done".
-# - Detail screen (DownloadDetailScreen.kt): "Remove" button while
-#   the download is NOT completed/failed/cancelled; tapping it
-#   asks first (askBeforeRemove defaults true, NeoState.kt:892):
-#   dialog title "Remove download?", body
+# - Detail screen (DownloadDetailScreen.kt): "Remove" button for
+#   every status EXCEPT completed/cancelled — including FAILED
+#   (Retry + Remove since the run-3 F09d fix; the old "not
+#   completed/failed/cancelled" wording in this header was wrong).
+#   Tapping it asks first (askBeforeRemove defaults true,
+#   NeoState.kt:892): dialog title "Remove download?", body
 #   `Remove "1MB.zip" from the list?`, confirm "Remove"
 #   (NeoDmApp.kt). Removing a RUNNING download is the UI's cancel
 #   path — there is NO separate "Cancel" label anywhere in the
 #   app: the row menu has no cancel/delete, and the detail screen
 #   has only Pause/Resume + Remove. So "cancel" below = Remove
-#   while running.
+#   while running (or while failed, same button).
 # - Overflow menu (DownloadsScreen.kt Header, "More" content
 #   description): "Remove finished" removes ALL finished rows —
 #   the fallback path when the 1 MB file finished before Remove.
@@ -90,9 +92,10 @@
 # - Still running -> pause/resume exercised, then Remove cancels
 #   1MB.zip from the detail screen (path A, selective: pdf.pdf
 #   stays).
-# - Already finished -> pause block skipped, detail has no Remove
-#   button, the "Remove finished" overflow path removes the row
-#   (path B).
+# - Already completed -> pause block skipped, detail has no Remove
+#   button (COMPLETED rows get none — FAILED rows DO get one, so a
+#   failed row takes path A, not this one), the "Remove finished"
+#   overflow path removes the row (path B).
 # Either way the final assert is the same: "1MB.zip" is gone from
 # the list. If the pause block was skipped, pause/resume is
 # UNPROVEN by this run (the screenshot + log show which branch
@@ -258,10 +261,20 @@ name: 08 - Downloads manage - queue, pause, resume, remove
 # (MainActivity.kt: Detail route via onDownloadClick).
 - tapOn: "1MB.zip"
 - waitForAnimationToEnd
-# CANCEL path A — 1MB.zip still active: detail shows "Remove".
-# Confirm the "Remove download?" dialog; removal navigates back
-# to the Downloads list (MainActivity.kt: "remove also navigates
-# back"). Selective: pdf.pdf must still be listed afterwards.
+# CANCEL path A — detail shows "Remove" (active OR failed row —
+# run 6: the row was FAILED and Remove was still shown, so this
+# branch ran on a failed row). Confirm the "Remove download?"
+# dialog; removal navigates back to the Downloads list
+# (MainActivity.kt: "remove also navigates back"). Selective:
+# pdf.pdf must still be listed afterwards.
+# F13 (E2E run 6, app-side P0, CI-fix-32): in run 6 the Remove tap
+# landed exactly on the enabled button — hierarchy-proven, tap at
+# (152,368) inside the clickable button bounds [107,344][197,392],
+# no overlay in the way, settled screen — and the dialog NEVER
+# opened (assert failed after 17.2 s; row not removed either).
+# That is an app bug, NOT a flow defect: do NOT work around it
+# here. This dialog assert is the correct test for F13 and must
+# keep failing until the app lane fixes it.
 - runFlow:
     when:
       visible: "Remove"
@@ -275,7 +288,7 @@ name: 08 - Downloads manage - queue, pause, resume, remove
       - waitForAnimationToEnd
       - assertNotVisible: "1MB.zip"
       - assertVisible: "pdf.pdf"
-# CANCEL path B — 1MB.zip already finished: the detail screen has
+# CANCEL path B — 1MB.zip already completed: the detail screen has
 # no Remove button, so path A was skipped and the row is still on
 # the list. Go back, then clear it with the overflow menu's
 # "Remove finished" (removes ALL finished rows — pdf.pdf may go

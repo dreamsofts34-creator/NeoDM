@@ -71,7 +71,7 @@ class OkHttpProbeClient(
                 return failureResult(currentUrl, trail, "TLS_ERROR")
             } catch (_: IOException) {
                 // Transport failure with no response → HEAD fallback once.
-                return headFallback(currentUrl, trail)
+                return headFallback(currentUrl, trail, currentHeaders)
             }
             response.use { res ->
                 val status = res.code
@@ -98,7 +98,7 @@ class OkHttpProbeClient(
                     return@repeat
                 }
                 if (status == 405) {
-                    return headFallback(currentUrl, trail)
+                    return headFallback(currentUrl, trail, currentHeaders)
                 }
                 return buildResult(currentUrl, trail, res)
             }
@@ -106,10 +106,21 @@ class OkHttpProbeClient(
         return failureResult(currentUrl, trail, "TOO_MANY_REDIRECTS")
     }
 
-    /** HEAD fallback: headers only, range support never proven by HEAD. */
-    private fun headFallback(url: String, trail: List<RedirectHop>): ProbeResult {
-        val request = Request.Builder().url(url).head()
-            .header("Accept-Encoding", "identity").build()
+    /**
+     * HEAD fallback: headers only, range support never proven by HEAD.
+     *
+     * CI-fix-32 (F09): the fallback used to build a BARE request — no
+     * User-Agent, no Referer, no Accept — so a host that 403s bare
+     * requests (thinkbroadband: UA-less → 403) failed the fallback
+     * even when the ranged GET's headers would have succeeded. The
+     * caller's headers travel here too (already stripped of
+     * Authorization/Cookie on cross-host hops by the caller).
+     */
+    private fun headFallback(url: String, trail: List<RedirectHop>, headers: Map<String, String>): ProbeResult {
+        val builder = Request.Builder().url(url).head()
+            .header("Accept-Encoding", "identity")
+        for ((name, value) in headers) builder.header(name, value)
+        val request = builder.build()
         val response = try {
             client.newCall(request).execute()
         } catch (e: ProxyUnreachableException) {

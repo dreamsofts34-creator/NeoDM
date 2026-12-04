@@ -3026,6 +3026,15 @@ class EngineImpl(
                 "core-engine", "WORKER_FAILED", "REPORTED",
                 "${e::class.simpleName}: ${e.message}".take(200),
             )
+            // CI-fix-32 (F09 P0): the HealLog entry above never reaches
+            // logcat — run 6 proved a worker can die before any
+            // transfer log with nothing in logcat at all (the StatFs
+            // throw on the never-created parts/ dir). Mirror the cause
+            // to logcat so the failure is diagnosable live.
+            healLog.logDiagnostic(
+                "NeoDM/worker",
+                "reason=WORKER_FAILED exception=${e::class.simpleName}: ${e.message}".take(200),
+            )
             val row = runCatching { repository.get(id) }.getOrNull()
             if (row != null && !DownloadStateMachine.isTerminal(row.status)) {
                 val reason = if (e is IOException && e.message?.contains("injected: db open") == true) {

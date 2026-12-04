@@ -367,4 +367,32 @@ class ProbeTest {
         assertNull(result.httpStatus)
         assertEquals("NETWORK_ERROR", result.failureReason)
     }
+
+    // CI-fix-32 (F09): the HEAD fallback used to build a BARE request —
+    // no User-Agent, no Referer, no Accept — so a host that 403s bare
+    // requests failed the fallback even when the ranged GET's headers
+    // would have succeeded. The caller's headers travel here too.
+    @Test
+    fun `HEAD fallback carries the probe headers`() = runTest {
+        val factory = FakeFactory { req ->
+            if (req.method == "GET") throw java.io.IOException("no route")
+            response(req, 200, mapOf("Content-Length" to "424"))
+        }
+        val result = OkHttpProbeClient(factory).probe(
+            "http://h.test/file.bin",
+            mapOf(
+                "User-Agent" to "TestUA/1.0",
+                "Referer" to "http://h.test/page",
+                "Accept" to "*/*",
+            ),
+        )
+        assertNull(result.failureReason)
+        assertEquals(424L, result.totalBytes)
+        assertEquals(2, factory.requests.size)
+        val head = factory.requests[1]
+        assertEquals("HEAD", head.method)
+        assertEquals("TestUA/1.0", head.header("User-Agent"))
+        assertEquals("http://h.test/page", head.header("Referer"))
+        assertEquals("*/*", head.header("Accept"))
+    }
 }

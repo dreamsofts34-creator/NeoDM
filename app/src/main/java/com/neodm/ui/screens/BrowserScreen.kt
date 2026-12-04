@@ -546,7 +546,17 @@ private fun ShortcutRow(state: NeoState) {
                             )
                         }
                     }
-                    Text(name, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // CI-fix-32 (UI-8): long names step the label down
+                    // instead of ellipsizing — "SourceForge" (11 chars)
+                    // never showed in full at 12sp on a 320dp screen
+                    // (tile ≈70dp, the name needs ≈77dp), so it read
+                    // "SourceFor…". Over 9 chars the label drops to
+                    // 10.5sp, which fits 11 chars in the tile; the
+                    // ellipsis stays as the fallback for arbitrarily
+                    // long custom names. (Material 3: keep the label
+                    // legible — never below ~10sp for a tile label.)
+                    val labelSize = if (name.length > 9) 10.5.sp else 12.sp
+                    Text(name, fontSize = labelSize, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             // The real "Add" tile (opens the shortcut editor).

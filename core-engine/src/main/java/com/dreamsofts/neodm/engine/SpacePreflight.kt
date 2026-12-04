@@ -47,13 +47,31 @@ class AndroidSpacePreflight(
     override fun check(partDir: File, totalBytes: Long?): PreflightResult {
         if (totalBytes == null) return PreflightResult.UnknownLength
         val required = totalBytes.timesTwoSaturating()
-        val available = android.os.StatFs(partDir.path).availableBytes
+        // CI-fix-32 (F09 P0): StatFs throws IllegalArgumentException
+        // when the directory does not exist — and the engine's parts/
+        // dir is only created by SegmentWriter.open(), which runs AFTER
+        // this preflight. A fresh install therefore failed every worker
+        // with WORKER_FAILED before any byte moved (E2E run 6: probe
+        // 206, no Started: line, no transfer log). Create the dir
+        // first; if stat still fails, fail OPEN — the writer surfaces
+        // real I/O errors as PART_OPEN_FAILED.
+        val available = availableBytesOrNull(partDir)
+            ?: return PreflightResult.UnknownLength
         return if (available >= required) PreflightResult.Ok
         else PreflightResult.Insufficient(required, available)
     }
 
     override fun availableBytes(partDir: File): Long =
-        android.os.StatFs(partDir.path).availableBytes
+        availableBytesOrNull(partDir) ?: Long.MAX_VALUE
+
+    private fun availableBytesOrNull(partDir: File): Long? {
+        return try {
+            partDir.mkdirs()
+            android.os.StatFs(partDir.path).availableBytes
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
 
     override fun reserve(partFile: File, bytes: Long): Boolean {
         if (bytes <= 0) return true

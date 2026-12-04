@@ -70,6 +70,21 @@
 #   history it lists "Example Domain", but that duplicates the
 #   History-screen proof and its empty state ("No recent pages
 #   yet") no longer applies once a page has been visited.
+# S-13 (E2E run 6, CI-fix-32): the shortcut row holds SEVEN
+# built-ins (ShortcutUrls, NeoState.kt:561: Wikipedia, Archive,
+# GitHub, F-Droid, SourceForge, Mozilla, Ubuntu) plus the "Add"
+# tile = 8 tiles; each tile is maxWidth/4, so "Add" is FOUR tiles
+# (280px) from rest, not the 5th tile as this header used to say.
+# A single from-element LEFT swipe travels only from the anchor's
+# centre to 10% of screen width (Maestro source, verified
+# 2026-12-04: Orchestra.swipeCommand -> Maestro.swipe(direction,
+# startPoint) -> AndroidDriver.swipe(elementPoint, LEFT) ->
+# `input swipe <x> <y> 32 <y> 400`), i.e. 233px from F-Droid at
+# x=265 — and the CI-fix-31 snap-to-start fling then settles the
+# row at the nearest tile start (210), so "Add" never comes into
+# view. Hence TWO swipes below: F-Droid first (0 -> 210), then
+# Ubuntu — the rightmost tile after the first swipe — which carries
+# the row to the 280 max and "Add" fully into view.
 appId: com.dreamsofts.neodm
 name: 07 - Bookmarks, history, new-tab page
 ---
@@ -149,34 +164,49 @@ name: 07 - Bookmarks, history, new-tab page
 - waitForAnimationToEnd
 - assertVisible: "Search Google or type URL"
 - assertVisible: "Incognito"
-# The "Add" tile is the 5th shortcut tile — four tiles fill the row,
-# so it starts exactly at the right edge, fully hidden at rest (run 3).
-# S-8 (E2E run 4): scrollUntilVisible "Add" LEFT timed out — TWO
-# defects, not one. (a) Direction: scrollUntilVisible's direction
-# names where the hidden content IS (docs.maestro.dev/reference/
-# commands-available/scrolluntilvisible.md + examples/recipes/
-# custom-scrolling-for-screen-fragments.md: DOWN swipes UP from
-# screen centre), so right-side content needs RIGHT, not LEFT.
-# (b) Ancestor: scrollUntilVisible swipes from the SCREEN CENTRE,
-# but the shortcut row sits at ~73% height (shot 07) — the swipe
-# misses the horizontal row entirely and lands on the static NTP
-# header / vertical scroller (same docs recipe: "If the center of
-# your screen isn't scrollable, the native command will simply tap
-# a static element repeatedly"). So a direction flip alone cannot
-# fix it: the gesture must land ON the row. The row's testTag
-# "shortcutRow" is NOT usable as a swipe `from:` id
-# (core-selectors.md: Compose testTags are discoverable as IDs
-# only with testTagsAsResourceId = true, which the app does not
-# set), so the swipe anchors on the rightmost visible tile
-# ("F-Droid") instead — `from:` takes any element selector
-# (swipe.md), and the swipe starts at that tile's centre. Direction
-# LEFT is the FINGER's direction for swipe (swipe.md table: LEFT
-# starts at 90% width and ends at 10% width): the finger moves
-# left, the row content moves left, and the right-side "Add" tile
-# comes into view.
+# S-13 (E2E run 6, CI-fix-32): the single-swipe version of this
+# step failed — the row ended tile-aligned at offset 210 with
+# "Add" still off-screen (failure hierarchy: F-Droid, SourceForge,
+# Mozilla, Ubuntu visible; "Add" not composed). Root cause, three
+# facts, all verified: (a) the row holds EIGHT tiles, not five —
+# seven built-ins (Wikipedia, Archive, GitHub, F-Droid, SourceForge,
+# Mozilla, Ubuntu) plus "Add" — so "Add" sits FOUR tiles (280px)
+# from rest, not one; the old "5th tile" claim in this file was
+# stale. (b) A from-element LEFT swipe travels only from the
+# anchor's centre to 10% of screen width (Maestro source, verified
+# 2026-12-04: Orchestra.swipeCommand -> Maestro.swipe(direction,
+# startPoint) -> AndroidDriver.swipe(elementPoint, LEFT) ->
+# `input swipe <x> <y> 32 <y> 400`): from F-Droid at x=265 that is
+# 233px, short of the 280px needed. (c) The CI-fix-31 snap-to-start
+# fling then settles the row at the nearest tile start (210), so
+# the shortfall is kept, not recovered. Fix: TWO swipes — F-Droid
+# first (0 -> 210), then Ubuntu, the rightmost tile after the first
+# swipe (210 -> 280 max, "Add" fully into view). If the first swipe
+# ever lands at 280 directly, the second is a no-op (row already at
+# max) and the assert still passes. scrollUntilVisible is still
+# unusable here: it swipes from the SCREEN CENTRE, but the row sits
+# at ~73% height, so the gesture misses the row (S-8, run 4); and
+# the row's testTag "shortcutRow" is NOT usable as a swipe `from:`
+# id (Compose testTags are discoverable as IDs only with
+# testTagsAsResourceId = true, which the app does not set).
+# The swipe anchors on a visible tile (`from:` takes any element
+# selector, swipe.md), and the swipe starts at that tile's centre.
+# Direction LEFT is the FINGER's direction for swipe: the finger
+# moves left, the row content moves left, and the right-side tiles
+# come into view.
 - swipe:
     from:
       text: "^F-Droid$"
+    direction: LEFT
+- waitForAnimationToEnd
+# Second swipe (S-13): Ubuntu is the rightmost tile once the row
+# rests at 210 — from its centre (x=265) the LEFT swipe travels
+# another 233px, past the 280 max, so the row clamps at 280 and
+# "Add" is fully visible. (At 280 Ubuntu sits at x=195, so even if
+# the first swipe overshoots to 280 this swipe is harmless.)
+- swipe:
+    from:
+      text: "^Ubuntu$"
     direction: LEFT
 - waitForAnimationToEnd
 - assertVisible:

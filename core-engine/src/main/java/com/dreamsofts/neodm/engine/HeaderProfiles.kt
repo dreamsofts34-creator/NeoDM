@@ -88,6 +88,16 @@ object HeaderProfiles {
             // real browser UA, so it is kept over the fallback.
             fallbackUserAgent?.takeIf { it.isNotBlank() }?.let { headers["User-Agent"] = it }
         }
+        // CI-fix-32 (F09): a browser-like Accept — OkHttp sends none,
+        // and a host that 403s bare requests (thinkbroadband: UA-less
+        // → 403 from this VM) may also key on Accept; the WebView's own
+        // request (full browser header set) succeeds. Only when neither
+        // the page's stored headers nor the row/rule carry one — an
+        // explicit value is never overwritten. "*/*" is the honest
+        // generic value for a download (any bytes).
+        if (headers.keys.none { it.equals("Accept", ignoreCase = true) }) {
+            headers["Accept"] = "*/*"
+        }
         val cookieRef = row.cookieRef?.takeIf { it.isNotBlank() }
         if (cookieRef != null && credentialStore != null) {
             val value = credentialStore.resolve(CredentialRef(cookieRef))

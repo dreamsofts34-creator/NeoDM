@@ -1,5 +1,7 @@
 package com.dreamsofts.neodm.browser.adblock
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -159,20 +161,41 @@ class FilterEngineTest {
 
     @Test
     fun `request during recompile uses the old generation`() {
-        val engine = engineWith(base = "||old.example.com^\n")
-        val before = engine.completedBaseGeneration
-        // Start an async recompile with a new list; the current
-        // generation must still be the old one until it completes.
-        engine.baseStore.compileAsync(listOf("base" to "||new.example.com^\n"))
-        assertEquals(before, engine.completedBaseGeneration)
-        assertTrue(engine.decide(request("https://old.example.com/x.js")) is FilterDecision.Blocked)
-        // Wait for the compile to finish (single-thread executor, fast).
-        val deadline = System.currentTimeMillis() + 5_000
-        while (engine.completedBaseGeneration == before && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10)
+        // The recompile must be provably in-flight when the
+        // old-generation assertions run. A 1-rule list compiles in
+        // microseconds, so asserting right after compileAsync() is a
+        // scheduling race: on a fast runner the compile thread
+        // finishes first and completedBaseGeneration is already the
+        // new generation (CI run 47242905273: expected 1, was 2).
+        // Hold the store's single-thread executor behind a latch so
+        // the compile task cannot start until this test releases it.
+        val gate = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "neodm-filter-base-test").apply { isDaemon = true }
         }
-        assertTrue(engine.completedBaseGeneration > before)
-        assertTrue(engine.decide(request("https://new.example.com/x.js")) is FilterDecision.Blocked)
-        assertTrue(engine.decide(request("https://old.example.com/x.js")) is FilterDecision.Allowed)
+        val engine = FilterEngine(baseStore = CompiledFilterStore("base", executor))
+        try {
+            engine.baseStore.compileNow(listOf("base" to "||old.example.com^\n"))
+            val before = engine.completedBaseGeneration
+            // Occupy the compile thread; the async recompile queues behind it.
+            executor.execute { gate.await() }
+            // Start an async recompile with a new list; the current
+            // generation must still be the old one until it completes.
+            engine.baseStore.compileAsync(listOf("base" to "||new.example.com^\n"))
+            assertEquals(before, engine.completedBaseGeneration)
+            assertTrue(engine.decide(request("https://old.example.com/x.js")) is FilterDecision.Blocked)
+            // Release the compile thread and wait for the compile to finish.
+            gate.countDown()
+            val deadline = System.currentTimeMillis() + 5_000
+            while (engine.completedBaseGeneration == before && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10)
+            }
+            assertTrue(engine.completedBaseGeneration > before)
+            assertTrue(engine.decide(request("https://new.example.com/x.js")) is FilterDecision.Blocked)
+            assertTrue(engine.decide(request("https://old.example.com/x.js")) is FilterDecision.Allowed)
+        } finally {
+            gate.countDown()
+            engine.baseStore.shutdown()
+        }
     }
 }

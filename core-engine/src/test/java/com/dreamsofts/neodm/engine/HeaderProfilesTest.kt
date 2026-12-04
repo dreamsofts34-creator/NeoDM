@@ -70,4 +70,24 @@ class HeaderProfilesTest {
         assertEquals("PageUA/3.0", headers["User-Agent"])
         assertTrue(headers.keys.count { it.equals("User-Agent", ignoreCase = true) } == 1)
     }
+
+    // CI-fix-32 (F09): the Accept default — OkHttp sends no Accept, and
+    // a host that 403s bare requests may also key on it (the WebView's
+    // own request, with a full browser header set, succeeds where the
+    // engine's bare request 403s). The default is "*/*"; an explicit
+    // stored Accept is never overwritten.
+
+    @Test
+    fun `Accept defaults to star-slash-star when absent`() = runTest {
+        val headers = HeaderProfiles.headersFor(entity(userAgent = null), null, null, browserUa)
+        assertEquals("*/*", headers["Accept"])
+    }
+
+    @Test
+    fun `stored page Accept is kept over the default`() = runTest {
+        val stored = HeaderProfiles.encodeAdditionalHeaders(mapOf("Accept" to "text/html"))
+        val headers = HeaderProfiles.headersFor(entity(userAgent = null, additionalHeadersJson = stored), null, null, browserUa)
+        assertEquals("text/html", headers["Accept"])
+        assertTrue(headers.keys.count { it.equals("Accept", ignoreCase = true) } == 1)
+    }
 }

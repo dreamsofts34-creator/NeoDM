@@ -115,6 +115,7 @@ import com.dreamsofts.neodm.neo.StoragePermissionGate
 import com.dreamsofts.neodm.neo.ShortcutStore
 import com.dreamsofts.neodm.neo.collectNeoSettingsSync
 import com.neodm.ui.NeoDmApp
+import com.neodm.ui.RemoveDownloadDialog
 import com.neodm.ui.model.FeedMedia
 import com.neodm.ui.model.FileChooserSource
 import com.neodm.ui.model.NavTab
@@ -1559,6 +1560,14 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
+                // CI-fix-32 (F13 P0): the "Remove download?" dialog
+                // lives at the Activity root, next to the NavHost — NOT
+                // inside NeoDmApp, which is only composed in the
+                // Downloads route. Remove on the Detail screen used to
+                // set pendingRemoveId with nothing ever rendering it
+                // (run 6, flow 08). Composed here it appears from any
+                // destination (Downloads list, Detail, or elsewhere).
+                RemoveDownloadDialog(neoState)
                 // Phase 3.9 (T066): first-run onboarding overlay — a
                 // full-screen cover (background = theme background) so
                 // the list and bottom bar never show through it. The
