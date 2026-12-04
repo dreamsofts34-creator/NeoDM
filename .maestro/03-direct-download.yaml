@@ -80,6 +80,14 @@
 #
 # TIMEOUTS: editor wait 60 s, Downloads-list wait 120 s (ARM
 # translation on the x86_64 emulator is slow).
+#
+# CI-fix-31 (F12 hardening): after Start the flow waits for the
+# editor to actually close (extendedWaitUntil notVisible "^Start$",
+# bounded 15 s) before tapping Downloads — a stuck or re-opened
+# editor fails loudly there instead of at a confusing downstream
+# tap. "^Start$" is editor-only here (no "Start" node on the
+# browser/Downloads screens; the warn dialog's confirm is
+# "Download").
 appId: com.dreamsofts.neodm
 name: 03 - Direct download via omnibox
 ---
@@ -114,6 +122,20 @@ name: 03 - Direct download via omnibox
 - tapOn:
     text: "^Start$"
 - waitForAnimationToEnd
+# CI-fix-31 (F12 hardening): the editor must actually be closed
+# before the flow drives on — wait for its "Start" button to
+# disappear (bounded 15 s, so a stuck or re-opened editor fails
+# loudly HERE instead of at the Downloads tap). "^Start$" is
+# editor-only in this flow: the mobile-data warn dialog's confirm
+# is "Download", not "Start", and no "Start" node exists on the
+# browser / Downloads screens. The settle + re-assert catches a
+# fast re-open (run 5: the editor re-opened ~0.55 s after the
+# failure).
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
 # Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
 # emulator's active transport is not Wi-Fi. Conditional per the
 # official Maestro conditions doc; skipped harmlessly otherwise.

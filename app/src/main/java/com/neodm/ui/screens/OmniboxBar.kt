@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +59,8 @@ import com.neodm.ui.theme.Neo
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -183,6 +186,7 @@ fun OmniboxBar(
     val shape = RoundedCornerShape(31.dp)
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     // The live URL (page) or empty (home). Re-synced when the page URL
     // changes while the field is NOT focused (a navigation must not
     // clobber text the user is typing).
@@ -347,6 +351,29 @@ fun OmniboxBar(
                                 ?.takeIf { it.isNotEmpty() }
                             // Select all on focus (Chrome-like: one tap replaces the URL).
                             field = field.copy(selection = TextRange(0, field.text.length))
+                            // CI-fix-31 (S-11): the tap that gains focus
+                            // ALSO places the cursor where it lands (on
+                            // tap-up, after onFocusChanged runs) — run 5
+                            // proved the immediate select-all above is
+                            // overwritten: a centre tap left the cursor
+                            // after "https://" and inputText inserted
+                            // mid-string ("https://https//www.wikipedia
+                            // .orgexample.com/"). Re-apply the full
+                            // selection once the tap has settled. The
+                            // text-unchanged guard keeps a fast typist's
+                            // keystrokes intact: typing replaces the
+                            // selection, so the guard only skips when
+                            // the user already started typing. A second
+                            // tap after this still places the cursor
+                            // (Chrome's behaviour — only the focus-gain
+                            // tap selects all).
+                            val textAtFocus = field.text
+                            scope.launch {
+                                delay(150)
+                                if (focused && field.text == textAtFocus) {
+                                    field = field.copy(selection = TextRange(0, field.text.length))
+                                }
+                            }
                             if (field.text.isNotBlank()) {
                                 suggestions = state.omniboxSuggestions(field.text)
                             }

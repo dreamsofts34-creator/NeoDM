@@ -92,6 +92,41 @@ class BrowserRefreshCoordinatorTest {
     }
 
     @Test
+    fun sessionForUrlFindsSessionOnAnotherTab() = runTest {
+        // CI-fix-31 (F12-P0): the refresh tab's listener can fire
+        // before its tab switch lands, so the hand-off's tab lookup
+        // misses — the URL lookup is the fallback that still routes
+        // the capture to the session (run 5: the refresh tab loaded
+        // the file URL in the background and the editor re-opened).
+        val coordinator = BrowserRefreshCoordinator()
+        coordinator.openReferrerPage = { _, _ -> "tab-9" }
+        coordinator.openRefreshTabManually(entity())
+        val session = coordinator.sessionForUrl("https://cdn.example.com/old/file.zip")
+        assertEquals(7L, session?.downloadId)
+        assertEquals("tab-9", session?.tabId)
+    }
+
+    @Test
+    fun sessionForUrlReturnsNullForUnknownUrl() = runTest {
+        val coordinator = BrowserRefreshCoordinator()
+        coordinator.openReferrerPage = { _, _ -> "tab-9" }
+        coordinator.openRefreshTabManually(entity())
+        assertNull(coordinator.sessionForUrl("https://cdn.example.com/other/file.zip"))
+        assertNull(coordinator.sessionForUrl("https://example.com/page"))
+    }
+
+    @Test
+    fun sessionForUrlMatchesAttachmentUrlNotReferer() = runTest {
+        // The attachment URL is the OLD row's URL; the referer page
+        // is a different URL. A capture for the referer must NOT
+        // match the session — only the file URL itself does.
+        val coordinator = BrowserRefreshCoordinator()
+        coordinator.openReferrerPage = { _, _ -> "tab-9" }
+        coordinator.openRefreshTabManually(entity())
+        assertNull(coordinator.sessionForUrl("https://example.com/page"))
+    }
+
+    @Test
     fun openRefreshTabManuallyReturnsNullWhenTabCannotOpen() = runTest {
         assertNull(BrowserRefreshCoordinator().openRefreshTabManually(entity()))
     }

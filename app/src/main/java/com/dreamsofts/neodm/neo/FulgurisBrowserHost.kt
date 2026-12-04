@@ -2577,9 +2577,27 @@ class FulgurisBrowserHost(
             //    [resolveRefreshCapture] (final re-audit F-1, 2026-12-03),
             //    so a worker-served fresh URL drains instead of fetching
             //    over plain HTTP.
+            // CI-fix-31 (F12-P0): fall back to the session for THIS
+            // url on any tab — the refresh tab's listener can fire
+            // before its tab switch lands, so currentTab() may still
+            // be the old tab. The session's own tab id is the tab
+            // the capture belongs to (see sessionForUrl). The session
+            // check stays first: a pending engine refresh must never
+            // starve behind the editor dedupe below.
             val session = refreshCoordinator?.sessionForTab(tabId)
+                ?: refreshCoordinator?.sessionForUrl(request.url)
             if (session != null) {
-                resolveRefreshCapture(request, tabId, session, takePendingSwPreparedFor(request.url))
+                resolveRefreshCapture(request, session.tabId, session, takePendingSwPreparedFor(request.url))
+                return
+            }
+            // CI-fix-31 (F12-P0): a second hand-off for the URL the
+            // editor already shows is a duplicate, never a new
+            // download — the listener can re-fire for the same URL
+            // (the refresh tab re-loading it, a double tap) while the
+            // editor is still open for it. Re-opening would reset
+            // the user's edits and re-offer the same file.
+            if (state.downloadEditorTarget?.url == request.url) {
+                NeoLog.i(LogTags.BROWSER, "Download hand-off: duplicate for open editor, ignored: ${NeoLog.sanitizeUrl(request.url)}")
                 return
             }
             // 2. The SW Prepared for THIS url (SW trigger fix 2026-12-03,
@@ -3049,7 +3067,22 @@ class FulgurisBrowserHost(
     suspend fun openRefreshTab(refererUrl: String, info: BrowserDownloadInfo): String? {
         val tab = try {
             withContext(Dispatchers.Main.immediate) {
-                tabsManager.newTab(UrlInitializer(refererUrl), NewTabPosition.START_OF_TAB_LIST)
+                val created = tabsManager.newTab(UrlInitializer(refererUrl), NewTabPosition.START_OF_TAB_LIST)
+                // CI-fix-31 (F12-P0): the refresh tab MUST become the
+                // current tab — the hand-off resolves the refresh
+                // session by currentTab()'s id, and a background tab
+                // never becomes current on its own. Run 5 proved the
+                // miss: the transfer 403 opened the refresh tab in the
+                // background, the file URL re-fired DownloadListener,
+                // sessionForTab(old tab) was null, and the capture was
+                // treated as a brand-new download — the editor
+                // re-opened over the failed one. The switch is the
+                // same host pattern openTab uses (newTab + tabChanged,
+                // which foregrounds the tab's WebView and notifies the
+                // host); the referer page is the §10 flow's visible
+                // surface — the user taps the fresh link there.
+                tabsManager.tabChanged(tabsManager.indexOfTab(created), false, false)
+                created
             }
         } catch (e: Throwable) {
             NeoLog.e(LogTags.BROWSER, "Refresh tab creation failed: ${e.message} (${e.javaClass.simpleName})")

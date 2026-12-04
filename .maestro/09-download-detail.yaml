@@ -58,6 +58,14 @@
 #   are visible in the screenshot, which is the human check.
 # - Battery prompt "Keep downloads running" (UX-21) is dismissed
 #   with "Later" if it appears (see flow 03).
+#
+# CI-fix-31 (F12 hardening): after Start the flow waits for the
+# editor to actually close (notVisible "^Start$", bounded 15 s)
+# before tapping Downloads — a stuck or re-opened editor fails
+# loudly there instead of at a confusing downstream tap. "^Start$"
+# is editor-only here (no "Start" node on the browser/Downloads
+# screens; the warn dialog's confirm is "Download"). See flow 03's
+# header for the full note.
 appId: com.dreamsofts.neodm
 name: 09 - Download detail screen
 ---
@@ -92,6 +100,17 @@ name: 09 - Download detail screen
 - tapOn:
     text: "^Start$"
 - waitForAnimationToEnd
+# CI-fix-31 (F12 hardening): the editor must actually be closed
+# before the flow drives on — wait for its "Start" button to
+# disappear (bounded 15 s, so a stuck or re-opened editor fails
+# loudly HERE instead of at the Downloads tap). "^Start$" is
+# editor-only in this flow (see header). The settle + re-assert
+# catches a fast re-open (run 5: ~0.55 s after the failure).
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
 # Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
 # emulator's active transport is not Wi-Fi. Conditional per the
 # official Maestro conditions doc; skipped harmlessly otherwise.

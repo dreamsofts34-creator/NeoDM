@@ -141,6 +141,12 @@ class EngineTestKit(
      * journal snapshot (null = no snapshot writes or rebuilds).
      */
     var healLogSink: HealLogSink? = null,
+    /**
+     * CI-fix-31 (F09): records the logcat diagnostics (probe /
+     * transfer lines, incl. the error-response evidence) for tests.
+     * Null = diagnostics are dropped, as before.
+     */
+    var logcatRecorder: ((String, String) -> Unit)? = null,
     var mirrorProvider: MirrorProvider? = null,
     /**
      * Phase 3.14 (T097): the per-site rule source behind the request
@@ -211,7 +217,7 @@ class EngineTestKit(
     }
     val healthBus = DefaultHealthBus(registry, onLog = { healthEvents.add(it) })
     /** Phase 2.12 test seam: a sink makes HealLog entries observable to the test. */
-    val healLog = HealLog(healLogSink)
+    val healLog = HealLog(healLogSink, logcatRecorder)
 
     /**
      * Phase 2.10 test seam: the probe base client, kept as a val so

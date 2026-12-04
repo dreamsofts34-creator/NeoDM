@@ -3,7 +3,6 @@ package com.dreamsofts.neodm.debug
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,7 +21,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.dreamsofts.neodm.data.HealLogDao
 import com.dreamsofts.neodm.data.HealLogEntity
@@ -255,6 +257,53 @@ fun SelfHealActivityScreen(
     }
 }
 
+/**
+ * CI-fix-31 (UI-6): the event + module line of a heal-entry card.
+ * A [Row] with `weight(1f)` on the event did the opposite of what
+ * was intended — the event took its full intrinsic width and the
+ * module was squeezed to ~18px ("MODULE_STARTfeature-extrac/tor",
+ * run 5). A [SubcomposeLayout] measures the module first, so it
+ * always keeps its intrinsic width; the event takes the remainder
+ * and ellipsizes. The module is capped at 80% of the row so a very
+ * long module name can never push the event off the row entirely.
+ */
+@Composable
+private fun EventModuleRow(entry: HealLogEntity) {
+    SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
+        val spacing = 12.dp.roundToPx()
+        val maxWidth = constraints.maxWidth
+        val moduleCap = (maxWidth * 0.8f).toInt()
+        val modulePlaceable = subcompose("module") {
+            Text(
+                text = entry.module,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // One line, never wrapped mid-word — a module name
+                // longer than the space left ellipsizes instead.
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+            )
+        }.first().measure(Constraints(maxWidth = moduleCap))
+        val moduleWidth = modulePlaceable.width
+        val eventWidth = (maxWidth - moduleWidth - spacing).coerceAtLeast(0)
+        val eventPlaceable = subcompose("event") {
+            Text(
+                text = entry.event,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }.first().measure(Constraints(maxWidth = eventWidth))
+        val height = maxOf(modulePlaceable.height, eventPlaceable.height)
+        layout(maxWidth, height) {
+            eventPlaceable.placeRelative(0, (height - eventPlaceable.height) / 2)
+            modulePlaceable.placeRelative(maxWidth - moduleWidth, (height - modulePlaceable.height) / 2)
+        }
+    }
+}
+
 @Composable
 private fun HealLogRowCard(entry: HealLogEntity, dateFormat: SimpleDateFormat) {
     Card(
@@ -266,21 +315,7 @@ private fun HealLogRowCard(entry: HealLogEntity, dateFormat: SimpleDateFormat) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = entry.event,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = entry.module,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            EventModuleRow(entry)
             Text(
                 text = dateFormat.format(Date(entry.ts)),
                 style = MaterialTheme.typography.labelMedium,

@@ -28,21 +28,31 @@
 #   visible; the page variant's placeholder is "Search or type a
 #   URL", OmniboxBar.kt, shown only when the field is empty).
 #   S-7 (E2E run 4): the full "https://example.com" NEVER matches —
-#   the BasicTextField node text is TRUNCATED to the visible
-#   "https://examp…" (shot 06), so the tap must match the visible
-#   prefix with a wildcard. The field has NO testTag and NO
-#   contentDescription in source (OmniboxBar.kt — the lock /
-#   "Site info" button is the only labelled neighbour, and tapping
-#   it opens the site-info sheet, not the field), so the
-#   visible-text wildcard is the only stable selector.
-#   "^https://examp.*$" is unique on screen: page body text never
-#   contains "https://examp".
-#   Focus selects all (OmniboxBar.kt: "Select all on focus
-#   (Chrome-like: one tap replaces the URL)"), so inputText after
-#   the tap replaces the URL instead of appending. (The focus
+#   the field text is "https://example.com/" (trailing slash; the
+#   run-5 failure hierarchy shows the EditText node holding the
+#   full URL) and Maestro full-matches text, so the tap must match
+#   a prefix with a wildcard. (The run-4 "truncated node text"
+#   reading was wrong: the SCREENSHOT showed "https://examp…" —
+#   visual ellipsis — but the node text is the full URL.) The field
+#   has NO testTag and NO contentDescription in source
+#   (OmniboxBar.kt — the lock / "Site info" button is the only
+#   labelled neighbour, and tapping it opens the site-info sheet,
+#   not the field), so the visible-text wildcard is the only stable
+#   selector. "^https://examp.*$" is unique on screen: page body
+#   text never contains "https://examp".
+#   S-11 (E2E run 5): focus selects all IN CODE (OmniboxBar.kt:348,
+#   "Select all on focus (Chrome-like: one tap replaces the URL)"),
+#   but run 5 PROVED typing still inserts mid-string: the tap
+#   places the cursor where it lands (centre tap -> cursor after
+#   "https://"), so inputText produced the mangled URL
+#   "https://https//www.wikipedia.orgexample.com/" and
+#   ERR_NAME_NOT_RESOLVED. The flow therefore clears the field
+#   explicitly — right-edge tap so the cursor lands at the END,
+#   eraseText, prove empty via the placeholder — and asserts the
+#   exact field text before Enter; see the steps below. (The focus
 #   also opens the history dropdown — history now holds
-#   example.com — but typing replaces the selection and Enter
-#   submits the typed text, as in flow 02.)
+#   example.com — but after the explicit clear the field holds
+#   only the typed text, and Enter submits it, as in flow 02.)
 # - "Wikipedia" — the heading of https://www.wikipedia.org, the
 #   second page loaded in tab 1 so Back / Forward have somewhere
 #   to go (example.org would be useless here: its <h1> is also
@@ -170,12 +180,54 @@ name: 06 - Multi-tab switch, back/forward, close
 - extendedWaitUntil:
     visible: "Example Domain"
     timeout: 60000
-# S-7 (E2E run 4): the omnibox node text is truncated to the
-# visible "https://examp…" — tap the visible prefix, never the
-# full URL (see header).
+# S-11 (E2E run 5): the S-7 tap focuses the field WITH the old URL
+# still in it, and inputText INSERTS instead of replacing — run 5
+# submitted "https://https//www.wikipedia.orgexample.com/" (the
+# centre tap left the cursor after "https://") and the tab landed
+# on ERR_NAME_NOT_RESOLVED. Clear explicitly and PROVE it before
+# typing: tap at the field's RIGHT edge (point 99% — the run-5
+# hierarchy shows the EditText spanning [122,62][218,110], its right
+# edge is the text's end) so the cursor lands at the END of the URL
+# — a centre tap leaves it mid-string, where eraseText can only
+# delete the text BEFORE it — then erase the whole field (64 > the
+# 20-char "https://example.com/"; eraseText on an empty field is a
+# no-op, so overshooting is safe). The 1-char tail guard below
+# covers the case where the cursor lands one glyph short of the
+# end. Then assert the page-variant placeholder is back — it renders
+# only when the field is empty (OmniboxBar.kt decorationBox) — and
+# only then type. Assert the field text BEFORE Enter: the node text
+# is the FULL field text (run-5 hierarchy: EditText held
+# "https://example.com/"), so the full target URL must match and
+# the old URL must be gone; a leftover tail fails loudly here
+# instead of submitting a mangled URL.
+# eraseText: Maestro 2.13.0 command, erases N chars from the
+# focused field (default 50 if no count is given).
 - tapOn:
     text: "^https://examp.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- waitForAnimationToEnd
+# 1-char tail guard: if the cursor landed one glyph short of the
+# end, the field still holds "/" — tap it at its right edge and
+# erase again. No-op (skipped) when the field is already empty:
+# no "/" node exists then. Only a 1-char tail is guarded: the 99%
+# tap puts the cursor at the end, so a longer tail would mean the
+# tap itself missed, and the placeholder assert below must fail
+# loudly rather than paper over it.
+- runFlow:
+    when:
+      visible: "^/$"
+    commands:
+      - tapOn:
+          text: "^/$"
+          point: "99%, 50%"
+      - eraseText: 64
+- assertVisible: "Search or type a URL"
 - inputText: "https://www.wikipedia.org"
+- assertVisible:
+    text: "^https://www\\.wikipedia\\.org$"
+- assertNotVisible:
+    text: "^https://examp.*$"
 - pressKey: enter
 - extendedWaitUntil:
     visible: "Wikipedia"

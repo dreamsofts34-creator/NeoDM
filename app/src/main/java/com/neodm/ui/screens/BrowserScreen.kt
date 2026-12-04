@@ -7,8 +7,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +56,7 @@ import com.neodm.ui.model.NeoState
 import com.neodm.ui.model.SubPage
 import com.neodm.ui.model.hostOf
 import com.neodm.ui.theme.Neo
+import kotlinx.coroutines.delay
 
 /**
  * THE browser screen (spec 016, §3 — one persistent screen, the 1DM
@@ -464,62 +469,103 @@ private fun ShortcutRow(state: NeoState) {
         // edge on the owner's phone (Beta.2). The tile's own circle
         // is centred with ~5dp margins, so edge-to-edge tiles still
         // read as padded.
+        // CI-fix-31 (UI-7): the row is a LazyRow with a snap-to-start
+        // fling — a free-scrolling Row can rest mid-tile after a
+        // swipe (run 5, flow 07: the LEFT swipe on F-Droid left the
+        // row ~7–13px off, so the SourceForge circle and its "S…"
+        // label were clipped at the card's left edge). Snapping to
+        // the tile start means the row always rests with a tile
+        // flush at the left edge, never half a tile. There is
+        // deliberately NO end spacer: with the old 6dp spacer the max
+        // scroll (286) missed the tile grid, so a swipe to the end
+        // could rest 3–6px off a tile start; without it the max
+        // scroll is exactly a tile start (280) and the last tile is
+        // still fully visible, flush at the row's right edge.
         val itemWidth = maxWidth / 4
         val shortcuts = state.allShortcuts()
-        Row(Modifier.horizontalScroll(rememberScrollState()).testTag("shortcutRow")) {
-            shortcuts.forEach { (name, url) ->
+        val listState = rememberLazyListState()
+        // CI-fix-31 (UI-7): snap to a tile start whenever scrolling
+        // settles. The snap fling only snaps after a FLING, so a slow
+        // drag + release left the row mid-tile (run 6: 3px off after
+        // two swipes, no fling to trigger the snap). Key the effect on
+        // the scroll offset itself (a snapshotFlow + debounce never
+        // fired in tests — the offset changes were coalesced past);
+        // once the offset has been still for 100ms, snap to the
+        // nearest tile start. A snap the fling already landed needs
+        // nothing. The snap is instant (scrollToItem): the correction
+        // is at most half a tile, and an animation here can stall
+        // behind the fling's own snap in tests.
+        val firstOffset = listState.firstVisibleItemScrollOffset
+        val firstIndex = listState.firstVisibleItemIndex
+        LaunchedEffect(firstOffset, firstIndex) {
+            if (firstOffset != 0) {
+                delay(100)
+                // Re-read: the offset may have moved on while waiting.
+                val offset = listState.firstVisibleItemScrollOffset
+                val index = listState.firstVisibleItemIndex
+                val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                if (offset != 0 && first != null) {
+                    val target = if (offset * 2 > first.size) index + 1 else index
+                    listState.scrollToItem(target.coerceIn(0, shortcuts.size))
+                }
+            }
+        }
+        LazyRow(
+            state = listState,
+            flingBehavior = rememberSnapFlingBehavior(listState, SnapPosition.Start),
+            modifier = Modifier.testTag("shortcutRow"),
+        ) {
+            items(shortcuts, key = { (_, url) -> url }) { (name, url) ->
                 val isCustom = state.customShortcuts.any { it.name == name }
-                key(url) {
-                    LaunchedEffect(url) { state.requestUrlFavicon(url, name) }
-                    val favicon = state.urlFavicons[url]
-                    Column(
-                        Modifier.width(itemWidth).clip(RoundedCornerShape(16.dp))
-                            .combinedClickable(
-                                onClick = { state.openUrl(url) },
-                                onLongClick = {
-                                    if (isCustom) state.removeCustomShortcut(name)
-                                },
-                            ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                LaunchedEffect(url) { state.requestUrlFavicon(url, name) }
+                val favicon = state.urlFavicons[url]
+                Column(
+                    Modifier.width(itemWidth).clip(RoundedCornerShape(16.dp))
+                        .combinedClickable(
+                            onClick = { state.openUrl(url) },
+                            onLongClick = {
+                                if (isCustom) state.removeCustomShortcut(name)
+                            },
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier.size(56.dp).clip(CircleShape).background(Neo.colors.panel),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            Modifier.size(56.dp).clip(CircleShape).background(Neo.colors.panel),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (favicon != null) {
-                                Image(
-                                    favicon, contentDescription = null,
-                                    modifier = Modifier.size(56.dp).clip(CircleShape),
-                                )
-                            } else {
-                                Text(
-                                    name.take(1), color = Neo.colors.onPanel, fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
+                        if (favicon != null) {
+                            Image(
+                                favicon, contentDescription = null,
+                                modifier = Modifier.size(56.dp).clip(CircleShape),
+                            )
+                        } else {
+                            Text(
+                                name.take(1), color = Neo.colors.onPanel, fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
-                        Text(name, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    Text(name, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             // The real "Add" tile (opens the shortcut editor).
-            Column(
-                Modifier.width(itemWidth).clip(RoundedCornerShape(16.dp))
-                    .clickable { state.shortcutEditorOpen = true },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    Modifier.size(56.dp).background(Neo.colors.tone, CircleShape),
-                    contentAlignment = Alignment.Center,
+            item(key = "add-shortcut") {
+                Column(
+                    Modifier.width(itemWidth).clip(RoundedCornerShape(16.dp))
+                        .clickable { state.shortcutEditorOpen = true },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("+", color = Neo.colors.pri, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Box(
+                        Modifier.size(56.dp).background(Neo.colors.tone, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("+", color = Neo.colors.pri, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text("Add", fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
-                Text("Add", fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
-            // End padding inside the scroll so the last tile is fully visible.
-            Spacer(Modifier.width(6.dp))
         }
     }
 }

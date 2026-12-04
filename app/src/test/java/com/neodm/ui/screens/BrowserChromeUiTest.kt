@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.core.app.ApplicationProvider
 import com.dreamsofts.neodm.ComponentActivityRule
 import com.dreamsofts.neodm.neo.HistoryEntry
@@ -477,13 +479,104 @@ class BrowserChromeUiTest {
         // The fifth tile starts at or beyond the scroll row's
         // right edge at rest — fully hidden, not half-visible.
         val rowBounds = composeRule.onNodeWithTag("shortcutRow").fetchSemanticsNode().boundsInRoot
+        // CI-fix-31 (UI-7): the row is a LazyRow now, so an
+        // off-screen tile is not composed at all — onAllNodes returns
+        // an empty list instead of a node with empty bounds. Same
+        // assertion, lazy-aware: no composed fifth tile may start
+        // inside the row.
+        val fifthNodes = composeRule.onAllNodesWithText("SourceForge").fetchSemanticsNodes()
+        for (node in fifthNodes) {
+            val bounds = node.boundsInRoot
+            assertTrue(bounds.isEmpty || bounds.left >= rowBounds.right - 0.5f)
+        }
+        // Scrolling the row brings the fifth tile in whole. The row
+        // is a LazyRow, so the off-screen tile is not composed at
+        // all — scroll the lazy list to its index first, then the
+        // tile exists and must sit whole inside the row.
+        composeRule.onNodeWithTag("shortcutRow").performScrollToIndex(4)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("SourceForge").assertIsDisplayed()
         val fifthBounds = composeRule.onNodeWithText("SourceForge").fetchSemanticsNode().boundsInRoot
-        // Fully hidden at rest: either the node has no on-screen
-        // bounds at all (not placed), or it starts at/past the row's
-        // right edge. A half-visible tile would have real bounds
-        // starting inside the row.
-        assertTrue(fifthBounds.isEmpty || fifthBounds.left >= rowBounds.right - 0.5f)
-        // Scrolling the row brings the fifth tile in whole.
-        composeRule.onNodeWithText("SourceForge").performScrollTo().assertIsDisplayed()
+        assertTrue(
+            "fifth tile must be whole after scrolling: $fifthBounds vs row $rowBounds",
+            fifthBounds.left >= rowBounds.left - 0.5f && fifthBounds.right <= rowBounds.right + 0.5f,
+        )
+    }
+
+    @Test
+    fun `shortcut row rests tile-aligned after a swipe (UI-7)`() {
+        // CI-fix-31 (UI-7): run 5, flow 07 — the LEFT swipe on
+        // F-Droid left the free-scrolling row ~7–13px off, so the
+        // SourceForge circle and label were clipped at the card's
+        // left edge. The row snaps to tile starts now: after a
+        // swipe, the leftmost visible tile is flush at the row's
+        // left edge, never mid-tile.
+        val state = ntpState()
+        composeRule.setContent { BrowserScreen(state) }
+        composeRule.waitForIdle()
+        val rowNode = composeRule.onNodeWithTag("shortcutRow")
+        rowNode.performTouchInput { swipeLeft() }
+        rowNode.performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        // The swipe moved the row: the fifth tile is visible now.
+        composeRule.onNodeWithText("SourceForge").assertIsDisplayed()
+        val rowBounds = rowNode.fetchSemanticsNode().boundsInRoot
+        val itemWidth = rowBounds.width / 4
+        val names = listOf(
+            "Wikipedia", "Archive", "GitHub", "F-Droid",
+            "SourceForge", "Mozilla", "Ubuntu", "Add",
+        )
+        // The leftmost visible label, and the left edge a
+        // tile-aligned row would put it at (its tile starts at the
+        // row's left edge, the label is centred in its tile).
+        fun leftmostLabel() = names.flatMap { name ->
+            composeRule.onAllNodesWithText(name).fetchSemanticsNodes()
+        }.map { it.boundsInRoot }
+            .filter { !it.isEmpty && it.right > rowBounds.left && it.left < rowBounds.right }
+            .minByOrNull { it.left }
+        fun isTileAligned(label: Rect) =
+            label.left >= rowBounds.left + (itemWidth - label.width) / 2 - 1f
+        // CI-fix-31: the snap fling settles asynchronously — the
+        // bounds read right after waitForIdle can catch the row
+        // mid-snap (3px off a tile boundary in the first run).
+        // Wait for the snap to land before measuring; if it never
+        // lands, the snap itself is broken and the wait times out.
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            val leftmost = leftmostLabel()
+            leftmost != null && isTileAligned(leftmost)
+        }
+        val leftmost = leftmostLabel()
+            ?: error("no shortcut label visible after the swipe")
+        // A tile-aligned row puts the leftmost label a centred
+        // half-tile in from the row's left edge; a mid-tile rest
+        // shifts it left by the offset (the run-5 clip).
+        val expectedLeft = rowBounds.left + (itemWidth - leftmost.width) / 2
+        assertTrue(
+            "leftmost tile must be flush, not mid-tile: label=$leftmost row=$rowBounds",
+            leftmost.left >= expectedLeft - 1f,
+        )
+    }
+
+    @Test
+    fun `omnibox tap then typing replaces the URL (S-11)`() {
+        // CI-fix-31 (S-11): run 5, flow 06 — the centre tap placed
+        // the cursor after "https://" (the tap's cursor placement
+        // overwrote the focus-gain select-all) and inputText
+        // inserted mid-string. Typing after a tap must replace the
+        // whole URL, exactly as Chrome does.
+        val state = ntpState()
+        state.pageUrl = "https://example.com/"
+        composeRule.setContent { BrowserScreen(state) }
+        composeRule.waitForIdle()
+        val field = composeRule.onNode(hasSetTextAction())
+        field.assertTextEquals("https://example.com/")
+        field.performClick()
+        // The delayed re-select (150 ms) must land before typing:
+        // the test clock does not advance suspended delays on its own.
+        composeRule.mainClock.advanceTimeBy(200L)
+        composeRule.waitForIdle()
+        field.performTextInput("https://www.wikipedia.org")
+        composeRule.waitForIdle()
+        field.assertTextEquals("https://www.wikipedia.org")
     }
 }

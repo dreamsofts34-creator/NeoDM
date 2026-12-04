@@ -4456,6 +4456,15 @@ class EngineImpl(
             segHandle.currentCall.set(opened)
             opened.use { conn ->
                 val status = conn.status
+                // CI-fix-31 (F09-P0): the run-6 error evidence, read
+                // ONCE — the 403 branch's `connection_limit` signal
+                // shares this prefix (a second read would see an
+                // empty stream). Non-2xx only: a 2xx body belongs to
+                // the segment writer.
+                val errorBodyPrefix = if (status !in 200..299) readErrorBodyPrefix(conn) else null
+                if (errorBodyPrefix != null) {
+                    logErrorResponse(row.finalUrl ?: row.url, status, conn, errorBodyPrefix)
+                }
                 // Phase 2.11 (T067, contracts §7.5): a 2xx answer with
                 // a text/html body where a non-HTML file was expected
                 // is a captive portal — park before the status branches
@@ -4485,14 +4494,16 @@ class EngineImpl(
                         // Phase 2.4 (T019/FR-004/FR-006): the evidence
                         // rule decides — host limit or expired link.
                         // Gate fix: the body is read for the explicit
-                        // `connection_limit` signal (see
-                        // [connectionLimitNamed]) — a launch-time 403
+                        // `connection_limit` signal — a launch-time 403
                         // otherwise always misclassifies as expired.
+                        // The prefix was read once above (shared with
+                        // the run-6 diagnostic); a second read would
+                        // see an empty stream.
                         return when (
                             classifyFailure(
                                 403, null, id, segment.segmentIndex,
                                 segHandle.attemptBeganMs, isFirstRequest = false,
-                                bodyNamesConnectionLimit = connectionLimitNamed(conn),
+                                bodyNamesConnectionLimit = errorBodyPrefix?.contains("connection_limit") == true,
                             )
                         ) {
                             EvidenceOutcome.HOST_LIMIT ->
@@ -4937,6 +4948,15 @@ class EngineImpl(
             segHandle.currentCall.set(opened)
             opened.use { conn ->
                 val status = conn.status
+                // CI-fix-31 (F09-P0): the run-6 error evidence, read
+                // ONCE — the 403 branch's `connection_limit` signal
+                // shares this prefix (a second read would see an
+                // empty stream). Non-2xx only: a 2xx body belongs to
+                // the slice consumer.
+                val errorBodyPrefix = if (status !in 200..299) readErrorBodyPrefix(conn) else null
+                if (errorBodyPrefix != null) {
+                    logErrorResponse(row.finalUrl ?: row.url, status, conn, errorBodyPrefix)
+                }
                 // Phase 2.11 (T067, contracts §7.5): a 2xx answer with
                 // a text/html body where a non-HTML file was expected
                 // is a captive portal — park before the status branches
@@ -4959,7 +4979,7 @@ class EngineImpl(
                             classifyFailure(
                                 403, null, row.id, segment.segmentIndex,
                                 segHandle.attemptBeganMs, isFirstRequest = false,
-                                bodyNamesConnectionLimit = connectionLimitNamed(conn),
+                                bodyNamesConnectionLimit = errorBodyPrefix?.contains("connection_limit") == true,
                             )
                         ) {
                             EvidenceOutcome.HOST_LIMIT ->
@@ -5697,23 +5717,68 @@ class EngineImpl(
     }
 
     /**
-     * Gate fix (FR-004, Phase 2 combined gate): reads a 403 response
-     * body (bounded: 512 bytes) for the literal `connection_limit`
-     * code. The harness `connection-limit` scenario — and any real host
-     * that reports its limit this way — names the refusal in the body;
-     * that explicit signal is host-limit evidence even when no sibling
-     * has received a byte yet (a launch-time 403 always arrives first).
-     * Any read failure means "no signal" — never a failure of its own.
-     * Only the 403 branches call this, and they return immediately
-     * after, so the consumed body is never read again.
+     * CI-fix-31 (F09-P0): the run-6 diagnostic for an error
+     * response. Run 5's transfer 403 could not be explained
+     * statically: the transfer client is already HTTP/1.1-only
+     * (like the probe — the HTTP/2 hypothesis is dead), and curl
+     * from this VM gets 200 with the exact transfer header set
+     * (no Accept, `Accept-Encoding: identity`, Chrome UA, with and
+     * without `Range`), so the header hypothesis does not reproduce
+     * off the emulator either. What is left is the emulator-egress
+     * bot-guard hypothesis — provable only from the response the
+     * emulator actually gets. Reads at most 512 bytes of the error
+     * body (the attempt ends here, so consuming it is safe) and
+     * sanitizes it to printable text: a bot-guard page names itself
+     * ("Attention Required", a ray id, `connection_limit`), a plain
+     * 403 names nothing. Only a safe header allowlist is logged
+     * (never Set-Cookie / Authorization / WWW-Authenticate — a
+     * realm or token must never reach the diagnostics export).
+     * Callers that already consumed the body (the segment 403
+     * paths, which read the prefix for the `connection_limit`
+     * signal) pass the prefix they read instead of reading twice.
      */
-    private fun connectionLimitNamed(conn: TransportConnection): Boolean {
+    /**
+     * Reads at most 512 bytes of an error body (FR-004 gate fix: the
+     * harness `connection-limit` scenario — and any real host that
+     * reports its limit this way — names the refusal in the body, so
+     * the literal `connection_limit` code in this prefix is host-limit
+     * evidence for the 403 branches). Any read failure means "no
+     * signal" — never a failure of its own. The body stream is
+     * consumed by this call: error attempts end here, so the bytes
+     * are never read again — except the 403 branches, which share
+     * this one prefix for both the signal and the diagnostic.
+     */
+    private fun readErrorBodyPrefix(conn: TransportConnection): String {
         return try {
             val bytes = conn.body.readNBytes(512)
-            String(bytes, Charsets.UTF_8).contains("connection_limit")
+            String(bytes, Charsets.UTF_8)
+                .map { ch -> if (ch.code in 32..126 || ch == '\n' || ch == '\t') ch else ' ' }
+                .joinToString("")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(300)
         } catch (_: Exception) {
-            false
+            ""
         }
+    }
+
+    private fun logErrorResponse(
+        url: String,
+        status: Int,
+        conn: TransportConnection,
+        bodyPrefix: String? = null,
+    ) {
+        val host = HostWaitRegistry.hostOf(url) ?: "unknown-host"
+        val server = conn.header("Server") ?: "-"
+        val contentType = conn.header("Content-Type") ?: "-"
+        val contentLength = conn.header("Content-Length") ?: "-"
+        val retryAfter = conn.header("Retry-After") ?: "-"
+        val prefix = bodyPrefix ?: readErrorBodyPrefix(conn)
+        healLog.logDiagnostic(
+            "NeoDM/transfer",
+            "host=$host status=$status server=$server content-type=$contentType " +
+                "content-length=$contentLength retry-after=$retryAfter body=$prefix",
+        )
     }
 
     /**
@@ -6541,6 +6606,13 @@ class EngineImpl(
                 val host = HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "unknown-host"
                 val ua = if (headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) "present" else "absent"
                 healLog.logDiagnostic("NeoDM/transfer", "host=$host status=$status ua=$ua")
+                // CI-fix-31 (F09-P0): a non-2xx answer carries the
+                // run-6 evidence (safe headers + error-body prefix)
+                // — see logErrorResponse. The body is consumed only
+                // on error statuses, where the attempt ends here.
+                if (status !in 200..299) {
+                    logErrorResponse(row.finalUrl ?: row.url, status, conn)
+                }
                 // Phase 2.11 (T067, contracts §7.5): a 2xx answer with
                 // a text/html body where a non-HTML file was expected
                 // is a captive portal — park before the status branches
@@ -7502,8 +7574,19 @@ class EngineImpl(
         while (true) {
             // Phase 2.4 (T043/FR-013): the host gate, as before every new request.
             awaitHostGate(url)
+            // CI-fix-31 (F09-P0): the probe does blocking OkHttp
+            // execute() — run 5 proved it throws
+            // NetworkOnMainThreadException when the caller is Main
+            // (the editor's Start enqueues from viewModelScope, so
+            // enqueue → probeWithRetry ran on Main and the probe never
+            // executed a real request). The probe I/O runs on the
+            // engine's IO dispatcher regardless of the caller; the
+            // worker paths already run there, so this is a no-op for
+            // them. (probeFor's direct callers are all worker paths;
+            // probeWithRetry is the choke point for the Main callers:
+            // enqueue + the standalone probe().)
             val result = try {
-                probeFor(url, credential, proxyConfig, row)
+                withContext(ioDispatcher) { probeFor(url, credential, proxyConfig, row) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

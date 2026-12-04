@@ -5,10 +5,10 @@
 # and the "Open battery settings" button — and the Diagnostics
 # screen (Settings → "Self-heal activity") composes — title
 # "Diagnostics", "No rebuilds" on a fresh install, the "Self-heal
-# activity" section with its ENTRIES list (S-10: the empty state
-# is gone — heal entries exist now; see below), the "Export
-# diagnostics" buttons, and "What self-heal cannot fix". It then
-# drives the Debug logs export (Settings → "Debug logs" → "Save
+# activity" section with its ENTRIES list (S-12: the entries
+# asserted are the ones this session itself logs — MODULE_START /
+# DOCTOR_HEALTH_CHECK; see below), the "Export diagnostics"
+# buttons, and "What self-heal cannot fix". It then drives the Debug logs export (Settings → "Debug logs" → "Save
 # .txt") and proves the in-app outcome: the "Saved to Downloads/…"
 # toast.
 # DOES NOT PROVE: the battery-settings intent (never tapped — it
@@ -54,22 +54,25 @@
 #   None with no HealLog entries).
 # - "Self-heal activity" — body title (SelfHealActivityScreen.kt)
 #   and the Settings row that opens this screen.
-# - Heal-entry rows (S-10, E2E run 4): the empty state
-#   "No self-heal activity yet." is STALE — heal entries exist
+# - Heal-entry rows (S-10, E2E run 4; S-12, E2E run 5): the empty
+#   state "No self-heal activity yet." is STALE — heal entries exist
 #   (the run-4 assert failed because the node was absent, not
 #   because it was off-screen: the text appears nowhere in the
-#   run-4 logcat hierarchy dump). The flow asserts an entry row
-#   instead: event "PROBE_TRANSPORT_FAILED" + module
-#   "core-engine" (HealLogRowCard, SelfHealActivityScreen.kt;
-#   logged by EngineImpl.kt:2123 on probe fall-through — one
-#   entry per download flow, so entries from flows 03/08/09 are
-#   on the list by the time this flow runs). The entries sit at
-#   the BOTTOM of the screen's scrollable Column (below "What
-#   self-heal cannot fix"), so they are scrolled into view first
-#   (centerElement, S-6 pattern). NEVER assert the empty state:
-#   it is only correct on a run where no heal event fired — and
-#   if run 5's probe is fixed and transfers go clean, this assert
-#   is the first thing to revisit (see the proof doc, CI-fix-30).
+#   run-4 logcat hierarchy dump). The flow asserts entry rows its
+#   OWN session produces: event "MODULE_START" (Supervisor.kt:217
+#   logs one per module at every launch, detail "START — RECOVERED")
+#   and "DOCTOR_HEALTH_CHECK" (Doctor.kt:113, runAtStartup, module
+#   "core-runtime") — HealLogRowCard renders event, module and
+#   detail as separate nodes (SelfHealActivityScreen.kt). S-12: the
+#   run-4/5 assert on "PROBE_TRANSPORT_FAILED" was CROSS-SESSION
+#   and could never pass — every flow launches with clearState,
+#   which wipes HealLog, and flow 15's own session never runs a
+#   probe, so that entry cannot exist on this screen. NEVER assert
+#   a probe entry here, and NEVER assert the empty state either:
+#   it is only correct on a run where no heal event fired. The
+#   entries sit at the BOTTOM of the screen's scrollable Column
+#   (startup entries are the oldest; newest first), so they are
+#   scrolled into view first (centerElement, S-6 pattern).
 # - "Export diagnostics" — asserted visible ONLY, never tapped
 #   (see gap below).
 # - "What self-heal cannot fix" — honest-limits card title
@@ -201,19 +204,30 @@ name: 15 - Help and Diagnostics compose, Debug logs export
 - assertVisible: "Self-heal activity"
 - assertVisible: "Export diagnostics"
 - assertVisible: "What self-heal cannot fix"
-# S-10 (E2E run 4): the empty state "No self-heal activity yet."
-# is stale — heal entries exist. Assert an entry row instead
-# (see header): the rest-position asserts above run first, THEN
-# scroll to the entries at the bottom of the list — scrolling
+# S-12 (E2E run 5): the empty state "No self-heal activity yet."
+# is stale — heal entries exist — but the old PROBE_TRANSPORT_FAILED
+# assert was cross-session and could never pass (see header).
+# Assert the entries THIS session logs instead (MODULE_START +
+# DOCTOR_HEALTH_CHECK): the rest-position asserts above run first,
+# THEN scroll to the entries at the bottom of the list — scrolling
 # first would push "Export diagnostics" off-screen.
 - scrollUntilVisible:
-    element: "PROBE_TRANSPORT_FAILED"
+    element: "MODULE_START"
     direction: DOWN
     timeout: 30000
     centerElement: true
 - waitForAnimationToEnd
-- assertVisible: "PROBE_TRANSPORT_FAILED"
-- assertVisible: "core-engine"
+- assertVisible: "MODULE_START"
+- assertVisible:
+    text: ".*START — RECOVERED.*"
+- scrollUntilVisible:
+    element: "DOCTOR_HEALTH_CHECK"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "DOCTOR_HEALTH_CHECK"
+- assertVisible: "core-runtime"
 - pressKey: back
 - waitForAnimationToEnd
 # Same scroll-reset caveat as above: scroll "Self-heal activity"

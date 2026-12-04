@@ -184,6 +184,21 @@ class BrowserRefreshCoordinator @Inject constructor() : LinkRefresher {
     fun sessionForTab(tabId: String): RefreshSession? = sessions[tabId]
 
     /**
+     * CI-fix-31 (F12-P0): the session whose attachment is THIS url,
+     * on any tab. The hand-off falls back to this when the tab lookup
+     * misses: the refresh tab loads the file URL the moment it is
+     * created, and its DownloadListener can fire before the tab
+     * switch lands (or while currentTab() still points at the old
+     * tab) — routing by URL closes that race deterministically. The
+     * attachment URL is the OLD row's URL, so a capture for it on
+     * the refresh tab is the refresh re-capture, never a fresh user
+     * download. Returns the session (whose [RefreshSession.tabId] is
+     * the tab the hand-off must use), or null.
+     */
+    fun sessionForUrl(url: String): RefreshSession? =
+        sessions.values.firstOrNull { it.info.url == url }
+
+    /**
      * Consumes a capture for a refresh session: emits it to the auto
      * session's flow (the engine's `refresh()` returns the
      * RefreshedLink) and drops the session. Called by the hand-off
