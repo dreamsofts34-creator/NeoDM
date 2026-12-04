@@ -1,0 +1,458 @@
+# NeoDM emulator SIM E2E (v2) — S15: help + diagnostics, then
+# return later (cross-flow persistence after a kill).
+#
+# *** THIS FLOW IS DELIBERATELY STATE-DEPENDENT — IT IS NOT
+# INDEPENDENT. IT LAUNCHES WITH clearState: FALSE AND ASSERTS THAT
+# STATE CREATED BY EARLIER SIM FLOWS PERSISTS. DO NOT CLEAR STATE,
+# DO NOT RE-CREATE THE FIXTURE. IF AN EARLIER FLOW FAILED, THIS
+# FLOW FAILS HONESTLY ON THE MISSING STATE — THAT IS THE TEST. ***
+#
+# HUMAN BEHAVIOR IT MODELS: a user who used the app earlier —
+# downloaded a file (S14), bookmarked pages (S11) — comes back
+# later, first checks the Help and Diagnostics screens (and saves
+# the debug logs), changes the search engine to DuckDuckGo, then
+# has the app killed (OS reclaim / force-stop / swipe-away) and
+# relaunches it, expecting everything to still be there: the
+# download, the bookmarks, and the changed setting.
+# BUG CLASS IT HUNTS: persistence that only works within one
+# session — Room/DataStore state that is lost, reset, or never
+# reloaded on a fresh process start (cold start after the OS
+# reclaimed the app); a Diagnostics screen that composes but whose
+# entries never appear; a debug-log export that never writes;
+# a relaunch that silently resets to a fresh install (onboarding
+# shown again, settings back to defaults).
+# DOES NOT PROVE: persistence across an UPGRADE (same APK, same
+# install — no reinstall happens here); resume of an IN-PROGRESS
+# download after kill (the fixture download is already Done — a
+# mid-download kill is a separate, harder test); a kill DURING a
+# download; the exact restore of scroll positions or form text;
+# kill-while-backgrounded timing (the kill here is explicit, not
+# OS-driven); either Diagnostics "Export diagnostics" button (see
+# the gap below); the battery-settings intent (never tapped — it
+# leaves the app for the SYSTEM battery screen); or history
+# retention (not asserted here).
+#
+# ORDER DEPENDENCE — THIS FLOW ONLY WORKS BECAUSE THE RUNNER RUNS
+# FLOWS IN ORDER (S11→S15 in the sim suite's flowsOrder, same
+# order the runner uses): it needs the completed pdf.pdf from S14
+# (IMMEDIATELY before it — S14 guarantees a fresh completed
+# pdf.pdf; the S14→S15 order is LOAD-BEARING) and the bookmarks
+# from S11 (Example Domain / example.com). The runner is
+# no-fail-fast, so S15 still runs — and fails honestly — even if
+# an earlier flow failed.
+#
+# KILL MECHANISM — VERIFIED, NOT INVENTED: this flow uses the bare
+# `stopApp` command, verified against the official Maestro docs
+# (docs.maestro.dev/reference/commands-available/stopapp, read
+# 2026-12-04): "Stop a running app without clearing its data or
+# state." Syntax `- stopApp` stops the app under test. That is
+# exactly the kill this test needs: process gone, data kept.
+# After the kill the flow relaunches with `clearState: false` —
+# the same flag H14 uses — so any state loss is the kill's fault,
+# not a wipe. No onboarding dismiss: onboarding is already
+# dismissed and its flag must survive the kill like the rest.
+#
+# SCREENSHOT CHECKLIST (human reviewer checks every screenshot):
+# - Help screen: title, honest-limit paragraph wrapped cleanly,
+#   steps list legible, "Open battery settings" button fully
+#   visible, no clipped text.
+# - Diagnostics screen: title + subtitle, "Self-heal activity"
+#   section, heal-entry rows (event / module / detail on separate
+#   lines, mono, not clipped), "Export diagnostics" buttons (TWO
+#   of them, same label — see gap), "What self-heal cannot fix"
+#   card, no overlap when scrolled.
+# - Debug logs: level/tag chips row, "Search logs" field, Copy /
+#   Save .txt / Clear buttons in a row, log lines mono and wrapped.
+# - After relaunch: Browser home with the DuckDuckGo placeholder,
+#   Downloads list with pdf.pdf "Done", Bookmarks with the S11
+#   entries, Settings list with the DuckDuckGo engine value — all
+#   identical to before the kill.
+#
+# SELECTORS (from source, not guessed):
+# - "^Downloads$" / "^Browser$" — bottom tabs (NeoDmApp.kt
+#   BottomBar NavItem).
+# - "Search Google or type URL" — home omnibox placeholder
+#   (OmniboxBar.kt; default engine Google, NeoState.kt). After the
+#   engine switch it reads "Search DuckDuckGo or type URL" on a
+#   FRESH tab (H05 pattern — the restored tab may hold an old
+#   page, so the placeholder is only asserted on a new tab).
+# - "pdf.pdf" + "Done" — the completed download row
+#   (DownloadsScreen.kt:397: `done -> "Done"`; default filter
+#   All, NeoState.kt:786, keeps finished rows visible).
+# - "^[0-9]+$" — the tab-count button: a bare number, no label
+#   (BrowserScreen.kt:315-338, tabCountLabel(state.tabs.size)).
+#   Asserting a bare-number node proves the counter — and hence
+#   tab state — renders. It does NOT prove the exact tab count
+#   or which URLs the tabs hold (the count depends on how many
+#   tabs S11–S14 left open); the count itself is not asserted.
+# - "Bookmarks" — overflow menu item (Overlays.kt:109) and screen
+#   title (BrowserLibrary.kt: LibraryScreen title). Rows show
+#   title + host (LibraryRow).
+# - "Example Domain" + "example.com" — the bookmark S11 created.
+#   ASSUMPTION (reconcile if S11 changes): S11 bookmarks
+#   example.com, the same fixture as normal flow 07 and H06
+#   (NeoState.kt addBookmarkCurrent: tab title "Example Domain",
+#   host "example.com"). If S11 bookmarks a different page,
+#   update these two asserts to that page's title + host.
+# - "^Close Bookmarks$" — the LibraryScreen close button
+#   (BrowserLibrary.kt: IconBtn(NeoIcon.Close, "Close $title")).
+# - "Search engine" — BROWSER row (SettingsScreen.kt); the picker
+#   lists "Google", "Bing", "DuckDuckGo", "Brave Search", "Ecosia"
+#   (NeoState.kt searchEngineOptions). Tapping an option selects
+#   it immediately AND dismisses the dialog (no confirm step) and
+#   persists it via the host's onSearchEngineChange — the new-tab
+#   placeholder after the kill is the proof it survived.
+# - "Help: downloads stop" — Help title (strings.xml: help_title,
+#   HelpScreen.kt).
+# - "NeoDM cannot keep itself alive" — start of the honest-limit
+#   line (strings.xml: help_honest_limit = "NeoDM cannot keep itself
+#   alive — Android may still stop downloads on some devices. These
+#   steps reduce that.").
+# - "Open battery settings" — Help button (strings.xml:
+#   help_open_battery). NEVER tapped: HelpScreen's
+#   onOpenBatterySettings starts the system battery-optimization
+#   settings intent (MainActivity.kt: ExactAlarmGuide
+#   .batterySettingsIntent()).
+# - "Diagnostics" — Diagnostics title (strings.xml:
+#   diagnostics_title, DiagnosticsScreen.kt).
+# - "Every healing step the app took, newest first." — the
+#   Diagnostics screen subtitle (flow 15's correction: "No
+#   rebuilds" does NOT exist on this screen — it is a line in the
+#   Diagnostics EXPORT file, not a screen node).
+# - "Self-heal activity" — body title (SelfHealActivityScreen.kt)
+#   and the Settings row that opens this screen.
+# - Heal-entry rows (S-10, E2E run 4; S-12, E2E run 5): the empty
+#   state "No self-heal activity yet." is STALE — heal entries exist
+#   (the run-4 assert failed because the node was absent, not
+#   because it was off-screen). The flow asserts entry rows its
+#   OWN session produces: event "MODULE_START" (Supervisor.kt:217
+#   logs one per module at every launch, detail "START — RECOVERED")
+#   and "DOCTOR_HEALTH_CHECK" (Doctor.kt:113, runAtStartup, module
+#   "core-runtime") — HealLogRowCard renders event, module and
+#   detail as separate nodes (SelfHealActivityScreen.kt). S-12: the
+#   run-4/5 assert on "PROBE_TRANSPORT_FAILED" was CROSS-SESSION
+#   and could never pass — every clearState flow wipes HealLog, and
+#   this flow's own session never runs a probe, so that entry
+#   cannot exist on this screen. NEVER assert a probe entry here,
+#   and NEVER assert the empty state either: it is only correct on
+#   a run where no heal event fired. The entries sit at the BOTTOM
+#   of the screen's scrollable Column (startup entries are the
+#   oldest; newest first), so they are scrolled into view first
+#   (centerElement, S-6 pattern).
+# - "Export diagnostics" — asserted visible ONLY, never tapped
+#   (see gap below).
+# - "What self-heal cannot fix" — honest-limits card title
+#   (SelfHealActivityScreen.kt).
+# - "Debug logs" — RELIABILITY row AND the sub-page title
+#   (SettingsScreen.kt; DebugLogsScreen.kt: Text("Debug logs")).
+# - "Copy" / "Save .txt" / "Clear" — Debug logs action buttons
+#   (DebugLogsScreen.kt); "Search logs" — its search field
+#   placeholder. Only the sub-page has "Save .txt", so that assert
+#   proves the navigation landed.
+# - "Save .txt" export (flow 15's proven mechanics): builds the
+#   export text (NeoLog.exportText: device header + the in-memory
+#   ring buffer's last 500 lines) and calls
+#   LogFileSaver.saveTextToDownloads, which writes it through
+#   MediaStore into the PUBLIC Downloads collection as
+#   "neodm-logs-yyyyMMdd-HHmmss.txt". On success the app shows the
+#   in-app toast "Saved to Downloads/<name>" (NeoState.toast; the
+#   toast overlay auto-clears after 1800 ms — NeoDmApp.kt
+#   LaunchedEffect delay(1800) — so the flow catches it with
+#   extendedWaitUntil polling, not with a plain assert after the
+#   fact). On MediaStore FAILURE only, the fallback is the SYSTEM
+#   share sheet (LogFileSaver.shareText: ACTION_SEND chooser titled
+#   with the file name) plus the toast "Sharing logs" — that branch
+#   is NOT driven here, and if the emulator ever takes it this flow
+#   fails honestly at the "Saved to Downloads/" wait instead of
+#   wandering into the share sheet.
+#
+# GAP (explicit, not a failure of this flow): the Diagnostics
+# screen carries TWO buttons with the identical label "Export
+# diagnostics" — the top one (DiagnosticsScreen.kt) opens the
+# SYSTEM share sheet (MainActivity.kt: ACTION_SEND text/plain,
+# chooser title "Share diagnostics"), and the body one
+# (SelfHealActivityScreen.kt) writes a redacted zip
+# ("neodm-diagnostics-<ms>.zip") to app-private storage and shows
+# "Saved to <absolute path>". Maestro tapOn matches the FIRST
+# "Export diagnostics", i.e. the share-sheet one, and the two cannot
+# be told apart by text — NEITHER can be uniquely targeted by
+# position or context either: Maestro has no index/position
+# selector for same-text nodes, so there is no way to say "the
+# second one" or "the one inside the body card". Neither button is
+# tapped here; the label is asserted visible only, and the zip
+# export and the share-sheet export are therefore unproven by this
+# flow. The Debug logs "Save .txt" above is the one log export this
+# flow does prove.
+#
+# RESIDUAL RACES (stated, not hidden): the post-kill cold start can
+# be slow on the emulator (60 s omnibox/bottom-tab waits); the
+# "Saved to Downloads/" toast auto-clears after 1800 ms and is
+# caught by polling, not by a plain assert; the heal entries are
+# asserted only for THIS session's own MODULE_START /
+# DOCTOR_HEALTH_CHECK (never cross-session probe entries). The
+# restored current tab after relaunch is not assumed to be the NTP
+# — the engine placeholder is therefore asserted only on a FRESH
+# tab opened after the relaunch.
+#
+# COMMANDS: only the proven set already used in `.maestro/` and
+# `.maestro-hard/` — launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, pressKey, assertVisible,
+# assertNotVisible, takeScreenshot, scrollUntilVisible, runFlow,
+# stopApp. NO new Maestro command is introduced by this flow.
+appId: com.dreamsofts.neodm
+name: S15 - Help and diagnostics, then return later after kill
+---
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd
+# NO onboarding dismiss here: onboarding was already dismissed by
+# the earlier clearState flows, and clearState: false keeps that
+# DataStore flag. A "Welcome to NeoDM" node here would mean the
+# flag itself did not persist — the bottom-tab wait below would
+# fail honestly on it.
+# Pre-kill sanity: the app is up with S14's download + S11's
+# bookmarks. If this fails, the kill below is meaningless — the
+# state was already gone before it.
+- extendedWaitUntil:
+    visible: "^Downloads$"
+    timeout: 60000
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 30000
+- assertVisible: "pdf.pdf"
+- assertVisible: "Done"
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- assertVisible:
+    text: "^[0-9]+$"
+- tapOn:
+    text: "^Browser menu$"
+- tapOn:
+    text: "^Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Bookmarks"
+- assertVisible: "Example Domain"
+- assertVisible: "example.com"
+- tapOn:
+    text: "^Close Bookmarks$"
+- waitForAnimationToEnd
+- takeScreenshot: S15-pre-kill-state
+# --- Change a setting BEFORE the kill (the settings-persistence
+# proof): switch the search engine to DuckDuckGo. ---
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "Search engine"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Search engine"
+- extendedWaitUntil:
+    visible: "DuckDuckGo"
+    timeout: 15000
+- assertVisible: "Google"
+- assertVisible: "DuckDuckGo"
+- tapOn:
+    text: "^DuckDuckGo$"
+- waitForAnimationToEnd
+- assertVisible: "Search engine"
+- assertVisible: "DuckDuckGo"
+# --- Help screen (Settings -> "Keep downloads running"). ---
+- scrollUntilVisible:
+    element: "Keep downloads running"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Keep downloads running$"
+- extendedWaitUntil:
+    visible: "Help: downloads stop"
+    timeout: 30000
+- assertVisible: "Help: downloads stop"
+- assertVisible:
+    text: ".*NeoDM cannot keep itself alive.*"
+- assertVisible: "Open battery settings"
+- takeScreenshot: S15-help
+- pressKey: back
+- waitForAnimationToEnd
+# The list's scroll position may have reset to the top on Back, so
+# scroll "Keep downloads running" into view again before asserting
+# it.
+- scrollUntilVisible:
+    element: "Keep downloads running"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Keep downloads running"
+# --- Diagnostics screen (Settings -> "Self-heal activity"). ---
+- tapOn:
+    text: "^Self-heal activity$"
+- extendedWaitUntil:
+    visible: "Diagnostics"
+    timeout: 30000
+- assertVisible: "Diagnostics"
+- assertVisible: "Every healing step the app took, newest first."
+- assertVisible: "Self-heal activity"
+- assertVisible: "Export diagnostics"
+- assertVisible: "What self-heal cannot fix"
+# S-12 (E2E run 5): the empty state "No self-heal activity yet."
+# is stale — heal entries exist — but a PROBE_TRANSPORT_FAILED
+# assert would be cross-session and could never pass (see header).
+# Assert the entries THIS session logs instead (MODULE_START +
+# DOCTOR_HEALTH_CHECK): the rest-position asserts above run first,
+# THEN scroll to the entries at the bottom of the list — scrolling
+# first would push "Export diagnostics" off-screen.
+- scrollUntilVisible:
+    element: "MODULE_START"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "MODULE_START"
+- assertVisible:
+    text: ".*START — RECOVERED.*"
+- scrollUntilVisible:
+    element: "DOCTOR_HEALTH_CHECK"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "DOCTOR_HEALTH_CHECK"
+- assertVisible: "core-runtime"
+- takeScreenshot: S15-diagnostics
+- pressKey: back
+- waitForAnimationToEnd
+# Same scroll-reset caveat as above: scroll "Self-heal activity"
+# into view again before asserting it.
+- scrollUntilVisible:
+    element: "Self-heal activity"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Self-heal activity"
+# --- Debug logs screen (Settings -> "Debug logs") + Save .txt export.
+- scrollUntilVisible:
+    element: "Debug logs"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Debug logs"
+- extendedWaitUntil:
+    visible: "Save .txt"
+    timeout: 15000
+- assertVisible: "Debug logs"
+- assertVisible: "Copy"
+- assertVisible: "Save .txt"
+- assertVisible: "Clear"
+- tapOn: "Save .txt"
+# In-app toast "Saved to Downloads/neodm-logs-<timestamp>.txt" —
+# it auto-clears after 1800 ms, so catch it with a polling wait,
+# not a plain assert. If the MediaStore write fails the app falls
+# back to the system share sheet + "Sharing logs" toast instead,
+# and this wait fails honestly rather than entering system UI.
+- extendedWaitUntil:
+    visible: ".*Saved to Downloads/.*"
+    timeout: 10000
+- assertVisible: "Save .txt"
+- takeScreenshot: S15-debug-logs-export
+# KILL the app: bare stopApp, verified on docs.maestro.dev
+# (reference/commands-available/stopapp) — stops the app WITHOUT
+# clearing its data or state. Process gone, Room/DataStore kept.
+- stopApp
+- waitForAnimationToEnd
+# Relaunch WITHOUT clearing state. Any missing state below is the
+# kill's fault, not a wipe.
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd
+# Browser shell renders, no crash on the way back in. The bottom
+# tab is the readiness signal — the restored current tab is NOT
+# assumed to be the NTP, so the engine placeholder is proven on a
+# FRESH tab below, not here.
+- extendedWaitUntil:
+    visible: "^Downloads$"
+    timeout: 60000
+- assertVisible:
+    text: "^[0-9]+$"
+# Fresh tab: the placeholder must name DuckDuckGo — the engine
+# switch made before the kill persisted across the process death.
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search DuckDuckGo or type URL"
+- takeScreenshot: S15-after-relaunch-engine
+# Downloads still shows the completed pdf.pdf from S14.
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 30000
+- assertVisible: "pdf.pdf"
+- assertVisible: "Done"
+# Back through the screens to the Browser home.
+- pressKey: back
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Search DuckDuckGo or type URL"
+    timeout: 30000
+- assertVisible: "Search DuckDuckGo or type URL"
+# Bookmarks still show the entries from S11.
+- tapOn:
+    text: "^Browser menu$"
+- tapOn:
+    text: "^Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Bookmarks"
+- assertVisible: "Example Domain"
+- assertVisible: "example.com"
+- tapOn:
+    text: "^Close Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Search DuckDuckGo or type URL"
+# Settings still shows the engine change (row value chevron).
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "Search engine"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Search engine"
+- assertVisible: "DuckDuckGo"
+# Restore the engine to Google, tidy-human style, and confirm.
+- tapOn: "Search engine"
+- extendedWaitUntil:
+    visible: "Google"
+    timeout: 15000
+- tapOn:
+    text: "^Google$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- takeScreenshot: S15-help-diagnostics-return-later

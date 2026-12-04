@@ -1,0 +1,409 @@
+# NeoDM emulator SIM E2E — S10: sniffer/Grabber hard — no media, then
+# two videos, Grabber search + no-match + clear + re-search, Grabber
+# download.
+#
+# LOAD-PATH STRESS: many-tabs is NOT this flow's stress; its stress
+# is the sniffer's load path — the sniffer observes every tab load,
+# and a crash-on-load bug (the phone bug) would kill the sniffer
+# evidence with it. Every load here carries the suite's mandatory
+# app-alive check, so a load crash fails this flow loudly instead
+# of silently emptying the Grabber.
+#
+# HUMAN BEHAVIOR IT MODELS: a person who opens a plain page with no
+# media, checks the Grabber out of curiosity, finds nothing, hits
+# Refresh to be sure, then goes to a video tutorial page, scrolls
+# around looking at it, opens the Grabber, searches for the file by
+# name, mistypes a search that matches nothing, clears it, searches
+# again, and downloads the video from the Grabber row — then opens
+# a video file directly and checks the sniffer caught that too.
+# NOTE on typing: Maestro's inputText types atomically, not
+# keystroke-by-keystroke, so the "type slowly" human beat cannot be
+# reproduced literally; the search/clear round-trip is the behavior
+# under test, not the typing speed.
+#
+# BUG CLASS IT HUNTS: (a) the phone tab-load crash on media pages
+# (the w3schools page is a real, heavy tab load — a crash here is
+# the crash this suite hunts); (b) sniffer false positives on a
+# media-less page (a stale capture from a previous tab, or the
+# Grabber showing phantom rows); (c) Grabber empty state
+# missing/wrong, or "Refresh links" re-scan inventing rows;
+# (d) Grabber search filter broken (row disappears, wrong row
+# survives, a no-match search showing stale rows, or clearing the
+# search leaving the list filtered); (e) Grabber row Download not
+# opening the editor for a sniffer-detected file (the flow-10 gap:
+# flow 10 proves the Grabber lists the file, never that its
+# Download button enqueues it); (f) the sniffer missing a DIRECT
+# video-URL load (WebView fetching an mp4 with no <video> element
+# on a page).
+#
+# PROVES: the Grabber's empty state on a media-less page (before
+# AND after a Refresh re-scan); no capture notification on that
+# page; the Grabber search filters to mov_bbb.mp4, a no-match
+# search shows the no-match state with no stale rows, clearing the
+# search restores the row, and a re-search finds it again; the
+# row's Download button opens the editor and Start enqueues
+# mov_bbb.mp4, which then appears in the Downloads list; and the
+# sniffer intercepts a directly-opened mp4 URL (sintel trailer).
+# DOES NOT PROVE: downloading the detected video to completion
+# (only that it is enqueued and listed — completion is flow 03's
+# job on a direct file); HLS/DASH playlist detection; the "Media on
+# this page" bottom sheet (same gap as flow 10: the page text also
+# contains "mov_bbb.mp4", so the banner is not tappable by text);
+# that the search matches case-insensitively or by partial
+# extension; or that the Grabber refreshes live while open (it
+# snapshots on open).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own page loads from scratch; it assumes nothing about any
+# other flow.
+#
+# TARGETS (locked):
+# - https://example.com — no media of any kind; page text does not
+#   contain "mov_bbb.mp4", so assertNotVisible on that string is a
+#   genuine no-capture assert, not a vacuous one.
+# - https://www.w3schools.com/html/html5_video.asp — TWO literal
+#   <video> elements sourcing mov_bbb.mp4 (788,493 bytes, video/mp4).
+#   A browser UA is REQUIRED (bare curl gets 403); the emulator
+#   WebView sends a real Chrome UA. COUNT RULE (flow 10): assert AT
+#   LEAST ONE row containing `mov_bbb.mp4`, NEVER an exact count —
+#   the page embeds the same mp4 twice, so the sniffer may report it
+#   twice or dedupe to one.
+# - https://media.w3.org/2010/05/sintel/trailer.mp4 — DIRECT video
+#   URL, opened as a tab load (no page, no <video> element — the
+#   WebView fetches the mp4 itself and the sniffer must intercept
+#   it). Parent-verified by curl 2026-12-04 12:22 PKT: 4,372,373
+#   bytes (~4.2 MB), video/mp4, Accept-Ranges: bytes, 200 OK, on
+#   the W3C official media server. NOTE: Niazi Play's own files
+#   were not obtainable, so this public small video is the
+#   equivalent stand-in for a direct-video load. DETECTION ONLY:
+#   4.2 MB is OVER the ~1 MB emulator download cap, so the sintel
+#   file is NEVER enqueued or downloaded here — only the sniffer
+#   capture + Grabber listing are asserted for it. mov_bbb.mp4
+#   (788 KB, under the cap) is the download case.
+# Do NOT use thinkbroadband 1MB.zip anywhere: it returns 403 to the
+# emulator (UK-only, no automated downloads — proven by run 8's
+# captured body).
+#
+# SELECTORS (from source, not guessed):
+# - "Example Domain" — example.com's own <h1>; proves the page loaded.
+# - "Browser menu" — browser toolbar overflow button's content
+#   description (BrowserScreen.kt:251,301, IconBtn "Browser menu");
+#   its menu holds "Grabber" (Overlays.kt:121). Anchored "^Grabber$"
+#   so it cannot match the "Page grabber" item.
+# - "Grabber" title + "Search by filename…" placeholder
+#   (GrabberScreen.kt:177).
+# - Empty state (GrabberScreen.kt:282-286): with no query and no
+#   media the list shows "No media found on this page yet. Tap
+#   \"Refresh links\" to re-scan the page." — asserted as a substring
+#   regex because the node carries the full sentence.
+# - No-match state (GrabberScreen.kt:286): with a non-blank query
+#   (or a filter error) and no displayed rows the list shows
+#   "Nothing matches these filters." — asserted as a substring
+#   regex; this is the proof a no-match search shows NO stale rows.
+# - "Refresh links" button (GrabberScreen.kt:241); while a re-scan
+#   runs it reads "Refreshing…" — the flow waits for that to
+#   disappear (bounded 30 s) before re-asserting the empty state.
+# - Capture notification (BrowserScreen.kt:169-183): label is
+#   fileNameOf(first detected media URL) — here "mov_bbb.mp4" /
+#   "trailer.mp4".
+# - Grabber row Download button (GrabberScreen.kt:476-477):
+#   OutlinedButton with Text "Download"; onDownload calls
+#   downloadGrabberFile → state.openDownloadEditorForLink(file.url, …)
+#   (GrabberScreen.kt:761), i.e. it opens the same editor flow 03
+#   proves (title "Download", confirm "Start", DownloadEditorDialog.kt).
+# - Editor-close wait (CI-fix-31, flow 08): wait for "^Start$" to
+#   disappear (bounded 15 s) before navigating on.
+# - "Use mobile data?" warn dialog — conditional, exactly as flow 08.
+# - Bottom tab "Downloads" (NeoDmApp.kt:677,712 CenterNavItem).
+# - Grabber search has NO clear button in source (GrabberScreen.kt:
+#   the search field is a plain OutlinedTextField with no trailing
+#   clear icon), so clearing is eraseText (flow 06 pattern):
+#   "zzzz_no_such_file" is 17 chars, eraseText: 32 over-erases
+#   safely (eraseText on an empty field is a no-op), and the
+#   reappearing "Search by filename…" placeholder proves the field
+#   is really empty.
+#
+# COMMANDS: only the proven set already used in `.maestro/` and
+# `.maestro-hard/` (launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, eraseText,
+# assertVisible, assertNotVisible, takeScreenshot,
+# scrollUntilVisible, runFlow, swipe) — no new Maestro command is
+# introduced, so no new docs verification was needed.
+#
+# RESIDUAL RACES (stated honestly, not faked away):
+# - The direct-mp4 tab load has no page content to wait on: the
+#   alive-check is the capture label "trailer.mp4" itself (plus the
+#   Grabber listing). If the WebView plays the mp4 inline instead
+#   of the sniffer intercepting it, the capture wait times out and
+#   the flow fails LOUDLY — that is a real finding (sniffer missed
+#   a direct video load), not a flow typo. The 120 s cap is
+#   headroom for the 4.2 MB fetch under ARM translation.
+# - The Grabber snapshots on open: if the sniffer has not finished
+#   observing the video element by the time the Grabber opens, the
+#   row may be absent until "Refresh links" — the flow waits for
+#   the capture notification BEFORE opening the Grabber, so the
+#   snapshot should already hold the file; a missing row still
+#   fails loudly rather than being papered over.
+appId: com.dreamsofts.neodm
+name: S10 - Sniffer hard - no media, search, no-match, Grabber download, direct video
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Part 1: a page with NO media. ALIVE CHECK #1 (page load). ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# Human beat: scroll the page up and down to look at it before
+# opening the Grabber. example.com is short, so these swipes may be
+# no-ops — harmless either way; the point is the gesture happens.
+- swipe:
+    start: "50%, 70%"
+    end: "50%, 30%"
+    duration: 400
+- waitForAnimationToEnd
+- swipe:
+    start: "50%, 30%"
+    end: "50%, 70%"
+    duration: 400
+- waitForAnimationToEnd
+# No capture must be showing: example.com has no media, and its text
+# does not contain this string, so this is a genuine no-false-positive
+# assert, not a vacuous one.
+- assertNotVisible: "mov_bbb.mp4"
+- takeScreenshot: S10-example-no-media
+# Open the Grabber from the browser menu and assert the EMPTY state.
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- assertVisible:
+    text: "^New tab$"
+- scrollUntilVisible:
+    element: "Grabber"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Grabber$"
+- waitForAnimationToEnd
+- assertVisible: "Grabber"
+- assertVisible: "Search by filename…"
+- assertVisible:
+    text: ".*No media found on this page yet.*"
+- assertVisible: "Refresh links"
+- assertNotVisible: "mov_bbb.mp4"
+- takeScreenshot: S10-grabber-empty
+# Re-scan with "Refresh links": a second look must STILL find
+# nothing — the re-scan must not invent phantom rows. Wait for the
+# "Refreshing…" state to finish (bounded 30 s), then re-assert the
+# empty state.
+- tapOn: "Refresh links"
+- extendedWaitUntil:
+    notVisible: "Refreshing…"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    text: ".*No media found on this page yet.*"
+- assertNotVisible: "mov_bbb.mp4"
+# --- Part 2: a page WITH media — two <video> elements.
+# ALIVE CHECK #2 (page load + sniffer capture). ---
+# Back from the Grabber returns to the example.com PAGE (not the
+# NTP), so the omnibox holds the URL, not the home placeholder —
+# the populated-field tap (right edge, erase, prove empty) is the
+# only correct navigation here (flow 06, S-11). Do NOT tap the NTP
+# placeholder from a loaded page.
+- pressKey: back
+- waitForAnimationToEnd
+- tapOn:
+    text: "^https://examp.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "https://www.w3schools.com/html/html5_video.asp"
+- assertVisible:
+    text: "^https://www\\.w3schools\\.com/html/html5_video\\.asp$"
+- pressKey: enter
+# The page is heavy (246 KB HTML) and the sniffer needs the video
+# element + its source fetch to be observed; generous wait.
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 120000
+- assertVisible: "mov_bbb.mp4"
+- takeScreenshot: S10-sniffer-notification
+# Human beat: scroll the video page up and down to look before
+# opening the Grabber (the capture banner is app chrome, so the
+# scroll cannot dismiss it).
+- swipe:
+    start: "50%, 70%"
+    end: "50%, 30%"
+    duration: 400
+- waitForAnimationToEnd
+- swipe:
+    start: "50%, 30%"
+    end: "50%, 70%"
+    duration: 400
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- assertVisible:
+    text: "^New tab$"
+- scrollUntilVisible:
+    element: "Grabber"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Grabber$"
+- waitForAnimationToEnd
+- assertVisible: "Grabber"
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 60000
+- assertVisible: "mov_bbb.mp4"
+# Search, ROUND 1: type the file name, assert the filtered row.
+- tapOn: "Search by filename…"
+- inputText: "mov_bbb"
+- waitForAnimationToEnd
+- assertVisible: "mov_bbb.mp4"
+# Search, ROUND 2 — NO MATCH: clear the query, type a name that
+# matches nothing, assert the no-match state AND that the old row
+# is gone (no stale rows surviving a filter).
+- eraseText: 16
+- waitForAnimationToEnd
+- assertVisible: "Search by filename…"
+- inputText: "zzzz_no_such_file"
+- waitForAnimationToEnd
+- assertVisible:
+    text: ".*Nothing matches these filters.*"
+- assertNotVisible: "mov_bbb.mp4"
+- takeScreenshot: S10-grabber-no-match
+# Search, ROUND 3 — CLEAR + RE-SEARCH: erase the no-match query
+# (32 over-erases the 17-char query safely), prove the field is
+# really empty via the placeholder, retype the file name, and the
+# row must be back. Clearing must restore the list, not leave it
+# filtered.
+- eraseText: 32
+- waitForAnimationToEnd
+- assertVisible: "Search by filename…"
+- assertVisible: "mov_bbb.mp4"
+- tapOn: "Search by filename…"
+- inputText: "mov_bbb"
+- waitForAnimationToEnd
+- assertVisible: "mov_bbb.mp4"
+- takeScreenshot: S10-grabber-search
+# Download from the row: the row's Download button (first "^Download$"
+# match — the multi-link bar is hidden with nothing selected) opens
+# the editor; Start enqueues it.
+- tapOn:
+    text: "^Download$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "^Start$"
+    timeout: 30000
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+# CI-fix-31 (F12 hardening): the editor must actually be closed
+# before the flow drives on — wait for its "Start" button to
+# disappear (bounded 15 s).
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# Back to the Browser (the Grabber is a pushed destination; the
+# bottom bar is gone there), then to the Downloads list.
+- pressKey: back
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 120000
+- assertVisible: "mov_bbb.mp4"
+- takeScreenshot: S10-grabber-download
+# --- Part 3: a DIRECT video URL — no page, no <video> element.
+# The WebView fetches the mp4 itself; the sniffer must intercept
+# it. DETECTION ONLY — the 4.2 MB file is never downloaded (over
+# the ~1 MB emulator download cap). ALIVE CHECK #3 is the capture
+# label + the Grabber listing below. ---
+# A FRESH tab for the direct video load (menu -> New tab -> NTP
+# placeholder): the Browser tab still shows the w3schools page,
+# whose omnibox holds a URL, not the home placeholder.
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://media.w3.org/2010/05/sintel/trailer.mp4"
+- pressKey: enter
+# No page content exists to wait on — the capture label IS the
+# load evidence. Generous cap for the 4.2 MB fetch under ARM
+# translation.
+- extendedWaitUntil:
+    visible: "trailer.mp4"
+    timeout: 120000
+- assertVisible: "trailer.mp4"
+- takeScreenshot: S10-direct-video-capture
+# The Grabber must list the directly-loaded video too.
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- assertVisible:
+    text: "^New tab$"
+- scrollUntilVisible:
+    element: "Grabber"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Grabber$"
+- waitForAnimationToEnd
+- assertVisible: "Grabber"
+- extendedWaitUntil:
+    visible: "trailer.mp4"
+    timeout: 60000
+- assertVisible: "trailer.mp4"
+- takeScreenshot: S10-direct-video-grabber

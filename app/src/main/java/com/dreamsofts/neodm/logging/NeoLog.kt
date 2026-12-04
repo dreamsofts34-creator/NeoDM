@@ -33,8 +33,15 @@ object LogTags {
     const val UI = "ui"
     const val SETTINGS = "settings"
 
+    /**
+     * Uncaught-exception crashes (phone verdict #3 §D): the
+     * [CrashHandler] writes the crash stack here so the Debug logs
+     * screen can filter to it and the export carries it.
+     */
+    const val CRASH = "crash"
+
     /** All tags, in the order the Debug logs screen shows them. */
-    val ALL = listOf(ENGINE, BROWSER, NETWORK, DOWNLOAD, UI, SETTINGS)
+    val ALL = listOf(ENGINE, BROWSER, NETWORK, DOWNLOAD, UI, SETTINGS, CRASH)
 }
 
 /** One captured log line. */
@@ -255,6 +262,16 @@ object NeoLog {
         val out = base.toString()
         if (out.isBlank()) url else out
     }.getOrElse { url.take(200) }
+
+    /**
+     * Host only, for tab-load lifecycle lines (phone verdict #3 §D):
+     * the stage + tab id + host is all the next crash diagnosis
+     * needs — never the query string (tokens), never the path
+     * (page content). `"-"` when the URL has no host (home,
+     * about:blank, malformed).
+     */
+    fun hostOf(url: String): String = runCatching { URI(url).host }
+        .getOrNull()?.takeIf { it.isNotBlank() } ?: "-"
 
     fun formatTime(timeMillis: Long): String =
         Instant.ofEpochMilli(timeMillis).atZone(ZoneId.systemDefault()).format(timeFormatter)

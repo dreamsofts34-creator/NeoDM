@@ -1,0 +1,217 @@
+# NeoDM emulator SIM E2E — S06: tab churn, open/close rapidly, load while loading.
+#
+# LOAD-PATH STRESS: churn — tabs opened and closed in rapid succession,
+# including opening a new tab while the previous tab is still loading
+# and closing a tab while ITS page is still loading.
+#
+# HUMAN BEHAVIOR IT MODELS: a real person in a hurry — opening a
+# second tab before the first has finished, flicking to a third,
+# killing a tab they opened by mistake while it is still spinning,
+# then opening yet another search. No patient waiting between taps.
+# BUG CLASS IT HUNTS: the phone crash — the owner's Poco M3
+# (Android 12 API 31, WebView 157) crashes loading ANY tab on the
+# Beta.6 release build, and no E2E run has ever reproduced it. A
+# churned tab-load path (WebView created / destroyed while another
+# is mid-load) is the most likely trigger the emulator never
+# exercised: a WebView torn down mid-load, a tab closed before its
+# first paint, two loads racing. Any crash here must FAIL the flow
+# at the next alive-check, never pass vacuously.
+# DOES NOT PROVE: downloads, tab persistence across a restart (S08
+# covers kill/relaunch), the exact cause of a phone-only crash (the
+# emulator is API 29 / x86_64 / a different WebView — see the
+# WebView-version gap in the lane report), or that a crash log is
+# captured (HealLog records no crash line and no tab-load lines;
+# the runner's logcat slice + the failing step are the evidence).
+#
+# CRASH-HUNTING DESIGN (mandatory in this suite): after EVERY tab
+# load / navigation there is an explicit app-alive check — an
+# assertVisible on a known element (page heading or omnibox URL).
+# A crash fails the flow at that step. The flow never proceeds past
+# a load without proving the app is still alive.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and assumes
+# nothing about any other flow.
+#
+# COMMANDS: only the proven set already used in `.maestro/` and
+# `.maestro-hard/` (launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, eraseText,
+# assertVisible, assertNotVisible, takeScreenshot, runFlow) — no
+# new Maestro command is introduced, so no new docs verification
+# was needed.
+#
+# SELECTORS (from source, not guessed):
+# - "Welcome to NeoDM" / "Skip" — first-run onboarding overlay,
+#   dismissed with the proven extendedWaitUntil block from flow 01
+#   (DataStore read can take tens of seconds on the slow emulator).
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt; default engine Google (NeoState.kt).
+# - "Search or type a URL" — the PAGE-variant placeholder, shown
+#   only when the field is empty (OmniboxBar.kt decorationBox);
+#   the proof the field was really cleared (flow 06, S-11).
+# - "Example Domain" — the <h1> of example.com AND example.org
+#   (both IANA pages share the heading). The two tabs are
+#   INDISTINGUISHABLE by heading — the distinguishing selector is
+#   the switcher-card INDEX (H04 pattern), and the heading assert
+#   proves only that the tab renders a page, not a blank/crash.
+# - "Wikipedia" — the heading of https://www.wikipedia.org (flow 06
+#   pattern) and the switcher card title for that tab.
+# - "^Browser menu$" — the toolbar overflow button's content
+#   description (BrowserScreen.kt: IconBtn "Browser menu"); its
+#   menu holds "New tab" (Overlays.kt:103).
+# - "^3$" / "^4$" — the tab-count button: TabCountButton
+#   (BrowserScreen.kt) renders ONLY the number as text, so the bare
+#   number is the only selector; anchored because it is the only
+#   bare digit on screen at that point (flow 06 pattern). Count
+#   asserts are made ONLY while on example.com / example.org, whose
+#   pages contain no standalone digit — they are NEVER asserted
+#   while on wikipedia.org or github.com.
+# - "Close tab", index N — the card close X: IconBtn(NeoIcon.Close,
+#   "Close tab") on EVERY tab card (TabSwitcherScreen.kt), selected
+#   by 0-based index (flow 06 pattern). Index 3 with four tabs is
+#   the newest (github.com) card. The switcher stays open after a
+#   close (flow 06).
+# - "example domain" / "Google" — the Google results page's own
+#   search-box node (exact text) + branding (flow 05 pattern).
+#
+# RESIDUAL RACES (stated honestly, not faked away):
+# - "While still loading" is approximated, not literally proven:
+#   Maestro issues commands sequentially, so the churn beat is "no
+#   wait for the load before driving the next tab" — the second
+#   navigation starts before the first page's content assert, but
+#   on a fast network the first load may already have finished.
+#   If the emulator loads instantly, the overlap is thin; the
+#   close-while-loading beat (github.com, a heavier page, closed
+#   with no wait at all) is the sharpest overlap in the flow.
+# - The "^4$" switcher-open tap from the loading github.com page
+#   carries H04's known risk: a bare "4" inside page content would
+#   also match "^4$". The tap relies on the toolbar node preceding
+#   WebView content in the accessibility hierarchy; if a page ever
+#   grows a bare "4" that sorts first, the tap lands on the page
+#   and the following card tap fails LOUDLY (no card on screen)
+#   instead of silently switching wrong.
+appId: com.dreamsofts.neodm
+name: S06 - Tab churn - rapid open/close, load while loading
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Tab 1: example.com. ALIVE CHECK #1. ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# --- Tab 2: wikipedia.org — start the load, then IMMEDIATELY open
+# tab 3 WITHOUT waiting for it. This is the load-while-loading
+# beat: tab 2 is still spinning when tab 3's navigation starts. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.wikipedia.org"
+- pressKey: enter
+# NO wait for "Wikipedia" here — on purpose. Straight on to tab 3
+# while tab 2 is still loading.
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+# --- Tab 3: example.org. ALIVE CHECK #2 (this tab + the app). ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.org"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- assertVisible:
+    text: "^3$"
+# --- Back to tab 2: did it finish loading in the background while
+# tab 3 was being driven? ALIVE CHECK #3. ---
+- tapOn:
+    text: "^3$"
+- waitForAnimationToEnd
+- tapOn: "Wikipedia"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 60000
+- assertVisible: "Wikipedia"
+# --- Tab 4: github.com — start the load, then close the tab
+# IMMEDIATELY, while its page is still loading. Close-while-
+# loading is the sharpest churn beat in this flow: the WebView is
+# torn down mid-load. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://github.com"
+- pressKey: enter
+# NO wait for "GitHub" — close the tab right now, mid-load.
+- tapOn:
+    text: "^4$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "Close tab"
+    index: 3
+- waitForAnimationToEnd
+# Back to tab 1 (example.com card, index 0): count must be 3 and
+# the page intact. ALIVE CHECK #4 — the app survived tearing a
+# WebView down mid-load.
+- tapOn:
+    text: "Example Domain"
+    index: 0
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- assertVisible:
+    text: "^3$"
+# --- Tab 4 (again): a fresh search tab after the churn, proving
+# the app still navigates. ALIVE CHECK #5. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "example domain"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "example domain"
+    timeout: 60000
+- assertVisible: "example domain"
+- assertVisible: "Google"
+- takeScreenshot: S06-tab-churn

@@ -1,0 +1,245 @@
+# NeoDM emulator SIM E2E — S03: pause → kill → relaunch → resume
+# (resume-after-kill).
+#
+# HUMAN BEHAVIOR IT MODELS: a user who pauses a big download, then
+# the app gets killed — swiped away, the system reclaiming memory,
+# a crash — and who comes back later, expects the paused download
+# to still be there, resumes it, and expects it to finish from
+# where it stopped instead of starting over or vanishing.
+# BUG CLASS IT HUNTS: (a) a paused row that does not survive a kill
+# (memory-only state — Room/DataStore never persisted the pause or
+# the partial bytes); (b) a row that survives but whose resume
+# after relaunch does nothing — the row stays "Paused" forever
+# (PHONE VERDICT #3, BUG B, 2026-12-04 12:15 PKT: "pause ke baad
+# download kabhi resume nahi hota — stuck"; the diagnosis lane
+# explicitly needs the paused download's RESTART effect, which is
+# what this flow supplies); (c) a resume-after-kill that restarts
+# from byte 0 (checkpoints lost at the kill); (d) a cold-start
+# crash on the stale paused state.
+# DOES NOT PROVE: resume of a download killed while RUNNING (the
+# row here is user-PAUSED before the kill — the killed-while-running
+# case is the smart-download path, see below, and is a different
+# branch); per-segment state in the UI (S01's gap); that the
+# partial bytes on disk are the checkpointed ones (only the
+# COMPLETED status + total prove the finish — the engine's
+# checkpoint tests cover the bytes); or a true power-cycle
+# (stopApp is the documented graceful stop, H01/H15 precedent —
+# the suite pins Maestro 2.13.0, where stopApp exists; the harsher
+# killApp was deliberately NOT used, proof-hard-flow-suite.md §5).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own download from scratch; it does NOT depend on any other
+# flow. One flow = one file; if it fails, the other sim flows still
+# run. NOTE the exception to full independence: the kill+relaunch
+# half of this flow is meaningful only because THIS flow created
+# the paused row in its first half — the two halves are one flow
+# by design, not two flows sharing state.
+#
+# LOCKED FILE (owner-resolved, 2026-12-04 12:22 PKT — see S01's
+# header for the full evidence, rejections, rule tension, and
+# arithmetic; the same numbers apply here):
+# - https://proof.ovh.net/files/100Mb.dat — 104,857,600 bytes
+#   (exactly 100.0 MiB), application/octet-stream,
+#   Accept-Ranges: bytes, HEAD 200; Range 0-999 returns 206
+#   Partial Content (Content-Range: bytes 0-999/104857600),
+#   range support PROVEN by this lane (curl from this VM,
+#   2026-12-04). The 100 MB size is what makes the pause land
+#   mid-flight (~95 s in flight at the assumed ~1 MB/s, ~19 s
+#   even at 5 MB/s aggregate) AND what makes the kill land on a
+#   genuinely partial download — a 1 MB file would be Done before
+#   any kill could interrupt it, so resume-after-kill would be
+#   untestable. Owner allowance "100mb tak" covers THIS file only.
+# - SIM RUN 1 WILL MEASURE real emulator throughput from the
+#   detail screen's progress; the size can be tuned after that
+#   measurement.
+#
+# SELECTORS (from source, not guessed):
+# - Editor dialog: title "Download", confirm "Start"
+#   (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi: title
+#   "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
+#   Both handled exactly as in flow 03, once.
+# - Row action button (DownloadsScreen.kt, DownloadRow): content
+#   description "Pause" while running, "Resume" while paused.
+#   The mid-flight Pause is UNCONDITIONAL by design (see S01):
+#   the `extendedWaitUntil visible "Pause"` step fails honestly
+#   if the file finished first instead of silently skipping the
+#   pause the kill depends on.
+# - stopApp (bare) + relaunch with `clearState: false` — H15's
+#   proven pattern (proof-hard-flow-suite.md §5; Maestro docs:
+#   stopApp "Stop a running app without clearing its data or
+#   state"; launchApp clearState "If true, clears the app's state
+#   before launch", default false). Process gone, Room/DataStore
+#   kept. After relaunch there is NO onboarding (state kept), so
+#   the flow waits for the Browser home directly, as H15 does.
+# - Row labels (DownloadsScreen.kt): paused shows "Paused";
+#   finished shows "Done".
+# - Battery prompt "Keep downloads running" (UX-21) is dismissed
+#   with "Later" if it appears (see flow 03). It appears only
+#   while a download RUNS, so it is handled before the pause, not
+#   after the relaunch.
+#
+# THE TWO POST-RELAUNCH BRANCHES — READ BEFORE EDITING:
+# The smart-download pref ("Resume after reboot", NeoState.kt:
+# smartDownload, default ON) makes the engine re-queue rows that
+# were killed MID-FLIGHT: reconcile rests RUNNING-at-kill rows at
+# PAUSED and the smart-download resume step re-queues them
+# (EngineImpl.kt: "resume the rows killed mid-flight (reconcile
+# rested them at PAUSED) when the pref is on"). THIS row was
+# USER-PAUSED before the kill, so its persisted status was already
+# PAUSED when the process died — it is NOT a killed-mid-flight row
+# and the source says it should rest PAUSED until the user resumes
+# it ("Off ... = the old behaviour: the rows rest PAUSED until the
+# user resumes them" — and the ON path re-queues only the
+# killedRunningIds set). So the EXPECTED branch is A:
+# - Branch A (when "Paused" is visible after relaunch): the row
+#   survived as paused; tap Resume; assert "Paused" is gone.
+#   THIS proves manual resume-after-kill.
+# - Branch B (when "Paused" is NOT visible — the row auto-resumed
+#   on relaunch): the engine treated the paused row as
+#   interrupted and re-queued it. That is still resume-after-kill,
+#   just automatic; the unconditional "Done" wait below proves
+#   completion either way. It is NOT faked as manual resume: the
+#   screenshot + log show which branch ran, and branch B must be
+#   reported as "auto-resumed on relaunch", not as "manual resume
+#   proven". If branch B runs, the app behavior contradicts the
+#   source reading above and the diagnosis lane must be told.
+# Either way the final verdict is the same: "100Mb.dat" + "Done".
+# A row that comes back FAILED, or is gone entirely, fails the
+# "Done" wait honestly.
+#
+# TIMING RACE (stated, not hidden): same as S01 — if throughput
+# exceeds ~15 MB/s the file finishes before the Pause tap and the
+# wait times out, failing honestly. The completion wait after
+# resume is bounded at 420 s (see S01's arithmetic). Worst-case
+# flow wall time is ~560 s, inside a 600 s per-flow cap.
+appId: com.dreamsofts.neodm
+name: S03 - Pause, kill, relaunch, resume (resume-after-kill)
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+- tapOn: "Search Google or type URL"
+- inputText: "https://proof.ovh.net/files/100Mb.dat"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 60000
+- assertVisible: "100Mb.dat"
+# No hideKeyboard here: the editor no longer auto-focuses (F09 app
+# fix), so BACK would dismiss the dialog instead of hiding a keyboard.
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+# CI-fix-31 (F12 hardening): the editor must actually be closed
+# before the flow drives on — wait for its "Start" button to
+# disappear (bounded 15 s, so a stuck or re-opened editor fails
+# loudly HERE instead of at the Downloads tap). "^Start$" is
+# editor-only here (no "Start" node on the browser/Downloads
+# screens; the warn dialog's confirm is "Download").
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
+# Battery-optimization prompt ("Keep downloads running") — appears
+# at most once per session while a download runs. Dismissed with
+# "Later" if it shows up.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# PAUSE MID-FLIGHT (unconditional by design — see S01 header).
+- extendedWaitUntil:
+    visible: "Pause"
+    timeout: 30000
+- tapOn:
+    text: "^Pause$"
+    label: "Pause the running 100 MiB download (row action button)"
+- waitForAnimationToEnd
+- assertVisible: "Paused"
+# KILL the app: bare stopApp, verified on docs.maestro.dev
+# (reference/commands-available/stopapp) — stops the app WITHOUT
+# clearing its data or state. Process gone, Room/DataStore kept.
+- stopApp
+- waitForAnimationToEnd
+# Relaunch WITHOUT clearing state. Any missing state below is the
+# kill's fault, not a wipe. No onboarding on this launch (H15
+# pattern) — wait for the Browser home directly.
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Search Google or type URL"
+    timeout: 60000
+- assertVisible: "Search Google or type URL"
+# The paused row must have SURVIVED the kill.
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 30000
+- assertVisible: "100Mb.dat"
+- takeScreenshot: S03-after-relaunch
+# BRANCH A — the row is still paused after relaunch (the expected
+# branch, see header): resume it by hand. This is the manual
+# resume-after-kill proof. If resume is stuck (phone bug B), the
+# "Paused" assert below fails honestly inside this branch.
+- runFlow:
+    when:
+      visible: "Paused"
+    commands:
+      - tapOn:
+          text: "^Resume$"
+          label: "Resume the paused download after relaunch (row action button)"
+      - waitForAnimationToEnd
+      - assertNotVisible: "Paused"
+# BRANCH B — no "Paused" visible: the row auto-resumed on relaunch
+# (smart-download re-queued it). Nothing to tap; the "Done" wait
+# below proves completion either way. Which branch ran is visible
+# in the screenshot + log; branch B must be reported as
+# auto-resumed, NOT as manual resume proven (see header).
+# Final verdict: the resumed download COMPLETES. Bounded at 420 s
+# (see S01's arithmetic: ~95 s at the assumed ~1 MB/s, 420 s
+# covers down to ~0.25 MB/s).
+- extendedWaitUntil:
+    visible: "Done"
+    timeout: 420000
+- assertVisible: "100Mb.dat"
+- assertVisible: "Done"
+- takeScreenshot: S03-pause-kill-relaunch-resume

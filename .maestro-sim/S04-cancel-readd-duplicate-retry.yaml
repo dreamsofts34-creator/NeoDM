@@ -1,0 +1,417 @@
+# NeoDM emulator SIM E2E — S04: cancel → re-add same URL, duplicate
+# download, retry on a failed download.
+#
+# HUMAN BEHAVIOR IT MODELS: a user who starts a big download, changes
+# their mind and cancels it, then changes their mind AGAIN and
+# re-adds the same link; who taps the same small file twice (the
+# classic duplicate tap); and whose other download failed and who
+# hits Retry to try again — the everyday churn of a download list.
+# BUG CLASS IT HUNTS: (a) a cancel that enqueues anyway or leaves a
+# phantom row (editor dismiss path that still starts the download —
+# H03's class, here on a RUNNING download via the detail Remove);
+# (b) a re-add that refuses (stale "already exists" state) or
+# resurrects the cancelled row's old progress; (c) a duplicate start
+# that crashes, overwrites the finished file mid-read, or enqueues
+# without any editor; (d) a Retry that does nothing, re-enqueues
+# the WRONG URL/name, or leaves the row in a state the list cannot
+# render.
+# DOES NOT PROVE: segmented / multithreaded throughput (the cancel
+# target is big so it is still running when cancelled, but the flow
+# proves cancel/re-add, not speed); resume after kill (S03); a row
+# COUNT for the duplicate (two rows share the name "pdf.pdf" and
+# Maestro cannot count same-named rows by text — only that the
+# editor opens again, Start works again, and "pdf.pdf" is listed,
+# H03's source-proven rule); the long-press row menu; or that Retry
+# eventually succeeds (the fixture fails by server policy — see
+# below — so the proof is that Retry is accepted and the row
+# re-fails the same way instead of corrupting state).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own downloads from scratch; it does NOT depend on any other
+# flow. One flow = one file; if it fails, the other sim flows still
+# run.
+#
+# TARGETS (all curl-verified by this lane, 2026-12-04, unless noted):
+# - https://proof.ovh.net/files/100Mb.dat — 104,857,600 bytes
+#   (exactly 100.0 MiB), application/octet-stream,
+#   Accept-Ranges: bytes, HEAD 200; Range 0-999 returns 206
+#   Partial Content (Content-Range: bytes 0-999/104857600).
+#   The cancel/re-add target: the 100 MB size is what guarantees
+#   the download is still RUNNING when the cancel lands (a 1 MB
+#   file would be Done first — H07's timing-race lesson). Owner
+#   allowance "100mb tak" covers THIS file only (see S01's header
+#   for the rule tension + arithmetic). The re-added copy is NOT
+#   waited on to completion in this flow (S01/S03 prove
+#   completion); only its row's return is asserted.
+# - https://www.pdf995.com/samples/pdf.pdf — 433,994 bytes, HEAD
+#   200, Content-Type application/pdf, Accept-Ranges: bytes.
+#   The duplicate target (H03 pattern: the hand-off path has NO
+#   dedupe — DownloadHandoff.kt contains no duplicate/overwrite
+#   handling — so the second navigation must open the editor again
+#   and Start must work again).
+# - https://download.thinkbroadband.com/1MB.zip — the RETRY
+#   fixture. From THIS VM a GET returns 200 (binary zip), but from
+#   the EMULATOR it returns 403 by server policy (UK-only, "we do
+#   not allow scripted or automated downloads" — proven by run 8's
+#   captured body). The flow asserts the HAND-OFF/editor flow and
+#   the FAILED state + Retry for it, NEVER raw bytes — exactly
+#   H08's fixture. The row ends FAILED (LINK_EXPIRED) by design.
+#
+# SELECTORS (from source, not guessed):
+# - Editor dialog: title "Download", confirm "Start"
+#   (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi: title
+#   "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
+#   Both handled exactly as in flow 03, once per Start.
+#   CI-fix-31 (F12 hardening): after each Start the flow waits for
+#   the editor to actually close (notVisible "^Start$", bounded
+#   15 s) before driving on.
+# - "^Browser menu$" / "^New tab$" — toolbar overflow button's
+#   contentDescription (BrowserScreen.kt) and its menu item
+#   (Overlays.kt:103). Every re-add / duplicate / retry start uses
+#   a FRESH new tab (flow 08 pattern): after a hand-off the old
+#   tab's page state is whatever the WebView did with a
+#   non-renderable URL, so reusing the tab would depend on unknown
+#   state; a fresh tab's NTP placeholder is deterministic.
+# - "Nothing here yet" — empty Downloads list text
+#   (DownloadsScreen.kt; flow 04 pattern ".*Nothing here yet.*"
+#   because the node is two lines and Maestro full-matches text).
+# - Detail screen (DownloadDetailScreen.kt): "Remove" button for
+#   every status EXCEPT completed/cancelled — including RUNNING
+#   and FAILED. Tapping it asks first (askBeforeRemove defaults
+#   true, NeoState.kt:892): dialog title "Remove download?",
+#   confirm "Remove" (NeoDmApp.kt). Removing a RUNNING download
+#   is the UI's cancel path — there is NO separate "Cancel" label
+#   anywhere in the app (flow 08 header). Removing navigates back
+#   to the Downloads list (MainActivity.kt).
+# - "Retry" — the FAILED row's button (detail_retry string,
+#   DownloadDetailScreen.kt:236-239; anchored "^Retry$" because
+#   BrowserScreen.kt also has a page-error "Retry" button).
+#   RETRY DEVIATION (H08's source correction, carried over):
+#   detail Retry does NOT open the editor — MainActivity.kt:1269
+#   wires onRetry to redownload(), which enqueues the same URL
+#   again as a fresh row. This flow asserts the source-true
+#   behavior: Retry is accepted (detail stays intact: name + Host
+#   still shown), and back on the list the row ends FAILED again
+#   (same server block). There is no editor Cancel step because
+#   there is no editor to cancel — Retry IS a start by design.
+# - "Link expired" — the list row's status label for a FAILED row
+#   whose link expired (DownloadsScreen.kt: the LIVE list screen —
+#   `linkExpired -> "Link expired"`, checked before the status
+#   branches). CORRECTION vs H08: H08 waited for "Failed", citing
+#   the SUPERSEDED DownloadsListScreen.kt statusText table
+#   (FAILED -> "Failed"). The live screen never renders a bare
+#   "Failed" label for this row — run 8's detail screenshot proves
+#   the failure reason is LINK_EXPIRED, so the live label is
+#   "Link expired". Waiting for "Failed" would time out on a
+#   non-bug. (Flagged for the coordinator: H07/H08 carry the same
+#   stale "Failed" wait against the superseded screen.)
+#   On the DETAIL screen the status is the engine verbatim
+#   "FAILED" (status?.name) with reason "LINK_EXPIRED" — asserted
+#   there, where the text is exact.
+# - Battery prompt "Keep downloads running" (UX-21) is dismissed
+#   with "Later" if it appears (see flow 03).
+#
+# "Link expired" ASSERT NOTE (H08's pattern, CORRECTED — see the
+# selector note above): the flow waits for the "Link expired"
+# label (bounded 120 s) after Start — the 403 -> LINK_EXPIRED
+# failure is fast, but the bound covers a slow emulator. The
+# re-fail wait after Retry is WEAK BY NECESSITY (H08): the row
+# already shows "Link expired" from the first failure, and the
+# re-enqueue's QUEUED/RUNNING states are sub-second, so the wait
+# cannot distinguish "re-failed" from "never left failed" — the
+# proof that Retry was accepted is the tap landing on the enabled
+# button + the detail staying intact + the row still present as
+# failed after the round-trip.
+appId: com.dreamsofts.neodm
+name: S04 - Cancel, re-add, duplicate, retry on failed
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Download 1: 100Mb.dat — the cancel target (still running when
+# the cancel lands, by size). ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://proof.ovh.net/files/100Mb.dat"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 60000
+- assertVisible: "100Mb.dat"
+# No hideKeyboard here: the editor no longer auto-focuses (F09 app
+# fix), so BACK would dismiss the dialog instead of hiding a keyboard.
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# --- CANCEL: open the running row's detail and Remove it. ---
+# Wait for the row to be genuinely RUNNING first (its action reads
+# "Pause"); a finished row would have no Remove button and the
+# assert below would fail honestly instead of cancelling the wrong
+# thing.
+- extendedWaitUntil:
+    visible: "Pause"
+    timeout: 30000
+- tapOn: "100Mb.dat"
+- extendedWaitUntil:
+    visible: "Host"
+    timeout: 30000
+- assertVisible: "100Mb.dat"
+- assertVisible: "Remove"
+- tapOn: "Remove"
+- waitForAnimationToEnd
+- assertVisible: "Remove download?"
+- tapOn:
+    text: "^Remove$"
+    label: "Confirm removal in the dialog"
+- waitForAnimationToEnd
+- assertNotVisible: "100Mb.dat"
+# The cancel must NOT have left a phantom row: the list is empty.
+- assertVisible:
+    text: ".*Nothing here yet.*"
+- takeScreenshot: S04-cancelled
+# --- RE-ADD the same URL: fresh new tab, editor must open again,
+# Start must work again, the row must be back. ---
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://proof.ovh.net/files/100Mb.dat"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 60000
+- assertVisible: "100Mb.dat"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
+# --- DUPLICATE: pdf.pdf twice (H03 pattern). First start. ---
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- DUPLICATE: the SAME file a second time. The editor must open
+# again and Start must work again (no dedupe in the hand-off path —
+# see header). No row count is asserted: two rows share the name.
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 120000
+- assertVisible: "pdf.pdf"
+- assertVisible: "100Mb.dat"
+# --- RETRY: 1MB.zip fails by server policy (see header); its FAILED
+# row is the Retry fixture. ---
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://download.thinkbroadband.com/1MB.zip"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 60000
+- assertVisible: "1MB.zip"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 120000
+- assertVisible: "1MB.zip"
+# Wait for the expected server-side failure before opening detail:
+# Retry only exists on a FAILED row.
+- extendedWaitUntil:
+    visible: "Link expired"
+    timeout: 120000
+- assertVisible: "Link expired"
+- tapOn: "1MB.zip"
+- extendedWaitUntil:
+    visible: "Host"
+    timeout: 30000
+- assertVisible: "1MB.zip"
+- assertVisible: "FAILED"
+- assertVisible: "Host"
+- assertVisible: "download.thinkbroadband.com"
+- assertVisible:
+    text: ".*1\\.0 MiB.*"
+- assertVisible: "^Retry$"
+# RETRY — re-enqueues from scratch, NO editor opens (see header).
+# The detail must stay intact after the tap; back on the list the
+# row ends FAILED again (same server block).
+- tapOn:
+    text: "^Retry$"
+    label: "Retry the failed download (re-enqueues from scratch)"
+- waitForAnimationToEnd
+- assertVisible: "1MB.zip"
+- assertVisible: "Host"
+- assertVisible: "download.thinkbroadband.com"
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Link expired"
+    timeout: 120000
+- assertVisible: "Link expired"
+- assertVisible: "1MB.zip"
+# Final verdict: the re-added big file, the duplicated small file,
+# and the re-failed zip are all still listed — cancel, re-add,
+# duplicate, and retry each left the list coherent.
+- assertVisible: "100Mb.dat"
+- assertVisible: "pdf.pdf"
+- assertVisible: "1MB.zip"
+- takeScreenshot: S04-cancel-readd-duplicate-retry

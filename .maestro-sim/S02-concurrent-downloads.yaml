@@ -1,0 +1,273 @@
+# NeoDM emulator SIM E2E — S02: concurrent downloads, pause-all /
+# resume-all, all complete.
+#
+# HUMAN BEHAVIOR IT MODELS: a user who queues three downloads at
+# once — a big file plus two small ones — then hits pause-all to
+# freeze everything (say the network is needed for something else),
+# checks the freeze really took, hits start-all, and waits for all
+# three to finish.
+# BUG CLASS IT HUNTS: (a) concurrent enqueue corrupting the queue
+# (a row lost, a duplicate row, a start that silently does
+# nothing); (b) pause-all pausing only the first row, or none, or
+# pausing a DONE row into a weird state; (c) start-all resuming
+# only some rows, or resuming a paused row from byte 0; (d) a
+# resumed big file that never completes after pause-all (phone
+# bug B's bulk cousin — see S01); (e) the Downloads list lying
+# about how many rows are alive while three run at once.
+# DOES NOT PROVE: per-file segment counts in the UI (no text to
+# assert — S01's gap, same here); the per-queue concurrency cap
+# number (device-tier dependent — LOW 4, MID/HIGH 8 — so no number
+# is asserted); that all three transfer in parallel at the network
+# level (the UI shows three rows alive, not three sockets — the
+# engine's segment/worker tests cover parallelism); or the
+# long-press row menu.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own downloads from scratch; it does NOT depend on any other
+# flow. One flow = one file; if it fails, the other sim flows still
+# run.
+#
+# THE MIX — WHY ONE 100 MB FILE + TWO SMALL FILES, NOT THREE 100 MB
+# FILES (the task's explicit constraint, justified):
+# - https://proof.ovh.net/files/100Mb.dat — 104,857,600 bytes
+#   (exactly 100.0 MiB), application/octet-stream,
+#   Accept-Ranges: bytes, HEAD 200; Range 0-999 returns 206
+#   Partial Content (Content-Range: bytes 0-999/104857600) —
+#   range support PROVEN by this lane (curl from this VM,
+#   2026-12-04). Owner allowance "100mb tak" covers THIS file
+#   only (see S01's header for the rule tension + the size/time
+#   arithmetic — same numbers apply: ~95 s in flight at the
+#   assumed ~1 MB/s, ~19 s even at 5 MB/s aggregate).
+# - https://www.pdf995.com/samples/pdf.pdf — 433,994 bytes,
+#   HEAD 200, Content-Type application/pdf, Accept-Ranges: bytes
+#   (re-verified by this lane 2026-12-04). Proven to complete in
+#   run 8 ("Completed: pdf.pdf", 433,994 bytes).
+# - https://www.w3schools.com/html/mov_bbb.mp4 — 788,493 bytes.
+#   NOTE: a bare HEAD returns 403 from this VM — that is an Akamai
+#   HEAD-method block, NOT a file block: GET with a browser UA
+#   returns 200 with exactly 788,493 bytes and a ranged GET
+#   returns 206 (verified by this lane 2026-12-04). The emulator
+#   fetches with GET (WebView/OkHttp), so the file is usable; the
+#   403 is recorded here so nobody "fixes" it by dropping the file.
+# - Three 100 MB files would be 300 MB of transfer and ~5+ minutes
+#   of flight at the assumed throughput, for no extra proof: the
+#   pause-all/resume-all mechanism needs exactly ONE live row to
+#   bite on, and the two small files prove the queue holds three
+#   concurrent rows (three distinct names asserted) while finishing
+#   fast. The 100 MB file is the live one: it is the row that is
+#   still RUNNING when pause-all lands, and the row whose completion
+#   is waited on at the end.
+#
+# SELECTORS (from source, not guessed):
+# - Editor dialog: title "Download", confirm "Start"
+#   (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi: title
+#   "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
+#   Both handled exactly as in flow 03, once per download.
+#   CI-fix-31 (F12 hardening): after each Start the flow waits for
+#   the editor to actually close (notVisible "^Start$", bounded
+#   15 s) before driving on.
+# - "^Browser menu$" / "^New tab$" — toolbar overflow button's
+#   contentDescription (BrowserScreen.kt) and its menu item
+#   (Overlays.kt:103). Each download starts from a NEW tab so the
+#   omnibox placeholder is fresh (flow 08 pattern).
+# - "More" — the Downloads screen overflow menu's content
+#   description (DownloadsScreen.kt Header); its menu holds
+#   "Pause all" and "Start all" (DownloadsScreen.kt:136-137 —
+#   DropdownMenuItem "Start all" -> resumeAllDownloads(),
+#   "Pause all" -> pauseAllDownloads()). CORRECTION vs the
+#   superseded screen: the BulkActionsBar ("Pause all" button) in
+#   DownloadsListScreen.kt is DEAD — MainActivity.kt:1163 says
+#   that screen is superseded and no longer hosted; the LIVE
+#   Downloads tab (DownloadsScreen.kt) has pause-all/start-all
+#   ONLY in the "More" menu. Tapping a bulk bar would fail: there
+#   is no bar. This flow uses the menu, as flow 08 does for
+#   "Remove finished".
+# - Row labels (DownloadsScreen.kt): running shows a live speed
+#   (never asserted — it changes every second); paused shows
+#   "Paused"; finished shows "Done".
+# - Detail screen (DownloadDetailScreen.kt): status verbatim
+#   ("COMPLETED" at the end); ".*100\\.0 MiB.*" progress total
+#   (flow 09 pattern, scaled up — see S01).
+# - Battery prompt "Keep downloads running" (UX-21) is dismissed
+#   with "Later" if it appears (see flow 03).
+#
+# TIMING RACE (stated, not hidden): the pause-all asserts are
+# UNCONDITIONAL by design (see S01): the 100 MB file is what makes
+# the race near-impossible — at the assumed ~1 MB/s it is in flight
+# ~95 s and the flow reaches pause-all ~45–60 s after its Start.
+# If it finished first (throughput above ~15 MB/s), the "Paused"
+# assert fails honestly. The two small files are EXPECTED to be
+# Done before pause-all lands (pdf.pdf completes in ~0.4 s, run-8
+# logcat) — pause-all pausing only the one live row is the correct
+# outcome, and "Paused" appearing at all proves it bit on the big
+# file. The mov_bbb.mp4 editor risk (H07's note, carried over):
+# if the WebView plays the mp4 inline instead of firing the
+# DownloadListener, the editor wait times out and the flow FAILS
+# HONESTLY — that outcome is itself the finding; do not work
+# around it.
+appId: com.dreamsofts.neodm
+name: S02 - Concurrent downloads - pause-all, resume-all, all complete
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Download 1: 100Mb.dat (the live one — see header). ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://proof.ovh.net/files/100Mb.dat"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 60000
+- assertVisible: "100Mb.dat"
+# No hideKeyboard here: the editor no longer auto-focuses (F09 app
+# fix), so BACK would dismiss the dialog instead of hiding a keyboard.
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Download 2: pdf.pdf, from a NEW tab so the omnibox is fresh. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Download 3: mov_bbb.mp4, from a NEW tab. ---
+# If the editor never appears (WebView plays the mp4 inline), the
+# wait below times out and the flow FAILS HONESTLY — see header.
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.w3schools.com/html/mov_bbb.mp4"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 60000
+- assertVisible: "mov_bbb.mp4"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Downloads list: all three rows alive. ---
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
+- assertVisible: "pdf.pdf"
+- assertVisible: "mov_bbb.mp4"
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# --- PAUSE ALL — via the "More" overflow menu (see header: the live
+# screen has no bulk bar; pause-all lives in the menu). The two
+# small files are expected to be Done already; the 100 MB file is
+# the live row the freeze must bite on. Unconditional by design
+# (see header): a finished-before-pause-all fails honestly here.
+- tapOn: "More"
+- waitForAnimationToEnd
+- tapOn: "Pause all"
+- waitForAnimationToEnd
+- assertVisible: "Paused"
+- takeScreenshot: S02-paused-all
+# --- START ALL — same menu. Every paused row must resume; no row
+# may stay "Paused".
+- tapOn: "More"
+- waitForAnimationToEnd
+- tapOn: "Start all"
+- waitForAnimationToEnd
+- assertNotVisible: "Paused"
+# The small files are Done by now (they were Done before pause-all).
+- assertVisible: "Done"
+# --- The big file must COMPLETE after resume-all. Open its detail
+# and wait for the verbatim COMPLETED status (bounded 420 s — see
+# S01's arithmetic: ~95 s at the assumed ~1 MB/s, 420 s covers
+# down to ~0.25 MB/s).
+- tapOn: "100Mb.dat"
+- extendedWaitUntil:
+    visible: "Host"
+    timeout: 30000
+- assertVisible: "100Mb.dat"
+- assertVisible: "Host"
+- assertVisible: "proof.ovh.net"
+- extendedWaitUntil:
+    visible: "COMPLETED"
+    timeout: 420000
+- assertVisible: "COMPLETED"
+- assertVisible:
+    text: ".*100\\.0 MiB.*"
+- takeScreenshot: S02-concurrent-downloads

@@ -1,0 +1,443 @@
+# NeoDM emulator SIM E2E (v2) — S13: queues + scheduler hard —
+# two queues, live counts, Stop/Start, Rename dialog, scheduler
+# flips + day chips + second card, back-navigation chain.
+#
+# HUMAN BEHAVIOR IT MODELS: a person who creates not one but two
+# custom queues back to back (checking the first survived the
+# second create), pokes the Main queue's Stop and Start buttons to
+# see whether they do anything with nothing running, opens the
+# Rename dialog for the first queue and thinks better of it
+# (Cancel), taps the second queue's card, then opens the Scheduler,
+# flips the Main window on, changes their mind twice, taps a couple
+# of day chips, scrolls down to look at the second queue's window,
+# pokes at the Data cap row, and backs out one screen at a time,
+# checking each landing screen.
+# BUG CLASS IT HUNTS: (a) creating a second queue corrupting the
+# list (first queue lost, duplicate rows, dialog state leaking
+# between creates); (b) the live counts line showing stale text;
+# (c) queue Stop/Start crashing or doing nothing visible; (d) the
+# Rename dialog failing to open, or Cancel applying the rename
+# anyway; (e) Switch state corruption across repeated scheduler
+# flips; (f) day-chip taps crashing or corrupting the schedule;
+# (g) the second seeded queue card failing to compose or scroll
+# into view; (h) the Data cap switch revealing broken/blank cap
+# fields; (i) back-navigation landing on the wrong screen or
+# exiting the app after a settings round-trip.
+# DOES NOT PROVE: queue start/stop behaviour against a REAL
+# download (Stop/Start here act on an empty queue — the live
+# download interaction is S05's job, deliberately NOT duplicated
+# here); that a schedule window actually fires at its start time
+# (needs a clock advance; engine unit tests cover it); that
+# enabling the schedule persisted (no visible confirmation text
+# exists for the save — same gap as flow 11); the day-chip
+# SELECTED state (chips show no text change when toggled, so only
+# tap-response, not state, is asserted); drag reorder, queue
+# delete, or the per-queue concurrency cap NUMBER (device-tier
+# dependent — the cap LINE is asserted only as a regex, never with
+# a number); or a rename actually saving (the dialog is Cancelled
+# on purpose — the save path is one tap away from the same dialog
+# and is covered by the create path's identical Save button).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and
+# re-establishes its own state (Settings tab → Queues); it assumes
+# nothing about any other flow. See `.maestro-hard/config.yaml`.
+#
+# SCREENSHOT CHECKLIST (human reviewer checks every screenshot):
+# - Queues screen: "New queue" + "Scheduler" buttons top, each
+#   queue card with name, counts line ("0 running · 0 queued"),
+#   cap line, Start (filled orange) / Stop (outlined) buttons
+#   aligned in a row; custom queues show Rename + Delete buttons
+#   too — check the button row does not overflow or wrap oddly on
+#   the 320px-wide screen, and cards have even gaps.
+# - Create dialog: title "New queue", "Queue name" field, Save /
+#   Cancel buttons fully visible, no clipped text.
+# - Rename dialog: title "Rename queue", field pre-filled with the
+#   queue's current name, Save / Cancel visible.
+# - Scheduler: honest-copy line wrapped cleanly, Main card with the
+#   enable switch (orange when on, grey when off), Start/Stop time
+#   fields ("02:00" / "06:00") side by side, day chips in a row
+#   (Mon–Thu visible, Fri–Sun scrolled), Data cap row + switch;
+#   second card (Synchronization) identical in layout.
+# - Back landings: Queues list intact after the Scheduler round
+#   trip; Settings list intact after the Queues round trip.
+#
+# SELECTORS (from source, not guessed):
+# - "DOWNLOADS" — Settings section header (SettingsScreen.kt:
+#   SectionTitle("DOWNLOADS")).
+# - "Queues & schedule" — Settings row → Queues route
+#   (MainActivity.kt handleNeoItemClick).
+# - "New queue" — create button AND the create dialog's title
+#   (QueueScreen.kt: R.string.queue_create / queue_create_title =
+#   "New queue"). The tap uses the anchored "^New queue$" while the
+#   dialog is closed, so it can only hit the button (flow 12's
+#   pattern).
+# - "Queue name" — the create/rename dialog's text-field label
+#   (QueueScreen.kt: R.string.queue_name = "Queue name").
+# - "^Save$" — the dialog confirm button (QueueScreen.kt:
+#   R.string.queue_save = "Save"); anchored so it cannot match any
+#   other "Save" text. "^Cancel$" — the dialog dismiss button
+#   (R.string.queue_cancel = "Cancel").
+# - "Main" — seeded built-in queue (QueueEntity.MAIN_NAME = "Main",
+#   seeded by Migrations.kt). "Synchronization" — second seeded
+#   built-in (QueueEntity.SYNCHRONIZATION_NAME). Built-ins are
+#   never renamed or deleted from the UI (QueueScreen.kt: Rename /
+#   Delete buttons render only when !row.queue.isBuiltIn).
+# - "0 running · 0 queued" — the full live counts line on a fresh
+#   install (feature-downloads strings.xml: queue_counts =
+#   "%1$d running · %2$d queued"). Every queue row shows it.
+# - ".*Up to .* at once.*" — the cap line (queue_cap_tier = "Up to
+#   %1$d at once — device limit" on the emulator tier; the NUMBER
+#   is tier-dependent and is deliberately NOT pinned — run-8's
+#   screenshot showed 2 on the emulator, but the regex proves the
+#   line renders whatever the tier says).
+# - "Start" / "Stop" — per-row queue buttons (QueueScreen.kt,
+#   strings.xml: queue_start = "Start", queue_stop = "Stop").
+#   startQueue promotes QUEUED rows up to the cap; stopQueue pauses
+#   the queue's active rows (QueueViewModel.kt:64-73). With NO
+#   download in this flow both are no-ops by design — the taps
+#   prove response-without-crash, never a state change. tapOn hits
+#   the FIRST match, i.e. Main's button (Main is the first row —
+#   run-8 screenshot-after-12-queues.png: Main, Synchronization,
+#   then customs, each with Start/Stop).
+# - "^Rename$" — the custom queues' Rename button (QueueScreen.kt:
+#   R.string.queue_rename = "Rename"; built-ins have none, so the
+#   first match is the first custom queue's button). It opens the
+#   same dialog as create but titled "Rename queue"
+#   (queue_rename_title) with the field PRE-FILLED with the current
+#   name (QueueScreen.kt: dialogText = row.queue.name). Cancel
+#   closes it without applying anything.
+# - "Scheduler" — Queues screen button to the Scheduler route
+#   (QueueScreen.kt: R.string.queue_scheduler = "Scheduler").
+# - "Downloads run in a window, not at an exact minute." —
+#   Scheduler honest copy (strings.xml: scheduler_honest_copy,
+#   SchedulerScreen.kt).
+# - "Schedule Main" — the enable Switch's content-description
+#   (SchedulerScreen.kt:123, R.string.scheduler_schedule_desc =
+#   "Schedule %1$s" with queueName "Main"). There is NO visible
+#   text for this Switch, so each flip is attempted only inside a
+#   conditional runFlow (when: visible) — if Maestro cannot resolve
+#   a content-description selector on this build, the block is
+#   skipped and the flow still proves composition. Fresh install
+#   default is scheduleEnabled=false (QueueEntity.kt:35,
+#   Migrations.kt DEFAULT 0), so flip 1 = ON, flip 2 = OFF,
+#   flip 3 = ON.
+# - "Tue" / "Wed" — day chips (SchedulerScreen.kt:161-162,
+#   DayChip("Tue", …) / DayChip("Wed", …)). Both chips also exist
+#   on the Synchronization card; tapOn hits the FIRST match, i.e.
+#   Main's chip. Tapping toggles that day off (default is ALL_DAYS
+#   selected) and saves immediately — no text on screen changes, so
+#   only tap-response is asserted, never chip state.
+# - "Data cap" — cap row title AND the cap Switch's
+#   content-description (SchedulerScreen.kt:173,196,
+#   strings.xml: scheduler_data_cap = "Data cap"). The description
+#   COLLIDES with the row title text, so a tapOn may land on the
+#   non-clickable title instead of the Switch. The tap is therefore
+#   best-effort inside a conditional runFlow, and the MB/Hours
+#   assert lives in a SECOND conditional runFlow guarded by the
+#   fields' own visibility — a missed tap skips honestly instead
+#   of failing the flow. When the Switch does flip on, the fields
+#   "MB per period" (scheduler_mb_label) and "Hours"
+#   (scheduler_hours_label) appear (SchedulerScreen.kt:199-224);
+#   flipping it off again hides them. There is NO editor/dialog
+#   and NO Cancel for the cap row — it is a switch + inline fields.
+# - Tapping a queue row's NAME text is a no-op (flow 12's pattern:
+#   the row itself has no onClick — only its buttons act); the
+#   "open the 2nd queue card" beats below therefore tap the name
+#   and assert the card, which proves the card is present and
+#   tappable without navigating away.
+#
+# RESIDUAL RACES (stated, not hidden): none known beyond the
+# onboarding pop-in (14-74 s, bounded 90 s wait). The queue
+# Stop/Start taps are unconditional here because they are no-ops
+# on an empty queue by design — there is no download to race
+# against, unlike H11's timing-conditional block.
+#
+# COMMANDS: only the proven set already used in `.maestro/` and
+# `.maestro-hard/` — launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, assertVisible,
+# assertNotVisible, takeScreenshot, scrollUntilVisible, runFlow.
+# NO new Maestro command is introduced by this flow.
+appId: com.dreamsofts.neodm
+name: S13 - Queues and scheduler hard - two queues, stop/start, flips
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+# S-3/S-6 (E2E runs 2-3): scroll "Queues & schedule" into view with
+# centerElement before tapping — tapOn does NOT scroll to its target.
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "New queue"
+- assertVisible: "Scheduler"
+- assertVisible: "Main"
+- assertVisible: "Synchronization"
+- assertVisible: "0 running · 0 queued"
+- assertVisible:
+    text: ".*Up to .* at once.*"
+# --- Create queue 1: "Sim Queue A". ---
+- tapOn:
+    text: "^New queue$"
+- extendedWaitUntil:
+    visible: "Queue name"
+    timeout: 15000
+- assertVisible: "New queue"
+- assertVisible: "Queue name"
+- tapOn: "Queue name"
+- inputText: "Sim Queue A"
+- tapOn:
+    text: "^Save$"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Sim Queue A"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Sim Queue A"
+# --- Create queue 2: "Sim Queue B", immediately after the first. ---
+# The dialog must have fully closed (and its state reset) before the
+# second create; the settle wait + re-assert of the first row guards
+# against a stale-dialog second create.
+- tapOn:
+    text: "^New queue$"
+- extendedWaitUntil:
+    visible: "Queue name"
+    timeout: 15000
+- assertVisible: "Queue name"
+- tapOn: "Queue name"
+- inputText: "Sim Queue B"
+- tapOn:
+    text: "^Save$"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Sim Queue B"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Sim Queue B"
+- assertVisible: "Sim Queue A"
+# Scroll back to the top: the seeded rows are above the fold here.
+- scrollUntilVisible:
+    element: "Main"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Main"
+- assertVisible: "Synchronization"
+- takeScreenshot: S13-two-queues
+# --- Stop / Start the Main queue with nothing running. ---
+# Both are no-ops by design here (no download exists in this flow —
+# the live-download interaction is S05's job). The taps prove the
+# buttons respond without a crash; the counts line must stay put.
+- tapOn:
+    text: "^Stop$"
+    label: "Stop the Main queue (first Stop button = Main's row)"
+- waitForAnimationToEnd
+- assertVisible: "0 running · 0 queued"
+- assertVisible: "Main"
+- tapOn:
+    text: "^Start$"
+    label: "Start the Main queue again (first Start button = Main's row)"
+- waitForAnimationToEnd
+- assertVisible: "0 running · 0 queued"
+- assertVisible: "Main"
+# --- Rename dialog: open it for the first custom queue, then Cancel.
+# Built-ins have no Rename button, so the first match is
+# "Sim Queue A"'s. Cancel must NOT apply anything.
+- scrollUntilVisible:
+    element: "Sim Queue A"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Rename$"
+    label: "Open the Rename dialog (first Rename button = Sim Queue A's row)"
+- extendedWaitUntil:
+    visible: "Rename queue"
+    timeout: 15000
+- assertVisible: "Rename queue"
+- assertVisible: "Queue name"
+- assertVisible: "Sim Queue A"
+- tapOn:
+    text: "^Cancel$"
+- waitForAnimationToEnd
+- assertVisible: "Sim Queue A"
+- assertVisible: "Sim Queue B"
+# --- Open the 2nd queue card: the seeded "Synchronization" card. ---
+# Tapping a row's name is a no-op (the row has no onClick — only its
+# buttons act), so this beat proves the card is present and
+# tappable without navigating away.
+- scrollUntilVisible:
+    element: "Synchronization"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Synchronization"
+- waitForAnimationToEnd
+- assertVisible: "Synchronization"
+- assertVisible: "0 running · 0 queued"
+# --- And the 2nd custom queue's card the same way. ---
+- scrollUntilVisible:
+    element: "Sim Queue B"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Sim Queue B"
+- waitForAnimationToEnd
+- assertVisible: "Sim Queue B"
+- assertVisible: "Sim Queue A"
+- takeScreenshot: S13-second-queue-card
+# --- Scheduler: flips, day chips, second card, data cap. ---
+- scrollUntilVisible:
+    element: "Scheduler"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Scheduler$"
+- extendedWaitUntil:
+    visible: "Downloads run in a window, not at an exact minute."
+    timeout: 30000
+- assertVisible: "Downloads run in a window, not at an exact minute."
+- assertVisible: "Main"
+- assertVisible: "Start"
+- assertVisible: "Stop"
+- assertVisible: "Data cap"
+- assertVisible: "Mon"
+# Flip the Main window ON, then OFF, then ON again — a user changing
+# their mind twice. Each flip is conditional on the "Schedule Main"
+# description resolving (flow 11's pattern); the screen must still
+# compose after every flip.
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- assertVisible: "Main"
+- takeScreenshot: S13-scheduler-flips
+# Day chips: tap Tue and Wed on the Main card (first match wins —
+# the Synchronization card has the same chips below). Each tap saves
+# immediately; no text changes, so only tap-response is asserted.
+- tapOn:
+    text: "^Tue$"
+- waitForAnimationToEnd
+- assertVisible: "Tue"
+- tapOn:
+    text: "^Wed$"
+- waitForAnimationToEnd
+- assertVisible: "Wed"
+- takeScreenshot: S13-scheduler-day-chips
+# Second seeded queue card: scroll it into view and assert it.
+- scrollUntilVisible:
+    element: "Synchronization"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Synchronization"
+- assertVisible: "Data cap"
+- takeScreenshot: S13-scheduler-second-queue
+# Data cap row: best-effort tap (see header — the Switch's
+# content-description collides with the row title text). If the tap
+# lands on the Switch, the MB/Hours fields appear; the nested
+# conditional asserts them and flips the switch back off. If the tap
+# missed, the nested block is skipped honestly.
+- runFlow:
+    when:
+      visible: "Data cap"
+    commands:
+      - tapOn:
+          text: "^Data cap$"
+          label: "Toggle the Data cap switch (best-effort, see header)"
+      - waitForAnimationToEnd
+- runFlow:
+    when:
+      visible: "MB per period"
+    commands:
+      - assertVisible: "MB per period"
+      - assertVisible: "Hours"
+      - tapOn:
+          text: "^Data cap$"
+          label: "Toggle the Data cap switch back off"
+      - waitForAnimationToEnd
+      - assertNotVisible: "MB per period"
+- assertVisible: "Data cap"
+# Back out step by step: Scheduler → Queues → Settings list,
+# asserting each landing screen (and that both custom queues are
+# still listed on the way).
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "New queue"
+# The list may have reset to the top on Back — scroll the custom
+# rows into view before asserting them.
+- scrollUntilVisible:
+    element: "Sim Queue B"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Sim Queue A"
+- assertVisible: "Sim Queue B"
+- pressKey: back
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "DOWNLOADS"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "DOWNLOADS"
+- takeScreenshot: S13-back-to-settings

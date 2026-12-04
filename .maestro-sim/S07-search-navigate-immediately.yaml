@@ -1,0 +1,208 @@
+# NeoDM emulator SIM E2E — S07: search, then navigate IMMEDIATELY;
+# navigate again before the previous page finished; typo corrected.
+#
+# LOAD-PATH STRESS: immediate navigation — the next navigation is
+# fired the moment the previous one starts, before the page has
+# finished loading (and, in beat 1, before the search results have
+# even rendered).
+#
+# HUMAN BEHAVIOR IT MODELS: a real person who changes their mind
+# mid-load — searching, then deciding they wanted a URL after all
+# and typing it before the results appear; tapping a heavy page and
+# immediately bailing to a different site; mistyping a query and
+# fixing it in place. Impatient, the way the phone crash was
+# reported: the owner crashes loading ANY tab, even a plain Google
+# search — the search itself is the load that dies.
+# BUG CLASS IT HUNTS: the phone tab-load crash — a navigation fired
+# while the WebView is mid-load (a second loadUrl / search-submit
+# landing while the first is still in flight, the omnibox resolver
+# re-entering, a load cancelled half-way through). A crash here must
+# FAIL the flow at the next alive-check, never pass vacuously.
+# DOES NOT PROVE: tapping a specific Google result link (Google's
+# results are not fixed text, so no result can be tapped by text —
+# the immediate-navigation beat is driven through the omnibox
+# instead, stated not hidden); downloads; tab persistence; or the
+# exact cause of a phone-only crash (emulator is API 29 / x86_64 /
+# a different WebView — see the WebView-version gap in the lane
+# report).
+#
+# CRASH-HUNTING DESIGN (mandatory in this suite): after EVERY tab
+# load / navigation there is an explicit app-alive check — an
+# assertVisible on a known element (page heading, results-page
+# search box, or omnibox URL). A crash fails the flow at that step.
+# The flow never proceeds past a load without proving the app is
+# still alive.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and assumes
+# nothing about any other flow.
+#
+# COMMANDS: only the proven set already used in `.maestro/` and
+# `.maestro-hard/` (launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, eraseText,
+# assertVisible, assertNotVisible, takeScreenshot, runFlow) — no
+# new Maestro command is introduced, so no new docs verification
+# was needed.
+#
+# SELECTORS (from source, not guessed):
+# - "Welcome to NeoDM" / "Skip" — first-run onboarding overlay,
+#   dismissed with the proven extendedWaitUntil block from flow 01
+#   (DataStore read can take tens of seconds on the slow emulator).
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt; default engine Google (NeoState.kt).
+# - "Search or type a URL" — the PAGE-variant placeholder, shown
+#   only when the field is empty (OmniboxBar.kt decorationBox);
+#   the proof the field was really cleared (flow 06, S-11).
+# - "example domain" / "Google" — the Google results page's own
+#   search-box node (exact text) + branding (flow 05 pattern).
+# - "Example Domain" — the <h1> of example.com, exposed through
+#   the WebView's accessibility tree (flow 02 pattern).
+# - "Wikipedia" — the heading of https://www.wikipedia.org (flow 06
+#   pattern).
+# - "^https://www\\.google\\.com/search.*$" / "^https://www\\
+#   .w3schools\\.com.*$" / "^https://www\\.wikipedia\\.org.*$" —
+#   the omnibox field holding the current URL on a page. The
+#   field has NO testTag and NO contentDescription (OmniboxBar.kt),
+#   so the visible-text wildcard is the only stable selector
+#   (flow 06, S-7). The right-edge tap point ("99%, 50%") puts the
+#   cursor at the END before eraseText (flow 06, S-11): a centre
+#   tap leaves the cursor mid-string and eraseText leaves a tail.
+#   The Google search URL's length is NOT deterministic — Google
+#   appends tracking params that can push it past 64 chars — so
+#   erase TWICE (H02 pattern) and the placeholder assert below
+#   proves the field is really empty before retyping instead of
+#   trusting the count.
+# - "exampel domain" — the 14-char typo query; eraseText: 14 is
+#   exact because the cursor is provably at the END (inputText
+#   just typed it — H05 pattern).
+#
+# RESIDUAL RACES (stated honestly, not faked away):
+# - "Before the previous page finished" is proven only for the
+#   navigation START, not for a mid-flight cancel: beat 2 waits
+#   for the w3schools URL to appear in the omnibox (navigation
+#   started, 15 s cap) and then navigates away at once, but the
+#   w3schools page is 246 KB and the emulator may still be in
+#   DNS/connect when the second navigation fires — the overlap
+#   window is real but its depth (headers vs body vs render) is
+#   not observable from Maestro. The alive-check after each beat
+#   is what turns any crash into a loud failure.
+# - If the omnibox tap lands before the field has updated to the
+#   new URL (e.g. still showing the previous page's URL), the
+#   tap pattern does not match and the flow fails LOUDLY at the
+#   tap — that is a timing finding, not a silent pass.
+appId: com.dreamsofts.neodm
+name: S07 - Search, navigate immediately, typo corrected
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Beat 1: search, then navigate away the moment results appear.
+# Type the query, submit, wait ONLY for the results page's own
+# search box to appear — then immediately drive the omnibox to a
+# URL instead of reading the results. ALIVE CHECK #1 is the
+# example.com load that follows. ---
+- tapOn: "Search Google or type URL"
+- inputText: "example domain"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "example domain"
+    timeout: 30000
+- assertVisible: "example domain"
+# No waitForAnimationToEnd here — on purpose: the human changes
+# their mind the moment the results appear. Populated field, so
+# the tap is at the RIGHT edge (99%): the cursor must land at the
+# END, or eraseText leaves a tail (S-11, flow 06).
+- tapOn:
+    text: "^https://www\\.google\\.com/search.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "https://example.com"
+- assertVisible:
+    text: "^https://example\\.com$"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# --- Beat 2: navigate to a heavy page, then navigate away BEFORE
+# it finishes. The w3schools video page is 246 KB of HTML — the
+# second navigation fires while the first is still in flight.
+# The 15 s wait is for the NAVIGATION START only (the URL
+# appearing in the omnibox), NOT for page content: that is what
+# makes this a mid-load navigation instead of two sequential
+# loads. ALIVE CHECK #2 is the Wikipedia load that follows. ---
+- tapOn:
+    text: "^https://examp.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "https://www.w3schools.com/html/html5_video.asp"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "^https://www\\.w3schools\\.com.*$"
+    timeout: 15000
+# Mid-load: bail to Wikipedia at once, no content wait.
+- tapOn:
+    text: "^https://www\\.w3schools\\.com.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "https://www.wikipedia.org"
+- assertVisible:
+    text: "^https://www\\.wikipedia\\.org$"
+- assertNotVisible:
+    text: "^https://www\\.w3schools\\.com.*$"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 60000
+- assertVisible: "Wikipedia"
+# --- Beat 3: typo search, corrected mid-flow in place. ---
+# Populated field again: right-edge tap, erase the whole Wikipedia
+# URL, then type the MISSPELLING, prove the box holds it, delete
+# exactly it (14 backspaces; cursor is at the end because
+# inputText just typed it — H05 pattern), retype correctly, prove
+# the box holds the fix, submit. ALIVE CHECK #3 is the corrected
+# search results page. ---
+- tapOn:
+    text: "^https://www\\.wikipedia\\.org.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "exampel domain"
+- waitForAnimationToEnd
+- assertVisible: "exampel domain"
+- eraseText: 14
+- inputText: "example domain"
+- waitForAnimationToEnd
+- assertVisible: "example domain"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "example domain"
+    timeout: 60000
+- assertVisible: "example domain"
+- assertVisible: "Google"
+- takeScreenshot: S07-search-navigate-immediately

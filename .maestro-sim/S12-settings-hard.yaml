@@ -1,0 +1,850 @@
+# NeoDM emulator SIM E2E (v2) — S12: settings hard — every screen
+# and section, toggles flipped on/off/on, ad-block lists, search
+# engine switch, warn-before-data, persistence round-trip.
+#
+# HUMAN BEHAVIOR IT MODELS: a thorough user who opens Settings and
+# works through the whole list top to bottom — the Mobile data card
+# and its daily-cap dialog, the Downloads toggles (flipping several
+# back and forth while deciding), the search-engine picker (switches
+# to DuckDuckGo), the ad-blocker screen (toggles one list off and
+# back on, then pokes at a restricted list and cancels the licence
+# prompt), the browser toggles, Site permissions, Theme/Lite mode,
+# the Reliability screens, the Advanced gesture rows — then leaves
+# Settings, checks the browser picked up the new engine, and comes
+# back to confirm the changed settings stuck.
+# BUG CLASS IT HUNTS: (a) a settings screen/section that fails to
+# compose or scrolls wrong (row below the fold never composed,
+# dialog never opening); (b) a toggle that stops responding after
+# repeated flips, or whose flip does not land (footer/value text
+# unchanged); (c) a licence-confirm dialog that never appears for a
+# restricted list, or that enables the list even on Cancel; (d) a
+# search-engine pick that does not take effect (stale placeholder);
+# (e) a changed setting that does not persist across leaving and
+# returning to Settings (DataStore write lost or never reloaded);
+# (f) back-navigation landing on the wrong screen after a
+# settings round-trip.
+# DOES NOT PROVE: the "Default browser" system picker (the row is
+# asserted present but NEVER tapped — it opens the system RoleManager
+# / default-apps page, which Maestro cannot drive; its value text is
+# also NOT asserted — it is state-dependent); the Theme segmented
+# control (asserted present, never flipped — a theme change would
+# recolour every later screenshot in this flow); the "Choose
+# folder…" system picker (Storage screen, S14's job); the daily-cap
+# SAVE path (the cap dialog is opened and Cancelled only — saving a
+# cap would change mobile-data behaviour for the rest of the run);
+# the speed-limit SAVE path (same reason — opened, Cancelled);
+# the "Many connections" toggle inside the Connections dialog (it
+# only renders when Settings is connected to the engine — on the
+# emulator the fallback line may show instead, so it is not
+# asserted); bookmark-folder creation; or that a schedule window
+# fires (S13's job).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and assumes
+# nothing about any other flow. See `.maestro-hard/config.yaml`.
+#
+# SCREENSHOT CHECKLIST (human reviewer checks every screenshot):
+# - Settings list: section headers (DOWNLOADS / BROWSER / APPEARANCE
+#   / RELIABILITY / ADVANCED) legible, rows evenly spaced, toggle
+#   switches aligned right, value chevrons not clipped, the Mobile
+#   data card's footer ("Wi-Fi only" / "Mobile data allowed") on one
+#   line, no overlapping text anywhere.
+# - Mobile data screen: "DATA LIMITS" section, cap row value
+#   ("Not set") right-aligned, toggles aligned, hint text wrapped
+#   cleanly, no clipped rows.
+# - Dialogs (daily cap, connections, speed limit, search engine,
+#   homepage, text size, licence confirm): title bold, body text
+#   wrapped, buttons (Save/Cancel/Done) fully visible, no text
+#   running under the buttons.
+# - Ad-blocker screen: list names + licence subtitles (two lines,
+#   subtitle muted, not clipped), section headers, "Add a rule"
+#   field, maintenance rows — long list, check for overlap when
+#   scrolled.
+# - Help / Diagnostics / About / Debug logs: same legibility checks
+#   as flow 15; the Debug logs level/tag chips must not clip.
+# - After the engine switch: the new-tab placeholder names
+#   DuckDuckGo; after switching back: Google again.
+#
+# SELECTORS (from source, not guessed):
+# - Bottom tab "Settings" (NeoDmApp.kt BottomBar NavItem).
+# - "Mobile data" — top ExclusiveCard title (SettingsScreen.kt:92);
+#   its footer is "Wi-Fi only" when pauseOnMobile is true else
+#   "Mobile data allowed" (SettingsScreen.kt:94). DEFAULT is
+#   pauseOnMobile=true (NeoState.kt:808), so a fresh install shows
+#   the Wi-Fi-only footer. CAREFUL: the source hyphen in "Wi-Fi" is
+#   U+2011 NON-BREAKING HYPHEN (bytes E2 80 91), NOT ASCII hyphen —
+#   so the footer is always asserted via regex ".*Wi.Fi only.*"
+#   (the "." matches either hyphen) and never as an exact string.
+# - "DOWNLOADS" / "BROWSER" / "APPEARANCE" / "RELIABILITY" /
+#   "ADVANCED" — Settings section headers (SettingsScreen.kt
+#   SectionTitle). DOWNLOADS rows in order: "Connections per file",
+#   "Speed limit", "Pause on mobile data", "Resume after reboot",
+#   "Clipboard capture", "Pause on battery saver", "Blocked download
+#   notice", "Queues & schedule", "Download folder". BROWSER rows:
+#   "Default browser", "Search engine", "Ad & tracker blocker",
+#   "Ad-blocker", "HTTPS-only mode", "Homepage", "Text size",
+#   "Data saver", "Do Not Track", "Global Privacy Control",
+#   "Safe Browsing", "Restore tabs", "Search suggestions",
+#   "Site permissions". APPEARANCE: "Theme", "Lite mode".
+#   RELIABILITY: "Keep downloads running", "Self-heal activity",
+#   "About NeoDM", "Debug logs". ADVANCED: the gesture note
+#   ("Override system navigation gesture — it depends on your
+#   device, so it may not work as expected."), "Left edge swipe",
+#   "Left edge height", "Right edge swipe", "Right edge height".
+# - TOGGLE MECHANISM (assumption, source-grounded): ToggleRow is a
+#   SettingRow whose WHOLE row is clickable (SettingsScreen.kt:
+#   ToggleRow -> SettingRow onClick = onChange(!checked)), so
+#   tapping the row's title text flips the switch — the same
+#   tap-the-title pattern every other flow uses for rows. If a
+#   title tap ever stops flipping, the footer/value asserts below
+#   name it honestly.
+# - Toggle defaults (NeoState.kt, fresh install): pauseOnMobile
+#   TRUE, adBlock TRUE, warnBeforeData TRUE, dataSaver FALSE,
+#   safeBrowsing TRUE, searchSuggestEnabled TRUE,
+#   restoreTabsOnStartup TRUE, smartDownload TRUE,
+#   clipboardCapture FALSE, pauseOnBatterySaver FALSE,
+#   showBlockedDownloadNotice TRUE, httpsOnly TRUE, dntEnabled
+#   FALSE, gpcEnabled FALSE, liteMode FALSE, gestureLeft/Right
+#   TopToBottom TRUE (height 200 dp). A 3-flip sequence therefore
+#   ends OPPOSITE to the default; every 3-flip below is followed by
+#   a restore tap back to the default EXCEPT "Pause on mobile data",
+#   whose OFF state is the persistence proof (restored at the very
+#   end instead).
+# - MobileDataScreen (SubScreens.kt): title "Mobile data", section
+#   "DATA LIMITS", "Daily mobile data cap" (value "Not set" with no
+#   cap), "Warn before using data" (warnBeforeData), "Stop on
+#   roaming", hint "Mobile data is billed by your carrier. …".
+#   The cap dialog title is "Daily mobile data cap", field label
+#   "Cap (MB)", buttons Save/Cancel — opened and Cancelled only.
+# - ConnectionsDialog (SettingsScreen.kt:412): title "Connections
+#   per file", body "Connections follow the device tier — there is
+#   no per-file count setting.", "Device tier: …" (tier name is
+#   device-dependent — asserted only as ".*Device tier:.*"),
+#   confirm "Done". The per-file count and ceiling numbers are NOT
+#   asserted (tier-dependent).
+# - SpeedLimitDialog: title "Speed limit", field label "KiB/s —
+#   empty means Off", buttons Save/Cancel — opened, Cancelled only.
+# - SearchEngineDialog: title "Search engine", options "Google",
+#   "Bing", "DuckDuckGo", "Brave Search", "Ecosia"
+#   (NeoState.kt searchEngineOptions); tapping an option selects it
+#   immediately AND dismisses the dialog (SettingsScreen.kt:
+#   clickable { onPick(id); onDismiss() }) — no confirm step.
+#   The pick is proven by the NTP placeholder: "Search DuckDuckGo
+#   or type URL" on a FRESH tab (OmniboxBar.kt:390; the old tab
+#   keeps its page, so only a new tab proves it — H05 pattern).
+# - AdBlockerSettingsScreen (AdBlockerSettingsScreen.kt): title
+#   "Ad-blocker", sections "FILTER LISTS", "MANUAL RULES",
+#   "HIDE ELEMENT", "TRACKER LIST", "WHITELIST", "MAINTENANCE".
+#   Seeded lists (FilterDb.kt FilterListSeed, 21 rows): "EasyList",
+#   "uBlock filters", "AdGuard Base filter", "OISD Abp Full",
+#   "NeoDM filter list", "Online Malicious URL Blocklist",
+#   "Fanboy's Annoyance List", "Easylist Cookie List", "FFAdblock",
+#   … — all DISABLED by default except the attribution-only/MIT/
+#   own ones. "NeoDM filter list" is ENABLED and licence-clean
+#   (own list), so toggling it OFF→ON needs NO licence dialog.
+#   Tapping a DISABLED restricted list (e.g. "EasyList", licence
+#   "GPL-3.0+ / CC BY-SA 3.0+ (copyleft — not shipped)") opens the
+#   confirm dialog titled "Enable “EasyList”?" with "Enable" /
+#   "Cancel" — the flow asserts it and taps "Cancel" (enabling
+#   would DOWNLOAD the list from the network). The dialog title
+#   uses curly quotes “ ” and is asserted via substring regex.
+#   Maintenance rows: "Update lists now", "Delete filter cache",
+#   "Reset lists to defaults". The "Pick on page" row is NOT
+#   asserted — it only renders when a real page is open
+#   (state.pageUrl != null) and this flow never opens one.
+# - HomepageDialog: title "Homepage", options "New Tab page" /
+#   "Custom URL", Cancel — opened, Cancelled only.
+# - TextSizeDialog: title "Text size", value "100%" at default
+#   (offset 50), "Per-site text sizes still override this.",
+#   Save/Cancel — opened, Cancelled only.
+# - SitePermissionsScreen: title "Site permissions", empty state
+#   "No site permissions yet" + "Sites you allow or block will show
+#   up here.", close "^Close Site permissions$".
+# - Theme segmented: ThemeMode { Light, Auto, Dark }
+#   (com.neodm.ui.theme.Theme.kt:20), default Auto (NeoState.kt:805)
+#   — the row and the "Auto" segment are asserted present, never
+#   tapped (see DOES NOT PROVE).
+# - "Left edge height" dialog: title "Left edge height", field
+#   "Height (dp) — 0 means off", Save/Cancel — opened, Cancelled.
+# - Help (flow 15 selectors): "Help: downloads stop",
+#   ".*NeoDM cannot keep itself alive.*", "Open battery settings"
+#   (never tapped — system intent). Diagnostics: "Diagnostics",
+#   "Every healing step the app took, newest first.",
+#   "Self-heal activity", "Export diagnostics",
+#   "What self-heal cannot fix", "MODULE_START",
+#   ".*START — RECOVERED.*", "DOCTOR_HEALTH_CHECK", "core-runtime".
+# - AboutScreen (SubScreens.kt): "About NeoDM", "Version",
+#   "Developer", "Dreamsofts", "Browser engine",
+#   "Based on Fulguris", "Build".
+# - DebugLogsScreen: "Debug logs", "Copy", "Save .txt", "Clear",
+#   "Search logs" (flow 14 pattern; the Save .txt EXPORT itself is
+#   S15's job, not driven here).
+# - Sub-page Back: every sub-screen's back button is IconBtn
+#   "Back" (SubScaffold / DebugLogsScreen) — tapped as "^Back$"
+#   (content-description match, flow 08 pattern). The Queues /
+#   pushed-destination Back uses pressKey: back (flow 14 pattern).
+# - Footer: ".*Save only content you have the right to download.*"
+#   (SettingsScreen.kt bottom line).
+#
+# RESIDUAL RACES (stated, not hidden): the onboarding pop-in
+# (14-74 s, bounded 90 s wait); the ad-blocker controller may
+# briefly show "The ad-blocker is starting…" before the lists
+# seed — the flow waits for "FILTER LISTS" (30 s) before asserting
+# lists; if seeding is slower than that on a cold emulator the
+# wait fails loudly instead of asserting on the loading line. The
+# search-engine pick writes through the host callback
+# (onSearchEngineChange) — the NTP placeholder assert is the proof
+# it landed. No other race is known in this flow.
+#
+# COMMANDS: only the proven set already used in `.maestro/` and
+# `.maestro-hard/` — launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, assertVisible,
+# assertNotVisible, takeScreenshot, scrollUntilVisible, runFlow,
+# swipe. NO new Maestro command is introduced by this flow.
+appId: com.dreamsofts.neodm
+name: S12 - Settings hard - every screen, toggle flips, persistence
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "Mobile data"
+- assertVisible:
+    text: ".*Wi.Fi only.*"
+- assertVisible: "DOWNLOADS"
+- assertVisible: "Connections per file"
+- assertVisible: "Speed limit"
+- assertVisible: "Pause on mobile data"
+- takeScreenshot: S12-settings-top
+# --- Mobile data card: the sub-screen + warn-before-data flips. ---
+- tapOn: "Mobile data"
+- extendedWaitUntil:
+    visible: "DATA LIMITS"
+    timeout: 30000
+- assertVisible: "Mobile data"
+- assertVisible: "DATA LIMITS"
+- assertVisible: "Daily mobile data cap"
+- assertVisible: "Not set"
+- assertVisible: "Warn before using data"
+- assertVisible: "Stop on roaming"
+- assertVisible:
+    text: ".*Mobile data is billed by your carrier.*"
+# Daily cap dialog: open, assert, Cancel (never Save — a saved cap
+# would change mobile-data behaviour for the rest of the run).
+- tapOn: "Daily mobile data cap"
+- extendedWaitUntil:
+    visible: "Cap (MB)"
+    timeout: 15000
+- assertVisible: "Daily mobile data cap"
+- assertVisible: "Cap (MB)"
+- assertVisible: "Cancel"
+- tapOn:
+    text: "^Cancel$"
+- waitForAnimationToEnd
+- assertVisible: "Not set"
+# Warn before using data: ON -> OFF -> ON -> OFF (3 flips, default
+# ON), then one restore tap back to ON. The screen must still
+# compose after every flip.
+- tapOn: "Warn before using data"
+- waitForAnimationToEnd
+- tapOn: "Warn before using data"
+- waitForAnimationToEnd
+- tapOn: "Warn before using data"
+- waitForAnimationToEnd
+- assertVisible: "Warn before using data"
+- tapOn: "Warn before using data"
+- waitForAnimationToEnd
+- assertVisible: "Warn before using data"
+# Stop on roaming: flip twice (there and back), ends at default OFF.
+- tapOn: "Stop on roaming"
+- waitForAnimationToEnd
+- tapOn: "Stop on roaming"
+- waitForAnimationToEnd
+- assertVisible: "Stop on roaming"
+- takeScreenshot: S12-mobile-data
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+- assertVisible: "DOWNLOADS"
+# --- DOWNLOADS dialogs: Connections (info only) + Speed limit. ---
+- scrollUntilVisible:
+    element: "Connections per file"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Connections per file"
+- extendedWaitUntil:
+    visible: "Done"
+    timeout: 15000
+- assertVisible: "Connections per file"
+- assertVisible:
+    text: ".*Connections follow the device tier.*"
+- assertVisible:
+    text: ".*Device tier:.*"
+- tapOn:
+    text: "^Done$"
+- waitForAnimationToEnd
+- assertVisible: "Connections per file"
+- tapOn: "Speed limit"
+- extendedWaitUntil:
+    visible: "Cancel"
+    timeout: 15000
+- assertVisible: "Speed limit"
+- assertVisible: "KiB/s — empty means Off"
+- tapOn:
+    text: "^Cancel$"
+- waitForAnimationToEnd
+- assertVisible: "Speed limit"
+# --- Pause on mobile data: 3 flips (default ON -> OFF -> ON -> OFF).
+# The footer is the visible proof: scroll up, it must now read
+# "Mobile data allowed". NOT restored here — the OFF state is the
+# persistence proof at the end of this flow.
+- tapOn: "Pause on mobile data"
+- waitForAnimationToEnd
+- tapOn: "Pause on mobile data"
+- waitForAnimationToEnd
+- tapOn: "Pause on mobile data"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Mobile data allowed"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Mobile data allowed"
+- takeScreenshot: S12-pause-on-mobile-off
+# --- Remaining DOWNLOADS toggles: flip twice each (there and back). ---
+- scrollUntilVisible:
+    element: "Resume after reboot"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Resume after reboot"
+- waitForAnimationToEnd
+- tapOn: "Resume after reboot"
+- waitForAnimationToEnd
+- tapOn: "Clipboard capture"
+- waitForAnimationToEnd
+- tapOn: "Clipboard capture"
+- waitForAnimationToEnd
+- tapOn: "Pause on battery saver"
+- waitForAnimationToEnd
+- tapOn: "Pause on battery saver"
+- waitForAnimationToEnd
+- tapOn: "Blocked download notice"
+- waitForAnimationToEnd
+- tapOn: "Blocked download notice"
+- waitForAnimationToEnd
+- assertVisible: "Resume after reboot"
+- assertVisible: "Clipboard capture"
+- assertVisible: "Pause on battery saver"
+- assertVisible: "Blocked download notice"
+# --- Search engine: switch Google -> DuckDuckGo (the persistence
+# change). The pick dismisses the dialog immediately (no confirm).
+- scrollUntilVisible:
+    element: "Search engine"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Search engine"
+- extendedWaitUntil:
+    visible: "DuckDuckGo"
+    timeout: 15000
+- assertVisible: "Google"
+- assertVisible: "Bing"
+- assertVisible: "DuckDuckGo"
+- assertVisible: "Brave Search"
+- assertVisible: "Ecosia"
+- tapOn:
+    text: "^DuckDuckGo$"
+- waitForAnimationToEnd
+- assertVisible: "Search engine"
+- takeScreenshot: S12-engine-duckduckgo
+# --- Ad & tracker blocker: 3 flips (default ON -> OFF -> ON -> OFF),
+# then one restore tap back to ON.
+- tapOn: "Ad & tracker blocker"
+- waitForAnimationToEnd
+- tapOn: "Ad & tracker blocker"
+- waitForAnimationToEnd
+- tapOn: "Ad & tracker blocker"
+- waitForAnimationToEnd
+- assertVisible: "Ad & tracker blocker"
+- tapOn: "Ad & tracker blocker"
+- waitForAnimationToEnd
+- assertVisible: "Ad & tracker blocker"
+# --- Ad-blocker screen: lists, one safe toggle, licence dialog. ---
+- scrollUntilVisible:
+    element: "Ad-blocker"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Ad-blocker$"
+- extendedWaitUntil:
+    visible: "FILTER LISTS"
+    timeout: 30000
+- assertVisible: "Ad-blocker"
+- assertVisible: "FILTER LISTS"
+- assertVisible: "MANUAL RULES"
+- assertVisible:
+    text: ".*Add a rule.*"
+- assertVisible: "HIDE ELEMENT"
+- assertVisible: "TRACKER LIST"
+- assertVisible: "WHITELIST"
+- scrollUntilVisible:
+    element: "EasyList"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "EasyList"
+- scrollUntilVisible:
+    element: "NeoDM filter list"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "NeoDM filter list"
+- scrollUntilVisible:
+    element: "MAINTENANCE"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "MAINTENANCE"
+- assertVisible: "Update lists now"
+- assertVisible: "Delete filter cache"
+- assertVisible: "Reset lists to defaults"
+- takeScreenshot: S12-adblocker-lists
+# Safe list toggle: "NeoDM filter list" is enabled and licence-clean,
+# so OFF -> ON needs no dialog and changes nothing on the network.
+- scrollUntilVisible:
+    element: "NeoDM filter list"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "NeoDM filter list"
+- waitForAnimationToEnd
+- tapOn: "NeoDM filter list"
+- waitForAnimationToEnd
+- assertVisible: "NeoDM filter list"
+# Licence dialog: tapping the disabled, copyleft "EasyList" must ask
+# first — assert the dialog, then CANCEL (never Enable: enabling
+# downloads the list from the network).
+- scrollUntilVisible:
+    element: "EasyList"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "EasyList"
+- extendedWaitUntil:
+    visible: ".*Enable “EasyList”.*"
+    timeout: 15000
+- assertVisible:
+    text: ".*Enable “EasyList”.*"
+- assertVisible: "Enable"
+- assertVisible: "Cancel"
+- tapOn:
+    text: "^Cancel$"
+- waitForAnimationToEnd
+- assertVisible: "EasyList"
+- takeScreenshot: S12-adblocker-licence-cancel
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+# The list's scroll position may have reset on Back — scroll the
+# BROWSER header into view before asserting it.
+- scrollUntilVisible:
+    element: "BROWSER"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "BROWSER"
+# --- Remaining BROWSER rows: dialogs + toggles. ---
+# HTTPS-only mode: flip twice (there and back), ends at default ON.
+- scrollUntilVisible:
+    element: "HTTPS-only mode"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "HTTPS-only mode"
+- waitForAnimationToEnd
+- tapOn: "HTTPS-only mode"
+- waitForAnimationToEnd
+# Homepage dialog: open, assert, Cancel.
+- tapOn: "Homepage"
+- extendedWaitUntil:
+    visible: "New Tab page"
+    timeout: 15000
+- assertVisible: "Homepage"
+- assertVisible: "New Tab page"
+- assertVisible: "Custom URL"
+- tapOn:
+    text: "^Cancel$"
+- waitForAnimationToEnd
+- assertVisible: "Homepage"
+# Text size dialog: open, assert, Cancel.
+- tapOn: "Text size"
+- extendedWaitUntil:
+    visible: "100%"
+    timeout: 15000
+- assertVisible: "Text size"
+- assertVisible: "100%"
+- assertVisible: "Per-site text sizes still override this."
+- tapOn:
+    text: "^Cancel$"
+- waitForAnimationToEnd
+- assertVisible: "Text size"
+# Data saver: 3 flips (default OFF -> ON -> OFF -> ON), then restore
+# tap back to OFF.
+- scrollUntilVisible:
+    element: "Data saver"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Data saver"
+- waitForAnimationToEnd
+- tapOn: "Data saver"
+- waitForAnimationToEnd
+- tapOn: "Data saver"
+- waitForAnimationToEnd
+- assertVisible: "Data saver"
+- tapOn: "Data saver"
+- waitForAnimationToEnd
+# Do Not Track / Global Privacy Control: flip twice each.
+- tapOn: "Do Not Track"
+- waitForAnimationToEnd
+- tapOn: "Do Not Track"
+- waitForAnimationToEnd
+- tapOn: "Global Privacy Control"
+- waitForAnimationToEnd
+- tapOn: "Global Privacy Control"
+- waitForAnimationToEnd
+# Safe Browsing: 3 flips (default ON -> OFF -> ON -> OFF), then
+# restore tap back to ON.
+- tapOn: "Safe Browsing"
+- waitForAnimationToEnd
+- tapOn: "Safe Browsing"
+- waitForAnimationToEnd
+- tapOn: "Safe Browsing"
+- waitForAnimationToEnd
+- assertVisible: "Safe Browsing"
+- tapOn: "Safe Browsing"
+- waitForAnimationToEnd
+# Restore tabs / Search suggestions: flip twice each.
+- scrollUntilVisible:
+    element: "Restore tabs"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Restore tabs"
+- waitForAnimationToEnd
+- tapOn: "Restore tabs"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Search suggestions"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Search suggestions"
+- waitForAnimationToEnd
+- tapOn: "Search suggestions"
+- waitForAnimationToEnd
+# Default browser row: asserted present, NEVER tapped (system picker).
+- assertVisible: "Default browser"
+- takeScreenshot: S12-browser-rows
+# --- Site permissions: empty state + close. ---
+- scrollUntilVisible:
+    element: "Site permissions"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Site permissions"
+- extendedWaitUntil:
+    visible: "No site permissions yet"
+    timeout: 30000
+- assertVisible: "Site permissions"
+- assertVisible: "No site permissions yet"
+- assertVisible: "Sites you allow or block will show up here."
+- tapOn:
+    text: "^Close Site permissions$"
+- waitForAnimationToEnd
+# Same scroll-reset caveat as after the Ad-blocker Back.
+- scrollUntilVisible:
+    element: "BROWSER"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "BROWSER"
+# --- APPEARANCE: Theme (assert-only) + Lite mode flips. ---
+- scrollUntilVisible:
+    element: "APPEARANCE"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "APPEARANCE"
+- assertVisible: "Theme"
+- assertVisible: "Auto"
+- assertVisible: "Lite mode"
+- tapOn: "Lite mode"
+- waitForAnimationToEnd
+- tapOn: "Lite mode"
+- waitForAnimationToEnd
+- assertVisible: "Lite mode"
+- takeScreenshot: S12-appearance
+# --- RELIABILITY: Help, Diagnostics, About, Debug logs. ---
+- scrollUntilVisible:
+    element: "RELIABILITY"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "RELIABILITY"
+- assertVisible: "Keep downloads running"
+- assertVisible: "Self-heal activity"
+- assertVisible: "About NeoDM"
+- assertVisible: "Debug logs"
+# Help screen (brief visit — S15 does the deep pass).
+- scrollUntilVisible:
+    element: "Keep downloads running"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Keep downloads running$"
+- extendedWaitUntil:
+    visible: "Help: downloads stop"
+    timeout: 30000
+- assertVisible: "Help: downloads stop"
+- assertVisible:
+    text: ".*NeoDM cannot keep itself alive.*"
+- assertVisible: "Open battery settings"
+- pressKey: back
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Keep downloads running"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Keep downloads running"
+# Diagnostics screen (brief visit — S15 does the deep pass).
+- tapOn:
+    text: "^Self-heal activity$"
+- extendedWaitUntil:
+    visible: "Diagnostics"
+    timeout: 30000
+- assertVisible: "Diagnostics"
+- assertVisible: "Every healing step the app took, newest first."
+- assertVisible: "Self-heal activity"
+- assertVisible: "Export diagnostics"
+- assertVisible: "What self-heal cannot fix"
+- scrollUntilVisible:
+    element: "MODULE_START"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "MODULE_START"
+- pressKey: back
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Self-heal activity"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Self-heal activity"
+# About screen.
+- tapOn:
+    text: "^About NeoDM$"
+- extendedWaitUntil:
+    visible: "Version"
+    timeout: 30000
+- assertVisible: "About NeoDM"
+- assertVisible: "Version"
+- assertVisible: "Developer"
+- assertVisible: "Dreamsofts"
+- assertVisible: "Browser engine"
+- assertVisible: "Based on Fulguris"
+- assertVisible: "Build"
+- takeScreenshot: S12-about
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+# Same scroll-reset caveat: scroll the RELIABILITY header into view.
+- scrollUntilVisible:
+    element: "RELIABILITY"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "RELIABILITY"
+# Debug logs screen (composition only — the Save .txt export is
+# S15's job).
+- scrollUntilVisible:
+    element: "Debug logs"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Debug logs"
+- extendedWaitUntil:
+    visible: "Save .txt"
+    timeout: 15000
+- assertVisible: "Debug logs"
+- assertVisible: "Copy"
+- assertVisible: "Save .txt"
+- assertVisible: "Clear"
+- assertVisible: "Search logs"
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+# Same scroll-reset caveat as after the About Back.
+- scrollUntilVisible:
+    element: "RELIABILITY"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "RELIABILITY"
+# --- ADVANCED: gesture note, edge toggles, height dialog, footer. ---
+- scrollUntilVisible:
+    element: "ADVANCED"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "ADVANCED"
+- assertVisible:
+    text: ".*Override system navigation gesture.*"
+- assertVisible: "Left edge swipe"
+- assertVisible: "Left edge height"
+- assertVisible: "Right edge swipe"
+- assertVisible: "Right edge height"
+- tapOn: "Left edge swipe"
+- waitForAnimationToEnd
+- tapOn: "Left edge swipe"
+- waitForAnimationToEnd
+- tapOn: "Right edge swipe"
+- waitForAnimationToEnd
+- tapOn: "Right edge swipe"
+- waitForAnimationToEnd
+- tapOn: "Left edge height"
+- extendedWaitUntil:
+    visible: "Height (dp) — 0 means off"
+    timeout: 15000
+- assertVisible: "Left edge height"
+- assertVisible: "Height (dp) — 0 means off"
+- tapOn:
+    text: "^Cancel$"
+- waitForAnimationToEnd
+- assertVisible: "Left edge height"
+- scrollUntilVisible:
+    element: "Save only content you have the right to download."
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible:
+    text: ".*Save only content you have the right to download.*"
+- takeScreenshot: S12-advanced
+# --- PERSISTENCE ROUND-TRIP: leave, check the engine took, return. ---
+# The new tab's placeholder must name DuckDuckGo — the old tab keeps
+# its page, so only a fresh tab proves the switch (H05 pattern).
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search DuckDuckGo or type URL"
+- takeScreenshot: S12-persisted-engine
+# Back in Settings: the Mobile data card footer must STILL read
+# "Mobile data allowed" (pauseOnMobile OFF persisted), and the
+# Search engine row must STILL show DuckDuckGo.
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+# The list may have kept its old scroll position — scroll the card
+# footer into view before asserting it.
+- scrollUntilVisible:
+    element: "Mobile data allowed"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Mobile data allowed"
+- scrollUntilVisible:
+    element: "Search engine"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Search engine"
+- assertVisible: "DuckDuckGo"
+# --- Restore the defaults this flow changed, tidy-human style. ---
+- tapOn: "Search engine"
+- extendedWaitUntil:
+    visible: "Google"
+    timeout: 15000
+- tapOn:
+    text: "^Google$"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Pause on mobile data"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Pause on mobile data"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Mobile data"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible:
+    text: ".*Wi.Fi only.*"
+- assertVisible: "DOWNLOADS"
+- takeScreenshot: S12-settings-restored

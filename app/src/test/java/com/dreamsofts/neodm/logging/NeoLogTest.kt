@@ -65,6 +65,15 @@ class NeoLogTest {
     }
 
     @Test
+    fun `hostOf returns the host only, never query or path`() {
+        assertEquals("www.google.com", NeoLog.hostOf("https://www.google.com/search?q=example&token=secret"))
+        assertEquals("example.com", NeoLog.hostOf("https://example.com:8080/a/b?x=1#frag"))
+        assertEquals("-", NeoLog.hostOf("about:blank"))
+        assertEquals("-", NeoLog.hostOf(""))
+        assertEquals("-", NeoLog.hostOf("not a url :::"))
+    }
+
+    @Test
     fun `file rotation keeps two files under the cap`() {
         NeoLog.initForTest(tempDir, maxFileBytes = 512)
         repeat(50) { i -> NeoLog.i(LogTags.DOWNLOAD, "rotation line $i " + "x".repeat(40)) }

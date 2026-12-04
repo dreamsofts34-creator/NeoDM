@@ -1,0 +1,413 @@
+# NeoDM emulator SIM E2E — S09: five tabs, non-monotonic switching,
+# back/forward chain, close the middle tab.
+#
+# LOAD-PATH STRESS: many-tabs — five live tabs (five WebViews, five
+# loads) with out-of-order switching, so every switch re-attaches a
+# different WebView while the others sit loaded in the background.
+#
+# HUMAN BEHAVIOR IT MODELS: a real person with too many tabs open —
+# research in one, docs in another, a repo in a third — flicking
+# between them out of order (not 1-2-3-4-5, but 1-4-2-5-1, the way
+# attention actually jumps), going back through a tab's history and
+# forward again, and closing a tab from the middle of the pile
+# while expecting the rest to survive untouched (H04's behavior,
+# one tab further, with the phone crash as the stakes).
+# BUG CLASS IT HUNTS: the phone tab-load crash under tab pressure —
+# a switcher that lands on the WRONG tab; a tab whose WebView was
+# destroyed on switch and reloads blank / loses its history (and
+# crashes reloading); back/forward state that desyncs after a
+# switch; a close that removes the wrong tab or takes a neighbour
+# with it; a tab count that lies after a close. Any crash fails
+# the flow at the next alive-check, never vacuously.
+# DOES NOT PROVE: tab groups, incognito tabs, Recently-closed
+# restore (H15 covers restore after kill), the back/forward HISTORY
+# menu (long-press on Back / Forward — no long-press command in the
+# allowed Maestro set, flow 06 gap), tab persistence across a
+# restart (clearState launch; S08 covers kill/relaunch survival),
+# or the switcher's search filter.
+#
+# CRASH-HUNTING DESIGN (mandatory in this suite): after EVERY tab
+# load / navigation / switch there is an explicit app-alive check —
+# an assertVisible on a known element (that tab's page heading, or
+# the tab-count number on a safe page). A crash fails the flow at
+# that step. The flow never proceeds past a switch without proving
+# the landed tab renders.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and opens
+# all five tabs itself; it does NOT depend on any other flow.
+#
+# COMMANDS: only the proven set already used in `.maestro/` and
+# `.maestro-hard/` (launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, eraseText,
+# assertVisible, assertNotVisible, takeScreenshot, runFlow) — no
+# new Maestro command is introduced, so no new docs verification
+# was needed. `pressKey: back` is verified on docs.maestro.dev/
+# reference/commands-available/presskey (H01/H04).
+#
+# SELECTORS (from source, not guessed):
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt; default engine Google (NeoState.kt).
+# - "Search or type a URL" — the PAGE-variant placeholder, shown
+#   only when the field is empty (OmniboxBar.kt decorationBox);
+#   the proof the field was really cleared (flow 06, S-11).
+# - "Example Domain" — the <h1> of example.com, example.org AND
+#   example.net (all three are IANA example pages with the same
+#   heading). The three tabs are INDISTINGUISHABLE by heading —
+#   the distinguishing selector is the switcher-card INDEX (H04
+#   pattern), and the heading assert on any of them proves only
+#   that the tab renders a page, not a blank/crash. Stated, not
+#   hidden.
+# - "Wikipedia" — the heading of https://www.wikipedia.org (flow 06
+#   pattern) and the switcher card title for that tab.
+# - "GitHub" — the heading/brand of https://github.com (H04
+#   pattern).
+# - "example domain" / "Google" — NOT used here: the fifth tab is
+#   example.net (a third IANA example page), so all three
+#   "Example Domain" cards are distinguishable ONLY by index.
+#   A Google-search fifth tab was rejected for this flow: its tab
+#   title is not a fixed string, so its switcher card could not be
+#   tapped reliably; the search load is covered by S07 instead.
+# - "^Browser menu$" — the toolbar overflow button's content
+#   description (BrowserScreen.kt: IconBtn "Browser menu"); its
+#   menu holds "New tab" (Overlays.kt:103) and the round Back /
+#   Forward actions (Overlays.kt:95-99).
+# - "^5$" / "^4$" — the tab-count button: TabCountButton
+#   (BrowserScreen.kt) renders ONLY the number as text, so the bare
+#   number is the only selector; anchored because it is the only
+#   bare digit on screen at that point (flow 06 pattern). Count
+#   asserts are made ONLY while on example.com / example.org /
+#   example.net, whose pages contain no standalone digit — they
+#   are NEVER asserted while on github.com, wikipedia.org, or the
+#   Google results page.
+# - Switcher cards (TabSwitcherScreen.kt TabCard): each card shows
+#   tab.title, falling back to "New tab" for a blank title; tapping
+#   a card calls state.switchTab(tab.id). Card taps below:
+#   * "Example Domain" index 0 = example.com; index 1 =
+#     example.org; index 2 = example.net (before the close).
+#     Index is 0-based among matches, in hierarchy (= tab) order
+#     — the same index mechanism flow 06 proved for "Close tab".
+#   * "Wikipedia" — unique card title (flow 06 proved the tap).
+#   * ".*GitHub.*" — the GitHub tab's title is the page's full
+#     <title> ("GitHub · Build and ship software ..."), NOT the
+#     bare word "GitHub", so the card tap must wildcard-match; the
+#     pattern is unique among the cards (no other title contains
+#     "GitHub"). Maestro text is a FULL-node regex, so the bare
+#     word would never match the full title (H04 pattern).
+# - Switcher-open taps ("^5$") from the Wikipedia / GitHub tabs
+#   carry H04's known risk, stated not hidden: a bare "5" inside
+#   page content would also match "^5$". The tap relies on the
+#   toolbar node preceding WebView content in the accessibility
+#   hierarchy (BrowserScreen lays the toolbar out above the page),
+#   so the FIRST match is the count button. If a page ever grows a
+#   bare "5" that sorts first, the tap lands on the page and the
+#   following card tap fails LOUDLY (no card on screen) instead of
+#   silently switching wrong. Taps from the three example pages
+#   carry no such risk (no bare digit on those pages). Count
+#   ASSERTS are still only made on the safe example pages (see
+#   above).
+# - "Close tab", index N — the card close X: IconBtn(NeoIcon.Close,
+#   "Close tab") on EVERY tab card (TabSwitcherScreen.kt), selected
+#   by 0-based index (flow 06 pattern). Index 2 with five tabs is
+#   the example.org card — the middle of the pile. The switcher
+#   stays open after a close (flow 06).
+# - "^Back$" / "^Forward$" — the toolbar Back / Forward buttons:
+#   contentDescriptions only, shown only when state.canGoBack /
+#   canGoForward (BrowserScreen.kt:284-294). The overflow menu's
+#   round actions carry the same descriptions (Overlays.kt:95-99)
+#   with `enabled = state.canGoForward` for Forward.
+#
+# BACK-NAVIGATION CHAIN (the least-certain step, stated honestly —
+# H04's chain, extended by one Forward): on tab 1: example.com ->
+# wikipedia.org -> system Back -> example.com -> system Back -> NTP
+# -> menu Forward -> example.com -> toolbar Forward -> wikipedia.org.
+# The two system Backs follow NeoState.kt handleBack (:2790-2817):
+# "Back navigates the tab's WebView history first (Chrome) — only
+# at the tab's first entry does Back drop to the NTP". The menu
+# Forward step uses the OVERFLOW MENU's Forward action, because the
+# toolbar Forward button is NOT rendered on the NTP (`if (isPage &&
+# state.canGoForward)`, BrowserScreen.kt:294) — the menu action is
+# the only Forward reachable from the NTP, and it is enabled only
+# while `state.canGoForward` is true (Overlays.kt:98). If dropping
+# to the NTP reset the WebView's forward state, the menu Forward is
+# disabled and this step fails LOUDLY — that is a real finding
+# (forward history lost on the NTP drop), not a flow typo. The
+# final toolbar Forward then requires canGoForward to still be true
+# after the menu Forward landed on example.com (wikipedia.org
+# ahead); if the menu Forward consumed the forward entry, this step
+# fails LOUDLY too. There is a small race on the second Back: it
+# must land after canGoBack has settled to false (the heading assert
+# + waitForAnimationToEnd before it give the state time to settle;
+# a stale-true canGoBack would make the WebView goBack a no-op and
+# the NTP assert fail).
+#
+# HUMAN BEATS: waitForAnimationToEnd between switches — a human
+# reads before switching — and a deliberately NON-monotonic switch
+# order (1 -> 4 -> 2 -> 5 -> 1), not the 1-2-3-4-5 a script would do.
+appId: com.dreamsofts.neodm
+name: S09 - Many tabs, non-monotonic switching, back/forward, close middle
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Tab 1: example.com. ALIVE CHECK #1. ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# --- Tab 2: wikipedia.org. ALIVE CHECK #2. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.wikipedia.org"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 60000
+- assertVisible: "Wikipedia"
+# --- Tab 3: example.org. ALIVE CHECK #3. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.org"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# --- Tab 4: github.com. ALIVE CHECK #4. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://github.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "GitHub"
+    timeout: 60000
+- assertVisible: "GitHub"
+# --- Tab 5: example.net (third IANA example page — same heading,
+# so only the card INDEX distinguishes it; see header).
+# ALIVE CHECK #5. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.net"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- assertVisible:
+    text: "^5$"
+# Five tabs open, count proven on this safe example.net page.
+# --- Rapid switching, NON-monotonic order: 1 -> 4 -> 2 -> 5 -> 1.
+# A waitForAnimationToEnd between switches is the human reading
+# before switching again. Card titles: "Example Domain" matches
+# THREE cards (tabs 1, 3, 5) — index 0 is example.com, index 1 is
+# example.org, index 2 is example.net; "Wikipedia" and
+# ".*GitHub.*" are unique. ---
+- tapOn:
+    text: "^5$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "Example Domain"
+    index: 0
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- assertVisible:
+    text: "^5$"
+- tapOn:
+    text: "^5$"
+- waitForAnimationToEnd
+- tapOn:
+    text: ".*GitHub.*"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "GitHub"
+    timeout: 60000
+- assertVisible: "GitHub"
+- tapOn:
+    text: "^5$"
+- waitForAnimationToEnd
+- tapOn: "Wikipedia"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 60000
+- assertVisible: "Wikipedia"
+- tapOn:
+    text: "^5$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "Example Domain"
+    index: 2
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- assertVisible:
+    text: "^5$"
+- tapOn:
+    text: "^5$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "Example Domain"
+    index: 0
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# --- Back-navigation chain, on tab 1: example.com -> wikipedia.org
+# -> Back -> Back -> Forward (menu) -> Forward (toolbar). ---
+# Navigate tab 1 to Wikipedia: populated field, so the right-edge
+# tap (99%) puts the cursor at the END before eraseText (S-11).
+- tapOn:
+    text: "^https://examp.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "https://www.wikipedia.org"
+- assertVisible:
+    text: "^https://www\\.wikipedia\\.org$"
+- assertNotVisible:
+    text: "^https://examp.*$"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 60000
+- assertVisible: "Wikipedia"
+- waitForAnimationToEnd
+# System Back 1: WebView history back -> example.com.
+- pressKey: back
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 30000
+- assertVisible: "Example Domain"
+- waitForAnimationToEnd
+# System Back 2: at the tab's first entry, Back drops to the NTP
+# (handleBack, see header) — it must NOT exit the app.
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+# Forward from the NTP: the toolbar Forward button is NOT rendered
+# on the NTP, so the overflow menu's Forward action is used
+# (Overlays.kt:98, enabled = canGoForward). It must return to
+# example.com. If the NTP drop reset forward state, this fails
+# loudly — see the header note.
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Forward$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 30000
+- assertVisible: "Example Domain"
+# Forward AGAIN, this time the toolbar button: wikipedia.org is
+# still ahead in this tab's history, so canGoForward must still
+# be true after the menu Forward.
+- tapOn:
+    text: "^Forward$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 30000
+- assertVisible: "Wikipedia"
+# --- Close the MIDDLE tab (index 2 = example.org of 5 cards). ---
+- tapOn:
+    text: "^5$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "Close tab"
+    index: 2
+- waitForAnimationToEnd
+# Back to tab 1 (example.com card, index 0): count must be 4 and
+# the page intact.
+- tapOn:
+    text: "Example Domain"
+    index: 0
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- assertVisible:
+    text: "^4$"
+# Remaining tabs intact: example.net still renders (after the
+# close the "Example Domain" cards are example.com index 0 and
+# example.net index 1 — the card index is what distinguishes
+# them; count asserted here, on the safe example.net page, never
+# on GitHub).
+- tapOn:
+    text: "^4$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "Example Domain"
+    index: 1
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- assertVisible:
+    text: "^4$"
+# Last remaining-tab check: GitHub still loads its page. The
+# switcher is opened from the safe example.net page; the flow ends
+# on the GitHub tab (no count tap is made from it afterwards).
+- tapOn:
+    text: "^4$"
+- waitForAnimationToEnd
+- tapOn:
+    text: ".*GitHub.*"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "GitHub"
+    timeout: 60000
+- assertVisible: "GitHub"
+- takeScreenshot: S09-many-tabs-back-forward

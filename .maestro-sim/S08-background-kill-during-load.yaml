@@ -1,0 +1,215 @@
+# NeoDM emulator SIM E2E — S08: background the app mid-load, then
+# kill it mid-load; relaunch and prove the tab survived or recovered.
+#
+# LOAD-PATH STRESS: mid-load background / mid-load kill — the load
+# is interrupted by Home and by process death while the page is
+# still in flight, the two interruptions a phone actually delivers
+# (a notification, a swipe-away, an OS reclaim).
+#
+# HUMAN BEHAVIOR IT MODELS: a real person who starts a heavy page
+# loading, gets pulled away (Home to answer a message), comes back
+# expecting the page to have finished; later the app is killed
+# while a page is still loading and they relaunch expecting the tab
+# to still be there — not a blank tab, not a fresh install, not a
+# crash on the way back in.
+# BUG CLASS IT HUNTS: the phone tab-load crash, from the other
+# side — a WebView whose load is interrupted by lifecycle (the
+# activity paused / destroyed mid-load, the process killed before
+# the tab's URL was persisted, a restore that replays a half-loaded
+# tab and crashes on it). HealLog captures NO crash line and NO
+# tab-load lines at all, so a crash here is caught ONLY by the
+# alive-checks below failing loudly.
+# DOES NOT PROVE: an OS low-memory kill (the kill here is an
+# explicit stopApp, not the system reclaiming memory — H01's
+# caveat); resume of an IN-PROGRESS download after kill (no
+# download runs here); the exact restore of scroll position; or
+# the exact cause of a phone-only crash (emulator is API 29 /
+# x86_64 / a different WebView — see the WebView-version gap in
+# the lane report).
+#
+# CRASH-HUNTING DESIGN (mandatory in this suite): after EVERY tab
+# load / navigation there is an explicit app-alive check — an
+# assertVisible on a known element (page content, or the switcher
+# card for the restored tab). A crash fails the flow at that step.
+# The flow never proceeds past a load without proving the app is
+# still alive.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and assumes
+# nothing about any other flow.
+#
+# COMMANDS: only the proven set already used in `.maestro/` and
+# `.maestro-hard/` (launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, eraseText,
+# assertVisible, assertNotVisible, takeScreenshot, runFlow,
+# stopApp) — no new Maestro command is introduced, so no new docs
+# verification was needed. `pressKey: home`, `stopApp`, and
+# `launchApp: {stopApp: false}` / `{clearState: false}` are the
+# H01-verified forms (docs.maestro.dev, read 2026-12-04).
+#
+# SELECTORS (from source, not guessed):
+# - "Welcome to NeoDM" / "Skip" — first-run onboarding overlay,
+#   dismissed with the proven extendedWaitUntil block from flow 01
+#   (DataStore read can take tens of seconds on the slow emulator).
+#   The overlay is expected ONLY on the first (clearState) launch:
+#   the dismissed flag persists in DataStore, so the warm return
+#   and the kill-relaunch must NOT re-show it. A defensive
+#   conditional Skip block runs after the kill-relaunch anyway — it
+#   can only fire if the overlay is already visible at that moment,
+#   and a late pop-in still fails the page assert loudly below
+#   instead of being papered over (H01 pattern).
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt; default engine Google (NeoState.kt).
+# - "Search or type a URL" — the PAGE-variant placeholder, shown
+#   only when the field is empty (OmniboxBar.kt decorationBox);
+#   the proof the field was really cleared (flow 06, S-11).
+# - "mov_bbb.mp4" — the w3schools video page's sniffer capture
+#   label (BrowserScreen.kt:169-183, fileNameOf(first detected
+#   media URL)); the page embeds TWO <video> elements sourcing it,
+#   so its appearance proves the heavy page actually loaded after
+#   the warm return — not just that the app came back.
+# - "GitHub" — the heading/brand of https://github.com (H04
+#   pattern); the page the second load is killed on.
+# - ".*GitHub.*" — the switcher-card title for the GitHub tab: the
+#   tab title is the page's full <title> ("GitHub · Build and ship
+#   software ..."), NOT the bare word, so the card tap must
+#   wildcard-match (H04 pattern).
+# - "^1$" — the tab-count button: TabCountButton (BrowserScreen.kt)
+#   renders ONLY the number as text, so the bare number is the only
+#   selector (flow 06 pattern). Asserted after the kill-relaunch
+#   to prove exactly one tab came back — not zero, not a duplicated
+#   pair. It is TAPPED from the github.com page, which carries
+#   H04's known risk (a bare "1" inside page content would also
+#   match "^1$"); the toolbar node precedes WebView content in the
+#   accessibility hierarchy, so the FIRST match is the count
+#   button, and a wrong landing fails LOUDLY at the card assert.
+# - "^https://www\\.w3schools\\.com.*$" — the omnibox field holding
+#   the current URL on a page (flow 06, S-7); right-edge tap
+#   ("99%, 50%") puts the cursor at the END before eraseText
+#   (flow 06, S-11).
+#
+# STATE RESTORE (grounding for the relaunch assert): "Restore open
+# tabs on startup (spec 025 H §12) — persisted in
+# EngineSettings.restoreTabsOnStartup" (NeoState.kt:824-825),
+# default true, "applies on the next startup (the session is
+# restored at launch)" (NeoState.kt:2293-2295). The 60 s wait after
+# relaunch is headroom for the restore under ARM translation, not
+# an expectation that it is slow.
+#
+# RESIDUAL RACES (stated honestly, not faked away):
+# - "Mid-load" for the kill beat is approximated by firing stopApp
+#   immediately after Enter with no wait: on a fast network the
+#   github.com headers may already have arrived, so the kill may
+#   land on a nearly-loaded tab rather than a barely-started one.
+#   The beat still kills DURING the load lifecycle (before any
+#   content assert), but the exact in-flight depth is not
+#   observable from Maestro.
+# - If the kill lands before the tab's URL was persisted, the
+#   restore may land on the NTP instead of GitHub and the "GitHub"
+#   assert fails LOUDLY — that failure is itself the finding (tab
+#   URL not persisted before the load finished), not a flow typo.
+# - The warm-return load may resume or restart depending on the
+#   WebView's background behaviour; either is acceptable as long
+#   as the page ends up loaded — the 120 s wait covers both.
+appId: com.dreamsofts.neodm
+name: S08 - Background and kill during load, tab must survive
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Interruption 1: BACKGROUND mid-load. ---
+# Start the heavy w3schools video page (246 KB HTML + sniffer
+# observation) and press Home at once — no content wait. The load
+# is in flight when the app goes to the background.
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.w3schools.com/html/html5_video.asp"
+- pressKey: enter
+# NO wait for page content — Home mid-load, on purpose.
+- pressKey: home
+- waitForAnimationToEnd
+# Warm return: launchApp with stopApp: false foregrounds the
+# backgrounded app WITHOUT restarting it (docs, H01 header).
+- launchApp:
+    stopApp: false
+- waitForAnimationToEnd
+# ALIVE CHECK #1: the page must have finished (or resumed and
+# finished) after the warm return — the sniffer capture label is
+# the proof, not just the app being foreground.
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 120000
+- assertVisible: "mov_bbb.mp4"
+- takeScreenshot: S08-warm-return-mid-load
+# --- Interruption 2: KILL mid-load. ---
+# Navigate to github.com and kill the process IMMEDIATELY, before
+# the page loads — no wait at all. stopApp kills the process
+# without clearing data (docs, H01 header); the relaunch states
+# clearState: false explicitly, so a missing tab afterwards is
+# the kill's fault, not a wipe.
+- tapOn:
+    text: "^https://www\\.w3schools\\.com.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "https://github.com"
+- assertVisible:
+    text: "^https://github\\.com$"
+- pressKey: enter
+# NO wait for "GitHub" — kill mid-load, on purpose.
+- stopApp
+- waitForAnimationToEnd
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd
+# Defensive only: if the onboarding overlay is ALREADY visible at
+# this moment, dismiss it. A late pop-in is NOT covered by this
+# block — the page assert below would fail loudly on it, which is
+# the correct verdict (the overlay must not return for a returning
+# user), not something to paper over (H01 pattern).
+- runFlow:
+    when:
+      visible: "Welcome to NeoDM"
+    commands:
+      - tapOn: "Skip"
+      - extendedWaitUntil:
+          notVisible: "Welcome to NeoDM"
+          timeout: 10000
+# ALIVE CHECK #2: the killed-mid-load tab must have survived or
+# recovered cleanly — GitHub loads, never a blank/crashed state.
+- extendedWaitUntil:
+    visible: "GitHub"
+    timeout: 60000
+- assertVisible: "GitHub"
+# Exactly one tab came back: open the switcher and prove the
+# GitHub card is there, then return to it and prove the page
+# again. ALIVE CHECK #3.
+- tapOn:
+    text: "^1$"
+- waitForAnimationToEnd
+- assertVisible:
+    text: ".*GitHub.*"
+- tapOn:
+    text: ".*GitHub.*"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "GitHub"
+    timeout: 30000
+- assertVisible: "GitHub"
+- takeScreenshot: S08-kill-during-load

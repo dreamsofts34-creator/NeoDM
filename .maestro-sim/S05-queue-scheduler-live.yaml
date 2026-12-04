@@ -1,0 +1,398 @@
+# NeoDM emulator SIM E2E — S05: queue + scheduler live — a queue of
+# several downloads, pause/resume the MIDDLE one, scheduler ON with a
+# live download running.
+#
+# HUMAN BEHAVIOR IT MODELS: a user who turns a schedule on for Main,
+# then queues three downloads and — while they run — pauses the one
+# in the middle to let the others go first, resumes it, checks the
+# queue counts actually moved, then goes back into the Scheduler and
+# turns the schedule off again mid-download, the way someone fiddles
+# with settings while things run instead of setting everything up
+# first and never touching it again (flow 11's happy-path never
+# combines a schedule with a live download at all; H12 toggles the
+# schedule mid-download but never checks the queue counts).
+# BUG CLASS IT HUNTS: (a) the Scheduler screen or its Switch breaking
+# once downloads are active (stale schedule state, a crash on save
+# while the engine runs, the Switch no longer responding); (b) a
+# schedule toggle that PAUSES or kills a running download it never
+# started (the scheduler fighting the user); (c) queue counts that
+# do not move when a row is paused/resumed mid-queue (stale
+# "N running" — the counts are a StateFlow combine, so a broken
+# combine would freeze them); (d) the pause/resume row action
+# hitting the WRONG row in a three-row queue (top row instead of
+# the middle one); (e) the settings round-trip (Scheduler ->
+# Browser -> Downloads -> Queues -> Scheduler) losing navigation
+# state.
+# DOES NOT PROVE: that the schedule pauses, delays, or otherwise
+# affects a download on a window edge — the honest copy says
+# "Downloads run in a window, not at an exact minute", and whether
+# a window is open RIGHT NOW is timing-dependent (it depends on the
+# wall clock against the 02:00–06:00 default window), so only the
+# composition is asserted (schedule on + downloads running + switch
+# still responsive + counts moving), never a window-edge effect
+# (H12's gap, same here). It does NOT prove the schedule persisted
+# (no visible confirmation text exists — same gap as flow 11), it
+# does NOT prove a window actually fires at its start time (needs a
+# clock advance; engine unit tests cover that), and it does NOT
+# prove the ON/OFF direction of either toggle if a conditional block
+# was skipped (see below). It does NOT prove the 100 MB file
+# completes (S01/S03 prove completion — this flow ends while it is
+# still running, by design, to keep the suite's wall time down).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own schedule + queue + downloads from scratch; it assumes
+# nothing about any other flow. One flow = one file; if it fails,
+# the other sim flows still run.
+#
+# TARGETS (all curl-verified by this lane, 2026-12-04):
+# - https://www.pdf995.com/samples/pdf.pdf — 433,994 bytes, HEAD
+#   200, Content-Type application/pdf, Accept-Ranges: bytes.
+#   Started FIRST and THIRD (the duplicate — H03 pattern: the
+#   hand-off path has NO dedupe, so the second start opens the
+#   editor again). Both copies finish in ~0.4 s (run-8 logcat).
+# - https://proof.ovh.net/files/100Mb.dat — 104,857,600 bytes
+#   (exactly 100.0 MiB), application/octet-stream,
+#   Accept-Ranges: bytes, HEAD 200; Range 0-999 returns 206
+#   Partial Content (Content-Range: bytes 0-999/104857600).
+#   Started SECOND — the MIDDLE download in start order AND the
+#   middle row in the list (see below). Owner allowance "100mb
+#   tak" covers THIS file only (see S01's header for the rule
+#   tension + the size/time arithmetic: ~95 s in flight at the
+#   assumed ~1 MB/s, so it is still RUNNING for every step that
+#   needs a live download; SIM RUN 1 WILL MEASURE real emulator
+#   throughput from the detail screen's progress).
+# - THE MIDDLE ONE, EXACTLY: start order is pdf.pdf (#1),
+#   100Mb.dat (#2), pdf.pdf-duplicate (#3). The Downloads list
+#   sorts DATE-newest-first, so list order is pdf#3, 100Mb.dat,
+#   pdf#1 — 100Mb.dat is the middle row in BOTH orderings. The
+#   two pdf copies are Done within ~1 s, so when the flow reaches
+#   the list the ONLY row with a "Pause" action is the middle
+#   100Mb.dat — the row-action tap provably hits the middle
+#   download, not the top or bottom row. (A mov_bbb.mp4 third file
+#   was NOT used: its direct-navigation editor is unproven — H07's
+#   fail-honest risk — and the duplicate pdf keeps this flow free
+#   of that risk while also exercising duplicate-start.)
+#
+# SELECTORS (from source, not guessed):
+# - "DOWNLOADS" — Settings section header (SettingsScreen.kt:
+#   SectionTitle("DOWNLOADS")).
+# - "Queues & schedule" — Settings row -> Queues route
+#   (MainActivity.kt handleNeoItemClick). Scroll into view with
+#   centerElement before tapping (S-3/S-6: tapOn does NOT scroll).
+# - "New queue" / "Scheduler" — Queues screen buttons
+#   (QueueScreen.kt). "Main" — seeded built-in queue.
+# - "Downloads run in a window, not at an exact minute." —
+#   Scheduler honest copy (strings.xml: scheduler_honest_copy).
+# - "Schedule Main" — the enable Switch's content-description
+#   (SchedulerScreen.kt: R.string.scheduler_schedule_desc =
+#   "Schedule %1$s" with queueName "Main"). There is NO visible
+#   text for this Switch, so each toggle is attempted only inside
+#   a conditional runFlow (when: visible) — if Maestro cannot
+#   resolve a content-description selector on this build, the
+#   block is skipped and the flow still proves queue + downloads
+#   (flow 11's pattern, reused twice here, as in H12).
+# - "N running · M queued" — the full live counts line
+#   (QueueScreen.kt: queue_counts = "%1$d running · %2$d queued").
+#   With the middle 100Mb.dat RUNNING and both pdf copies Done,
+#   Main reads "1 running · 0 queued" (running counts RUNNING or
+#   PROBING rows, queued counts QUEUED rows — QueueViewModel.kt).
+#   The counts assert is CONDITIONAL (H11's pattern): if the
+#   100 MB file finished early (throughput above ~5 MB/s), the
+#   line reads "0 running · 0 queued" and the block is skipped
+#   honestly; the screenshot + log show which branch ran.
+# - Row action button (DownloadsScreen.kt, DownloadRow): content
+#   description "Pause" while running, "Resume" while paused.
+#   Row labels: running shows a live speed (never asserted),
+#   paused shows "Paused", finished shows "Done".
+# - Editor dialog: title "Download", confirm "Start"
+#   (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi: title
+#   "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
+#   Both handled exactly as in flow 03, once per Start.
+#   CI-fix-31 (F12 hardening): after each Start the flow waits for
+#   the editor to actually close (notVisible "^Start$", bounded
+#   15 s) before driving on.
+# - Battery prompt "Keep downloads running" (UX-21) is dismissed
+#   with "Later" if it appears (see flow 03).
+#
+# WHY THE SCHEDULER TOGGLE CANNOT KILL THE LIVE DOWNLOAD
+# (source-read, not assumed — the premise this flow depends on):
+# both scheduler runners act ONLY on transitions OUT of their own
+# open-set: SchedulerRunner.closeWindow returns early unless the
+# queue was previously opened (`if (!openQueues.remove(...))
+# return`), and DownloadScheduleRunner.closeWindow does the same
+# per download (`if (!openDownloads.remove(id)) return`). A
+# download the USER started while the window is already closed
+# never enters either open-set, so neither runner pauses it; and
+# "Never starts work outside a window" governs the runner starting
+# work, not the user. There is NO engine-side schedule gate on
+# promotion (EngineImpl's "schedule" hits are all retry/resume
+# scheduling, not queue windows). H12 already proved a download
+# starts with the schedule ON. RESIDUAL RISK (stated, not
+# hidden): this reading is of the current tree's wiring — if the
+# build's tick evaluates differently and the toggle DOES pause the
+# running row, the post-toggle asserts ("Paused" not visible,
+# "Failed" not visible, row still listed) fail honestly, and the
+# run's logcat WINDOW_CLOSE / SCHEDULE_CLOSE tags are the
+# identifier. TIME-OF-DAY NOTE: the default window is 02:00–
+# 06:00, but the flow is independent of it either way — inside
+# the window the runner only OPENS (schedules a chunk, arms an
+# alarm; it pauses nothing), outside it the close is a no-op for
+# a never-opened download. No clock assumption is made.
+#
+# TOGGLE-DIRECTION CAVEAT (H12's, reused): the fresh-install
+# default is scheduleEnabled=false (QueueEntity.kt:35, Migrations
+# DEFAULT 0), so flip 1 = ON and flip 2 = OFF ONLY when both
+# conditional blocks ran — the final assert is composition +
+# downloads-unaffected, never a claimed switch state.
+appId: com.dreamsofts.neodm
+name: S05 - Queue plus scheduler live - middle pause, counts, toggle
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Step 1: enable the Main schedule (H12 pattern). ---
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+# S-3/S-6 (E2E runs 2-3): scroll "Queues & schedule" into view with
+# centerElement before tapping — tapOn does NOT scroll to its target.
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "New queue"
+- tapOn:
+    text: "^Scheduler$"
+- extendedWaitUntil:
+    visible: "Downloads run in a window, not at an exact minute."
+    timeout: 30000
+- assertVisible: "Downloads run in a window, not at an exact minute."
+- assertVisible: "Main"
+# Enable the window for Main — conditional on the "Schedule Main"
+# description resolving (flow 11's pattern). Fresh install default
+# is OFF, so this flip is ON when it runs.
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- takeScreenshot: S05-schedule-enabled
+# --- Step 2: start the queue — pdf.pdf (#1), 100Mb.dat (#2, the
+# middle one), pdf.pdf again (#3, duplicate). Schedule is ON. ---
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "New queue"
+- pressKey: back
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://proof.ovh.net/files/100Mb.dat"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 60000
+- assertVisible: "100Mb.dat"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Step 3: Downloads list — the queue of three, schedule ON. ---
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
+- assertVisible: "pdf.pdf"
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# --- PAUSE + RESUME the MIDDLE download (100Mb.dat). The two pdf
+# copies are Done, so the only "Pause" in the hierarchy is the
+# middle row's — the tap provably hits the middle download (see
+# header). Unconditional by design (see S01): if the big file
+# finished first, the wait times out and the flow fails honestly.
+- extendedWaitUntil:
+    visible: "Pause"
+    timeout: 30000
+- tapOn:
+    text: "^Pause$"
+    label: "Pause the middle download (only running row: 100Mb.dat)"
+- waitForAnimationToEnd
+- assertVisible: "Paused"
+- tapOn:
+    text: "^Resume$"
+    label: "Resume the middle download"
+- waitForAnimationToEnd
+- assertNotVisible: "Paused"
+# --- Step 4: Queues screen — what did the queue do to Main's counts?
+# TIMING BRANCH (H11's conditional-branch pattern, stated not
+# hidden): if 100Mb.dat is still RUNNING, Main reads
+# "1 running · 0 queued" — assert it. If it finished early, the
+# block is skipped; the flow still proves queue + schedule +
+# middle pause/resume. The screenshot + log show which branch ran.
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "Main"
+- runFlow:
+    when:
+      visible: "1 running · 0 queued"
+    commands:
+      - assertVisible: "1 running · 0 queued"
+      - assertVisible: "Main"
+- takeScreenshot: S05-queue-counts-live
+# --- Step 5: back to the Scheduler, toggle the schedule OFF again
+# while the download is live. The switch must still respond after
+# downloads started (H12 pattern).
+- tapOn:
+    text: "^Scheduler$"
+- extendedWaitUntil:
+    visible: "Downloads run in a window, not at an exact minute."
+    timeout: 30000
+- assertVisible: "Main"
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- assertVisible: "Main"
+- assertVisible: "Downloads run in a window, not at an exact minute."
+# --- Step 6: the download must be UNAFFECTED by the scheduler
+# toggle — still listed, still running (not paused by the
+# scheduler, not failed). Back out to the shell, then to Downloads.
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "New queue"
+- pressKey: back
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "100Mb.dat"
+    timeout: 120000
+- assertVisible: "100Mb.dat"
+- assertVisible: "pdf.pdf"
+- assertNotVisible: "Paused"
+- takeScreenshot: S05-queue-scheduler-live

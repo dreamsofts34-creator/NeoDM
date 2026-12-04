@@ -1245,6 +1245,10 @@ class FulgurisBrowserHost(
     }.getOrNull()
 
     override fun onTabChanged(tab: WebPageTab) {
+        // Phone verdict #3 §D: tab-load lifecycle reaches NeoLog so
+        // the Debug-logs export shows the last load stage before a
+        // crash (host only — never query strings, never page content).
+        NeoLog.i(LogTags.BROWSER, "tab-changed tab=${tab.id} url=${NeoLog.hostOf(tab.url)}")
         if (tab == currentTab()) {
             state.pageUrl = mappedPageUrl(tab.url)
             state.desktopSite = tab.desktopMode
@@ -1269,6 +1273,8 @@ class FulgurisBrowserHost(
     }
 
     override fun onPageStarted(tab: WebPageTab) {
+        // Phone verdict #3 §D: see onTabChanged above.
+        NeoLog.i(LogTags.BROWSER, "page-started tab=${tab.id} url=${NeoLog.hostOf(tab.url)}")
         if (tab == currentTab()) {
             // Crash-loop guard, per-load marker (spec 025 §13,
             // re-audit R1): a new main-frame navigation re-arms the
@@ -1293,6 +1299,10 @@ class FulgurisBrowserHost(
     }
 
     override fun onPageFinished(tab: WebPageTab) {
+        // Phone verdict #3 §D: see onTabChanged above. Logged before
+        // the current-tab early return so a background tab's finish
+        // is visible too.
+        NeoLog.i(LogTags.BROWSER, "page-finished tab=${tab.id} url=${NeoLog.hostOf(tab.url)}")
         if (tab != currentTab()) return
         // Spec 025 H (§13): the tab finished a page — it is healthy
         // again, so its crash-retry count drops and the crash-loop
@@ -3351,6 +3361,12 @@ class FulgurisBrowserHost(
 
     override fun openOrLoadUrl(url: String) {
         val current = currentTab()
+        // Phone verdict #3 §D: see onTabChanged above. "new" when
+        // there is no current tab yet (the openTab branch below).
+        NeoLog.i(
+            LogTags.BROWSER,
+            "load-started tab=${current?.id?.toString() ?: "new"} url=${NeoLog.hostOf(url)}",
+        )
         if (current == null) {
             openTab(url, incognito = false)
         } else {
@@ -4124,6 +4140,12 @@ class FulgurisBrowserHost(
     fun engineWebView(tabId: Int): WebViewEx? = tabById(tabId)?.webView
 
     fun registerView(view: WebViewEx, tabId: Int) {
+        // Phone verdict #3 §D: see onTabChanged above. The tab may
+        // not have a URL yet (view hosted before the load) — "-" then.
+        NeoLog.i(
+            LogTags.BROWSER,
+            "view-registered tab=$tabId url=${NeoLog.hostOf(tabById(tabId)?.url ?: "")}",
+        )
         currentView = view
         currentTabId = tabId
         val position = tabsManager.allTabs.indexOfFirst { it.id == tabId }

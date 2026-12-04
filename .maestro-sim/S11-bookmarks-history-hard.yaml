@@ -1,0 +1,444 @@
+# NeoDM emulator SIM E2E (v2) — S11: bookmarks + history, hard —
+# empty libraries first, populate with three sites, reopen one
+# bookmark, exercise the History controls, delete one bookmark.
+#
+# HUMAN BEHAVIOR IT MODELS: a new user opens Bookmarks and History
+# before saving anything (both empty), then browses three real sites
+# — scrolling each page first, the way someone actually reads — and
+# bookmarks all three; later they open Bookmarks, scroll the list,
+# reopen one saved page from it, check History to confirm all three
+# visits were recorded (and poke the range chips + the limit dialog
+# while they are there), then delete one bookmark from the list and
+# check the other two survived, and back out to the browser step by
+# step.
+# BUG CLASS IT HUNTS: empty states that crash, show stale rows, or
+# never clear once populated; a bookmark toggle that silently drops
+# a save (or un-saves on a second tap); rows that show the wrong
+# title/host; a bookmark tap that opens the wrong URL or a blank
+# tab; history that misses visits (recorded on page finish) or lists
+# them under the wrong title; history controls (range chips, limit
+# dialog) that crash or corrupt the list; a delete that removes the
+# wrong row, nothing, or everything; Back navigation that exits the
+# app or loses the tab instead of stepping back through pages.
+# DOES NOT PROVE: bookmark persistence across a restart (this flow
+# launches clearState — persistence is S15's job); bookmark edit
+# (the Edit dialog is never opened — only its Delete affordance is
+# exercised, via the row trash button); bookmark folders (the "All"
+# / "+ New folder" chips are asserted present, never tapped — folder
+# creation is untested); history search text, sort menu, or "Clear
+# all" (the search field and sort label are asserted present; the
+# sort menu is never opened and "Clear all" is never tapped — it
+# would wipe the fixture this flow just built); history retention
+# caps; or the Discover feed listing the visits (the feed is
+# history-derived, but the History screen is the direct proof).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and assumes
+# nothing about any other flow. See `.maestro-hard/config.yaml`.
+#
+# SCREENSHOT CHECKLIST (human reviewer checks every screenshot):
+# - Bookmarks empty state: icon + "No bookmarks yet" centred, hint
+#   legible, folder chips row ("All", "+ New folder") not clipped,
+#   no overlap with the header/close button.
+# - History empty state: same centring/legibility; no search field
+#   or chips rendered (empty state replaces the list).
+# - Bookmarks populated: rows show the host-letter circle, title
+#   (one line, ellipsised, not clipped), host below it, pencil +
+#   trash buttons aligned right, even 8dp gaps, no overlapping text.
+# - History populated: search field pill, range chips row, "Sort:
+#   Newest" + "Limit: …" row, day-group header, rows as above.
+# - After delete: the two surviving rows sit at the top with no
+#   gap where the deleted row was; no stale empty state.
+# - Browser pages (example.com / wikipedia.org / github.com): no
+#   clipped headings, no overlapping WebView content.
+#
+# SELECTORS (from source, not guessed):
+# - "Bookmarks" / "History" — overflow menu items (Overlays.kt:
+#   109-110) opening the library screens; the screen titles are the
+#   same strings (BrowserLibrary.kt: LibraryScreen title).
+# - "No bookmarks yet" — BookmarksScreen emptyText
+#   (BrowserLibrary.kt:86; the folder-filtered variant "No
+#   bookmarks in this folder" does not apply — no folder is
+#   selected). Empty hint: "Tap the star in the address bar to
+#   save a page." "No history yet" — HistoryScreen emptyText
+#   (BrowserLibrary.kt:354); hint "Pages you visit will show up
+#   here." Both are real source strings, not guessed.
+# - "All" / "+ New folder" — folder chips (BrowserLibrary.kt
+#   FolderChip; the row is composed above the list even when it is
+#   empty).
+# - "^Close Bookmarks$" / "^Close History$" — LibraryScreen close
+#   buttons: IconBtn(NeoIcon.Close, "Close $title")
+#   (BrowserLibrary.kt:638). System Back does NOT close these
+#   overlays — NeoState.handleBack() (NeoState.kt:2805-2816) has no
+#   bookmarks/history branch, so a Back press while History is open
+#   would goBack() the WebView BEHIND the overlay instead of
+#   closing it. The flow therefore closes History with its Close
+#   button and uses system Back only on the browser itself (see the
+#   back-out beats at the end).
+# - "Example Domain" — the <h1> of example.com, exposed through the
+#   WebView's accessibility tree (flow 02 pattern).
+# - "Wikipedia" — wikipedia.org's wordmark/tab title (page title
+#   "Wikipedia", fetched 2026-12-04). "www.wikipedia.org" — the
+#   LibraryRow host (hostOf(url), BrowserLibrary.kt).
+# - ".*GitHub.*" — github.com's tab title is the full document
+#   title "GitHub · Change is constant. GitHub keeps you ahead."
+#   (fetched 2026-12-04), so only a substring regex can match it;
+#   Maestro text is a FULL-node regex (S-5), so the bare "GitHub"
+#   never matches. The row host "github.com" is asserted exactly.
+#   The page-load wait uses the same regex — the homepage carries
+#   "GitHub" in many nodes.
+# - "Bookmark this page" — overflow menu item (Overlays.kt:141):
+#   state.toggleBookmarkCurrent(); a fresh page is not yet saved,
+#   so it saves it. S-3 (E2E run 2): the item sits below the fold
+#   in the ~20-item scrollable menu, so the menu is scrolled to it
+#   before tapping (scrollUntilVisible + centerElement + 30 s +
+#   waitForAnimationToEnd). Title saved is the tab title
+#   (NeoState.kt addBookmarkCurrent: tab title when not blank).
+# - Library rows (BrowserLibrary.kt LibraryRow): the bookmark/title
+#   plus the host — both asserted per site. Rows are opened with a
+#   plain tap: onOpen = { bookmarksOpen = false;
+#   state.openUrl(bookmark.url) } — the URL loads in the CURRENT
+#   tab (NeoState.kt openUrl: bridge.openOrLoadUrl, current tab),
+#   so the github tab gains example.com as a second history entry
+#   and the back-out beats at the end step github -> NTP.
+# - "Search history" — History search field placeholder
+#   (BrowserLibrary.kt); "Clear all" — History header action
+#   (only rendered when history is non-empty); range chips "All" /
+#   "Today" / "7 days" / "30 days" (historyRangeLabel,
+#   BrowserLibrary.kt:589-594); "Sort: Newest" — default sort
+#   (HistorySort.DATE_NEWEST, NeoState.kt:1521); ".*Limit:.*" —
+#   the limit button ("Limit: ${historyLimitEntries}"; the number
+#   itself is NOT asserted — it is a config default, not UI proof).
+#   The limit dialog title is "History limit" with chips "100" /
+#   "250" / "500" / "1000" and "Done" (BrowserLibrary.kt) — the
+#   dialog is opened and dismissed with "Done"; no chip is tapped
+#   (tapping one would change the retention cap).
+# - "^Delete$" — the row trash button's content-description
+#   (BrowserLibrary.kt:731-733: Ico(NeoIcon.Trash, description =
+#   "Delete"), onDelete = state.removeBookmark(url), NO confirm
+#   dialog — the tap deletes immediately). All three rows carry
+#   the identical description, so tapOn hits the FIRST match in
+#   hierarchy order, i.e. the TOP row. addBookmarkCurrent PREPENDS
+#   (NeoState.kt:1288: bookmarks.add(0, …)), so the top row after
+#   three saves is github.com (last saved) — the delete below
+#   therefore removes github.com, and the asserts prove the other
+#   two survive. If the row order ever changes, this assert names
+#   it honestly instead of passing on the wrong row.
+# - "^Browser menu$" — toolbar overflow button's contentDescription
+#   (BrowserScreen.kt; flow 07 pattern). "^New tab$" — menu item
+#   (Overlays.kt:103): each site after the first opens in a fresh
+#   tab so the omnibox placeholder is fresh and no erase of a
+#   populated URL field is needed.
+#
+# RESIDUAL RACES (stated, not hidden): the WebView page-load waits
+# (60 s) are bounded by the emulator's network; a slow load fails
+# loudly at the wait instead of at a later assert. The bookmark
+# delete relies on the prepend order above (source-proven, not
+# timing). No other race is known in this flow.
+#
+# COMMANDS: only the proven set already used in `.maestro/` and
+# `.maestro-hard/` — launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, assertVisible,
+# assertNotVisible, takeScreenshot, scrollUntilVisible, runFlow,
+# swipe. NO new Maestro command is introduced by this flow.
+appId: com.dreamsofts.neodm
+name: S11 - Bookmarks and history hard - empty, populate, controls, delete
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- FRESH install: both library screens are empty. ---
+- tapOn:
+    text: "^Browser menu$"
+- tapOn:
+    text: "^Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Bookmarks"
+- assertVisible: "No bookmarks yet"
+- assertVisible: "Tap the star in the address bar to save a page."
+- assertVisible: "All"
+- assertVisible: "+ New folder"
+- takeScreenshot: S11-bookmarks-empty
+- tapOn:
+    text: "^Close Bookmarks$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- tapOn:
+    text: "^History$"
+- waitForAnimationToEnd
+- assertVisible: "History"
+- assertVisible: "No history yet"
+- assertVisible: "Pages you visit will show up here."
+- takeScreenshot: S11-history-empty
+- tapOn:
+    text: "^Close History$"
+- waitForAnimationToEnd
+# --- Site 1: example.com — browse around, then bookmark. ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 30%"
+    duration: 400
+- waitForAnimationToEnd
+- swipe:
+    start: "50%, 30%"
+    end: "50%, 80%"
+    duration: 400
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- scrollUntilVisible:
+    element: "Bookmark this page"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Bookmark this page$"
+- waitForAnimationToEnd
+# --- Site 2: wikipedia.org, in a new tab. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.wikipedia.org"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Wikipedia"
+    timeout: 60000
+- assertVisible: "Wikipedia"
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 30%"
+    duration: 400
+- waitForAnimationToEnd
+- swipe:
+    start: "50%, 30%"
+    end: "50%, 80%"
+    duration: 400
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- scrollUntilVisible:
+    element: "Bookmark this page"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Bookmark this page$"
+- waitForAnimationToEnd
+# --- Site 3: github.com, in a new tab. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://github.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible:
+      text: ".*GitHub.*"
+    timeout: 60000
+- assertVisible:
+    text: ".*GitHub.*"
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 30%"
+    duration: 400
+- waitForAnimationToEnd
+- swipe:
+    start: "50%, 30%"
+    end: "50%, 80%"
+    duration: 400
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- scrollUntilVisible:
+    element: "Bookmark this page"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Bookmark this page$"
+- waitForAnimationToEnd
+# --- Bookmarks lists all three (title + host each). ---
+- tapOn:
+    text: "^Browser menu$"
+- tapOn:
+    text: "^Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Bookmarks"
+- scrollUntilVisible:
+    element: "github.com"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Example Domain"
+- assertVisible: "example.com"
+- assertVisible: "Wikipedia"
+- assertVisible: "www.wikipedia.org"
+- assertVisible:
+    text: ".*GitHub.*"
+- assertVisible: "github.com"
+- assertNotVisible: "No bookmarks yet"
+- takeScreenshot: S11-bookmarks-three
+# --- Open ONE bookmark row: it must load its page. ---
+# The row loads in the CURRENT tab (github tab), so that tab's
+# WebView history becomes [github.com, example.com] — the back-out
+# beats at the end rely on exactly that.
+- tapOn: "Example Domain"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 30000
+- assertVisible: "Example Domain"
+# --- History lists all three visits (title + host each) + controls. ---
+- tapOn:
+    text: "^Browser menu$"
+- tapOn:
+    text: "^History$"
+- waitForAnimationToEnd
+- assertVisible: "History"
+- assertVisible: "Search history"
+- assertVisible: "Clear all"
+- assertVisible: "All"
+- assertVisible: "Today"
+- assertVisible: "7 days"
+- assertVisible: "30 days"
+- assertVisible: "Sort: Newest"
+- assertVisible:
+    text: ".*Limit:.*"
+- scrollUntilVisible:
+    element: "github.com"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Example Domain"
+- assertVisible: "example.com"
+- assertVisible: "Wikipedia"
+- assertVisible: "www.wikipedia.org"
+- assertVisible:
+    text: ".*GitHub.*"
+- assertVisible: "github.com"
+- assertNotVisible: "No history yet"
+- takeScreenshot: S11-history-three
+# Range chip: "Today" narrows to today's entries — all three visits
+# are today, so all three must still be listed. Back to "All".
+- scrollUntilVisible:
+    element: "Today"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Today$"
+- waitForAnimationToEnd
+- assertVisible: "Example Domain"
+- assertVisible: "Wikipedia"
+- assertVisible:
+    text: ".*GitHub.*"
+- tapOn:
+    text: "^All$"
+- waitForAnimationToEnd
+- assertVisible: "Example Domain"
+# Limit dialog: opens, lists the caps, dismissed with Done — no chip
+# is tapped, the retention cap is not changed.
+- scrollUntilVisible:
+    element: "Search history"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: ".*Limit:.*"
+- extendedWaitUntil:
+    visible: "History limit"
+    timeout: 15000
+- assertVisible: "History limit"
+- assertVisible: "100"
+- assertVisible: "250"
+- assertVisible: "500"
+- assertVisible: "1000"
+- tapOn:
+    text: "^Done$"
+- waitForAnimationToEnd
+- assertVisible: "History"
+# --- DELETE one bookmark: the top row (github.com, newest first). ---
+# The trash button deletes immediately (no confirm dialog). The
+# other two must survive and no empty state may appear.
+- tapOn:
+    text: "^Close History$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- tapOn:
+    text: "^Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Bookmarks"
+- assertVisible: "github.com"
+- tapOn:
+    text: "^Delete$"
+    label: "Delete the top bookmark row (github.com, newest first)"
+- waitForAnimationToEnd
+- assertNotVisible: "github.com"
+- assertVisible: "Example Domain"
+- assertVisible: "example.com"
+- assertVisible: "Wikipedia"
+- assertVisible: "www.wikipedia.org"
+- assertNotVisible: "No bookmarks yet"
+- takeScreenshot: S11-bookmarks-after-delete
+# --- Back out step by step to the Browser. ---
+# History closes with its Close button (system Back would NOT close
+# the overlay — see header — it would drive the WebView behind it).
+# Then Back on the browser steps through the tab's own history:
+# example.com -> github.com -> NTP (handleBack: canGoBack false on
+# a single-entry history drops pageUrl, showing the NTP). The
+# conditional second Back covers the case where the bookmark tap
+# did NOT leave a back entry (then the first Back already lands on
+# the NTP and the second is skipped); either way the final assert
+# is the same.
+- tapOn:
+    text: "^Close Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Example Domain"
+- pressKey: back
+- waitForAnimationToEnd
+- runFlow:
+    when:
+      visible: ".*GitHub.*"
+    commands:
+      - pressKey: back
+      - waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- takeScreenshot: S11-bookmarks-history

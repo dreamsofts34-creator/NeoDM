@@ -2,6 +2,7 @@ package com.dreamsofts.neodm
 
 import android.app.Application
 import com.dreamsofts.neodm.engine.DownloadEngine
+import com.dreamsofts.neodm.logging.CrashHandler
 import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.onboarding.OnboardingStore
 import com.dreamsofts.neodm.runtime.ModuleDescriptor
@@ -67,6 +68,13 @@ class NeoDMApplication : Application() {
         // so a download failure is in the rotating log file even if the
         // Debug logs screen was never opened. The memory buffer is always on.
         NeoLog.init(this)
+        // Phone verdict #3 §D: install the uncaught-exception
+        // handler first — a crash anywhere after this point writes
+        // its stack trace synchronously to NeoLog (buffer + file),
+        // so the next Debug-logs export contains it. The handler
+        // chains to the previous default, so the process still dies
+        // normally.
+        CrashHandler.install()
         // Phase 2.12 (T089): the crash-loop guard runs first, so a
         // marker surviving from the previous process is recorded as a
         // crash and Safe Mode is entered before the engine's startup
