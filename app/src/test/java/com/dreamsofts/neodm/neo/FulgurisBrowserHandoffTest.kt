@@ -619,8 +619,17 @@ class FulgurisBrowserHandoffTest {
         // restored tab reloads it and the listener re-fires with the
         // tab's own URL as the referer. That reload must not ambush
         // the home screen with the editor.
+        // Sim run 2: the restore signal is the tab's
+        // `restoredReloadPending` flag (set at construction from a
+        // `FreezableBundleInitializer`, cleared by the first user
+        // navigation — see `MidLoadSessionSaveTest`), NOT
+        // `referer == url`. The tab here is opened fresh, so the
+        // flag is armed directly to stand in for the restored tab
+        // — the host reads the flag, never the referer, for this
+        // decision.
         val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
         val (state, host, engine) = hostWithEngineTab(parentUrl = pdfUrl)
+        host.currentTab()!!.restoredReloadPending = true
         host.onDownloadRequested(downloadRequest(pdfUrl, referer = pdfUrl))
         pump(1000)
         assertNull(state.downloadEditorTarget)
@@ -650,6 +659,26 @@ class FulgurisBrowserHandoffTest {
         val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
         val (state, host, engine) = hostWithEngineTab()
         host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(pdfUrl, target!!.url)
+    }
+
+    @Test
+    fun `typed url to a direct file still opens the editor (sim run 2 S01-S05 S14 NEGATIVE)`() {
+        // Sim run 2 NEGATIVE leg — the case the run-1 suite missed
+        // and the run-1 fix regressed: the user types a file URL
+        // in the omnibox, WebView navigates to it and commits it
+        // BEFORE the listener fires, so the listener arrives with
+        // referer == the file URL itself. That must STILL open the
+        // editor — it is a fresh user navigation, not a restore
+        // reload (the tab's restore flag is clear: this tab was
+        // opened fresh, never restored).
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab(parentUrl = pdfUrl)
+        assertFalse(host.currentTab()!!.restoredReloadPending)
+        host.onDownloadRequested(downloadRequest(pdfUrl, referer = pdfUrl))
         pump(1000)
         val target = state.downloadEditorTarget
         assertNotNull(target)

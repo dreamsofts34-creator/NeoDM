@@ -1,5 +1,8 @@
 package com.dreamsofts.neodm.fulguris.browser
 
+import android.graphics.Bitmap
+import android.os.Bundle
+import com.dreamsofts.neodm.fulguris.view.FreezableBundleInitializer
 import com.dreamsofts.neodm.fulguris.view.UrlInitializer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -93,6 +96,54 @@ class CrashRestoreDropTest {
         val (kept, recent) = dropCrashedCurrentTab(initializers, listOf(0, 7))
         assertEquals(initializers.map { it.url() }, kept.map { it.url() })
         assertEquals(listOf(0, 7), recent)
+    }
+
+    // Sim run 2 S08: a current tab whose persisted model is the
+    // target-only form (no committed WebView bundle — a navigation
+    // was in flight when the process died) is exempt from the drop:
+    // its restore re-loads the URL, so it cannot be the crash loop.
+    private fun frozenTab(url: String, webView: Bundle?) =
+        FreezableBundleInitializer(
+            TabModel(
+                url, "Title", false, false,
+                Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888),
+                "", false, webView,
+            ),
+        )
+
+    @Test
+    fun `a target-only current tab with no committed bundle is kept`() {
+        // The S08 shape exactly: one tab, killed mid-load to
+        // github.com, persisted with no bundle.
+        val initializers = listOf(frozenTab("https://github.com", null))
+        val (kept, recent) = dropCrashedCurrentTab(initializers, listOf(0))
+        assertEquals(listOf("https://github.com"), kept.map { it.url() })
+        assertEquals(listOf(0), recent)
+    }
+
+    @Test
+    fun `a target-only current tab is kept among committed tabs`() {
+        val initializers = listOf(
+            frozenTab("https://example.com/a", Bundle()),
+            frozenTab("https://github.com", null),
+        )
+        val (kept, recent) = dropCrashedCurrentTab(initializers, listOf(0, 1))
+        assertEquals(
+            listOf("https://example.com/a", "https://github.com"),
+            kept.map { it.url() },
+        )
+        assertEquals(listOf(0, 1), recent)
+    }
+
+    @Test
+    fun `a current tab WITH a committed bundle is still dropped`() {
+        val initializers = listOf(
+            frozenTab("https://example.com/a", Bundle()),
+            frozenTab("https://github.com", Bundle()),
+        )
+        val (kept, recent) = dropCrashedCurrentTab(initializers, listOf(0, 1))
+        assertEquals(listOf("https://example.com/a"), kept.map { it.url() })
+        assertEquals(listOf(0), recent)
     }
 }
 

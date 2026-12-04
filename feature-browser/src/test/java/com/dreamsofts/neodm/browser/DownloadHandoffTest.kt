@@ -285,12 +285,13 @@ class DownloadHandoffTest {
     @Test
     fun suppressRestoredTabReloadWhenTabIsAlreadyOnTheUrl() {
         // S15: the restored tab sits on the direct PDF URL, so the
-        // listener re-fires with the tab's own URL as the referer.
-        // That reload must not open the editor.
-        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        // restore reload re-fires the listener. That reload must
+        // not open the editor. Sim run 2: the signal is the tab's
+        // restore flag, NOT `referer == url` — the referer is no
+        // longer an input at all (see below).
         assertEquals(
             DownloadHandoff.HandoffSuppression.RestoredTabReload,
-            DownloadHandoff.shouldSuppressHandoff(url = pdf, referer = pdf, hasCompletedDownload = false),
+            DownloadHandoff.shouldSuppressHandoff(isRestoredTabReload = true, hasCompletedDownload = false),
         )
     }
 
@@ -298,12 +299,10 @@ class DownloadHandoffTest {
     fun suppressCompletedDownloadUrl() {
         // S15: pdf.pdf was already Done — re-offering the editor
         // would duplicate the row (re-download lives on the row).
-        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
         assertEquals(
             DownloadHandoff.HandoffSuppression.AlreadyDownloaded,
             DownloadHandoff.shouldSuppressHandoff(
-                url = pdf,
-                referer = "https://www.pdf995.com/samples/",
+                isRestoredTabReload = false,
                 hasCompletedDownload = true,
             ),
         )
@@ -311,24 +310,34 @@ class DownloadHandoffTest {
 
     @Test
     fun freshNavigationToADirectFileIsNotSuppressed() {
-        // The control: a link tap from a page (referer = the page)
-        // to a file with no completed download still offers it.
-        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        // The control: a link tap from a page to a file with no
+        // completed download still offers it.
         assertEquals(
             DownloadHandoff.HandoffSuppression.None,
             DownloadHandoff.shouldSuppressHandoff(
-                url = pdf,
-                referer = "https://www.pdf995.com/samples/",
+                isRestoredTabReload = false,
                 hasCompletedDownload = false,
             ),
         )
-        // No referer at all (the host falls back to the tab URL,
-        // which is a page here) — also offered.
+    }
+
+    @Test
+    fun typedUrlToADirectFileIsNotSuppressedEvenWhenRefererIsTheUrl() {
+        // Sim run 2 (S01–S05/S14/S15) NEGATIVE leg — the case the
+        // run-1 suite missed: the user types a file URL in the
+        // omnibox, WebView navigates to it and commits it BEFORE
+        // the listener fires, so by hand-off time the tab's URL
+        // (and the listener's referer) IS the file URL. The old
+        // `referer == url` signal suppressed exactly this — the
+        // primary download entry path. The new signal is the
+        // tab's restore flag only: a fresh tab has it clear, so
+        // the typed URL is offered. The referer is deliberately
+        // not a parameter anymore — no URL comparison can ever
+        // suppress a fresh navigation again.
         assertEquals(
             DownloadHandoff.HandoffSuppression.None,
             DownloadHandoff.shouldSuppressHandoff(
-                url = pdf,
-                referer = null,
+                isRestoredTabReload = false,
                 hasCompletedDownload = false,
             ),
         )
@@ -338,10 +347,9 @@ class DownloadHandoffTest {
     fun restoredReloadWinsOverCompletedDownload() {
         // Both signals true: the reload reason is reported (the
         // suppression itself is the same either way).
-        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
         assertEquals(
             DownloadHandoff.HandoffSuppression.RestoredTabReload,
-            DownloadHandoff.shouldSuppressHandoff(url = pdf, referer = pdf, hasCompletedDownload = true),
+            DownloadHandoff.shouldSuppressHandoff(isRestoredTabReload = true, hasCompletedDownload = true),
         )
     }
 }

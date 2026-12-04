@@ -419,6 +419,55 @@ class WebPageTab(
         internal set
 
     /**
+     * Sim run 2 (S01–S05/S14/S15): the restore-only hand-off
+     * signal (replaces the run-1 `referer == url` test, whose
+     * premise was false — a typed file URL commits in the tab
+     * BEFORE the download listener fires, so `referer == url`
+     * for every fresh direct navigation, not just a restore).
+     *
+     * The URL this tab was restored to, or null when the tab was
+     * NOT created from a saved session. Set once at construction
+     * from the [FreezableBundleInitializer]'s model — the only
+     * way a restored tab is created (`TabsManager.loadSession` /
+     * `initializeTabs`, `restoreClosedTab`). A fresh tab (URL /
+     * home / target=_blank initializer) has no restored URL.
+     * (The render-process refreeze also stores a
+     * `FreezableBundleInitializer`, but on the SAME tab object —
+     * construction does not re-run, so it does not re-arm the
+     * flag: a post-crash reload of a user-navigated tab offers
+     * the editor again.)
+     */
+    val restoredUrl: String? =
+        if (tabInitializer is FreezableBundleInitializer) {
+            tabInitializer.url().takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+
+    /**
+     * Sim run 2 (S01–S05/S14/S15): true while this tab was
+     * restored from a saved session and has had NO user
+     * navigation since — i.e. the next download hand-off for
+     * this tab is the restore reload itself and must be
+     * suppressed (the S15 editor ambush). Cleared by the first
+     * user navigation: [loadUrl] (omnibox, bookmark/history,
+     * intent fallback, SSL-bypass proceed, reload) and
+     * `WebPageClient.onPageStarted` for a URL other than
+     * [restoredUrl] (link click, history, redirect — paths that
+     * never go through [loadUrl]). The restore reload itself
+     * never clears it: the thaw goes through the initializer
+     * straight into the WebView (`restoreState` / `webView.
+     * loadUrl`), never through [loadUrl], and its page start
+     * carries the restored URL. A user reload of the restored
+     * tab DOES clear it (an explicit user action — the editor
+     * is offered again); a restore load that redirects to a
+     * different URL also clears it at the redirect's page
+     * start, so that reload offers the editor (the S15 case is
+     * a direct URL, no redirect).
+     */
+    var restoredReloadPending: Boolean = restoredUrl != null
+
+    /**
      * Sim run 1 (S08): the URL a kill mid-load must restore, or
      * null when no navigation is in flight to a new page. A
      * navigation is in flight while [isLoading] is true and its
@@ -1883,6 +1932,16 @@ class WebPageTab(
      * never reach the WebView, so no settings are applied for them.
      */
     fun loadUrl(aUrl: String, applySettings: Boolean = true, onLoadComplete: (() -> Unit)? = null) {
+
+        // Sim run 2 (S01–S05/S14/S15): any load through here is
+        // a user-initiated navigation (omnibox submit, bookmark /
+        // history open, intent fallback, SSL-bypass proceed,
+        // reload) — the restore reload is over, so the hand-off
+        // suppression arms off. The restore itself never calls
+        // this: it goes through the initializer straight into the
+        // WebView (`TabInitializer.initialize` → `restoreState` /
+        // `webView.loadUrl`), so the flag survives the thaw.
+        restoredReloadPending = false
 
         // Mark loading for the new page load so the stop button shows right away
         isLoading = true

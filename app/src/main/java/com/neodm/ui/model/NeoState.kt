@@ -2782,8 +2782,16 @@ class NeoState(private val engine: NeoEngine? = null) {
         }
     }
 
-    fun goBack() {
-        browserBridge?.goBackCurrent()
+    /**
+     * True when the tab's WebView actually stepped back an entry.
+     * The bridge reads the tab's history live ([WebPageTab.canGoBack]
+     * → [WebView.canGoBack]) and reports false when there is nothing
+     * to go back to — unlike [canGoBack], which is cached from the
+     * last tab-change and goes stale mid-navigation (sim run 2 S11).
+     * False also when there is no bridge to ask.
+     */
+    fun goBack(): Boolean {
+        return browserBridge?.goBackCurrent() == true
     }
 
     /**
@@ -2816,7 +2824,20 @@ class NeoState(private val engine: NeoEngine? = null) {
             menuOpen -> menuOpen = false
             tabsOpen -> tabsOpen = false
             subPage != null -> subPage = null
-            navTab == NavTab.Browser && pageUrl != null && canGoBack -> goBack()
+            navTab == NavTab.Browser && pageUrl != null && canGoBack -> {
+                // Sim run 2 S11: `canGoBack` is cached from the last
+                // tab-change (the host refreshes it only there) and
+                // is stale mid-navigation — after Back #1 consumes
+                // the last entry, a rapid Back #2 still sees true
+                // and would re-issue goBack() against the consumed
+                // entry (a no-op) instead of dropping to the NTP.
+                // `goBack()` reports live whether an entry was
+                // actually consumed; false means the tab is at its
+                // first entry, so Back drops to the NTP per the
+                // contract above. A null bridge cannot answer, so
+                // it keeps the old no-op.
+                if (browserBridge != null && !goBack()) pageUrl = null
+            }
             navTab == NavTab.Browser && pageUrl != null -> pageUrl = null
             else -> go(NavTab.Downloads)
         }

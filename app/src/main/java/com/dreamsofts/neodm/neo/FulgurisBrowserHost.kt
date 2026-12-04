@@ -2631,17 +2631,24 @@ class FulgurisBrowserHost(
                 NeoLog.i(LogTags.BROWSER, "Download hand-off: duplicate for open editor, ignored: ${NeoLog.sanitizeUrl(request.url)}")
                 return
             }
-            // Sim run 1 (S15): suppress the hand-off for a
-            // restored-tab reload (the tab is already on this file
-            // URL — the session restore re-fires the listener on
-            // launch) and for a URL that already has a completed
-            // download (dedup). Before the SW prepare, so a
-            // suppressed hand-off consumes no Prepared; the refresh
-            // session above still wins. A genuine fresh navigation
-            // (referer = the page the link came from) proceeds.
+            // Sim run 1 (S15) + sim run 2 (S01–S05/S14/S15):
+            // suppress the hand-off for a restored-tab reload
+            // (the tab was restored from a saved session and has
+            // had no user navigation since — the session restore
+            // re-fires the listener on launch) and for a URL that
+            // already has a completed download (dedup). Before the
+            // SW prepare, so a suppressed hand-off consumes no
+            // Prepared; the refresh session above still wins. The
+            // restore signal is the tab's `restoredReloadPending`
+            // flag — NOT `referer == url`: the run-1 signal
+            // suppressed every fresh direct download, because a
+            // typed file URL commits in the tab before the
+            // listener fires. A genuine fresh navigation (typed
+            // URL, link click, bookmark) has a fresh tab, or a
+            // tab whose first user navigation already cleared the
+            // flag, so it proceeds.
             when (DownloadHandoff.shouldSuppressHandoff(
-                url = request.url,
-                referer = referer,
+                isRestoredTabReload = tab?.restoredReloadPending == true,
                 hasCompletedDownload = state.downloads.any {
                     it.status == DlStatus.Done && it.url == request.url
                 },

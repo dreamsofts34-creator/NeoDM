@@ -91,8 +91,19 @@ class NeoStateBrowserTest {
         }
         override fun goBackCurrent(): Boolean {
             goBackCalls++
-            return false
+            // Sim run 2 S11: the real bridge reports live whether an
+            // entry was actually consumed — model that contract, not
+            // a constant false: one entry per call until the history
+            // is exhausted, then false (a no-op re-issue).
+            return if (goBackEntries > 0) {
+                goBackEntries--
+                true
+            } else {
+                false
+            }
         }
+        /** Back-history depth the fake models (default: one entry). */
+        var goBackEntries = 1
         override fun goForwardCurrent(): Boolean = false
         override fun reloadCurrent() {}
         override fun onTabCreateFailedDismissed() { tabCreateFailedDismissCalls++ }
@@ -303,6 +314,37 @@ class NeoStateBrowserTest {
         state.canGoBack = false
         state.handleBack()
         assertEquals(0, bridge.goBackCalls)
+        assertNull(state.pageUrl)
+    }
+
+    @Test
+    fun `rapid double Back after the last entry drops to the NTP (sim run 2 S11)`() {
+        // Tab 3's history is [github.com, example.com]; Back #1
+        // consumes the last entry (back to github.com). Back #2
+        // fires 0.37 s later, while github.com is still loading —
+        // the cached canGoBack is still true (the host refreshes it
+        // only on tab-change), so the old code re-issued goBack()
+        // against the consumed entry (a no-op) and the tab stayed
+        // on github.com instead of dropping to the NTP.
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com"
+        state.canGoBack = true
+        state.handleBack()
+        assertEquals(1, bridge.goBackCalls)
+        assertEquals("https://example.com", state.pageUrl)
+        // The cached flag is still true — no tab-change happened
+        // between the two Backs, exactly the stale mid-navigation
+        // state from the run.
+        assertTrue(state.canGoBack)
+        state.handleBack()
+        // The live read ran again but consumed nothing (one entry
+        // total), and Back #2 dropped to the NTP instead of
+        // swallowing the gesture.
+        assertEquals(2, bridge.goBackCalls)
+        assertEquals(0, bridge.goBackEntries)
         assertNull(state.pageUrl)
     }
 

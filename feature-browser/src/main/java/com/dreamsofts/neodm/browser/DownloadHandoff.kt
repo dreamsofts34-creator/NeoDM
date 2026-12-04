@@ -77,19 +77,27 @@ object DownloadHandoff {
     }
 
     /**
-     * Sim run 1 (S15): the hand-off suppression — whether the
-     * listener's request must NOT open the editor / direct-start.
+     * Sim run 1 (S15) + sim run 2 (S01–S05/S14/S15): the
+     * hand-off suppression — whether the listener's request must
+     * NOT open the editor / direct-start.
      *
-     * - [RestoredTabReload]: the tab is already on this URL — the
-     *   request IS the tab's own URL, so this is a reload of the
-     *   page the tab already sits on, not a navigation to a new
-     *   file. A download navigation never commits a page, so in
-     *   normal browsing the tab is never already on the file URL;
-     *   only a session restore puts it there (the saved TabModel
-     *   URL is the file URL, and the restore reload re-fires the
-     *   listener on launch — the editor ambushed the home screen).
-     *   The caller passes the request's referer (the listener sets
-     *   it to the tab's URL) or the tab's URL as fallback.
+     * - [RestoredTabReload]: this tab was restored from a saved
+     *   session and has had no user navigation since, so the
+     *   request IS the restore reload of the page the tab
+     *   already sits on (the saved TabModel URL is the file URL,
+     *   and the restore reload re-fires the listener on launch —
+     *   the editor ambushed the home screen). The caller passes
+     *   the tab's [WebPageTab.restoredReloadPending] flag — a
+     *   restore-only signal, set at construction from a
+     *   `FreezableBundleInitializer` and cleared by the first
+     *   user navigation. The run-1 signal (`referer == url`)
+     *   is GONE: its premise was false — a download navigation
+     *   DOES commit the page before the listener fires, so a
+     *   user typing a file URL into the omnibox also arrives
+     *   with `referer == url`, and the run-1 test suppressed
+     *   every fresh direct download suite-wide (run 2). The
+     *   referer is NOT consulted here at all anymore; it stays
+     *   genuine referer metadata on the download info.
      * - [AlreadyDownloaded]: the URL already has a completed
      *   download — re-offering the editor would duplicate a Done
      *   row (re-download lives on the Downloads row's menu).
@@ -110,11 +118,10 @@ object DownloadHandoff {
     }
 
     fun shouldSuppressHandoff(
-        url: String,
-        referer: String?,
+        isRestoredTabReload: Boolean,
         hasCompletedDownload: Boolean,
     ): HandoffSuppression {
-        if (referer == url) return HandoffSuppression.RestoredTabReload
+        if (isRestoredTabReload) return HandoffSuppression.RestoredTabReload
         if (hasCompletedDownload) return HandoffSuppression.AlreadyDownloaded
         return HandoffSuppression.None
     }

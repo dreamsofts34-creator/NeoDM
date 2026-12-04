@@ -82,9 +82,17 @@ fun SettingsScreen(
     // "Download/"): the public Downloads directory.
     val folderPath = remember { downloadFolderPath() }
 
+    // Sim run 2 (S12 layout nit): the bottom padding clears the
+    // BottomBar (71 dp + the centred Downloads button, which rises
+    // 12 dp above the bar) — 92 dp is the clearance the snackbars
+    // in NeoDmApp use for the same bar — so the last rows can be
+    // scrolled fully above the bar instead of sitting under it,
+    // untappable in the covered region. (It does not fix the S12
+    // tap itself: that row was never scrolled into view — the flow
+    // fix. This only guarantees the scroll-end state clears the bar.)
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 30.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 92.dp),
     ) {
         ScreenTitle("Settings", Modifier.padding(top = 2.dp, bottom = 20.dp))
 

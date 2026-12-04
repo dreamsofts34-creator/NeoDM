@@ -68,8 +68,88 @@ class MidLoadSessionSaveTest {
         newTabTitle = "New tab",
     )
 
+    private fun newRestoredTabWith(url: String): WebPageTab = WebPageTab(
+        fixture.app,
+        FreezableBundleInitializer(
+            TabModel(url, "Example", false, false, defaultFavicon(), "", false, Bundle()),
+        ),
+        false,
+        HomePageInitializer(),
+        IncognitoPageInitializer(),
+        fixture.host,
+        TabFailureFixture.FakePrefs(),
+        TabFailureFixture.FakeDomainSettings(),
+        TabFailureFixture.AllowAllNetworkAdBlock(),
+        FaviconModel(fixture.app),
+        WebRtcPermissionsModel(),
+        newTabTitle = "New tab",
+    )
+
     private fun defaultFavicon(): Bitmap =
         Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+
+    // ---- Sim run 2 (S01–S05/S14/S15): the restore-only hand-off signal ----
+
+    @Test
+    fun `restored tab arms the hand-off suppression at construction`() {
+        // The S15 case: a tab rebuilt from a saved session (its
+        // model URL is the file URL) starts with the restore reload
+        // pending — the host suppresses that reload's hand-off.
+        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        val tab = newRestoredTabWith(pdf)
+        assertTrue(tab.restoredReloadPending)
+        assertEquals(pdf, tab.restoredUrl)
+    }
+
+    @Test
+    fun `fresh tab never arms the hand-off suppression`() {
+        // The S01 case: a tab opened fresh (omnibox / link) has no
+        // restore behind it — a typed file URL must offer the
+        // editor, even though the listener arrives with
+        // referer == url.
+        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        val tab = newTabWith(pdf)
+        assertFalse(tab.restoredReloadPending)
+        assertNull(tab.restoredUrl)
+    }
+
+    @Test
+    fun `user navigation through loadUrl disarms the suppression`() {
+        // The first explicit navigation on a restored tab (omnibox
+        // submit, bookmark, reload) ends the restore reload: a
+        // later hand-off for this tab is a fresh navigation.
+        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        val tab = newRestoredTabWith(pdf)
+        assertTrue(tab.restoredReloadPending)
+        tab.loadUrl("https://example.com")
+        assertFalse(tab.restoredReloadPending)
+    }
+
+    @Test
+    fun `page start to a different url disarms the suppression`() {
+        // A navigation that skips `loadUrl` (link click, history,
+        // redirect) to a URL other than the restored one is still
+        // a user navigation — the restore reload is over.
+        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        val tab = newRestoredTabWith(pdf)
+        tab.isForeground = true // Thaw: the frozen tab has no WebView yet.
+        assertTrue(tab.restoredReloadPending)
+        tab.webPageClient.onPageStarted(tab.webView!!, "https://example.com", null)
+        assertFalse(tab.restoredReloadPending)
+    }
+
+    @Test
+    fun `page start at the restored url keeps the suppression armed`() {
+        // The restore reload itself: its page start carries the
+        // restored URL, so the flag must survive it — the listener
+        // that fires for that load is still suppressed.
+        val pdf = "https://www.pdf995.com/samples/pdf.pdf"
+        val tab = newRestoredTabWith(pdf)
+        tab.isForeground = true // Thaw: the frozen tab has no WebView yet.
+        assertTrue(tab.restoredReloadPending)
+        tab.webPageClient.onPageStarted(tab.webView!!, pdf, null)
+        assertTrue(tab.restoredReloadPending)
+    }
 
     @Test
     fun `mid-load save persists the target URL with no WebView bundle (sim run 1 S08)`() {

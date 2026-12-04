@@ -352,6 +352,16 @@ name: S12 - Settings hard - every screen, toggle flips, persistence
 - waitForAnimationToEnd
 - tapOn: "Pause on battery saver"
 - waitForAnimationToEnd
+# Run-2 fix: this last row sat only 1 px visible after the
+# "Resume after reboot" scroll, and the tap landed on the centred
+# Downloads FAB instead (sim run 2) — scroll it into view first,
+# the same pattern used for "Resume after reboot" above.
+- scrollUntilVisible:
+    element: "Blocked download notice"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - tapOn: "Blocked download notice"
 - waitForAnimationToEnd
 - tapOn: "Blocked download notice"

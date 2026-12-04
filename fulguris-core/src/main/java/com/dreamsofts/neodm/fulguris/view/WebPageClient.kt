@@ -760,6 +760,23 @@ class WebPageClient(
             webPageTab.targetUrl = url.toUri()
         }
 
+        // Sim run 2 (S01–S05/S14/S15): a navigation that skipped
+        // `WebPageTab.loadUrl` (link click, history back/forward,
+        // redirect) to a URL other than the one this tab was
+        // restored to is a user navigation — the restore reload is
+        // over, so the hand-off suppression arms off. The
+        // restore's own load starts at the restored URL, so it
+        // leaves the flag armed. (A restore load that redirects
+        // to a different URL disarms here — that reload then
+        // offers the editor; the S15 case is a direct URL, no
+        // redirect.)
+        if (webPageTab.restoredReloadPending &&
+            webPageTab.restoredUrl != null &&
+            url != webPageTab.restoredUrl
+        ) {
+            webPageTab.restoredReloadPending = false
+        }
+
         currentUrl = url
 
         // Gap fix 2026-12-03 (B2): a navigation that skipped the

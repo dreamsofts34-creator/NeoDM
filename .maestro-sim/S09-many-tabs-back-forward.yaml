@@ -55,19 +55,23 @@
 #   example.net (all three are IANA example pages with the same
 #   heading). The three tabs are INDISTINGUISHABLE by heading —
 #   the distinguishing selector is the switcher-card INDEX (H04
-#   pattern), and the heading assert on any of them proves only
-#   that the tab renders a page, not a blank/crash. Stated, not
-#   hidden.
+#   pattern) for the post-close checks, or the switcher's
+#   "Search your tabs" filter (run-2 fix, below) for the
+#   below-the-fold cards — and the heading assert on any of them
+#   proves only that the tab renders a page, not a blank/crash.
+#   Stated, not hidden.
 # - "Wikipedia" — the heading of https://www.wikipedia.org (flow 06
 #   pattern) and the switcher card title for that tab.
 # - "GitHub" — the heading/brand of https://github.com (H04
 #   pattern).
 # - "example domain" / "Google" — NOT used here: the fifth tab is
 #   example.net (a third IANA example page), so all three
-#   "Example Domain" cards are distinguishable ONLY by index.
-#   A Google-search fifth tab was rejected for this flow: its tab
-#   title is not a fixed string, so its switcher card could not be
-#   tapped reliably; the search load is covered by S07 instead.
+#   "Example Domain" cards are distinguishable by index (post-close
+#   checks) or by the switcher's search filter (below-the-fold
+#   switch/close, run-2 fix). A Google-search fifth tab was
+#   rejected for this flow: its tab title is not a fixed string, so
+#   its switcher card could not be tapped reliably; the search load
+#   is covered by S07 instead.
 # - "^Browser menu$" — the toolbar overflow button's content
 #   description (BrowserScreen.kt: IconBtn "Browser menu"); its
 #   menu holds "New tab" (Overlays.kt:103) and the round Back /
@@ -84,13 +88,20 @@
 #   tab.title, falling back to "New tab" for a blank title; tapping
 #   a card calls state.switchTab(tab.id). Card taps below:
 #   * "Example Domain" index 0 = example.com; index 1 =
-#     example.org; index 2 = example.net (before the close).
-#     Run-1 fix: index 2 is the 5th card, BELOW THE FOLD on the
-#     320x640 switcher grid (2 columns, 4 cards fit) — scroll it
-#     into view (scrollUntilVisible, centre) before tapping it
-#     or its "Close tab", or the tap fails "Element not found".
-#     Index is 0-based among matches, in hierarchy (= tab) order
-#     — the same index mechanism flow 06 proved for "Close tab".
+#     example.org (before the close; after it, index 1 =
+#     example.net). Run-2 fix: index 2 (example.net, the 5th card)
+#     is BELOW THE FOLD on the 320x640 switcher grid (2 columns,
+#     4 cards fit) — and Maestro's index counts only the cards
+#     composed in the current snapshot, so scrolling the Lazy grid
+#     can NEVER surface index 2 (off-screen cards are disposed;
+#     the run-1 scroll ran 16 swipes and still failed, sim run 2).
+#     The below-the-fold switch/close therefore use the switcher's
+#     "Search your tabs" filter ("example.net" / "example.org",
+#     matched against title or URL) and tap the single result
+#     with no index. Index is 0-based among matches, in hierarchy
+#     (= tab) order — the same index mechanism flow 06 proved
+#     for "Close tab", still used for the post-close checks where
+#     all four remaining cards are composed.
 #   * "Wikipedia" — unique card title (flow 06 proved the tap).
 #   * ".*GitHub.*" — the GitHub tab's title is the page's full
 #     <title> ("GitHub · Build and ship software ..."), NOT the
@@ -112,9 +123,10 @@
 #   above).
 # - "Close tab", index N — the card close X: IconBtn(NeoIcon.Close,
 #   "Close tab") on EVERY tab card (TabSwitcherScreen.kt), selected
-#   by 0-based index (flow 06 pattern). Index 2 with five tabs is
-#   the example.org card — the middle of the pile. The switcher
-#   stays open after a close (flow 06).
+#   by 0-based index (flow 06 pattern). Index 0 with four tabs is
+#   the example.com card in the post-close checks. The middle close
+#   itself uses the search filter (run-2 fix, no index). The
+#   switcher stays open after a close (flow 06).
 # - "^Back$" / "^Forward$" — the toolbar Back / Forward buttons:
 #   contentDescriptions only, shown only when state.canGoBack /
 #   canGoForward (BrowserScreen.kt:284-294). The overflow menu's
@@ -247,7 +259,9 @@ name: S09 - Many tabs, non-monotonic switching, back/forward, close middle
 # before switching again. Card titles: "Example Domain" matches
 # THREE cards (tabs 1, 3, 5) — index 0 is example.com, index 1 is
 # example.org, index 2 is example.net; "Wikipedia" and
-# ".*GitHub.*" are unique. ---
+# ".*GitHub.*" are unique. (Index 2 itself is never tapped: the
+# 5th card is below the fold and addressed via the search filter,
+# run-2 fix.) ---
 - tapOn:
     text: "^5$"
 - waitForAnimationToEnd
@@ -283,19 +297,18 @@ name: S09 - Many tabs, non-monotonic switching, back/forward, close middle
 - tapOn:
     text: "^5$"
 - waitForAnimationToEnd
-# Run-1 fix: the 5th card (index 2, example.net) is below the fold
-# on the 320x640 switcher grid — scroll it into view first.
-- scrollUntilVisible:
-    element:
-      text: "Example Domain"
-      index: 2
-    direction: DOWN
-    timeout: 30000
-    centerElement: true
+# Run-2 fix: the 5th card (example.net) is below the fold on the
+# 320x640 switcher grid, AND Maestro's index counts only the cards
+# composed in the current snapshot — the Lazy grid disposes
+# off-screen cards, so index 2 never exists across a scroll (the
+# run-1 scroll ran 16 swipes and still failed, sim run 2). Filter
+# instead: the switcher's "Search your tabs" box matches title or
+# URL (TabSwitcherScreen.kt:82-90,192), so "example.net" leaves
+# exactly one card — tap it with no index.
+- tapOn: "Search your tabs"
+- inputText: "example.net"
 - waitForAnimationToEnd
-- tapOn:
-    text: "Example Domain"
-    index: 2
+- tapOn: "Example Domain"
 - waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "Example Domain"
@@ -379,19 +392,22 @@ name: S09 - Many tabs, non-monotonic switching, back/forward, close middle
 - tapOn:
     text: "^5$"
 - waitForAnimationToEnd
-# Run-1 fix: the middle card's "Close tab" is below the fold too —
-# scroll it into view first (same grid, same 320x640 limit).
-- scrollUntilVisible:
-    element:
-      text: "Close tab"
-      index: 2
-    direction: DOWN
-    timeout: 30000
-    centerElement: true
+# Run-2 fix: the middle card's "Close tab" is below the fold too,
+# with the same Lazy-grid index hazard as the switch above (index 2
+# never exists in any single snapshot, sim run 2). Filter to
+# "example.org" instead — exactly one card remains — and tap its
+# Close tab with no index.
+- tapOn: "Search your tabs"
+- inputText: "example.org"
 - waitForAnimationToEnd
+- tapOn: "Close tab"
+- waitForAnimationToEnd
+# The filter is still live (same switcher composition) and the
+# closed tab is gone, so the grid is now empty — clear the query
+# to bring the remaining four cards back before the index-0 tap.
 - tapOn:
-    text: "Close tab"
-    index: 2
+    text: "example.org"
+- eraseText: 64
 - waitForAnimationToEnd
 # Back to tab 1 (example.com card, index 0): count must be 4 and
 # the page intact.

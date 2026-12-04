@@ -154,6 +154,7 @@ name: S07 - Search, navigate immediately, typo corrected
 - tapOn:
     text: "^https://examp.*$"
 - eraseText: 64
+- eraseText: 64
 - waitForAnimationToEnd
 - assertVisible: "Search or type a URL"
 - inputText: "https://www.w3schools.com/html/html5_video.asp"

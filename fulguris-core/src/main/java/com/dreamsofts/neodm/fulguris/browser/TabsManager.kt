@@ -1378,6 +1378,13 @@ fun resolveRestoreCurrentIndex(recentIndices: List<Int>, tabCount: Int): Int {
  * Crash-loop guard (spec 025 §13): drop the tab that was current
  * when the previous process died from a restored session.
  *
+ * Sim run 2 S08 exemption: a current tab whose persisted model is
+ * the target-only form (a [FreezableBundleInitializer] with no
+ * committed WebView bundle — a navigation was in flight when the
+ * process died) is KEPT: its restore re-loads the URL instead of
+ * restoring a bundle, so it cannot be the crash loop. A current tab
+ * WITH a committed bundle is still dropped.
+ *
  * [initializers] are the restored tabs in order;
  * [recentIndices] are the persisted recent-tab indices into them
  * (the LAST one is the current tab — the one whose load was in
@@ -1395,6 +1402,20 @@ fun dropCrashedCurrentTab(
 ): Pair<List<TabInitializer>, List<Int>> {
     val current = recentIndices.lastOrNull() ?: return initializers to recentIndices
     if (current < 0 || current >= initializers.size) return initializers to recentIndices
+    // Sim run 2 S08: a target-only restore is exempt from the drop.
+    // The run-1 fix persists a navigation in flight as a TabModel
+    // with no committed WebView bundle (`WebPageTab.getModel`) — its
+    // restore re-loads the URL via `loadUrlFallback` instead of
+    // restoring a bundle, so it cannot be the poisoned-bundle crash
+    // loop this guard exists to stop (a tab that never committed a
+    // page cannot be in one). A tab WITH a committed bundle is
+    // still dropped: restoring that bundle is the loop.
+    val currentInitializer = initializers[current]
+    if (currentInitializer is FreezableBundleInitializer &&
+        currentInitializer.tabModel.webView == null
+    ) {
+        return initializers to recentIndices
+    }
     val kept = initializers.filterIndexed { index, _ -> index != current }
     val keptRecent = recentIndices
         .filter { it != current }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -205,11 +207,23 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
             TextButton(onClick = { showFilters = !showFilters }) {
                 Text(if (showFilters) "Hide filters" else "Filters", color = c.pri)
             }
-            Spacer(Modifier.weight(1f))
+            // Sim run 2 (S10): the HLS-keys action lives here now, not
+            // in the Actions row — three OutlinedButtons do not fit
+            // 320 px, so the third wrapped into a 24 px-wide, 152 px-
+            // tall sliver and pushed the Select-all row + empty-state
+            // text under the keyboard. A TextButton here keeps it one
+            // tap away on any width, next to the other panel opener.
+            TextButton(onClick = { showHlsKeys = true }) {
+                Text("HLS keys", color = c.pri)
+            }
             Text(
                 "${selected.size} selected" + if (selected.isNotEmpty()) " · ${formatBytes(selectedSize)}" else "",
                 fontSize = 13.sp,
                 color = c.mute,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
         if (showFilters) {
@@ -229,8 +243,19 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
             Spacer(Modifier.height(4.dp))
         }
 
-        // Actions.
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Actions. A FlowRow, not a Row: Refresh + Export (+ MEGA on
+        // a MEGA page) do not fit 320 px in one line — a Row squeezes
+        // the last button into a vertical sliver and inflates the row
+        // to 152 px, pushing the Select-all row and the empty-state
+        // text under the keyboard (sim run 2, S10). The FlowRow wraps
+        // the overflow onto a second line; on wider screens all the
+        // buttons stay on one line. HLS keys lives in the Filters row
+        // above (same reason) so the Actions row is one line at 320 px.
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             OutlinedButton(
                 onClick = {
                     if (tabId == null) return@OutlinedButton
@@ -247,9 +272,6 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
                     else host.copyText(exported)
                 },
             ) { Text("Export", color = c.pri, fontSize = 13.sp) }
-            OutlinedButton(onClick = { showHlsKeys = true }) {
-                Text("HLS keys", color = c.pri, fontSize = 13.sp)
-            }
             // Spec 025 Batch G1 (UX-27): the MEGA dialog — the token
             // entry + this page's MEGA links (only on a MEGA page).
             if (pageUrl != null && MegaSource.isMegaPage(pageUrl)) {
