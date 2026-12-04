@@ -210,6 +210,39 @@ class RecoveryTest {
     }
 
     @Test
+    fun `reconcile skips a RUNNING row with a live worker and still rests a dead one`() = runBlocking {
+        // CI-fix-33: a RUNNING row with a live worker is a running
+        // download, not a crash leftover — reconcile must leave it
+        // (status, offsets, updatedAt) entirely alone, while a second
+        // RUNNING row with no live worker still rests at PAUSED.
+        val liveId = seed(
+            status = DownloadStatus.RUNNING, totalBytes = 1000, downloadedBytes = 500,
+            segments = listOf(SegmentSpec(0, 999, 500)),
+            partLength = 1000,
+        )
+        val deadId = seed(
+            status = DownloadStatus.RUNNING, totalBytes = 1000, downloadedBytes = 500,
+            segments = listOf(SegmentSpec(0, 999, 500)),
+            partLength = 1000,
+        )
+        val rowBefore = repository.get(liveId)!!
+        val segmentsBefore = repository.getSegments(liveId)
+        val report = recovery().reconcile(liveWorkerIds = setOf(liveId))
+        assertEquals("only the dead row is checked", 1, report.downloadsChecked)
+        assertEquals(RecoveryFindingKind.KILLED_RUNNING, finding(report, deadId).finding)
+        assertEquals(DownloadStatus.PAUSED, repository.get(deadId)!!.status)
+        // The live row is absent from the report, not merely UNCHANGED:
+        // reconcile never saw it.
+        assertTrue(
+            "live row must not appear in the report",
+            report.perDownload.none { it.downloadId == liveId },
+        )
+        assertEquals("live row must be byte-identical", rowBefore, repository.get(liveId))
+        assertEquals("live segments must be byte-identical", segmentsBefore, repository.getSegments(liveId))
+        assertEquals(DownloadStatus.RUNNING, repository.get(liveId)!!.status)
+    }
+
+    @Test
     fun `one download failing reconcile does not block the others and leaves its row untouched`() = runBlocking {
         val goodId = seed(
             status = DownloadStatus.RUNNING, totalBytes = 1000, downloadedBytes = 500,

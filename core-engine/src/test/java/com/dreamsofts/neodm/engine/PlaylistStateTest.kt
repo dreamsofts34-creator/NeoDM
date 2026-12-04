@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -196,7 +197,7 @@ class PlaylistStateTest {
                 segments = segments(bodies),
             ),
         )
-        val liveCollector = launch {
+        val liveCollector = launch (start = CoroutineStart.UNDISPATCHED) {
             k.engine.observe(id).collect { event ->
                 if (event is DownloadEvent.Progress) progressEvents.add(event)
             }
@@ -327,7 +328,7 @@ class PlaylistStateTest {
                 segments = segments(bodies),
             ),
         )
-        val collector = launch {
+        val collector = launch (start = CoroutineStart.UNDISPATCHED) {
             k.engine.observe(id).collect { events.add(it) }
         }
         awaitStatus(k, id, DownloadStatus.COMPLETED)

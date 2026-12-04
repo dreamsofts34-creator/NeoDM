@@ -82,9 +82,15 @@
 # `input swipe <x> <y> 32 <y> 400`), i.e. 233px from F-Droid at
 # x=265 — and the CI-fix-31 snap-to-start fling then settles the
 # row at the nearest tile start (210), so "Add" never comes into
-# view. Hence TWO swipes below: F-Droid first (0 -> 210), then
-# Ubuntu — the rightmost tile after the first swipe — which carries
-# the row to the 280 max and "Add" fully into view.
+# view. CI-fix-32 therefore used TWO swipes (F-Droid, then Ubuntu).
+# S-13b (E2E run 7, CI-fix-33): the two-swipe fix FAILED — run 7's
+# first swipe landed at offset 0, not 210, so Ubuntu never existed
+# and the flow died at the second swipe. The landing is
+# non-deterministic across runs (210 in run 6, 0 in run 7, same
+# gesture), so the flow below no longer anchors on any tile: it
+# uses an explicit start/end swipe across the row (268px travel,
+# settle-snap finishes to the 280 max), repeated 3x — see the
+# S-13b block at the end of this file for the full reasoning.
 appId: com.dreamsofts.neodm
 name: 07 - Bookmarks, history, new-tab page
 ---
@@ -164,50 +170,53 @@ name: 07 - Bookmarks, history, new-tab page
 - waitForAnimationToEnd
 - assertVisible: "Search Google or type URL"
 - assertVisible: "Incognito"
-# S-13 (E2E run 6, CI-fix-32): the single-swipe version of this
-# step failed — the row ended tile-aligned at offset 210 with
-# "Add" still off-screen (failure hierarchy: F-Droid, SourceForge,
-# Mozilla, Ubuntu visible; "Add" not composed). Root cause, three
-# facts, all verified: (a) the row holds EIGHT tiles, not five —
-# seven built-ins (Wikipedia, Archive, GitHub, F-Droid, SourceForge,
-# Mozilla, Ubuntu) plus "Add" — so "Add" sits FOUR tiles (280px)
-# from rest, not one; the old "5th tile" claim in this file was
-# stale. (b) A from-element LEFT swipe travels only from the
-# anchor's centre to 10% of screen width (Maestro source, verified
-# 2026-12-04: Orchestra.swipeCommand -> Maestro.swipe(direction,
-# startPoint) -> AndroidDriver.swipe(elementPoint, LEFT) ->
-# `input swipe <x> <y> 32 <y> 400`): from F-Droid at x=265 that is
-# 233px, short of the 280px needed. (c) The CI-fix-31 snap-to-start
-# fling then settles the row at the nearest tile start (210), so
-# the shortfall is kept, not recovered. Fix: TWO swipes — F-Droid
-# first (0 -> 210), then Ubuntu, the rightmost tile after the first
-# swipe (210 -> 280 max, "Add" fully into view). If the first swipe
-# ever lands at 280 directly, the second is a no-op (row already at
-# max) and the assert still passes. scrollUntilVisible is still
-# unusable here: it swipes from the SCREEN CENTRE, but the row sits
-# at ~73% height, so the gesture misses the row (S-8, run 4); and
-# the row's testTag "shortcutRow" is NOT usable as a swipe `from:`
-# id (Compose testTags are discoverable as IDs only with
-# testTagsAsResourceId = true, which the app does not set).
-# The swipe anchors on a visible tile (`from:` takes any element
-# selector, swipe.md), and the swipe starts at that tile's centre.
-# Direction LEFT is the FINGER's direction for swipe: the finger
-# moves left, the row content moves left, and the right-side tiles
-# come into view.
+# S-13b (E2E run 7, CI-fix-33): the CI-fix-32 two-swipe fix FAILED —
+# run 7's first swipe landed at offset 0, not 210, so the second
+# swipe's anchor (^Ubuntu$) never existed and the flow died looking
+# for it (step 42, "Element not found: Text matching regex: ^Ubuntu$").
+# The evidence: run 7's failure hierarchy shows the row AT REST
+# (Wikipedia, Archive, GitHub, F-Droid — F-Droid at [244,474][286,490])
+# after the F-Droid swipe COMPLETED; the run-6 hierarchy showed the
+# SAME gesture landing at 210. Identical gesture, timing and start
+# point (265,482), different landing — the single-swipe landing is NOT
+# deterministic across runs, so no fix may assume it. (Why the drag
+# delivered <35px in run 7 is UNPROVEN from these artifacts — no
+# input-event trace exists; candidates are gesture coalescing under
+# emulator load, or the settle-snap returning a short drag to 0.
+# Stated as hypotheses, not conclusions.)
+# Fix (landing-independent, no tile anchor): ONE explicit start/end
+# swipe across the row itself, repeated 3x. The row's geometry is
+# exact (run-7 failure hierarchy + BrowserScreen.kt ShortcutRow):
+# tiles are 70px, 8 tiles, viewport x 20-300 (280px), max scroll
+# exactly 280. The swipe runs at y=70% (448px — the row's vertical
+# centre, y 410-490, inside the tile circles) from x=92% (294px,
+# inside the rightmost tile) to x=8% (26px): 268px of travel. A full
+# delivery reaches 268 and the settle-snap rounds up to 280 (offset
+# 58 at index 3 is past the half-tile line). A short delivery lands
+# at 210 or 0 and the next repeat finishes it (from 210 the same
+# swipe travels past the 280 max and clamps). Repeats are harmless
+# once at max: a LEFT swipe at max scroll is a no-op (the row cannot
+# scroll further; a drag never taps a tile). scrollUntilVisible stays
+# unusable (centre-miss, S-8); the from-element swipe stays unusable
+# (233px max travel — it ends at 10% width — short of 280 even when
+# it lands fully, and its landing is non-deterministic per above).
+# Verified against the Maestro command reference (DeviceLab mirror of
+# the Maestro docs, read 2026-12-04): swipe accepts start/end as
+# "x%, y%" strings plus duration in ms; no element anchor is needed.
 - swipe:
-    from:
-      text: "^F-Droid$"
-    direction: LEFT
+    start: "92%, 70%"
+    end: "8%, 70%"
+    duration: 400
 - waitForAnimationToEnd
-# Second swipe (S-13): Ubuntu is the rightmost tile once the row
-# rests at 210 — from its centre (x=265) the LEFT swipe travels
-# another 233px, past the 280 max, so the row clamps at 280 and
-# "Add" is fully visible. (At 280 Ubuntu sits at x=195, so even if
-# the first swipe overshoots to 280 this swipe is harmless.)
 - swipe:
-    from:
-      text: "^Ubuntu$"
-    direction: LEFT
+    start: "92%, 70%"
+    end: "8%, 70%"
+    duration: 400
+- waitForAnimationToEnd
+- swipe:
+    start: "92%, 70%"
+    end: "8%, 70%"
+    duration: 400
 - waitForAnimationToEnd
 - assertVisible:
     text: "^Add$"

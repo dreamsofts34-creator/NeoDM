@@ -133,7 +133,10 @@ class RetryHarnessTest {
     /** Collects [DownloadEvent]s for [id] from now on; cancel the job when done. */
     private fun collectEvents(id: Long): Pair<MutableList<DownloadEvent>, Job> {
         val events = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-        val job = k().scope.launch {
+        // CI-fix-33: UNDISPATCHED — the subscription must be live
+        // synchronously at the call site, or a fast download's early
+        // events are missed (replay=0 shared flow).
+        val job = k().scope.launch(start = CoroutineStart.UNDISPATCHED) {
             k().engine.observe(id).collect { events.add(it) }
         }
         return events to job
@@ -1014,7 +1017,7 @@ class RetryHarnessTest {
             EnqueueRequest("http://127.0.0.1/connection-limit/file.bin", requestedConnections = 4),
         )
         val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-        val collectJob = k().scope.launch {
+        val collectJob = k().scope.launch (start = CoroutineStart.UNDISPATCHED) {
             k().engine.observe(id).collect { collected.add(it) }
         }
         awaitStatus(id, DownloadStatus.COMPLETED)
@@ -1090,7 +1093,7 @@ class RetryHarnessTest {
             found
         }
         val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-        val collectJob = k().scope.launch {
+        val collectJob = k().scope.launch (start = CoroutineStart.UNDISPATCHED) {
             k().engine.observe(id).collect { collected.add(it) }
         }
         // The collector is launched async: await its first (synthetic)
@@ -1205,7 +1208,7 @@ class RetryHarnessTest {
             EnqueueRequest("http://127.0.0.1/connection-limit/file.bin", requestedConnections = 4),
         )
         val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-        val collectJob = k().scope.launch {
+        val collectJob = k().scope.launch (start = CoroutineStart.UNDISPATCHED) {
             k().engine.observe(id).collect { collected.add(it) }
         }
         awaitStatus(id, DownloadStatus.COMPLETED)
@@ -1262,7 +1265,7 @@ class RetryHarnessTest {
         )
         val id = k().engine.enqueue(EnqueueRequest(srv().url("signed-url-expiry")))
         val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-        val collectJob = k().scope.launch {
+        val collectJob = k().scope.launch (start = CoroutineStart.UNDISPATCHED) {
             k().engine.observe(id).collect { collected.add(it) }
         }
         awaitStatus(id, DownloadStatus.REFRESHING_LINK)
@@ -1310,7 +1313,7 @@ class RetryHarnessTest {
             EnqueueRequest(oldUrl, requestedConnections = 2),
         )
         val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-        val collectJob = k().scope.launch {
+        val collectJob = k().scope.launch (start = CoroutineStart.UNDISPATCHED) {
             k().engine.observe(id).collect { collected.add(it) }
         }
         awaitStatus(id, DownloadStatus.COMPLETED)
@@ -1356,7 +1359,7 @@ class RetryHarnessTest {
             EnqueueRequest(oldUrl, requestedConnections = 2),
         )
         val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-        val collectJob = k().scope.launch {
+        val collectJob = k().scope.launch (start = CoroutineStart.UNDISPATCHED) {
             k().engine.observe(id).collect { collected.add(it) }
         }
         awaitStatus(id, DownloadStatus.COMPLETED)
@@ -2024,7 +2027,7 @@ class RetryHarnessTest {
                 EnqueueRequest("http://127.0.0.1/connection-limit/file.bin", requestedConnections = 4),
             )
             val collected = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-            val collectJob = k().scope.launch {
+            val collectJob = k().scope.launch (start = CoroutineStart.UNDISPATCHED) {
                 k().engine.observe(id).collect { collected.add(it) }
             }
             awaitStatus(id, DownloadStatus.COMPLETED)

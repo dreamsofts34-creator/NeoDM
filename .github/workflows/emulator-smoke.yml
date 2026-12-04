@@ -54,9 +54,12 @@ name: Emulator E2E test
 # 2026-12-03 17:55 PKT), so the timeout grew with it — see the
 # arithmetic at `timeout-minutes` below.
 
+# OWNER RULE (2026-12-04 09:27 PKT) — MANUAL ONLY: this job runs ONLY when
+# the parent dispatches it (workflow_dispatch). It does NOT run on push:
+# every push costs ~40-75 Actions minutes (CI + E2E), and the owner order
+# is fix properly ONCE in one batch (UI/UX + backend together), verify
+# locally, THEN run E2E once. CI still runs on every push (cheap gate).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:

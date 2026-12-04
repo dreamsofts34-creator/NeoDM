@@ -4,6 +4,7 @@ import com.dreamsofts.neodm.data.DownloadStatus
 import java.io.File
 import java.security.MessageDigest
 import java.util.Collections
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -92,10 +93,35 @@ class VerifyHarnessTest {
     /** Collects [DownloadEvent]s for [id] from now on; cancel the job when done. */
     private fun collectEvents(id: Long): Pair<MutableList<DownloadEvent>, Job> {
         val events = Collections.synchronizedList(mutableListOf<DownloadEvent>())
-        val job = k().scope.launch {
+        // CI-fix-33: UNDISPATCHED — the subscription must be live
+        // synchronously at the call site, or a fast download's early
+        // events are missed (replay=0 shared flow).
+        val job = k().scope.launch(start = CoroutineStart.UNDISPATCHED) {
             k().engine.observe(id).collect { events.add(it) }
         }
         return events to job
+    }
+
+    /**
+     * CI-fix-33: waits for a collected event matching [predicate].
+     * The engine writes the row before it emits the matching event
+     * (`failRow` updates the repository, then emits; `transition`
+     * sets the status, then emits), so asserting on the list
+     * immediately after `awaitStatus` races the delivery — the row
+     * can read FAILED while the event is still in flight to the
+     * collector. Polling the list with a timeout closes that race.
+     */
+    private suspend fun awaitEvent(
+        events: List<DownloadEvent>,
+        timeoutMs: Long = 30_000,
+        predicate: (DownloadEvent) -> Boolean,
+    ) {
+        withTimeout(timeoutMs) {
+            while (true) {
+                if (events.any(predicate)) return@withTimeout
+                delay(10)
+            }
+        }
     }
 
     /**
@@ -125,15 +151,25 @@ class VerifyHarnessTest {
     @Test
     fun `corrupted-byte download enters VERIFYING and fails HASH_MISMATCH with nothing published`() =
         runBlocking {
+            // CI-fix-33 (CI-13 pattern): the collector MUST subscribe
+            // BEFORE enqueue — the 1 MiB download finishes in ms on
+            // the fake, so a collector launched after enqueue misses
+            // events (replay=0 shared flow) or is never scheduled
+            // before the download completes, and the test then fails
+            // with "no VERIFYING/Failed event observed" even though
+            // the row reached FAILED/HASH_MISMATCH (3 consecutive
+            // full-suite failures). The kit is fresh per test, so the
+            // first enqueue is id 1; observe(1) with UNDISPATCHED +
+            // a 50 ms settle, then enqueue and assert the id.
+            val (events, job) = collectEvents(1)
+            delay(50)
             val id = k().engine.enqueue(
                 EnqueueRequest(
                     srv().url("corrupted-byte"),
                     expectedHash = srv().expectedHash(1),
                 ),
             )
-            // Subscribing right after enqueue is safe: VERIFYING only
-            // fires after the whole file downloads, seconds from now.
-            val (events, job) = collectEvents(id)
+            assertEquals(1, id)
             try {
                 awaitStatus(id, DownloadStatus.FAILED)
                 val row = k().repository.get(id)!!
@@ -148,19 +184,15 @@ class VerifyHarnessTest {
                 // No hash is recorded on a failed verification.
                 assertNull(row.actualHash)
                 // The download entered VERIFYING before failing.
-                assertTrue(
-                    "no VERIFYING StateChanged event observed: $events",
-                    events.any {
-                        it is DownloadEvent.StateChanged &&
-                            it.status == DownloadStatus.VERIFYING
-                    },
-                )
-                assertTrue(
-                    "no HASH_MISMATCH Failed event observed: $events",
-                    events.any {
-                        it is DownloadEvent.Failed && it.reason == "HASH_MISMATCH"
-                    },
-                )
+                // Await the events (see awaitEvent): the row reads
+                // FAILED before the Failed event is delivered.
+                awaitEvent(events) {
+                    it is DownloadEvent.StateChanged &&
+                        it.status == DownloadStatus.VERIFYING
+                }
+                awaitEvent(events) {
+                    it is DownloadEvent.Failed && it.reason == "HASH_MISMATCH"
+                }
                 // A verification failure never auto-retries the same bytes
                 // (FR-707): the FAILED row is terminal — no new request
                 // after the failure, and the row stays FAILED. Count

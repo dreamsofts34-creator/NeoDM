@@ -8,6 +8,7 @@ import com.dreamsofts.neodm.runtime.PresenceProvider
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -149,7 +150,7 @@ class SpeedLimiterHarnessTest {
     private fun collectProgress(id: Long): Triple<MutableList<Pair<Long, Long>>, MutableList<DownloadEvent.Progress>, Job> {
         val samples = Collections.synchronizedList(mutableListOf<Pair<Long, Long>>())
         val events = Collections.synchronizedList(mutableListOf<DownloadEvent.Progress>())
-        val job = k().scope.launch {
+        val job = k().scope.launch (start = CoroutineStart.UNDISPATCHED) {
             k().engine.observe(id).collect { event ->
                 if (event is DownloadEvent.Progress) {
                     samples.add(event.downloadedBytes to System.nanoTime())

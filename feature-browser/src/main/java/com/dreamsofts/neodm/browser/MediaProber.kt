@@ -2,6 +2,7 @@ package com.dreamsofts.neodm.browser
 
 import com.dreamsofts.neodm.fulguris.documentstart.MediaUrlClassifier
 import com.dreamsofts.neodm.network.ProbeClient
+import com.dreamsofts.neodm.runtime.readCappedBytes
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -181,10 +182,16 @@ class MediaProber(
                 )
                 connection.instanceFollowRedirects = true
                 if (connection.responseCode !in 200..299) return null
-                val bytes = connection.inputStream.use { it.readNBytes(MAX_PAGE_BYTES + 1) }
+                // CI-fix-33: readCappedBytes, not readNBytes — the
+                // latter is API 33+ and threw NoSuchMethodError on
+                // API 29 (run-7 crash class); see StreamCap KDoc.
+                val bytes = connection.inputStream.use { readCappedBytes(it, MAX_PAGE_BYTES + 1) }
                 if (bytes.size > MAX_PAGE_BYTES) return null
                 String(bytes, Charsets.UTF_8)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+                // CI-fix-33: Throwable, not Exception — a fetcher
+                // must return null, never kill the caller's thread
+                // with an Error (same lesson as readErrorBodyPrefix).
                 null
             }
         }
@@ -205,8 +212,12 @@ class MediaProber(
                 )
                 connection.instanceFollowRedirects = true
                 if (connection.responseCode !in 200..299) return null
-                connection.inputStream.use { it.readNBytes(maxBytes.coerceAtLeast(0)) }
-            } catch (_: Exception) {
+                // CI-fix-33: readCappedBytes, not readNBytes (API
+                // 33+ — NoSuchMethodError on API 29); see StreamCap.
+                connection.inputStream.use { readCappedBytes(it, maxBytes.coerceAtLeast(0)) }
+            } catch (_: Throwable) {
+                // CI-fix-33: Throwable, not Exception — a fetcher
+                // returns null, never throws an Error at its caller.
                 null
             }
         }

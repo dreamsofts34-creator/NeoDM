@@ -17,6 +17,7 @@ import com.dreamsofts.neodm.runtime.Health
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -135,7 +136,7 @@ class EngineHarnessTest {
         val seenProgress = mutableListOf<DownloadEvent.Progress>()
         val id = kit.engine.enqueue(EnqueueRequest(server.url("chunked")))
         // Progress events carry totalBytes == null in stream mode.
-        val collectJob = kit.scope.launch {
+        val collectJob = kit.scope.launch (start = CoroutineStart.UNDISPATCHED) {
             kit.engine.observe(id).collect { event ->
                 if (event is DownloadEvent.Progress) seenProgress.add(event)
             }
@@ -806,7 +807,7 @@ class EngineHarnessTest {
         val collectJob = if (collectProgress) {
             // Subscribe immediately: the event bus has no replay, and the
             // first Progress emit lands ~1 s in (HIGH tier).
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch (start = CoroutineStart.UNDISPATCHED) {
                 runKit.engine.observe(id).collect { event ->
                     if (event is DownloadEvent.Progress) progressEvents.add(event)
                 }
@@ -993,7 +994,7 @@ class EngineHarnessTest {
         val id = overflowKit.engine.enqueue(
             EnqueueRequest(url, requestedConnections = requestedConnections),
         )
-        val collectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+        val collectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch (start = CoroutineStart.UNDISPATCHED) {
             overflowKit.engine.observe(id).collect { event ->
                 if (event is DownloadEvent.Progress) {
                     progress.add(event)
@@ -1133,7 +1134,7 @@ class EngineHarnessTest {
             val id = overflowKit.engine.enqueue(
                 EnqueueRequest(overflowServer.url("range-ok"), requestedConnections = 4),
             )
-            val collectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            val collectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch (start = CoroutineStart.UNDISPATCHED) {
                 overflowKit.engine.observe(id).collect { event ->
                     if (event is DownloadEvent.Progress) progress.add(event)
                 }

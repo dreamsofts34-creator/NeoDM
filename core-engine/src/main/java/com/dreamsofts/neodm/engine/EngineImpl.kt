@@ -58,6 +58,7 @@ import com.dreamsofts.neodm.runtime.SnapshotSegment
 import com.dreamsofts.neodm.runtime.TransportConnection
 import com.dreamsofts.neodm.runtime.TransportRange
 import com.dreamsofts.neodm.runtime.TransportValidators
+import com.dreamsofts.neodm.runtime.readCappedBytes
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -140,6 +141,47 @@ internal fun newWorkerDispatcher(
  */
 internal fun resumeDelayMs(attempt: Int, random: () -> Double = Math::random): Long =
     ErrorClassifier.backoffMs(attempt, random)
+
+/** At most this many error-body bytes are read for the diagnostic prefix. */
+private const val ERROR_BODY_PREFIX_MAX_BYTES: Int = 512
+
+/**
+ * Reads at most [ERROR_BODY_PREFIX_MAX_BYTES] bytes of an error
+ * body and sanitizes it to printable text (CI-fix-31, FR-004 gate
+ * fix: the harness `connection-limit` scenario — and any real host
+ * that reports its limit this way — names the refusal in the body,
+ * so the literal `connection_limit` code in this prefix is host-limit
+ * evidence for the 403 branches). Any read failure means "no
+ * signal" — never a failure of its own. The body stream is consumed
+ * by this call: error attempts end here, so the bytes are never read
+ * again — except the 403 branches, which share this one prefix for
+ * both the signal and the diagnostic.
+ *
+ * CI-fix-33 (run-7 crash): the old body called
+ * `InputStream.readNBytes(512)` — a Java 11 / Android API 33+ API
+ * that does not exist at runtime on API 29–32, so the emulator
+ * (API 29) and the owner's phone (API 29–31) crashed with
+ * `NoSuchMethodError` on ANY error response, 3× in run 7. The old
+ * `catch (Exception)` guard could not catch it (`Error`, not
+ * `Exception`). The read now goes through [readCappedBytes] — a
+ * manual `read(byte[], int, int)` loop, API level 1 — and this
+ * function catches [Throwable], so no failure of the read, the
+ * UTF-8 conversion, or the sanitising can ever escape. `internal`
+ * (not private) so [CiFix33Test] can prove the guard directly.
+ */
+internal fun readErrorBodyPrefixFrom(stream: java.io.InputStream): String {
+    return try {
+        val bytes = readCappedBytes(stream, ERROR_BODY_PREFIX_MAX_BYTES)
+        String(bytes, Charsets.UTF_8)
+            .map { ch -> if (ch.code in 32..126 || ch == '\n' || ch == '\t') ch else ' ' }
+            .joinToString("")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(300)
+    } catch (_: Throwable) {
+        ""
+    }
+}
 
 /**
  * Segmented download worker (T030–T032, contracts/engine-2.1-delta.md).
@@ -5377,9 +5419,18 @@ class EngineImpl(
      * finding, and reports OK / DEGRADED `RECOVERY_PARTIAL` on the
      * HealthBus. Returns the report (its `republishIds` drive the
      * republish starts in [ready]).
+     *
+     * CI-fix-33: the live worker ids ride along — `restartModule()`
+     * re-runs this step after `ready()` already promoted a resumed
+     * download, and a reconcile that rests that RUNNING row at PAUSED
+     * strands it (its publish then hits the illegal `PAUSED →
+     * VERIFYING` transition and returns silently; CI run 47256931873,
+     * the run's only failure). A worker registers its handle in
+     * [workers] synchronously in `startWorker`, before its row
+     * reaches RUNNING, so the snapshot covers every live row.
      */
     private suspend fun runRecoveryStep(): RecoveryReport {
-        val report = recovery.reconcile()
+        val report = recovery.reconcile(workers.keys.toSet())
         emit(RECOVERY_REPORT_ID, DownloadEvent.RecoveryReport(report))
         for (finding in report.perDownload) {
             if (finding.finding == RecoveryFindingKind.UNCHANGED) continue
@@ -5756,20 +5807,11 @@ class EngineImpl(
      * consumed by this call: error attempts end here, so the bytes
      * are never read again — except the 403 branches, which share
      * this one prefix for both the signal and the diagnostic.
+     * Delegates to [readErrorBodyPrefixFrom] (CI-fix-33: the old
+     * `readNBytes` body crashed run 7 on API 29 — see its KDoc).
      */
-    private fun readErrorBodyPrefix(conn: TransportConnection): String {
-        return try {
-            val bytes = conn.body.readNBytes(512)
-            String(bytes, Charsets.UTF_8)
-                .map { ch -> if (ch.code in 32..126 || ch == '\n' || ch == '\t') ch else ' ' }
-                .joinToString("")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .take(300)
-        } catch (_: Exception) {
-            ""
-        }
-    }
+    private fun readErrorBodyPrefix(conn: TransportConnection): String =
+        readErrorBodyPrefixFrom(conn.body)
 
     private fun logErrorResponse(
         url: String,
@@ -5777,17 +5819,26 @@ class EngineImpl(
         conn: TransportConnection,
         bodyPrefix: String? = null,
     ) {
-        val host = HostWaitRegistry.hostOf(url) ?: "unknown-host"
-        val server = conn.header("Server") ?: "-"
-        val contentType = conn.header("Content-Type") ?: "-"
-        val contentLength = conn.header("Content-Length") ?: "-"
-        val retryAfter = conn.header("Retry-After") ?: "-"
-        val prefix = bodyPrefix ?: readErrorBodyPrefix(conn)
-        healLog.logDiagnostic(
-            "NeoDM/transfer",
-            "host=$host status=$status server=$server content-type=$contentType " +
-                "content-length=$contentLength retry-after=$retryAfter body=$prefix",
-        )
+        // CI-fix-33: a diagnostic logger must never throw — every
+        // step here (header reads, the body-prefix read, the
+        // logcat write) is guarded, including Errors: run 7 died
+        // inside this call (NoSuchMethodError from readNBytes),
+        // which killed the worker and lost the 403 evidence itself.
+        try {
+            val host = HostWaitRegistry.hostOf(url) ?: "unknown-host"
+            val server = conn.header("Server") ?: "-"
+            val contentType = conn.header("Content-Type") ?: "-"
+            val contentLength = conn.header("Content-Length") ?: "-"
+            val retryAfter = conn.header("Retry-After") ?: "-"
+            val prefix = bodyPrefix ?: readErrorBodyPrefix(conn)
+            healLog.logDiagnostic(
+                "NeoDM/transfer",
+                "host=$host status=$status server=$server content-type=$contentType " +
+                    "content-length=$contentLength retry-after=$retryAfter body=$prefix",
+            )
+        } catch (_: Throwable) {
+            // Diagnostic evidence is best-effort by definition.
+        }
     }
 
     /**

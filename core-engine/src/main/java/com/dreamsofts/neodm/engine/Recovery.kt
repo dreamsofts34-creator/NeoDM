@@ -15,7 +15,10 @@ import java.io.File
  *
  * - RUNNING rows are re-read from Room and treated as PAUSED until `.part`
  *   + validators are checked (a RUNNING row with no live worker is a crash
- *   leftover, not a running download).
+ *   leftover, not a running download). The live-worker set arrives via
+ *   [reconcile]'s `liveWorkerIds` parameter (CI-fix-33) — a row with a
+ *   live worker is skipped entirely, so a restart-time reconcile can
+ *   never rest a download that is already running.
  * - VERIFYING/PUBLISHING rows go through the publish-recovery rule: a
  *   leftover pending public entry is deleted (never a visible half-file,
  *   never a double publish) and the download returns to VERIFYING to
@@ -64,8 +67,22 @@ class Recovery(
      * FR-010). A WAITING_NETWORK row is clamped only — its status and
      * wait reason are untouched, so the engine re-evaluates it against
      * the live network at ready() (Phase 2.11, FR-1108).
+     *
+     * @param liveWorkerIds ids with a live worker in the calling engine.
+     * A row in this set is owned by its worker and is left entirely
+     * alone — never rested, never clamped (the worker checkpoints
+     * concurrently; a clamp would roll its offsets back). CI-fix-33:
+     * `restartModule()` re-runs this step after `ready()` already
+     * promoted a resumed download; without the skip the second
+     * reconcile rested that RUNNING row at PAUSED, and the worker
+     * then downloaded every remaining byte but could not publish
+     * (`PAUSED → VERIFYING` is illegal, so `publishStep` returned
+     * silently) — the row sat PAUSED until the test's 180 s wait
+     * timed out (CI run 47256931873, the run's only failure). The
+     * engine passes its live worker ids (`runRecoveryStep`); unit
+     * tests with no live workers use the default.
      */
-    suspend fun reconcile(): RecoveryReport {
+    suspend fun reconcile(liveWorkerIds: Set<Long> = emptySet()): RecoveryReport {
         val ranAt = nowMs()
         val findings = mutableListOf<RecoveryFinding>()
         val republish = mutableListOf<Long>()
@@ -89,7 +106,7 @@ class Recovery(
                 DownloadStatus.REFRESHING_LINK,
                 DownloadStatus.WAITING_NETWORK,
             ),
-        )
+        ).filter { it.id !in liveWorkerIds }
         var repaired = 0
         for (row in rows) {
             val finding = try {

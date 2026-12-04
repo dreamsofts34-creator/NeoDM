@@ -89,12 +89,29 @@ class DirectLinkStartTest {
         vararg statuses: DownloadStatus,
         timeoutMs: Long = 60_000,
     ) {
-        withTimeout(timeoutMs) {
-            while (true) {
-                val row = k().repository.get(id)
-                if (row != null && row.status in statuses) return@withTimeout
-                delay(10)
+        try {
+            withTimeout(timeoutMs) {
+                while (true) {
+                    val row = k().repository.get(id)
+                    if (row != null && row.status in statuses) return@withTimeout
+                    delay(10)
+                }
             }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            // CI-fix-33 diagnostic: the bare timeout hid WHERE the
+            // row was stuck (QUEUED vs PROBING vs WAITING_NETWORK vs
+            // FAILED). This test flaked under full-suite load with
+            // the row never reaching RUNNING in 60 s, and the stuck
+            // state is the identifier for the next occurrence. Same
+            // timeout, same fail condition — only the message changes.
+            val row = k().repository.get(id)
+            throw AssertionError(
+                "awaitStatus(${statuses.toList()}) timed out after ${timeoutMs}ms; " +
+                    "stuck row: status=${row?.status} errorReason=${row?.errorReason} " +
+                    "downloaded=${row?.downloadedBytes} total=${row?.totalBytes} " +
+                    "updatedAt=${row?.updatedAt}",
+                e,
+            )
         }
     }
 

@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.util.Collections
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPOutputStream
@@ -489,6 +490,15 @@ class FakeHarness(
 
     override fun close() {
         server.stop(0)
+        // CI-fix-33: shut the executor down too — server.stop() does
+        // not touch it, so every harness leaked a cached pool
+        // (non-daemon threads, 60 s idle keep-alive). A full
+        // :core-engine run creates hundreds of harnesses; a mid-suite
+        // thread dump showed 99 live pool threads, all idle — pure
+        // scheduler/memory pressure on the timing-sensitive tests.
+        // (RealHarness.close() already shuts its client's dispatcher
+        // down the same way.)
+        (server.executor as? ExecutorService)?.shutdown()
     }
 
     // ---- request handling ----

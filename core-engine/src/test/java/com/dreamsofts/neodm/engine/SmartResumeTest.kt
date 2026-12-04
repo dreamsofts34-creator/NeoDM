@@ -177,6 +177,51 @@ class SmartResumeTest {
         )
     }
 
+    /**
+     * CI-fix-33 (CI run 47256931873): `restartModule()` while the
+     * resumed download is RUNNING must not strand it. The restart's
+     * second reconcile used to rest ANY RUNNING row at PAUSED — even
+     * one with a live worker — and the worker then downloaded every
+     * remaining byte but could not publish: `PAUSED → VERIFYING` is
+     * an illegal transition, so `publishStep` returned silently and
+     * the row sat PAUSED until the 180 s `awaitStatus` timed out
+     * (the CI failure: 1 of 2427, the only failure in the run).
+     *
+     * The speed cap stretches the RUNNING window to seconds so the
+     * interleaving is deterministic, not a scheduling race: the
+     * worker is provably mid-download when the second restart runs.
+     * On the unfixed tree this test times out (row stranded PAUSED);
+     * with the fix it completes.
+     */
+    @Test
+    fun `restart while a resumed download is running does not strand it`() = runBlocking {
+        val id = seedKilledRow()
+        // Cap the resume at 512 KiB/s so the 4 MiB remainder takes
+        // ~8 s — the worker is definitely mid-download below.
+        k().engine.setDownloadSpeedLimit(id, 512 * 1024)
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        extraScope = scope2
+        val engine2 = buildEngine2(scope2)
+        engine2.restartModule()
+        awaitStatus(id, DownloadStatus.RUNNING, timeoutMs = 30_000)
+        // A second restart while the worker is live: reconcile must
+        // leave a live worker's row alone. NOTE: the cap is deliberately
+        // NOT removed here — an earlier version uncapped right after
+        // this restart, and under full-suite load the test thread's
+        // uncap (row column -> null) beat the worker's RUNNING-entry
+        // cap read, so the worker never installed the bucket and the
+        // test collapsed to ~0.1 s (full-suite run, 2026-12-04 04:51
+        // XML) instead of the intended ~8 s window. With the cap left
+        // on, the entry read is causally after the cap write, so the
+        // ~8 s window is deterministic in every context; the download
+        // simply takes ~8 s instead of ~1 s.
+        engine2.restartModule()
+        awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000)
+        val row = k().repository.get(id)!!
+        assertEquals(srv().fileSize(), row.downloadedBytes)
+        assertEquals(srv().expectedHash(1), row.actualHash)
+    }
+
     @Test
     fun `smart download off leaves the killed download paused`() = runBlocking {
         val id = seedKilledRow()
