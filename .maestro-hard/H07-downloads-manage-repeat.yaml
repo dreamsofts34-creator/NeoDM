@@ -1,0 +1,371 @@
+# NeoDM emulator HARD E2E — H07: downloads manage, hard — queue
+# of three, repeat pause/resume, remove + re-add.
+#
+# FILENAME: agreed hard-suite name per `.maestro-hard/config.yaml`
+# (flowsOrder H07-downloads-manage-repeat; Lane D owns the config +
+# runner).
+#
+# HUMAN BEHAVIOR IT MODELS: an impatient user queues three downloads
+# at once, then hammers pause/resume twice on a running row, opens
+# one download's detail screen and backs out of it twice before
+# deciding to remove it, checks the others survived, and then
+# changes their mind and downloads the removed file again.
+# BUG CLASS IT HUNTS: queue corruption when several downloads are
+# enqueued back-to-back; pause/resume that sticks, flips the wrong
+# row, or loses the row's progress; a detail screen whose repeated
+# open/back corrupts its state (stale buttons, wrong file); a remove
+# that deletes the wrong row, or nothing, or everything; a re-add
+# that refuses (stale "already exists" state) or resurrects the
+# removed row's old progress.
+# DOES NOT PROVE: segmented / multithreaded throughput, resume after
+# kill, the long-press row menu (no long-press exists in the allowed
+# Maestro command set — flow 08 GAPS), categories, or queue ORDER
+# (only that all three rows are present, as in flow 08).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own downloads from scratch; it does NOT depend on any other
+# flow. See `.maestro-hard/config.yaml`.
+#
+# NEW COMMANDS: none. Every command below is the proven set already
+# used in `.maestro/` (launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, assertVisible,
+# assertNotVisible, takeScreenshot, scrollUntilVisible, runFlow,
+# swipe).
+#
+# TARGETS (locked, same as flows 03/08/09):
+# - https://download.thinkbroadband.com/1MB.zip — NOTE: returns 403
+#   to the emulator (UK-only / no automated downloads, proven by
+#   run 8's captured body). The flow asserts the HAND-OFF/editor
+#   flow for it and its row in Downloads, never raw byte transfer.
+#   The row ends FAILED (LINK_EXPIRED) — that is the expected
+#   server block, not an app bug.
+# - https://www.pdf995.com/samples/pdf.pdf — Content-Length 433994,
+#   downloads fine. File name in asserts is `pdf.pdf`.
+# - https://www.w3schools.com/html/mov_bbb.mp4 — 788,493 bytes.
+#   Started by direct omnibox navigation like the other two. If
+#   the editor does not appear for it (e.g. the WebView plays the
+#   video inline instead of firing the DownloadListener), the flow
+#   FAILS HONESTLY at the editor wait — do not work around it; that
+#   outcome is itself the finding (direct-navigation hand-off does
+#   not cover video/mp4). Each download starts from a NEW tab so
+#   the omnibox placeholder is fresh (flow 08 pattern).
+#
+# SELECTORS (from source, not guessed):
+# - Editor dialog: title "Download", confirm "Start", dismiss
+#   "Cancel" (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi:
+#   title "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
+#   Both handled exactly as in flow 03, once per download.
+#   CI-fix-31 (F12 hardening, flow 03/08): after each Start the
+#   flow waits for the editor to actually close (notVisible
+#   "^Start$", bounded 15 s) before driving on.
+# - "^Browser menu$" / "^New tab$" — toolbar overflow button's
+#   contentDescription (BrowserScreen.kt) and its menu item
+#   (Overlays.kt:103).
+# - "^Downloads$" — bottom-tab label (NeoDmApp.kt:712).
+# - Row action button (DownloadsScreen.kt, DownloadRow): its
+#   content description is "Pause" while running and "Resume"
+#   while paused. The pause tap hits the FIRST "Pause" match
+#   (the newest running row under the default DATE sort — flow 08
+#   header); the flow proves the pause/resume mechanism on a
+#   running row, it does NOT claim a specific file was the one
+#   paused. Both pause blocks are conditional (`when: visible`),
+#   exactly as in flow 08.
+# - Row labels (DownloadsListScreen.kt statusText): running
+#   "Downloading", paused "Paused", finished "Done", failed
+#   "Failed". A live speed ("0.4 MB/s") is never asserted.
+# - Detail screen (DownloadDetailScreen.kt): "Remove" button for
+#   every status EXCEPT completed/cancelled — including FAILED and
+#   PAUSED. Tapping it asks first (askBeforeRemove defaults true):
+#   dialog title "Remove download?", confirm "Remove"
+#   (NeoDmApp.kt). Removing navigates back to the Downloads list
+#   (MainActivity.kt). "^Back$" — the detail_back TextButton
+#   (strings.xml: detail_back "Back").
+# - Overflow menu (DownloadsScreen.kt Header, "More" content
+#   description): "Remove finished" removes ALL finished rows
+#   (flow 08 path B).
+#
+# TIMING RACE — STATED, NOT HIDDEN (run-8 logcat evidence):
+# pdf.pdf went Started -> Completed in ~0.4 s on the run-8 emulator
+# (logcat-08-downloads-manage.txt: Started 06:03:22.121, Completed
+# 06:03:22.509), and mov_bbb.mp4 is the same order of size, so by
+# the time any UI navigation reaches the Downloads list ALL THREE
+# rows are almost certainly terminal (1MB.zip FAILED, the other two
+# Done). That makes the pause/resume cycles almost certainly SKIP
+# (honestly, via their `when: visible` guards — the screenshot +
+# log show which branch ran; skipped is not faked as proven), and
+# it makes the detail-Remove path for pdf.pdf almost certainly
+# UNAVAILABLE, because COMPLETED rows have NO Remove button
+# (DownloadDetailScreen.kt: `if (status != COMPLETED &&
+# status != CANCELLED)`). The removal below is therefore TWO
+# paths, mirroring flow 08's path A / path B precedent:
+# - Path A (Remove visible — pdf still active, paused or failed):
+#   detail Remove -> confirm -> pdf gone, 1MB.zip + mov_bbb.mp4
+#   stay. This is the selective-removal proof.
+# - Path B (pdf already Done — the expected case): back out of the
+#   detail, overflow "More" -> "Remove finished" (removes ALL
+#   finished rows, so mov_bbb.mp4 goes too — the flow does NOT
+#   assert it stays in this branch). Final asserts in both paths:
+#   pdf.pdf gone, 1MB.zip (FAILED, not "finished") still listed.
+# Either way the re-add at the end re-proves the file can be
+# downloaded again after removal.
+appId: com.dreamsofts.neodm
+name: H07 - Downloads manage hard - queue of 3, pause, remove, re-add
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Download 1: 1MB.zip (same start as flow 03). ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://download.thinkbroadband.com/1MB.zip"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 60000
+- assertVisible: "1MB.zip"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Download 2: pdf.pdf, from a NEW tab so the omnibox is fresh. ---
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Download 3: mov_bbb.mp4, from a NEW tab. ---
+# If the editor never appears (WebView plays the mp4 inline), the
+# wait below times out and the flow FAILS HONESTLY — see header.
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.w3schools.com/html/mov_bbb.mp4"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 60000
+- assertVisible: "mov_bbb.mp4"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Downloads list: the queue of three. ---
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 120000
+- assertVisible: "1MB.zip"
+- assertVisible: "pdf.pdf"
+- assertVisible: "mov_bbb.mp4"
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# --- PAUSE + RESUME, cycle 1 — only while a row is still running. ---
+# The tap hits the first running row (see header). If all three
+# rows are already terminal — the expected case (pdf completes in
+# ~0.4 s, run-8 logcat) — "Pause" is absent and this block is
+# skipped; that is reported honestly, not faked as proven.
+- runFlow:
+    when:
+      visible: "Pause"
+    commands:
+      - tapOn:
+          text: "^Pause$"
+          label: "Pause a running download (row action button)"
+      - waitForAnimationToEnd
+      - assertVisible: "Paused"
+      - tapOn:
+          text: "^Resume$"
+          label: "Resume the paused download (row action button)"
+      - waitForAnimationToEnd
+      - assertNotVisible: "Paused"
+# --- PAUSE + RESUME, cycle 2 — the impatient user does it again. ---
+# Runs only if a row is STILL running after cycle 1; skipped
+# honestly otherwise.
+- runFlow:
+    when:
+      visible: "Pause"
+    commands:
+      - tapOn:
+          text: "^Pause$"
+          label: "Pause a running download again (row action button)"
+      - waitForAnimationToEnd
+      - assertVisible: "Paused"
+      - tapOn:
+          text: "^Resume$"
+          label: "Resume the paused download again (row action button)"
+      - waitForAnimationToEnd
+      - assertNotVisible: "Paused"
+# --- Open pdf.pdf's detail, back out TWICE, then open a third time. ---
+# Hesitation beats: the repeated open/back must not corrupt the
+# screen (stale buttons, wrong file) before the removal is attempted.
+- tapOn: "pdf.pdf"
+- waitForAnimationToEnd
+- assertVisible: "pdf.pdf"
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+- tapOn: "pdf.pdf"
+- waitForAnimationToEnd
+- assertVisible: "pdf.pdf"
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+- tapOn: "pdf.pdf"
+- waitForAnimationToEnd
+- assertVisible: "pdf.pdf"
+# --- REMOVE path A — detail shows "Remove" (active/paused/failed). ---
+# Confirm the "Remove download?" dialog; removal navigates back to
+# the Downloads list. Selective: 1MB.zip and mov_bbb.mp4 must still
+# be listed afterwards.
+- runFlow:
+    when:
+      visible: "Remove"
+    commands:
+      - tapOn: "Remove"
+      - waitForAnimationToEnd
+      - assertVisible: "Remove download?"
+      - tapOn:
+          text: "^Remove$"
+          label: "Confirm removal in the dialog"
+      - waitForAnimationToEnd
+      - assertNotVisible: "pdf.pdf"
+      - assertVisible: "1MB.zip"
+      - assertVisible: "mov_bbb.mp4"
+# --- REMOVE path B — pdf.pdf already completed: the detail screen
+# has no Remove button, so path A was skipped and the row is still
+# on the list (detail title "pdf.pdf" is still visible). Go back,
+# then clear it with the overflow menu's "Remove finished"
+# (removes ALL finished rows — mov_bbb.mp4 may go too, so it is
+# NOT asserted here). Runs only if the row is still there.
+- runFlow:
+    when:
+      visible: "pdf.pdf"
+    commands:
+      - tapOn:
+          text: "^Back$"
+          label: "Back from detail to the Downloads list"
+      - waitForAnimationToEnd
+      - tapOn: "More"
+      - waitForAnimationToEnd
+      - tapOn: "Remove finished"
+      - waitForAnimationToEnd
+# Final verdict: pdf.pdf is gone from the list either way, and the
+# FAILED 1MB.zip row (not "finished") is still there.
+- assertNotVisible: "pdf.pdf"
+- assertVisible: "1MB.zip"
+# --- RE-ADD pdf.pdf: omnibox -> editor -> Start -> back in the list. ---
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 120000
+- assertVisible: "pdf.pdf"
+- takeScreenshot: H07-downloads-manage-repeat

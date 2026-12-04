@@ -1,0 +1,237 @@
+# NeoDM emulator E2E (HARD FLOWS) — H12: downloads + scheduler
+# interaction — change the schedule mid-download.
+#
+# HUMAN BEHAVIOR MODELED: a person who enables a schedule for Main,
+# then starts a download, then — while it is running — goes back
+# into the Scheduler and turns the schedule off again, the way
+# someone fiddles with settings mid-download instead of setting
+# everything up first and never touching it again (flow 11's
+# happy-path never combines a schedule with a live download at all).
+#
+# BUG CLASS HUNTED: (a) the Scheduler screen or its Switch breaking
+# once a download is active (stale schedule state, a crash on save
+# while the engine runs, the Switch no longer responding); (b) the
+# settings round-trip (Scheduler → Browser → Downloads → Scheduler)
+# losing navigation state; (c) enabling a schedule visibly
+# interfering with starting a download at all (editor failing to
+# open, Start doing nothing).
+#
+# PROVES: the Main schedule can be enabled; a pdf.pdf download then
+# starts normally from the Browser and appears in the Downloads list
+# while the schedule is on; and the "Schedule Main" switch still
+# responds afterwards (toggled off again, screen still composes).
+# DOES NOT PROVE: that the schedule pauses, delays, or otherwise
+# affects the running download — the honest copy says "Downloads run
+# in a window, not at an exact minute", and whether a window is
+# active RIGHT NOW is timing-dependent (it depends on the wall clock
+# against the 02:00–06:00 default window), so only the composition
+# (schedule on + download running + switch still responsive) is
+# asserted, never a pause/resume effect. It does NOT prove the
+# schedule persisted (no visible confirmation text exists — same gap
+# as flow 11), and it does NOT prove a window actually fires at its
+# start time (needs a clock advance; engine unit tests cover that).
+# It also does NOT prove the ON/OFF direction of either toggle if a
+# conditional block was skipped: the fresh-install default is
+# scheduleEnabled=false (QueueEntity.kt:35, Migrations.kt DEFAULT 0),
+# so flip 1 = ON and flip 2 = OFF ONLY when both conditional blocks
+# ran — the final assert is composition only ("Main" still visible),
+# never a claimed switch state.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own schedule + download from scratch; it assumes nothing about
+# any other flow.
+#
+# NAVIGATION (from source, not guessed):
+# - Bottom tabs "Settings" / "Browser" / "Downloads"
+#   (NeoDmApp.kt BottomBar NavItem, NeoDmApp.kt:674,677,678,712).
+# - Settings row "Queues & schedule" → Queues route
+#   (MainActivity.kt handleNeoItemClick: "Queues & schedule" ->
+#   NeoDMDestination.Queues.route).
+# - Queues screen button "Scheduler" (QueueScreen.kt:
+#   stringResource(R.string.queue_scheduler) = "Scheduler") →
+#   Scheduler route (MainActivity.kt: onSchedulerClick navigates to
+#   NeoDMDestination.Scheduler.route).
+# - Pushed destinations replace the shell (MainActivity.kt: the
+#   NavHost hosts NeoDmApp only at the Downloads start destination),
+#   so the bottom bar is gone on Queues/Scheduler and Back pops the
+#   NavHost stack (flow 14 proves Back from Queues → Settings list).
+#
+# SELECTORS (from source, not guessed):
+# - "DOWNLOADS" — Settings section header (SettingsScreen.kt:
+#   SectionTitle("DOWNLOADS")).
+# - "New queue" — Queues screen create button (QueueScreen.kt:
+#   R.string.queue_create = "New queue").
+# - "Downloads run in a window, not at an exact minute." —
+#   Scheduler honest copy (strings.xml: scheduler_honest_copy,
+#   SchedulerScreen.kt).
+# - "Main" — seeded built-in queue (QueueEntity.MAIN_NAME = "Main",
+#   core-data QueueEntity.kt:57; seeded by Migrations.kt).
+# - "Schedule Main" — the enable Switch's content-description
+#   (SchedulerScreen.kt:123, R.string.scheduler_schedule_desc =
+#   "Schedule %1$s" with queueName "Main"). There is NO visible text
+#   for this Switch, so each toggle is attempted only inside a
+#   conditional runFlow (when: visible) — if Maestro cannot resolve
+#   a content-description selector on this build, the block is
+#   skipped and the flow still proves composition (flow 11's
+#   pattern, reused twice here).
+# - Download start (flow 03/08 pattern): editor title "Download",
+#   confirm "Start" (DownloadEditorDialog.kt); editor-close wait
+#   (CI-fix-31, flow 08); conditional "Use mobile data?" warn
+#   dialog, exactly as flow 08.
+#
+# TARGET (locked): https://www.pdf995.com/samples/pdf.pdf — HEAD 200,
+# Content-Type application/pdf, Content-Length 433994, ranged GET 206.
+# Do NOT use thinkbroadband 1MB.zip: it returns 403 to the emulator
+# (UK-only, no automated downloads — proven by run 8's captured body).
+#
+# COMMANDS: only the proven set already used in `.maestro/` —
+# launchApp, waitForAnimationToEnd, extendedWaitUntil, tapOn,
+# inputText, pressKey, assertVisible, assertNotVisible,
+# takeScreenshot, scrollUntilVisible, runFlow. NO new Maestro
+# command is introduced by this flow.
+appId: com.dreamsofts.neodm
+name: H12 - Downloads plus scheduler - change schedule mid-download
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Step 1: enable the Main schedule. ---
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+# S-3/S-6 (E2E runs 2-3): scroll "Queues & schedule" into view with
+# centerElement before tapping — tapOn does NOT scroll to its target.
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "New queue"
+- tapOn:
+    text: "^Scheduler$"
+- extendedWaitUntil:
+    visible: "Downloads run in a window, not at an exact minute."
+    timeout: 30000
+- assertVisible: "Downloads run in a window, not at an exact minute."
+- assertVisible: "Main"
+# Enable the window for Main — conditional on the "Schedule Main"
+# description resolving (flow 11's pattern). Fresh install default
+# is OFF, so this flip is ON when it runs.
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- takeScreenshot: H12-schedule-enabled
+# --- Step 2: start a real download with the schedule on. ---
+# Back out to the shell (Scheduler is a pushed destination; the
+# bottom bar is gone there), then to the Browser tab.
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "New queue"
+- pressKey: back
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+# CI-fix-31 (F12 hardening): the editor must actually be closed
+# before the flow drives on — wait for its "Start" button to
+# disappear (bounded 15 s).
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# The download must be listed while the schedule is on — the row's
+# presence is asserted; NO claim is made about it being paused or
+# running (timing-dependent, see header).
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 120000
+- assertVisible: "pdf.pdf"
+- takeScreenshot: H12-download-during-schedule
+# --- Step 3: back to the Scheduler, toggle the schedule OFF again.
+# The switch must still respond after a download started.
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- tapOn:
+    text: "^Scheduler$"
+- extendedWaitUntil:
+    visible: "Downloads run in a window, not at an exact minute."
+    timeout: 30000
+- assertVisible: "Main"
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- assertVisible: "Main"
+- assertVisible: "Downloads run in a window, not at an exact minute."
+- takeScreenshot: H12-schedule-off-mid-download

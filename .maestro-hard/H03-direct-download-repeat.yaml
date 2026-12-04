@@ -1,0 +1,297 @@
+# NeoDM emulator HARD E2E — H03: download repeats + editor cancel/retry.
+#
+# FILENAME: agreed hard-suite name per `.maestro-hard/config.yaml`
+# (flowsOrder H03-direct-download-repeat; Lane D owns the config +
+# runner).
+#
+# HUMAN BEHAVIOR IT MODELS: a real person who taps a download, gets
+# cold feet and cancels the editor, checks the list is really empty,
+# goes back and starts the same file for real — then, because the
+# file looked familiar, starts it AGAIN (the classic duplicate
+# tap), and fiddles with pause/resume while it runs.
+# BUG CLASS IT HUNTS: a Cancel that enqueues anyway (editor dismiss
+# path that still starts the download); a cancelled download that
+# leaves a phantom row; a retry that re-opens a STALE editor (wrong
+# file / wrong size) or silently does nothing; a duplicate start
+# that crashes, overwrites the finished file mid-read, or enqueues
+# without any editor; a pause/resume tap that hits the wrong row or
+# leaves the label stuck on "Paused".
+# DOES NOT PROVE: segmented / multithreaded throughput (the file is
+# 434 KB — the hand-off is what is proven, not speed), resume after
+# kill (H01/H15 cover kill survival, without a download running),
+# blob/data-URI downloads, or the warn dialog on a real cellular
+# connection (handled conditionally, as in flow 03). The pause /
+# resume block is CONDITIONAL (see below): a 434 KB file can finish
+# before the Pause tap lands, and a skipped block is reported as
+# skipped, never faked as proven.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own downloads from scratch; it does NOT depend on flow 03
+# having succeeded.
+#
+# NEW COMMANDS: none. Every command below is from the proven set
+# already used in `.maestro/` (launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, eraseText,
+# assertVisible, assertNotVisible, takeScreenshot, runFlow).
+#
+# TARGET: https://www.pdf995.com/samples/pdf.pdf — 433,994 bytes,
+# PROVEN in run 8 (Downloads PROVEN working: "NeoDM/download:
+# Completed: pdf.pdf", 433,994 bytes). thinkbroadband 1MB.zip is
+# NOT used for any assert that needs bytes: run 8's captured body
+# proved it returns 403 to the emulator ("This address is not
+# permitted to download test files... we do not allow scripted or
+# automated downloads", UK-only). Only pdf995 backs an assert that
+# needs a completed download.
+#
+# SELECTORS (from source, not guessed):
+# - Editor dialog (DownloadEditorDialog.kt): title "Download",
+#   confirm "Start" (line 358; "Refresh" only for a refresh target,
+#   line 358), dismiss "Cancel" (line 375, closes the editor via
+#   state.closeDownloadEditor()). Default path: skipDownloadEditor
+#   is false, so decideSkipEditor() returns ShowEditor
+#   (DownloadHandoff.kt:96-105). Taps use anchored regex ("^Start$",
+#   "^Cancel$") because plain "Start" / "Cancel" could match other
+#   text elsewhere on screen.
+# - "Use mobile data?" warn dialog — appears ONLY if the emulator's
+#   active transport is not Wi-Fi; confirm "Download" (NeoDmApp.kt:
+#   372). Handled conditionally (runFlow + when: visible) exactly as
+#   in flow 03, once per Start.
+# - "Keep downloads running" battery prompt (DownloadsScreen.kt,
+#   UX-21) — dismissed with "Later" if it appears, as in flow 08.
+# - Downloads row (DownloadsScreen.kt): the row shows the file NAME
+#   ("pdf.pdf") in every state; running shows a live speed (never
+#   asserted — it changes every second), paused shows "Paused",
+#   finished shows "Done" (run-8 screenshot-after-08 proves the
+#   "Done" label on pdf.pdf). Row action button's content
+#   description is "Pause" while running and "Resume" while paused
+#   (flow 08 header).
+# - "Nothing here yet" — empty Downloads list text
+#   (DownloadsScreen.kt; flow 04 pattern ".*Nothing here yet.*"
+#   because the node is two lines and Maestro full-matches text).
+#
+# DUPLICATE BEHAVIOR (read from source, not guessed): the WebView
+# hand-off path has NO dedupe — DownloadHandoff.kt contains no
+# duplicate/overwrite handling, and the duplicate warning lives
+# only in AddDownloadViewModel.kt (the Add-link screen's Phase 6.3
+# duplicate check, wired through a DuplicateCheck the editor path
+# does not use). So this flow asserts ONLY what the source proves:
+# the second navigation opens the editor again, Start works again,
+# and "pdf.pdf" is listed. It does NOT assert a row count, a
+# dedupe warning, or an overwrite prompt — two rows with the same
+# name are a legitimate outcome of the current code, and asserting
+# otherwise would invent a behavior the source does not promise.
+# If the second Start shows a duplicate warning instead, the
+# "pdf.pdf" assert still passes and the screenshot records it.
+#
+# PAUSE / RESUME (conditional, flow-08 pattern): the block runs only
+# while a row is still running (`when: visible: "Pause"`). It runs
+# TWICE — two separate guarded blocks — so a still-running download
+# gets two pause/resume cycles and a finished one skips both. Which
+# branch ran is visible in the screenshot + Maestro log (a "Pause"
+# node present = cycles exercised; absent = file finished first).
+# The tap hits the FIRST "Pause" match (the topmost running row);
+# the flow proves the pause/resume mechanism on a running row, it
+# does NOT claim a specific file was the one paused.
+#
+# NAVIGATION PATTERN: every navigation starts from a FRESH new tab
+# (Browser menu -> "New tab", flow 08's pattern). After a download
+# hand-off the tab's page state is whatever the WebView did with a
+# non-renderable URL, so reusing the tab would depend on unknown
+# state; a fresh tab's NTP placeholder is deterministic.
+appId: com.dreamsofts.neodm
+name: H03 - Download repeat - cancel, retry, duplicate, pause
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Attempt 1: editor appears, Cancel, list must stay empty. ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+# No hideKeyboard here: the editor no longer auto-focuses (F09 app
+# fix), so BACK would dismiss the dialog instead of hiding a keyboard.
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Cancel$"
+- waitForAnimationToEnd
+# CI-fix-31 (F12 hardening, flow 03 pattern): the editor must
+# actually be closed before the flow drives on — wait for its
+# "Cancel" button to disappear (bounded 15 s, so a stuck editor
+# fails loudly HERE instead of at the Downloads tap).
+- extendedWaitUntil:
+    notVisible: "^Cancel$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Cancel$"
+# The cancel must NOT have enqueued anything: the Downloads list
+# shows the empty state and no pdf.pdf row.
+- tapOn:
+    text: "^Downloads$"
+- waitForAnimationToEnd
+- assertVisible:
+    text: ".*Nothing here yet.*"
+- assertNotVisible: "pdf.pdf"
+# --- Attempt 2: same file again, this time Start. ---
+# Fresh new tab (see header): the old tab's post-hand-off page
+# state is unknown, the NTP placeholder is deterministic.
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 120000
+- assertVisible: "pdf.pdf"
+# Battery-optimization prompt ("Keep downloads running") — appears
+# at most once per session while a download runs. Dismissed with
+# "Later" if it shows up.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# --- Attempt 3: the SAME file a second time (duplicate). ---
+# Fresh new tab again, same URL. The editor must open again and
+# Start must work again (see header: no dedupe is promised by the
+# hand-off path, so no row count / warning / overwrite is asserted
+# — only that the editor opens, Start works, and pdf.pdf is listed).
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 120000
+- assertVisible: "pdf.pdf"
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# --- Pause / resume, cycle 1 — only while a row is still running.
+# A 434 KB file may already be Done: then "Pause" is absent, this
+# block is skipped, and pause/resume is UNPROVEN by this run (the
+# screenshot + log show which branch ran); it is not faked as proven.
+- runFlow:
+    when:
+      visible: "Pause"
+    commands:
+      - tapOn:
+          text: "^Pause$"
+          label: "Pause a running download (row action button)"
+      - waitForAnimationToEnd
+      - assertVisible: "Paused"
+      - tapOn:
+          text: "^Resume$"
+          label: "Resume the paused download (row action button)"
+      - waitForAnimationToEnd
+      - assertNotVisible: "Paused"
+# --- Pause / resume, cycle 2 — same guard, same honesty. ---
+# Runs only if the row is STILL running after cycle 1; if the file
+# finished during cycle 1, this block is skipped.
+- runFlow:
+    when:
+      visible: "Pause"
+    commands:
+      - tapOn:
+          text: "^Pause$"
+          label: "Pause a running download, second cycle"
+      - waitForAnimationToEnd
+      - assertVisible: "Paused"
+      - tapOn:
+          text: "^Resume$"
+          label: "Resume the paused download, second cycle"
+      - waitForAnimationToEnd
+      - assertNotVisible: "Paused"
+- assertVisible: "pdf.pdf"
+- assertVisible: "Downloads"
+- takeScreenshot: H03-download-repeat

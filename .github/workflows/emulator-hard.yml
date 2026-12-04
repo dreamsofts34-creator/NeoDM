@@ -1,0 +1,288 @@
+name: Emulator Hard E2E test
+
+# HARD E2E (owner order 2026-12-04, after run 8 went zero-bug green):
+# a SEPARATE hard-flow round on an x86_64 emulator (API 29 —
+# closest to the owner's Poco M3, API 29-31): stage 1 launch checks
+# + stage 2 scripted Maestro HARD flows (.maestro-hard/H01..H15) —
+# the same functions as the normal suite, re-driven the hard way:
+# repeats, back-navigation, varied inputs, edge cases,
+# interruptions, cross-flow persistence (H14) and resume after kill
+# (H15). The normal suite (.maestro/, scripts/emulator-smoke.sh,
+# emulator-smoke.yml) is UNTOUCHED by this workflow.
+# CORE FIRST per the owner (2026-12-03 17:47 PKT): the app runs,
+# websites open, downloads work, multithreading works; battery
+# optimization is a separate later problem. Debugging is ON: full
+# logcat for the whole run + a logcat slice and screenshot per flow
+# + Maestro JUnit reports/screenshots, all uploaded with
+# if: always(). MANUAL DISPATCH ONLY (see `on:` below) — the
+# owner's minutes rule: E2E costs ~40-75 Actions minutes a run and
+# must not fire on push. 60-MIN BUDGET NOTE: 15 hard flows with
+# humanized waits may run long — if run 1 exceeds the cap, trim
+# settle waits, never coverage.
+#
+# OWNER RULE (2026-12-03 17:50 PKT) — NEVER fix-one-bug-and-retest:
+# this job NEVER fails fast. Every stage and every flow runs even if
+# an earlier one failed; each result is recorded and ONE aggregated
+# verdict is printed at the end, so the parent gets ONE complete bug
+# list per run and fixes ALL of them in one batch before rebuilding
+# and re-testing. Implementation: scripts/emulator-hard.sh runs each
+# flow as its own `maestro test` invocation, captures the exit code,
+# and loops on — the upstream CLI has NO --continue-on-failure flag
+# (it exists only in third-party wrappers; upstream continues only
+# via a .maestro/config.yaml executionOrder block, which this lane
+# does not own), so the script does not depend on any such flag.
+# The only early exits are preconditions that make ALL testing
+# impossible (no APK built, emulator never booted).
+#
+# Purpose: catch launch/navigation crashes BEFORE an APK reaches the
+# owner — the 2026-12-03 NavHost "browser" start-destination crash
+# (IllegalArgumentException before the first frame) passed all unit
+# tests because no test composes the real NavHost. This job does.
+#
+# Separate from ci.yml on purpose: the full CI suite is long already,
+# and this job has different needs (KVM, emulator, adb, Maestro).
+# ci.yml is untouched by this workflow. So is emulator-smoke.yml:
+# the normal suite keeps its own job and schedule.
+#
+# ARM note (honest): our APK ships ARM libs only (arm64-v8a +
+# armeabi-v7a, no x86_64). On the x86_64 emulator it runs via ARM
+# translation — slower, but fine for launch and flow tests; flows get
+# generous timeouts (10 min each in the script). No x86_64 APK build
+# in v3 (out of scope); if the flows ever get too slow to be
+# meaningful, that is the next step, not more emulator tuning.
+#
+# What v3 still does NOT cover: no real device (Poco M3), no mobile
+# data, no battery or performance measurement, no WebView rendering
+# fidelity, no multithreading-under-load test. Battery optimization
+# stays a separate later problem per the owner's priority.
+#
+# Hard-suite note: same 15-flow shape as the normal suite, but the
+# flows carry longer humanized waits (onboarding pop-in, download
+# completion, kill + relaunch) — see the arithmetic at
+# `timeout-minutes` below.
+
+# OWNER RULE (2026-12-04 09:27 PKT) — MANUAL ONLY: this job runs ONLY when
+# the parent dispatches it (workflow_dispatch). It does NOT run on push:
+# every push costs ~40-75 Actions minutes (CI + E2E), and the owner order
+# is fix properly ONCE in one batch (UI/UX + backend together), verify
+# locally, THEN run E2E once. CI still runs on every push (cheap gate).
+on:
+  workflow_dispatch:
+
+jobs:
+  emulator-hard:
+    runs-on: ubuntu-latest
+    # Timeout arithmetic (hard suite, 15 flows):
+    # Estimated runtime: build ~5-10 min + emulator boot ~1-3 min with
+    # KVM + stage 1 ~2 min + 15 hard Maestro flows x ~2-4 min each under ARM
+    # translation (30-60 min) + artifacts ~1 min = ~39-76 min warm.
+    # OWNER ORDER 2026-12-03 18:23 PKT: the job is capped at 60 min — do
+    # NOT raise this back to 90. The warm worst case (76 min) can exceed
+    # the cap; if the first real run hits it, trim the slow parts (settle
+    # waits, per-flow overhead), never the coverage — the full bug list
+    # still comes from one run.
+    timeout-minutes: 60
+    env:
+      # No telemetry from the Maestro CLI on CI.
+      MAESTRO_CLI_NO_ANALYTICS: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # RUN-1 DISK FIX (2026-12-03, CI run 47112077526): the first E2E
+      # run never booted the emulator — `FATAL | Not enough space to
+      # create userdata partition. Available: 5633.95 MB at
+      # /home/runner/.android/avd/test.avd, need 7372.80 MB.` (the
+      # default ~6 GB userdata partition), then adb polled
+      # `device 'emulator-5554' not found` until the boot timeout.
+      # ZERO flows ran — infrastructure failed, not the app. Fix is
+      # two-part: (a) THIS step frees disk first, (b) `disk-size:
+      # 2048M` on the emulator step below shrinks the partition.
+      # Freeing runs FIRST (right after checkout, before the JDK /
+      # SDK / Gradle build consume disk) so the build benefits too.
+      #
+      # What jlumbroso/free-disk-space removes here, and why safe:
+      # - dotnet: true — /usr/share/dotnet (.NET SDK/runtime).
+      #   Nothing in this job uses .NET.
+      # - haskell: true — /opt/ghc + /usr/local/.ghcup (GHC).
+      #   Nothing in this job uses Haskell.
+      # - docker-images: true — `docker image prune --all` (pre-pulled
+      #   runner images). This job runs no Docker.
+      # - large-packages: false — deliberately OFF. It would also
+      #   remove libgl1-mesa-dri (host GL stack) plus Chrome/Firefox;
+      #   the emulator runs on swiftshader_indirect and the freed
+      #   amount from dotnet + haskell + docker images is already
+      #   ample once the partition shrinks (see below), so no reason
+      #   to touch anything near the graphics stack.
+      # - android: false — CRITICAL, do NOT flip. The default (true)
+      #   runs `sudo rm -rf /usr/local/lib/android`, which IS
+      #   $ANDROID_HOME: this job installs its SDK packages into it
+      #   in the next steps.
+      # - preinstalled-runtimes: false — keeps the runner tool cache
+      #   ($AGENT_TOOLSDIRECTORY); actions/setup-java installs
+      #   Temurin 17 into it in the next step.
+      # - swap-storage: false — the action's own warning: jobs that
+      #   need swap can be killed under memory pressure with no error
+      #   mentioning this action; the Gradle build needs its swap.
+      # The Gradle cache (~/.gradle) is NOT touched by this action.
+      # The action prints df BEFORE/AFTER, so the freed amount is in
+      # the run log.
+      - name: Free disk space (run-1 fix)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          preinstalled-runtimes: false
+          swap-storage: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Same pattern as ci.yml: ubuntu-latest already ships an Android
+      # SDK at $ANDROID_HOME, so install the missing packages directly
+      # (no android-actions/setup-android — v3 targets the obsolete
+      # `tools` package and fails).
+      - name: Accept SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+
+      - name: Install Android SDK packages
+        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" "emulator" "system-images;android-29;google_apis;x86_64"
+
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      # Maestro CLI, installed with the documented method
+      # (curl https://get.maestro.mobile.dev | bash — verified against
+      # the official docs 2026-12-03). Pinned to 2.13.0 (latest per
+      # the official changelog, 2026-11-30) so CI does not silently
+      # move versions. Installed BEFORE the build so a tooling failure
+      # fails cheaply, before the 5-10 min Gradle build. The install
+      # script adds ~/.maestro/bin to PATH via the shell profile,
+      # which GitHub Actions steps do not source — so export it in
+      # this step AND append it to $GITHUB_PATH for later steps
+      # (including the emulator step, whose script calls maestro).
+      - name: Install Maestro CLI
+        env:
+          MAESTRO_VERSION: 2.13.0
+        run: |
+          curl -Ls "https://get.maestro.mobile.dev" | bash
+          export PATH="$HOME/.maestro/bin:$PATH"
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          maestro --version
+
+      # Debug APK is faster than release and the launch-crash class is
+      # build-type independent (a bad start destination crashes either).
+      # Debug builds are debuggable by default — no release build.
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Enable KVM (hardware acceleration for the emulator)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # Guarantees the if: always() upload below has something to
+      # upload even if the emulator step never starts (boot failure):
+      # the script overwrites results.txt and logcat.txt on a normal
+      # run (it truncates both at start).
+      - name: Prepare artifact directory
+        run: |
+          mkdir -p emulator-hard
+          echo "emulator step did not run" > emulator-hard/results.txt
+          : > emulator-hard/logcat.txt
+
+      # RUN-1 DISK FIX, part 2 — pre-emulator guard: fail fast with a
+      # clear message instead of the emulator's FATAL + a boot-timeout
+      # of adb polling a device that never existed. The 2 GB userdata
+      # partition (disk-size below) needs ~3.3 GB free at boot
+      # (partition + emulator overhead, scaled from run 1: 7372.80 MB
+      # needed for the ~6 GB default); 4 GB is that need plus headroom
+      # for the APK, downloads, screenshots and logcat. A healthy
+      # runner after the free-disk step has far more than this.
+      - name: Check free disk before emulator
+        run: |
+          df -h /
+          avail_kb=$(df --output=avail -k / | tail -1)
+          echo "Available on /: $((avail_kb / 1024)) MB"
+          if [ "$avail_kb" -lt 4194304 ]; then
+            echo "::error::Less than 4 GB free on / before emulator boot — the 2 GB userdata partition cannot be created (run-1 failure). See the 'Free disk space' step log."
+            exit 1
+          fi
+
+      # The emulator only exists inside this step, so EVERYTHING that
+      # needs the device lives in the script it runs: stage 1 (adb
+      # launch checks) + stage 2 (Maestro hard flows, one invocation per
+      # flow, exit codes captured, no fail-fast) + full-logcat dump.
+      # A later workflow step could not reach adb at all — that is why
+      # Maestro is invoked inside scripts/emulator-hard.sh, not as
+      # its own workflow step. The script prints ONE aggregated
+      # verdict (HARD E2E PASS / HARD E2E FAIL: <n> failure(s): <list>) and
+      # exits non-zero if anything failed, so the job fails loudly —
+      # but only after everything ran.
+      # CROSS-FLOW STATE: the script runs the flows in FLOWS order
+      # (H01→H15) and never clears state between them — H14/H15
+      # depend on it (see .maestro-hard/config.yaml).
+      - name: Boot emulator and run E2E test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          # API 29: oldest supported, closest to the owner's Poco M3.
+          api-level: 29
+          target: google_apis
+          arch: x86_64
+          # RUN-1 DISK FIX, part 1 — `disk-size` is the action's
+          # documented input for this ("Disk size, or partition size
+          # to use for this AVD. Either in bytes or KB, MB or GB, when
+          # denoted with K, M or G. - e.g. `2048M`" —
+          # reactivecircus/android-emulator-runner README,
+          # Configurations table, verified 2026-12-03). The action
+          # writes it as disk.dataPartition.size in the AVD's
+          # config.ini when it creates the AVD (default AVD name
+          # `test`, same path run 1 failed on). 2048M is the README's
+          # own example value and is ample here: the APK is ~20 MB,
+          # the 15 flows download only ~1 MB test files, and nothing
+          # else writes bulk data to userdata. Run 1 needed 7372.80 MB
+          # for the ~6 GB default partition and had only 5633.95 MB —
+          # a 1.74 GB shortfall; 2048M cuts the requirement by ~5.3 GB.
+          # Do NOT set this via emulator-options or by hand-editing
+          # config.ini — there is no documented emulator-options flag
+          # for it, and the AVD does not exist until this step creates
+          # it, so a config edit would need the action's
+          # pre-emulator-launch-script hook instead; disk-size is the
+          # supported route.
+          disk-size: 2048M
+          # Animations off: faster, less flaky launch timing.
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash scripts/emulator-hard.sh
+
+      # Always upload — on success the screenshot shows what the app
+      # looked like at launch; on failure the logcat names the crash
+      # and the Maestro reports list every failed flow. One complete
+      # bug list per run: results.txt + per-flow logcat slices +
+      # Maestro JUnit reports/screenshots.
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-e2e-hard
+          path: |
+            emulator-hard/launch.png
+            emulator-hard/logcat.txt
+            emulator-hard/logcat-*.txt
+            emulator-hard/results.txt
+            emulator-hard/screenshot-after-*.png
+            emulator-hard/maestro/

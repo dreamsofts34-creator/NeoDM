@@ -1,0 +1,152 @@
+# NeoDM emulator HARD E2E — H01: launch, leave, return, kill, relaunch.
+#
+# FILENAME: agreed hard-suite name per `.maestro-hard/config.yaml`
+# (flowsOrder H01-launch-interrupted; Lane D owns the config + runner).
+#
+# HUMAN BEHAVIOR IT MODELS: a real person opens the browser, gets
+# interrupted (presses Home to answer a message), comes back to the
+# app, and later finds it killed (swiped away / force-stopped /
+# OS reclaim) and relaunches it — expecting the page they were
+# reading to still be there both times, with no crash and no
+# re-onboarding.
+# BUG CLASS IT HUNTS: lost session on background/foreground
+# (activity recreated empty), lost tabs on process death (tabs kept
+# only in memory, never persisted), a relaunch that replays the
+# first-run onboarding over a returning user, and a cold start that
+# crashes on restored state.
+# DOES NOT PROVE: download survival across a kill (no download runs
+# here — H03/H15 cover downloads), an OS low-memory kill (the kill
+# here is an explicit stopApp, not the system reclaiming memory),
+# rotation / multi-window restore, or the exact restore of scroll
+# position or form text — only that the tab and its page come back.
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and opens
+# example.com itself; it assumes nothing about any other flow.
+#
+# NEW COMMANDS — VERIFIED AGAINST docs.maestro.dev (Maestro 2.13.0,
+# read 2026-12-04; NOT invented):
+# - `pressKey: home` — docs.maestro.dev/reference/commands-available/
+#   presskey: supported-keys table lists `home` — "Simulates
+#   pressing the home button." (Existing flows use lowercase
+#   `pressKey: enter` from the same page, so lowercase `home` is
+#   the matching form.) This is the "leave the app" step.
+# - `stopApp` — docs.maestro.dev/reference/commands-available/
+#   stopapp: "Stop a running app without clearing its data or
+#   state." Bare `- stopApp` stops the app under test. This is the
+#   "kill" step: process gone, data kept.
+# - `launchApp: { stopApp: false }` — docs.maestro.dev/reference/
+#   commands-available/launchapp: "If `false`, the command brings a
+#   backgrounded app to the foreground without restarting it."
+#   This is the warm return after Home — NOT a relaunch.
+# - `launchApp: { clearState: false }` — same page: `clearState`
+#   "If `true`, clears the app's state before launch" (default
+#   false). Stated explicitly on the kill-relaunch so the no-wipe
+#   intent is unmistakable: any state loss after this launch is the
+#   kill's fault, not a wipe.
+# - `pressKey: back` — same pressKey page: `back` — "Simulates
+#   pressing the back button. Android only." Not used in this flow
+#   (listed here because H02/H04 use it and the verification was
+#   done once, on this page, for the whole lane).
+#
+# SELECTORS (from source, not guessed):
+# - "Welcome to NeoDM" / "Skip" — first-run onboarding overlay,
+#   dismissed with the proven extendedWaitUntil block from flow 01
+#   (DataStore read can take tens of seconds on the slow emulator).
+#   The overlay is expected ONLY on the first (clearState) launch:
+#   the dismissed flag persists in DataStore, so the warm return
+#   and the kill-relaunch must NOT re-show it. A defensive
+#   conditional Skip block runs after the kill-relaunch anyway — it
+#   can only fire if the overlay is already visible at that moment,
+#   and a late pop-in still fails the page assert loudly below
+#   instead of being papered over.
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt; default engine Google (NeoState.kt).
+# - "Example Domain" — the <h1> of example.com, exposed through
+#   the WebView's accessibility tree (as in flow 02).
+# - "^1$" — the tab-count button: TabCountButton (BrowserScreen.kt)
+#   renders ONLY the number as text, so the bare number is the only
+#   selector; anchored because it is the only bare "1" on screen at
+#   that point (flow 06 pattern). Asserted after the kill-relaunch
+#   to prove exactly one tab came back — not zero, not a duplicated
+#   pair.
+#
+# STATE RESTORE (grounding for the relaunch assert): "Restore open
+# tabs on startup (spec 025 H §12) — persisted in
+# EngineSettings.restoreTabsOnStartup" (NeoState.kt:824-825),
+# default true, "applies on the next startup (the session is
+# restored at launch)" (NeoState.kt:2293-2295). The 60 s wait after
+# relaunch is headroom for the restore under ARM translation, not
+# an expectation that it is slow.
+appId: com.dreamsofts.neodm
+name: H01 - Launch, leave, return, kill, relaunch
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# INTERRUPTION 1 — LEAVE via Home, then COME BACK warm. A human
+# presses Home mid-read; the app must come back to the same page,
+# not a fresh NTP. launchApp with stopApp: false foregrounds the
+# backgrounded app WITHOUT restarting it (docs, see header).
+- pressKey: home
+- waitForAnimationToEnd
+- launchApp:
+    stopApp: false
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 30000
+- assertVisible: "Example Domain"
+- takeScreenshot: H01-warm-return
+# INTERRUPTION 2 — KILL, then relaunch with state kept. stopApp
+# kills the process without clearing data (docs, see header); the
+# relaunch states clearState: false explicitly, so a missing page
+# afterwards is the kill's fault, not a wipe. No onboarding is
+# expected here — the dismissed flag must survive like the tab.
+- stopApp
+- waitForAnimationToEnd
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd
+# Defensive only: if the onboarding overlay is ALREADY visible at
+# this moment, dismiss it. A late pop-in is NOT covered by this
+# block — the page assert below would fail loudly on it, which is
+# the correct verdict (the overlay must not return for a returning
+# user), not something to paper over.
+- runFlow:
+    when:
+      visible: "Welcome to NeoDM"
+    commands:
+      - tapOn: "Skip"
+      - extendedWaitUntil:
+          notVisible: "Welcome to NeoDM"
+          timeout: 10000
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- assertVisible:
+    text: "^1$"
+- takeScreenshot: H01-interruptions

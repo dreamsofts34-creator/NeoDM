@@ -1,0 +1,33 @@
+# NeoDM Maestro HARD workspace config.
+#
+# OWNER RULE (2026-12-03 17:50 PKT) — NEVER fix-one-bug-and-retest:
+# the emulator job runs the FULL suite in one run and collects ALL
+# failures. This pins that rule explicitly rather than relying on
+# the default: `executionOrder.continueOnFailure` defaults to
+# `true` in upstream Maestro (docs.maestro.dev/reference/workspace-configuration:
+# "If false, Maestro stops the sequential execution immediately if a
+# Flow fails"), but an explicit `true` means a future default change
+# or a reader's doubt can never silently turn this job fail-fast.
+#
+# `flowsOrder` runs the flows in this exact order (filename without
+# .yaml) — H01→H15. ORDER MATTERS AND IS LOAD-BEARING: H14
+# (return later) and H15 (kill + relaunch) launch with
+# clearState: false and assert state created by EARLIER hard flows
+# (pdf.pdf from H03/H07/H13, bookmarks from H06, tabs from
+# H01–H12). Running them out of order — or alone — makes them fail
+# honestly on missing state. Do NOT reorder, do NOT run H14/H15
+# standalone without first running the flows that build their
+# fixture. Belt and braces: scripts/emulator-hard.sh ALSO runs each
+# flow as its own `maestro test <file>` invocation in this same
+# order and captures the exit code, so the no-fail-fast guarantee
+# holds even if this file is ever removed or ignored.
+#
+# NOTE (2026-12-04, Lane D): H01–H12 filenames below are the
+# agreed hard-suite names; H13–H15 are written by this lane and
+# H01–H12 by the parallel lanes. If a lane renames its flow, update
+# this list AND the FLOWS list in scripts/emulator-hard.sh together
+# — the runner verifies the two match the files on disk.
+
+executionOrder:
+  continueOnFailure: true
+  flowsOrder: [H01-launch-interrupted, H02-website-back-nav, H03-direct-download-repeat, H04-tab-survival-repeat, H05-search-variants, H06-bookmarks-repeat, H07-downloads-manage-repeat, H08-download-detail-edge, H09-sniffer-hard, H10-scheduler-hard, H11-queues-hard, H12-downloads-scheduler, H13-storage-real-files, H14-return-later, H15-kill-relaunch]

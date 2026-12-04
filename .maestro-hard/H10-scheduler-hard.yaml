@@ -1,0 +1,253 @@
+# NeoDM emulator E2E (HARD FLOWS) — H10: scheduler hard — flip the
+# switch on/off/on, day chips, second queue card, data-cap row, and a
+# step-by-step back-navigation chain.
+#
+# HUMAN BEHAVIOR MODELED: a person who cannot make up their mind —
+# they open the Scheduler, flip the Main window on, change their mind
+# and flip it off, then flip it on again; they tap a couple of day
+# chips; they scroll down to look at the second queue's window; they
+# poke at the Data cap row; then they back out one screen at a time,
+# checking each landing screen, instead of the happy-path "open,
+# assert, end" of flow 11.
+#
+# BUG CLASS HUNTED: (a) Switch state corruption across repeated flips
+# (toggle stops responding, or the save from flip 1 is clobbered by
+# flip 2/3); (b) day-chip taps crashing or corrupting the schedule
+# (the chip onClick saves immediately — SchedulerScreen.kt DayChip);
+# (c) the second seeded queue card ("Synchronization") failing to
+# compose or scroll into view; (d) the Data cap switch revealing
+# broken/blank cap fields; (e) back-navigation landing on the wrong
+# screen or exiting the app after a settings round-trip.
+#
+# PROVES: the Scheduler composes (honest copy + Main card); the
+# "Schedule Main" switch accepts three consecutive flips and the
+# screen still composes after each; the Tue/Wed day chips are tappable
+# without a crash; the "Synchronization" card scrolls into view; the
+# Data cap row is present and (when the tap resolves) its switch
+# reveals the MB/Hours fields and toggles back off; Back pops
+# Scheduler → Queues → Settings list with each landing screen
+# asserted.
+# DOES NOT PROVE: that a window actually fires at its start time
+# (needs a clock advance; covered by the engine's ScheduleDriver /
+# SchedulerRunner unit tests); that enabling the switch persisted
+# (no visible confirmation text exists for the save — same gap as
+# flow 11); the day-chip SELECTED state (chips show no text change
+# when toggled, so only tap-response, not state, is asserted); or
+# that a schedule starts/pauses a download (no download exists in
+# this flow by design — that composition is H12's job).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and
+# re-establishes its own state (Settings tab → Queues → Scheduler);
+# it assumes nothing about any other flow. If it fails, flows
+# H11-H12 still run.
+#
+# NAVIGATION (from source, not guessed):
+# - Bottom tab "Settings" (NeoDmApp.kt BottomBar NavItem).
+# - Settings row "Queues & schedule" → Queues route
+#   (MainActivity.kt handleNeoItemClick: "Queues & schedule" ->
+#   NeoDMDestination.Queues.route).
+# - Queues screen button "Scheduler" (QueueScreen.kt:
+#   stringResource(R.string.queue_scheduler) = "Scheduler") →
+#   Scheduler route (MainActivity.kt: onSchedulerClick navigates to
+#   NeoDMDestination.Scheduler.route).
+# - Pushed destinations replace the shell (MainActivity.kt: the
+#   NavHost hosts NeoDmApp only at the Downloads start destination),
+#   so the bottom bar is gone on these screens and Back pops the
+#   NavHost stack (flow 14 proves Back from Queues → Settings list;
+#   Scheduler → Queues is the same pop).
+#
+# SELECTORS (from source, not guessed):
+# - "DOWNLOADS" — Settings section header (SettingsScreen.kt:
+#   SectionTitle("DOWNLOADS")).
+# - "New queue" — Queues screen create button (QueueScreen.kt:
+#   R.string.queue_create = "New queue").
+# - "Downloads run in a window, not at an exact minute." —
+#   Scheduler honest copy (strings.xml: scheduler_honest_copy,
+#   SchedulerScreen.kt).
+# - "Main" — seeded built-in queue (QueueEntity.MAIN_NAME = "Main",
+#   core-data QueueEntity.kt:57; seeded by Migrations.kt).
+# - "Synchronization" — second seeded built-in queue
+#   (QueueEntity.SYNCHRONIZATION_NAME, core-data QueueEntity.kt:60).
+#   Run-8 screenshot-after-11-scheduler.png shows both cards on one
+#   scrollable screen, so the scroll below is short.
+# - "Schedule Main" — the enable Switch's content-description
+#   (SchedulerScreen.kt:123, R.string.scheduler_schedule_desc =
+#   "Schedule %1$s" with queueName "Main"). There is NO visible text
+#   for this Switch, so each flip is attempted only inside a
+#   conditional runFlow (when: visible) — if Maestro cannot resolve
+#   a content-description selector on this build, the block is
+#   skipped and the flow still proves composition. Fresh install
+#   default is scheduleEnabled=false (QueueEntity.kt:35,
+#   Migrations.kt DEFAULT 0), so flip 1 = ON, flip 2 = OFF,
+#   flip 3 = ON.
+# - "Tue" / "Wed" — day chips (SchedulerScreen.kt:161-162,
+#   DayChip("Tue", …) / DayChip("Wed", …)). Both chips also exist on
+#   the Synchronization card; tapOn hits the FIRST match, i.e.
+#   Main's chip. Tapping toggles that day off (default is ALL_DAYS
+#   selected) and saves immediately — no text on screen changes, so
+#   only tap-response is asserted, never chip state.
+# - "Data cap" — cap row title AND the cap Switch's
+#   content-description (SchedulerScreen.kt:173,196,
+#   strings.xml: scheduler_data_cap = "Data cap"). The description
+#   COLLIDES with the row title text, so a tapOn may land on the
+#   non-clickable title instead of the Switch. The tap is therefore
+#   best-effort inside a conditional runFlow, and the MB/Hours
+#   assert lives in a SECOND conditional runFlow guarded by the
+#   fields' own visibility — a missed tap skips honestly instead of
+#   failing the flow. When the Switch does flip on, the fields
+#   "MB per period" (scheduler_mb_label) and "Hours"
+#   (scheduler_hours_label) appear (SchedulerScreen.kt:199-224);
+#   flipping it off again hides them. There is NO editor/dialog and
+#   NO Cancel for the cap row — it is a switch + inline fields.
+#
+# COMMANDS: only the proven set already used in `.maestro/` —
+# launchApp, waitForAnimationToEnd, extendedWaitUntil, tapOn,
+# pressKey, assertVisible, assertNotVisible, takeScreenshot,
+# scrollUntilVisible, runFlow. NO new Maestro command is introduced
+# by this flow.
+appId: com.dreamsofts.neodm
+name: H10 - Scheduler hard - flips, day chips, second queue, back chain
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+# S-3 (E2E run 2): "Queues & schedule" is the 8th DOWNLOADS row
+# (SettingsScreen.kt:141, after "Resume after reboot") — below the
+# fold on the 320x640 screen and not composed until scrolled into
+# view. S-6 (E2E run 3): centerElement puts the row in the middle
+# of the viewport; the settle wait lets the scroll finish before
+# the tap.
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "New queue"
+- tapOn:
+    text: "^Scheduler$"
+- extendedWaitUntil:
+    visible: "Downloads run in a window, not at an exact minute."
+    timeout: 30000
+- assertVisible: "Downloads run in a window, not at an exact minute."
+- assertVisible: "Main"
+- assertVisible: "Start"
+- assertVisible: "Stop"
+- assertVisible: "Data cap"
+- assertVisible: "Mon"
+# Flip the Main window ON, then OFF, then ON again — a user changing
+# their mind twice. Each flip is conditional on the "Schedule Main"
+# description resolving (flow 11's pattern); the screen must still
+# compose after every flip.
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- runFlow:
+    when:
+      visible: "Schedule Main"
+    commands:
+      - tapOn: "Schedule Main"
+      - waitForAnimationToEnd
+      - assertVisible: "Main"
+- assertVisible: "Main"
+- takeScreenshot: H10-scheduler-flips
+# Day chips: tap Tue and Wed on the Main card (first match wins —
+# the Synchronization card has the same chips below). Each tap saves
+# immediately; no text changes, so only tap-response is asserted.
+- tapOn:
+    text: "^Tue$"
+- waitForAnimationToEnd
+- assertVisible: "Tue"
+- tapOn:
+    text: "^Wed$"
+- waitForAnimationToEnd
+- assertVisible: "Wed"
+- takeScreenshot: H10-scheduler-day-chips
+# Second seeded queue card: scroll it into view and assert it.
+- scrollUntilVisible:
+    element: "Synchronization"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Synchronization"
+- assertVisible: "Data cap"
+- takeScreenshot: H10-scheduler-second-queue
+# Data cap row: best-effort tap (see header — the Switch's
+# content-description collides with the row title text). If the tap
+# lands on the Switch, the MB/Hours fields appear; the nested
+# conditional asserts them and flips the switch back off. If the tap
+# missed, the nested block is skipped honestly.
+- runFlow:
+    when:
+      visible: "Data cap"
+    commands:
+      - tapOn:
+          text: "^Data cap$"
+          label: "Toggle the Data cap switch (best-effort, see header)"
+      - waitForAnimationToEnd
+- runFlow:
+    when:
+      visible: "MB per period"
+    commands:
+      - assertVisible: "MB per period"
+      - assertVisible: "Hours"
+      - tapOn:
+          text: "^Data cap$"
+          label: "Toggle the Data cap switch back off"
+      - waitForAnimationToEnd
+      - assertNotVisible: "MB per period"
+- assertVisible: "Data cap"
+# Back out step by step: Scheduler → Queues → Settings list,
+# asserting each landing screen.
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "New queue"
+- pressKey: back
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "DOWNLOADS"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "DOWNLOADS"
+- takeScreenshot: H10-back-to-settings

@@ -1,0 +1,283 @@
+# NeoDM emulator E2E (HARD FLOWS) — H11: queues hard — two queues,
+# a real download's effect on the live counts, queue Stop/Start.
+#
+# HUMAN BEHAVIOR MODELED: a person who creates not one but two custom
+# queues back to back, then starts a real download and goes back to
+# the Queues screen to see what the download did to the queue counts
+# — and pokes the queue's Stop and Start buttons while the download
+# is (or was) running, the way someone checks whether the queue
+# controls actually do anything.
+#
+# BUG CLASS HUNTED: (a) creating a second queue corrupting the list
+# (first queue lost, duplicate rows, dialog state leaking between
+# creates); (b) the live counts line not updating while a download
+# runs (stale "0 running" — the counts are a StateFlow combine, so a
+# broken combine would freeze them); (c) queue Stop not pausing the
+# active row, or Start crashing / doing nothing visible; (d) a real
+# download not landing in the Main queue at all.
+#
+# PROVES: two queues can be created in one session ("Hard Queue" and
+# "Hard Queue 2" both listed); a real pdf.pdf download starts from
+# the Browser; the Queues screen still lists Main afterwards. WHEN
+# the download is still RUNNING on arrival at the Queues screen, it
+# ALSO proves the counts line went live ("1 running · 0 queued") and
+# that Stop on Main pauses the active row (counts fall back to
+# "0 running · 0 queued") and Start responds without a crash.
+# DOES NOT PROVE: the counts going live or Stop/Start-against-a-live-
+# download on every run — pdf.pdf is only 433,994 bytes and may
+# finish before the flow navigates back, in which case the Stop/Start
+# block is skipped honestly (the screenshot + log show which branch
+# ran); it is not faked as proven. It does NOT prove that Start
+# resumes a PAUSED row: startQueue promotes QUEUED rows only
+# (QueueViewModel.kt:64-67), so after Stop the Start tap is asserted
+# only for response-without-crash, never for a return to "1 running".
+# It does NOT prove drag reorder, rename/delete of the created
+# queues, or the per-queue concurrency cap number (device-tier
+# dependent — same gap as flow 12).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own queues and download from scratch; it assumes nothing about
+# any other flow. If it fails, flow H12 still runs.
+#
+# NAVIGATION (from source, not guessed):
+# - Bottom tabs "Settings" / "Browser" (NeoDmApp.kt BottomBar NavItem,
+#   NeoDmApp.kt:674,678).
+# - Settings row "Queues & schedule" → Queues route
+#   (MainActivity.kt handleNeoItemClick: "Queues & schedule" ->
+#   NeoDMDestination.Queues.route). Pushed destinations replace the
+#   shell, so the bottom bar is gone on the Queues screen and Back
+#   pops the NavHost stack (flow 14 proves Back from Queues →
+#   Settings list).
+#
+# SELECTORS (from source, not guessed):
+# - "DOWNLOADS" — Settings section header (SettingsScreen.kt:
+#   SectionTitle("DOWNLOADS")).
+# - "New queue" — create button AND the create dialog's title
+#   (QueueScreen.kt: R.string.queue_create / queue_create_title =
+#   "New queue"). The tap uses the anchored "^New queue$" while the
+#   dialog is closed, so it can only hit the button (flow 12's
+#   pattern).
+# - "Queue name" — the create dialog's text-field label
+#   (QueueScreen.kt: R.string.queue_name = "Queue name"); tapping it
+#   focuses the field, then inputText types the name.
+# - "^Save$" — the dialog confirm button (QueueScreen.kt:
+#   R.string.queue_save = "Save"); anchored so it cannot match any
+#   other "Save" text.
+# - "Main" — seeded built-in queue (QueueEntity.MAIN_NAME = "Main",
+#   core-data QueueEntity.kt:57; seeded by Migrations.kt).
+# - "0 running · 0 queued" — the full live counts line on a fresh
+#   install (feature-downloads strings.xml: queue_counts =
+#   "%1$d running · %2$d queued"). The counts ARE live: QueueScreen
+#   collects viewModel.queues (QueueScreen.kt: collectAsState), and
+#   QueueViewModel.queues is a StateFlow combine of
+#   queueRepository.observeAll() + commands.list() (QueueViewModel.kt:
+#   40-60) — running counts RUNNING or PROBING rows, queued counts
+#   QUEUED rows. What the source does NOT prove is TIMING: whether
+#   the download is still RUNNING when this flow arrives back at the
+#   screen. Hence the conditional branch below.
+# - "Start" / "Stop" — per-row queue buttons (QueueScreen.kt,
+#   strings.xml: queue_start = "Start", queue_stop = "Stop").
+#   startQueue promotes QUEUED rows up to the cap; stopQueue pauses
+#   the queue's active rows (QueueViewModel.kt:64-73). tapOn hits
+#   the FIRST match, i.e. Main's button — Main is the first row
+#   (run-8 screenshot-after-12-queues.png: Main, Synchronization,
+#   then customs, each with Start/Stop).
+# - Download start (flow 03/08 pattern): editor title "Download",
+#   confirm "Start" (DownloadEditorDialog.kt); the new download is
+#   assigned to Main by default (AddDownloadViewModel.kt:174 —
+#   list.find { it.name == QueueEntity.MAIN_NAME }).
+# - Editor-close wait (CI-fix-31, flow 08) and the conditional
+#   "Use mobile data?" warn dialog, exactly as flow 08.
+#
+# TARGET (locked): https://www.pdf995.com/samples/pdf.pdf — HEAD 200,
+# Content-Type application/pdf, Content-Length 433994, ranged GET 206.
+# Do NOT use thinkbroadband 1MB.zip: it returns 403 to the emulator
+# (UK-only, no automated downloads — proven by run 8's captured body).
+#
+# COMMANDS: only the proven set already used in `.maestro/` —
+# launchApp, waitForAnimationToEnd, extendedWaitUntil, tapOn,
+# inputText, pressKey, assertVisible, takeScreenshot,
+# scrollUntilVisible, runFlow. NO new Maestro command is introduced
+# by this flow.
+appId: com.dreamsofts.neodm
+name: H11 - Queues hard - two queues, live counts, stop/start
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+# S-3/S-6 (E2E runs 2-3): scroll "Queues & schedule" into view with
+# centerElement before tapping — tapOn does NOT scroll to its target.
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "New queue"
+- assertVisible: "Main"
+- assertVisible: "0 running · 0 queued"
+# --- Create queue 1: "Hard Queue". ---
+- tapOn:
+    text: "^New queue$"
+- extendedWaitUntil:
+    visible: "Queue name"
+    timeout: 15000
+- assertVisible: "Queue name"
+- tapOn: "Queue name"
+- inputText: "Hard Queue"
+- tapOn:
+    text: "^Save$"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Hard Queue"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Hard Queue"
+# --- Create queue 2: "Hard Queue 2", immediately after the first. ---
+# The dialog must have fully closed (and its state reset) before the
+# second create; the settle wait + re-assert of the first row guards
+# against a stale-dialog second create.
+- tapOn:
+    text: "^New queue$"
+- extendedWaitUntil:
+    visible: "Queue name"
+    timeout: 15000
+- assertVisible: "Queue name"
+- tapOn: "Queue name"
+- inputText: "Hard Queue 2"
+- tapOn:
+    text: "^Save$"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Hard Queue 2"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "Hard Queue 2"
+- assertVisible: "Hard Queue"
+- takeScreenshot: H11-two-queues
+# --- Start a REAL download (assigned to Main by default). ---
+# Back out to the shell (Queues is a pushed destination; the bottom
+# bar is gone there), then to the Browser tab.
+- pressKey: back
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+# CI-fix-31 (F12 hardening): the editor must actually be closed
+# before the flow drives on — wait for its "Start" button to
+# disappear (bounded 15 s).
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# --- Back to the Queues screen: what did the download do to Main? ---
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "Queues & schedule"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Queues & schedule$"
+- extendedWaitUntil:
+    visible: "New queue"
+    timeout: 30000
+- assertVisible: "Main"
+- assertVisible: "Hard Queue"
+- assertVisible: "Hard Queue 2"
+# TIMING BRANCH (stated, not hidden — flow 08's conditional-branch
+# pattern): if pdf.pdf is still RUNNING, Main's counts line reads
+# "1 running · 0 queued" — assert it, then Stop Main (pauses the
+# active row: counts must fall to "0 running · 0 queued") and Start
+# Main (responds without crashing; the counts stay "0 running ·
+# 0 queued" because startQueue promotes QUEUED rows only — a paused
+# row is NOT re-promoted, so no return to "1 running" is asserted).
+# If the 434 KB file already finished, "1 running" is absent and
+# this block is skipped; the flow still proves two queues + a
+# started download. The screenshot + log show which branch ran.
+- runFlow:
+    when:
+      visible: "1 running · 0 queued"
+    commands:
+      - assertVisible: "1 running · 0 queued"
+      - tapOn:
+          text: "^Stop$"
+          label: "Stop the Main queue (first Stop button = Main's row)"
+      - waitForAnimationToEnd
+      - assertVisible: "0 running · 0 queued"
+      - tapOn:
+          text: "^Start$"
+          label: "Start the Main queue again (first Start button = Main's row)"
+      - waitForAnimationToEnd
+      - assertVisible: "0 running · 0 queued"
+- takeScreenshot: H11-queues-after-download
+# Back out to the Settings list.
+- pressKey: back
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "DOWNLOADS"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "DOWNLOADS"
+- takeScreenshot: H11-back-to-settings

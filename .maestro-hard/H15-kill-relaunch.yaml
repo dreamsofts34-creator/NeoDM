@@ -1,0 +1,115 @@
+# NeoDM emulator HARD E2E — H15: kill + relaunch (resume after kill).
+#
+# HUMAN BEHAVIOR IT MODELS: a user whose app was killed — by the
+# OS reclaiming memory, by a force-stop, by a crash, or by swiping
+# it away — relaunches it and expects their downloads, bookmarks
+# and tabs to still be there, with no crash on the way back in.
+# This is the user-level resume-after-kill test.
+# BUG CLASS IT HUNTS: state that lives only in memory (never
+# flushed to Room/DataStore), a cold start that crashes on stale
+# persisted state (e.g. a half-written download row or a tab
+# pointing at a dead WebView), and a relaunch that silently resets
+# to a fresh install.
+# DOES NOT PROVE: resume of an IN-PROGRESS download after kill
+# (the fixture download is already Done — a mid-download kill is
+# a separate, harder test), a kill DURING a download, the exact
+# restore of scroll positions or form text, or kill-while-
+# backgrounded timing (the kill here is explicit, not OS-driven).
+#
+# KILL MECHANISM — VERIFIED, NOT INVENTED: this flow uses the bare
+# `stopApp` command, verified against the official Maestro docs
+# (docs.maestro.dev/reference/commands-available/stopapp, read
+# 2026-12-04): "Stop a running app without clearing its data or
+# state." Syntax `- stopApp` stops the app under test. That is
+# exactly the kill this test needs: process gone, data kept.
+# The harsher `killApp` (Maestro 1.37.0+, system-initiated process
+# death — maestro.dev/blog/whats-new-in-maestro-1-37-0) was NOT
+# used: stopApp is the documented graceful stop and the suite
+# pins Maestro 2.13.0, where both exist, but stopApp matches the
+# user-visible force-stop case and is the command the task asked
+# to verify. No `pressKey: home` fallback was needed.
+# After the kill the flow relaunches with `clearState: false` —
+# the same flag H14 uses — so any state loss is the kill's fault,
+# not a wipe. No onboarding dismiss: onboarding is already
+# dismissed and its flag must survive the kill like the rest.
+#
+# STATE DEPENDENCE (same as H14): this flow asserts state created
+# by earlier hard flows — pdf.pdf from H03/H07/H13, bookmarks
+# from H06, tabs from H01–H12 — and only works because the runner
+# runs flows in order (flowsOrder H01→H15 in
+# `.maestro-hard/config.yaml`). If an earlier flow failed, this
+# flow fails honestly on the missing state.
+#
+# SELECTORS (from source, not guessed): same as H14 — "Search
+# Google or type URL" (OmniboxBar.kt home placeholder), "pdf.pdf"
+# + "Done" (DownloadsScreen.kt:397; default filter All,
+# NeoState.kt:786), "Bookmarks" / "Example Domain" /
+# "example.com" (Overlays.kt:109; BrowserLibrary.kt; NeoState.kt
+# addBookmarkCurrent), "^Close Bookmarks$" (BrowserLibrary.kt).
+# The "Example Domain" bookmark assert carries H14's assumption:
+# H06 bookmarks example.com (same fixture as normal flow 07);
+# if H06 bookmarks a different page, update that assert.
+appId: com.dreamsofts.neodm
+name: H15 - Kill and relaunch (resume after kill)
+---
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd
+# Pre-kill sanity: the app is up on the Browser home with its
+# persisted state. If this fails, the kill below is meaningless —
+# the state was already gone before it.
+- extendedWaitUntil:
+    visible: "Search Google or type URL"
+    timeout: 60000
+- assertVisible: "Search Google or type URL"
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 30000
+- assertVisible: "pdf.pdf"
+- assertVisible: "Done"
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+# KILL the app: bare stopApp, verified on docs.maestro.dev
+# (reference/commands-available/stopapp) — stops the app WITHOUT
+# clearing its data or state. Process gone, Room/DataStore kept.
+- stopApp
+- waitForAnimationToEnd
+# Relaunch WITHOUT clearing state. Any missing state below is the
+# kill's fault, not a wipe.
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd
+# Browser home renders, no crash on the way back in.
+- extendedWaitUntil:
+    visible: "Search Google or type URL"
+    timeout: 60000
+- assertVisible: "Search Google or type URL"
+# Downloads still shows the completed pdf.pdf.
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 30000
+- assertVisible: "pdf.pdf"
+- assertVisible: "Done"
+# Bookmarks still show their entries.
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- tapOn:
+    text: "^Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Bookmarks"
+- assertVisible: "Example Domain"
+- assertVisible: "example.com"
+- tapOn:
+    text: "^Close Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- takeScreenshot: H15-kill-relaunch

@@ -1,0 +1,109 @@
+# NeoDM emulator HARD E2E — H14: return later (cross-flow persistence).
+#
+# *** THIS FLOW IS DELIBERATELY STATE-DEPENDENT — IT IS NOT
+# INDEPENDENT. IT LAUNCHES WITH clearState: FALSE AND ASSERTS THAT
+# STATE CREATED BY EARLIER HARD FLOWS PERSISTS. DO NOT CLEAR STATE,
+# DO NOT RE-CREATE THE FIXTURE. IF AN EARLIER FLOW FAILED, THIS
+# FLOW FAILS HONESTLY ON THE MISSING STATE — THAT IS THE TEST. ***
+#
+# HUMAN BEHAVIOR IT MODELS: a user who used the app earlier in the
+# day — downloaded a file, bookmarked a page, left tabs open —
+# comes back later and expects everything to still be there.
+# BUG CLASS IT HUNTS: persistence that only works within one
+# session — Room/DataStore state that is lost, reset, or never
+# reloaded on a fresh process start (cold start after the OS
+# reclaimed the app), and tabs/bookmarks/downloads that silently
+# vanish between launches.
+# DOES NOT PROVE: persistence across an UPGRADE (same APK, same
+# install — no reinstall happens here), persistence after a FORCE
+# STOP / process kill (that is H15), that any single earlier flow
+# created its fixture (a failure here only names the missing state,
+# the owning flow's own result names the cause), or history
+# retention (not asserted here).
+#
+# ORDER DEPENDENCE — THIS FLOW ONLY WORKS BECAUSE THE RUNNER RUNS
+# FLOWS IN ORDER (flowsOrder H01→H15 in `.maestro-hard/config.yaml`
+# and the same order in `scripts/emulator-hard.sh`): it needs
+# pdf.pdf from H03/H07/H13 (H13, immediately before it, guarantees
+# a fresh completed pdf.pdf), the bookmarks from H06, and the tabs
+# left open by H01–H12. The runner is no-fail-fast, so H14 still
+# runs — and fails honestly — even if an earlier flow failed.
+#
+# SELECTORS (from source, not guessed):
+# - "Search Google or type URL" — home omnibox placeholder
+#   (OmniboxBar.kt; default engine Google, NeoState.kt). Proves
+#   the Browser home renders on a cold start with old state.
+# - "^[0-9]+$" — the tab-count button: a bare number, no label
+#   (BrowserScreen.kt:315-338, tabCountLabel(state.tabs.size)).
+#   Asserting a bare-number node proves the counter — and hence
+#   tab state — renders. It does NOT prove the exact tab count
+#   or which URLs the tabs hold (the count depends on how many
+#   tabs H01–H12 left open); the count itself is not asserted.
+# - "pdf.pdf" + "Done" — the completed download row
+#   (DownloadsScreen.kt:397: `done -> "Done"`; default filter
+#   All, NeoState.kt:786, keeps finished rows visible).
+# - "Bookmarks" — overflow menu item (Overlays.kt:109) and screen
+#   title (BrowserLibrary.kt: LibraryScreen title). Rows show
+#   title + host (LibraryRow).
+# - "Example Domain" + "example.com" — the bookmark H06 created.
+#   ASSUMPTION (reconcile if H06 changes): H06 bookmarks
+#   example.com, the same fixture as normal flow 07
+#   (NeoState.kt addBookmarkCurrent: tab title "Example Domain",
+#   host "example.com"). If H06 bookmarks a different page,
+#   update these two asserts to that page's title + host.
+# - "^Close Bookmarks$" — the LibraryScreen close button
+#   (BrowserLibrary.kt: IconBtn(NeoIcon.Close, "Close $title")).
+# - "^Browser$" / "^Downloads$" — bottom tabs (NeoDmApp.kt
+#   BottomBar NavItem). The Back press from Downloads relies on
+#   the shell BackHandler returning to the Browser tab (the
+#   pattern normal flows rely on for pushed destinations); if
+#   Back instead exits the app, the omnibox assert below fails
+#   honestly and the handler — not this flow — needs the fix.
+appId: com.dreamsofts.neodm
+name: H14 - Return later (cross-flow persistence)
+---
+- launchApp:
+    clearState: false
+- waitForAnimationToEnd
+# NO onboarding dismiss here: onboarding was already dismissed by
+# the earlier clearState flows, and clearState: false keeps that
+# DataStore flag. A "Welcome to NeoDM" node here would mean the
+# flag itself did not persist — the omnibox wait below would fail
+# honestly on it.
+- extendedWaitUntil:
+    visible: "Search Google or type URL"
+    timeout: 60000
+- assertVisible: "Search Google or type URL"
+# Browser still has its tabs: the tab-count button (bare number)
+# renders, proving tab state survived the cold start.
+- assertVisible:
+    text: "^[0-9]+$"
+# Downloads still shows the completed pdf.pdf from H03/H07/H13.
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 30000
+- assertVisible: "pdf.pdf"
+- assertVisible: "Done"
+# Back through the screens to the Browser home.
+- pressKey: back
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Search Google or type URL"
+    timeout: 30000
+- assertVisible: "Search Google or type URL"
+# Bookmarks still shows the bookmarks from H06.
+- tapOn:
+    text: "^Browser menu$"
+- tapOn:
+    text: "^Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Bookmarks"
+- assertVisible: "Example Domain"
+- assertVisible: "example.com"
+- tapOn:
+    text: "^Close Bookmarks$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+- takeScreenshot: H14-return-later

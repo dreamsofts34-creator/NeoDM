@@ -1,0 +1,256 @@
+# NeoDM emulator E2E (HARD FLOWS) — H09: sniffer hard — no media, then
+# many media, Grabber search, Grabber download.
+#
+# HUMAN BEHAVIOR MODELED: a person opens a plain page with no media
+# (example.com), checks the Grabber out of curiosity, finds nothing,
+# then goes to a video tutorial page, scrolls around looking at it,
+# opens the Grabber, searches for the file by name, clears the search,
+# and downloads the video from the Grabber row — instead of the
+# happy-path "open video page, assert notification" of flow 10.
+# NOTE on typing: Maestro's inputText types atomically, not
+# keystroke-by-keystroke, so the "type slowly" human beat cannot be
+# reproduced literally; the search/clear round-trip is the behavior
+# under test, not the typing speed.
+#
+# BUG CLASS HUNTED: (a) sniffer false positives on a media-less page
+# (a stale capture from a previous tab, or the Grabber showing phantom
+# rows); (b) Grabber empty state missing/wrong; (c) Grabber search
+# filter broken (row disappears, wrong row survives, or clearing the
+# search leaves the list filtered); (d) Grabber row Download not
+# opening the editor for a sniffer-detected file (the flow-10 gap:
+# flow 10 proves the Grabber lists the file, never that its Download
+# button enqueues it).
+#
+# PROVES: the Grabber's empty state on a media-less page; no capture
+# notification on that page; the Grabber search filters to mov_bbb.mp4
+# and clearing the search restores the row; the row's Download button
+# opens the editor and Start enqueues mov_bbb.mp4, which then appears
+# in the Downloads list.
+# DOES NOT PROVE: downloading the detected video to completion (only
+# that it is enqueued and listed — completion is flow 03's job on a
+# direct file); HLS/DASH playlist detection; the "Media on this page"
+# bottom sheet (same gap as flow 10: the page text also contains
+# "mov_bbb.mp4", so the banner is not tappable by text); that the
+# search matches case-insensitively or by partial extension; or that
+# the Grabber refreshes live while open (it snapshots on open).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own page loads from scratch; it assumes nothing about any other
+# flow. If it fails, flows H10-H12 still run.
+#
+# TARGETS (locked — same as flow 10, re-verified for run 8):
+# - https://example.com — no media of any kind; page text does not
+#   contain "mov_bbb.mp4", so assertNotVisible on that string is a
+#   genuine no-capture assert, not a vacuous one.
+# - https://www.w3schools.com/html/html5_video.asp — TWO literal
+#   <video> elements sourcing mov_bbb.mp4 (788,493 bytes, video/mp4).
+#   A browser UA is REQUIRED (bare curl gets 403); the emulator
+#   WebView sends a real Chrome UA. COUNT RULE (flow 10): assert AT
+#   LEAST ONE row containing `mov_bbb.mp4`, NEVER an exact count —
+#   the page embeds the same mp4 twice, so the sniffer may report it
+#   twice or dedupe to one.
+# Do NOT use thinkbroadband 1MB.zip anywhere: it returns 403 to the
+# emulator (UK-only, no automated downloads — proven by run 8's
+# captured body).
+#
+# SELECTORS (from source, not guessed):
+# - "Example Domain" — example.com's own <h1>; proves the page loaded.
+# - "Browser menu" — browser toolbar overflow button's content
+#   description (BrowserScreen.kt:251,301, IconBtn "Browser menu");
+#   its menu holds "Grabber" (Overlays.kt:121). Anchored "^Grabber$"
+#   so it cannot match the "Page grabber" item.
+# - "Grabber" title + "Search by filename…" placeholder
+#   (GrabberScreen.kt:177).
+# - Empty state (GrabberScreen.kt:282-286): with no query and no
+#   media the list shows "No media found on this page yet. Tap
+#   \"Refresh links\" to re-scan the page." — asserted as a substring
+#   regex because the node carries the full sentence.
+# - "Refresh links" button (GrabberScreen.kt:241).
+# - Capture notification (BrowserScreen.kt:169-183): label is
+#   fileNameOf(first detected media URL) — here "mov_bbb.mp4".
+# - Grabber row Download button (GrabberScreen.kt:476-477):
+#   OutlinedButton with Text "Download"; onDownload calls
+#   downloadGrabberFile → state.openDownloadEditorForLink(file.url, …)
+#   (GrabberScreen.kt:761), i.e. it opens the same editor flow 03
+#   proves (title "Download", confirm "Start", DownloadEditorDialog.kt).
+# - Editor-close wait (CI-fix-31, flow 08): wait for "^Start$" to
+#   disappear (bounded 15 s) before navigating on.
+# - "Use mobile data?" warn dialog — conditional, exactly as flow 08.
+# - Bottom tab "Downloads" (NeoDmApp.kt:677,712 CenterNavItem).
+#
+# COMMANDS: only the proven set already used in `.maestro/` —
+# launchApp, waitForAnimationToEnd, extendedWaitUntil, tapOn,
+# inputText, pressKey, assertVisible, assertNotVisible,
+# takeScreenshot, scrollUntilVisible, runFlow, swipe (flow 07's
+# start/end form), eraseText (flow 06: eraseText takes a char count;
+# 16 over-erases the 7-char "mov_bbb", the same over-erase pattern
+# flow 06 uses with 64 for a 20-char URL). NO new Maestro command
+# is introduced by this flow.
+appId: com.dreamsofts.neodm
+name: H09 - Sniffer hard - no media, search, Grabber download
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Part 1: a page with NO media. ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+# Human beat: scroll the page up and down to look at it before
+# opening the Grabber. example.com is short, so these swipes may be
+# no-ops — harmless either way; the point is the gesture happens.
+- swipe:
+    start: "50%, 70%"
+    end: "50%, 30%"
+    duration: 400
+- waitForAnimationToEnd
+- swipe:
+    start: "50%, 30%"
+    end: "50%, 70%"
+    duration: 400
+- waitForAnimationToEnd
+# No capture must be showing: example.com has no media, and its text
+# does not contain this string, so this is a genuine no-false-positive
+# assert, not a vacuous one.
+- assertNotVisible: "mov_bbb.mp4"
+- takeScreenshot: H09-example-no-media
+# Open the Grabber from the browser menu and assert the EMPTY state.
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- assertVisible:
+    text: "^New tab$"
+- scrollUntilVisible:
+    element: "Grabber"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Grabber$"
+- waitForAnimationToEnd
+- assertVisible: "Grabber"
+- assertVisible: "Search by filename…"
+- assertVisible:
+    text: ".*No media found on this page yet.*"
+- assertVisible: "Refresh links"
+- assertNotVisible: "mov_bbb.mp4"
+- takeScreenshot: H09-grabber-empty
+# --- Part 2: a page WITH media — two <video> elements. ---
+- pressKey: back
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.w3schools.com/html/html5_video.asp"
+- pressKey: enter
+# The page is heavy (246 KB HTML) and the sniffer needs the video
+# element + its source fetch to be observed; generous wait.
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 120000
+- assertVisible: "mov_bbb.mp4"
+- takeScreenshot: H09-sniffer-notification
+# Human beat: scroll the video page up and down to look before
+# opening the Grabber (the capture banner is app chrome, so the
+# scroll cannot dismiss it).
+- swipe:
+    start: "50%, 70%"
+    end: "50%, 30%"
+    duration: 400
+- waitForAnimationToEnd
+- swipe:
+    start: "50%, 30%"
+    end: "50%, 70%"
+    duration: 400
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- assertVisible:
+    text: "^New tab$"
+- scrollUntilVisible:
+    element: "Grabber"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Grabber$"
+- waitForAnimationToEnd
+- assertVisible: "Grabber"
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 60000
+- assertVisible: "mov_bbb.mp4"
+# Search: type the file name, assert the filtered row; clear the
+# search, assert the row is still there. Maestro types atomically
+# (see header) — the filter round-trip is what is under test.
+- tapOn: "Search by filename…"
+- inputText: "mov_bbb"
+- waitForAnimationToEnd
+- assertVisible: "mov_bbb.mp4"
+- eraseText: 16
+- waitForAnimationToEnd
+- assertVisible: "mov_bbb.mp4"
+- takeScreenshot: H09-grabber-search
+# Download from the row: the row's Download button (first "^Download$"
+# match — the multi-link bar is hidden with nothing selected) opens
+# the editor; Start enqueues it.
+- tapOn:
+    text: "^Download$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "^Start$"
+    timeout: 30000
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+# CI-fix-31 (F12 hardening): the editor must actually be closed
+# before the flow drives on — wait for its "Start" button to
+# disappear (bounded 15 s).
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+# Back to the Browser (the Grabber is a pushed destination; the
+# bottom bar is gone there), then to the Downloads list.
+- pressKey: back
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "mov_bbb.mp4"
+    timeout: 120000
+- assertVisible: "mov_bbb.mp4"
+- takeScreenshot: H09-grabber-download

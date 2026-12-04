@@ -1,0 +1,240 @@
+# NeoDM emulator HARD E2E — H05: search, hard — typo corrected
+# before submit, engine switch to DuckDuckGo and back, empty query,
+# long query.
+#
+# FILENAME: agreed hard-suite name per `.maestro-hard/config.yaml`
+# (flowsOrder H05-search-variants; Lane D owns the config + runner).
+#
+# HUMAN BEHAVIOR IT MODELS: a real person mistypes a search, notices
+# before pressing Enter, deletes it and retypes it correctly; later
+# they switch the search engine in Settings (having heard DuckDuckGo
+# is more private), search again to see if it worked, switch back to
+# Google, then — distracted — hit Enter on an empty address bar, and
+# finally paste/type a long question-length query.
+# BUG CLASS IT HUNTS: omnibox text handling (a correction that leaves
+# a tail, mangles the query, or submits the typo anyway); an engine
+# switch that does not take effect (stale engine id, placeholder and
+# results still Google); an empty submit that navigates somewhere,
+# crashes, or clears the tab; a long query that gets truncated,
+# rejected, or breaks the results page.
+# DOES NOT PROVE: result ranking or that any particular result is
+# listed (search results are not fixed text); that the DuckDuckGo
+# results page rendered past a consent/CAPTCHA wall (a wall would
+# still show "DuckDuckGo" — the screenshot is the human check);
+# engine persistence across a restart (every hard flow launches
+# clearState, so nothing here survives the flow); or search
+# suggestions (network suggestions are OFF by default — OmniboxBar
+# spec 022 B-06 — so no suggestion dropdown is expected here).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and assumes
+# nothing about any other flow. See `.maestro-hard/config.yaml`.
+#
+# NEW COMMANDS — VERIFIED (not invented):
+# - `eraseText: 14` — Maestro text-input command, docs.maestro.dev
+#   reference/text-input (also mirrored in the sibling lane's H02,
+#   which uses `- eraseText: 64`): sends backspaces to the focused
+#   field, default 50 if no count is given. The count here is exact:
+#   "exampel domain" is 14 chars, and the cursor is provably at the
+#   END — the text was just typed by inputText, which appends at the
+#   end — so no right-edge tap is needed (contrast H02's S-11
+#   lesson, where the tap lands on an already-populated URL field
+#   and must use point "99%, 50%").
+# Every other command below is the proven set already used in
+# `.maestro/` (launchApp, waitForAnimationToEnd, extendedWaitUntil,
+# tapOn, inputText, pressKey, assertVisible, assertNotVisible,
+# takeScreenshot, scrollUntilVisible, runFlow, swipe).
+#
+# SELECTORS (from source, not guessed):
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt:390 `else "Search ${state.searchEngineName()} or
+#   type URL"`; default engine Google (NeoState.kt: `searchEngineId`
+#   defaults to "google").
+# - "exampel domain" / "example domain" — the omnibox field's own
+#   node text while typing (pre-submit asserts), then the Google
+#   results page's own search-box node (exact text, flow 05
+#   pattern). "example domain" contains a space, so it is NOT a URL
+#   under the resolver rule (NeoState.kt, SearchEngines.
+#   looksLikeUrl) and resolveInput() falls through to searchUrl().
+# - "Google" — the loaded search page's own branding (flow 05).
+# - "^Settings$" / "^Browser$" — bottom tabs (NeoDmApp.kt
+#   BottomBar NavItems "Browser" / "Settings").
+# - "Search engine" — BROWSER row (SettingsScreen.kt:169); the
+#   picker dialog lists "Google", "Bing", "DuckDuckGo",
+#   "Brave Search", "Ecosia" (NeoState.kt searchEngineOptions).
+#   Tapping an option selects it IMMEDIATELY and dismisses the
+#   dialog — SettingsScreen.kt SearchEngineDialog: `.clickable {
+#   onPick(id); onDismiss() }`, onPick = state.setSearchEngine(it)
+#   (NeoState.kt:2237-2242) — there is NO confirm button, so no
+#   confirm tap is asserted; the dialog closing + the NTP
+#   placeholder renaming is the proof the pick landed.
+# - "Search DuckDuckGo or type URL" — the same OmniboxBar.kt:390
+#   placeholder with the new engine name; asserting it on a fresh
+#   new tab is the source-backed proof the switch took effect
+#   (the old tab keeps showing its Google results page, so the
+#   placeholder is only visible on a new tab — hence the New tab
+#   step after each switch).
+# - "DuckDuckGo" — the DuckDuckGo results page's own branding.
+#   RISK, STATED: this relies on the DDG wordmark being exposed
+#   as an accessibility node (logo alt text). The search itself is
+#   proven independently by "example domain" in the DDG search box
+#   + the renamed placeholder; if this branding assert ever fails
+#   while those two pass, the finding is "DDG branding not exposed
+#   to accessibility", not "search broken". The URL-bar text is NOT
+#   asserted: the omnibox is too narrow to expose it reliably
+#   (flow 05 header). DDG search URL per source (NeoState.kt
+#   SearchEngines.searchUrl): `https://duckduckgo.com/?q=$encoded`.
+# - Empty submit: OmniboxBar.kt submit(): `if (input.isEmpty())
+#   return` — Enter with nothing typed does nothing, so the NTP
+#   placeholder must still be there afterwards (same beat as H02's
+#   Mistake 3, repeated here because this flow's engine round-trip
+#   must end on a working Google NTP).
+# - Long query (62 chars): the box must hold it whole before submit
+#   and the Google search box must hold it after submit; no
+#   truncation length is imposed anywhere in OmniboxBar.
+# - "^Browser menu$" / "^New tab$" — toolbar overflow button's
+#   contentDescription (BrowserScreen.kt) and its menu item
+#   (Overlays.kt:103), both proven in flows 07/08.
+appId: com.dreamsofts.neodm
+name: H05 - Search hard - typo, engine switch, empty, long query
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Typo, corrected BEFORE submit. ---
+# Type the misspelling, prove the box holds it, delete exactly it
+# (14 backspaces; cursor is at the end because inputText just
+# typed it), retype correctly, prove the box holds the fix.
+- tapOn: "Search Google or type URL"
+- inputText: "exampel domain"
+- waitForAnimationToEnd
+- assertVisible: "exampel domain"
+- eraseText: 14
+- inputText: "example domain"
+- waitForAnimationToEnd
+- assertVisible: "example domain"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "example domain"
+    timeout: 60000
+- assertVisible: "example domain"
+- assertVisible: "Google"
+- waitForAnimationToEnd
+# --- Engine switch: Google -> DuckDuckGo. ---
+- tapOn:
+    text: "^Settings$"
+- waitForAnimationToEnd
+# Human beat: look around the list before tapping — scroll down,
+# then back up, like someone scanning for the row.
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 30%"
+    duration: 400
+- waitForAnimationToEnd
+- swipe:
+    start: "50%, 30%"
+    end: "50%, 80%"
+    duration: 400
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Search engine"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Search engine"
+- extendedWaitUntil:
+    visible: "DuckDuckGo"
+    timeout: 15000
+- assertVisible: "Google"
+- assertVisible: "DuckDuckGo"
+# Tapping the option selects it immediately AND dismisses the dialog
+# (SettingsScreen.kt: clickable { onPick(id); onDismiss() }) — no
+# confirm step exists.
+- tapOn:
+    text: "^DuckDuckGo$"
+- waitForAnimationToEnd
+# Back to the Browser on a FRESH tab: the old tab still shows its
+# Google results page, so only a new tab's placeholder proves the
+# switch (it must now name DuckDuckGo).
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search DuckDuckGo or type URL"
+# Search again under DuckDuckGo.
+- tapOn: "Search DuckDuckGo or type URL"
+- inputText: "example domain"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "example domain"
+    timeout: 60000
+- assertVisible: "example domain"
+- assertVisible: "DuckDuckGo"
+- waitForAnimationToEnd
+# --- Engine switch back: DuckDuckGo -> Google. ---
+- tapOn:
+    text: "^Settings$"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: "Search engine"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn: "Search engine"
+- extendedWaitUntil:
+    visible: "Google"
+    timeout: 15000
+- tapOn:
+    text: "^Google$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+# --- Empty query: Enter with nothing typed must stay on the NTP. ---
+# submit() returns early on blank input (OmniboxBar.kt) — no
+# navigation, no crash, placeholder still there.
+- tapOn: "Search Google or type URL"
+- pressKey: enter
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+# --- Long query (62 chars): the box must hold it whole, then it
+# must search. ---
+- inputText: "how to download large files faster on android phone 2026 guide"
+- waitForAnimationToEnd
+- assertVisible: "how to download large files faster on android phone 2026 guide"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "how to download large files faster on android phone 2026 guide"
+    timeout: 60000
+- assertVisible: "how to download large files faster on android phone 2026 guide"
+- assertVisible: "Google"
+- takeScreenshot: H05-search-variants

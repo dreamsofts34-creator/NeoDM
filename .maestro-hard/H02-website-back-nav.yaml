@@ -1,0 +1,231 @@
+# NeoDM emulator HARD E2E — H02: omnibox mistakes + recovery.
+#
+# FILENAME: agreed hard-suite name per `.maestro-hard/config.yaml`
+# (flowsOrder H02-website-back-nav; Lane D owns the config +
+# runner). The name is the agreed label; the content is the
+# omnibox-mistakes lane brief — typing errors, error pages, and
+# recovery — including the system-Back return to the NTP, which is
+# the back-navigation half of the name.
+#
+# HUMAN BEHAVIOR IT MODELS: a real person mistyping in the address
+# bar — a broken scheme, a transposed domain, an accidental empty
+# submit — then noticing, fixing the text, and carrying on; plus the
+# everyday typo'd search query corrected in place. Each mistake is
+# followed by the recovery a human actually does, not a fresh start.
+# BUG CLASS IT HUNTS: a malformed input that crashes the resolver
+# or submits a mangled URL (run 5 proved inputText INSERTS
+# mid-string when the cursor is not at the end); an error page that
+# never appears (blank white tab instead — spec 016 addendum);
+# Back from an error page that exits the app or drops the tab
+# instead of returning to the NTP; an empty submit that navigates
+# somewhere (e.g. a search for "") or crashes; a corrected query
+# that submits the OLD text.
+# DOES NOT PROVE: the full search-results experience (result
+# ranking, or any particular result — Google's results are not
+# fixed text; flow 05's caveat applies), a Google consent/CAPTCHA
+# wall (a wall would still show "Google"), SSL-error or
+# connection-refused cards (only the DNS-failure card is driven
+# here), or the omnibox suggestion dropdown (suggestions are OFF by
+# default — OmniboxBar.kt: searchSuggestEnabled — so no dropdown
+# can swallow Enter on a fresh install).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and assumes
+# nothing about any other flow.
+#
+# NEW COMMANDS: none. Every command below is from the proven set
+# already used in `.maestro/` (launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, eraseText,
+# assertVisible, assertNotVisible, takeScreenshot, runFlow).
+# `pressKey: back` is verified on docs.maestro.dev/reference/
+# commands-available/presskey (supported-keys table: `back` —
+# "Simulates pressing the back button. Android only."), read
+# 2026-12-04 — the same page flow 02 cites for `pressKey: enter`.
+#
+# SELECTORS (from source, not guessed):
+# - "Welcome to NeoDM" / "Skip" — first-run onboarding overlay,
+#   dismissed with the proven extendedWaitUntil block from flow 01.
+# - "Search Google or type URL" — home omnibox placeholder,
+#   OmniboxBar.kt; default engine Google (NeoState.kt).
+# - "Search or type a URL" — the PAGE-variant placeholder, shown
+#   only when the field is empty (OmniboxBar.kt decorationBox);
+#   the proof the field was really cleared (flow 06, S-11).
+# - Resolver rule (NeoState.kt SearchEngines.looksLikeUrl): "A dot
+#   and no spaces is a URL"; resolveInput() prepends "https://" when
+#   no http(s) scheme is present, else falls through to a Google
+#   search (searchUrl: `https://www.google.com/search?q=$encoded`,
+#   NeoState.kt:590-597). Consequences this flow relies on:
+#   * "htp://example.com" HAS a dot and no spaces, so it is a URL;
+#     it starts with neither "http://" nor "https://", so the
+#     resolver produces "https://htp://example.com" — host "htp"
+#     fails DNS, so the error card must appear. That mangled
+#     resolve is the app's real behaviour for a broken scheme, and
+#     the flow asserts the ERROR CARD, not any particular URL text.
+#   * "exmaple.com" is a URL (dot, no spaces) -> "https://
+#     exmaple.com" -> DNS failure -> same error card.
+#   * "exampel domain" HAS a space, so it is a SEARCH -> Google.
+# - Error card (BrowserScreen.kt PageErrorCard, NeoState.kt
+#   pageErrorFor): title "Couldn't load this page", the failed URL,
+#   the friendly message, the canonical code, a "Retry" button.
+#   Asserted nodes are the title + the code
+#   "ERR_NAME_NOT_RESOLVED" (ERROR_HOST_LOOKUP mapping,
+#   NeoState.kt:139). The friendly message is NOT asserted: it
+#   contains an apostrophe and a long sentence, and the title +
+#   code already prove the card (the code is only rendered by this
+#   card).
+# - System Back from the error page (NeoState.kt handleBack,
+#   :2790-2817): "Back navigates the tab's WebView history first
+#   (Chrome) — only at the tab's first entry does Back drop to the
+#   NTP". The error page is the tab's first entry, so pressKey back
+#   must land on the NTP (placeholder reappears).
+# - Empty submit (OmniboxBar.kt submit()): "if (input.isEmpty())
+#   return" — Enter with nothing typed does nothing, so the NTP
+#   must still be there afterwards.
+# - "example domain" — the Google results page's own search-box
+#   node (exact text, flow 05 pattern); "Google" — the loaded
+#   search page's own branding (flow 05).
+#
+# TAP POINTS (human beats + the S-11 lesson): a human taps wherever
+# their thumb lands, so the NTP taps below vary — left-of-centre
+# ("25%, 50%") and right-side ("75%, 50%") — BUT only on the EMPTY
+# NTP field, where the tap point cannot matter. Every tap on a
+# POPULATED field uses the right edge ("99%, 50%", flow 06's proven
+# pattern): the tap places the cursor where it lands, and eraseText
+# deletes only the text BEFORE the cursor, so a left-of-centre tap
+# on a full URL would leave a tail and the placeholder assert would
+# (correctly) fail loudly. Varied points where they are safe,
+# proven points where they are load-bearing.
+# waitForAnimationToEnd after each step is the human pause to read
+# before acting — it is also what keeps a still-settling page from
+# swallowing the next tap.
+appId: com.dreamsofts.neodm
+name: H02 - Omnibox mistakes and recovery
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Mistake 1: malformed scheme "htp://example.com". ---
+# NTP field is empty, so the tap point is free to vary: left of
+# centre, like a thumb landing left. The resolver turns this into
+# "https://htp://example.com" (see header) and DNS fails — the
+# error card, not a crash and not a silent blank tab, is the verdict.
+- tapOn:
+    text: "Search Google or type URL"
+    point: "25%, 50%"
+- inputText: "htp://example.com"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Couldn't load this page"
+    timeout: 60000
+- assertVisible: "Couldn't load this page"
+- assertVisible: "ERR_NAME_NOT_RESOLVED"
+- waitForAnimationToEnd
+# --- Recovery 1: correct the scheme in place. ---
+# Populated field, so the tap is at the RIGHT edge (99%): the cursor
+# must land at the END, or eraseText leaves a tail (S-11, flow 06).
+# eraseText 64 covers the 28-char mangled URL; the placeholder
+# assert proves the field is really empty before retyping.
+- tapOn:
+    text: "^https://htp://example.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "https://example.com"
+- assertVisible:
+    text: "^https://example\\.com$"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Example Domain"
+    timeout: 60000
+- assertVisible: "Example Domain"
+- waitForAnimationToEnd
+# --- Mistake 2: typo domain "exmaple.com" -> error page -> Back. ---
+# Populated field again: right-edge tap, erase, retype the typo.
+- tapOn:
+    text: "^https://examp.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "exmaple.com"
+- assertVisible:
+    text: "^exmaple\\.com$"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "Couldn't load this page"
+    timeout: 60000
+- assertVisible: "Couldn't load this page"
+- assertVisible: "ERR_NAME_NOT_RESOLVED"
+- waitForAnimationToEnd
+# System Back from the error page: the error page is the tab's first
+# entry, so Back drops to the NTP (handleBack, see header) — it must
+# NOT exit the app or drop the tab.
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+# --- Mistake 3: EMPTY submit. ---
+# Tap the omnibox (right side this time — still the empty NTP field,
+# so the point is free to vary) and press Enter with nothing typed.
+# submit() returns early on empty input (see header): the NTP must
+# still be there, with no navigation and no crash.
+- tapOn:
+    text: "Search Google or type URL"
+    point: "75%, 50%"
+- pressKey: enter
+- waitForAnimationToEnd
+- assertVisible: "Search Google or type URL"
+# --- Mistake 4: typo search query, corrected in place. ---
+# "exampel domain" has a space, so it is a SEARCH (see header): the
+# Google results page's own search box holds the typo query.
+- inputText: "exampel domain"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "exampel domain"
+    timeout: 60000
+- assertVisible: "exampel domain"
+- assertVisible: "Google"
+- waitForAnimationToEnd
+# Correct it via the omnibox (app-owned, flow-05-proven path — the
+# Google page's own search box is Google-owned DOM and is not
+# driven here): right-edge tap, erase the whole search URL, retype
+# the fixed query, and the results page must now hold
+# "example domain" + "Google". The search URL's length is NOT
+# deterministic — Google appends tracking params (oq, gs_lcp, ...)
+# that can push it past 64 chars — so erase TWICE: the first call
+# removes the last 64 chars before the cursor, the second removes
+# whatever is left (eraseText on an empty field is a no-op, flow 06),
+# and the placeholder assert below proves the field is really empty
+# before retyping instead of trusting the count.
+- tapOn:
+    text: "^https://www\\.google\\.com/search.*$"
+    point: "99%, 50%"
+- eraseText: 64
+- eraseText: 64
+- waitForAnimationToEnd
+- assertVisible: "Search or type a URL"
+- inputText: "example domain"
+- assertVisible:
+    text: "^example domain$"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "example domain"
+    timeout: 60000
+- assertVisible: "example domain"
+- assertVisible: "Google"
+- takeScreenshot: H02-omnibox-mistakes

@@ -1,0 +1,301 @@
+# NeoDM emulator HARD E2E — H08: download detail, hard — repeat
+# open/back, failed retry, completed detail.
+#
+# FILENAME: agreed hard-suite name per `.maestro-hard/config.yaml`
+# (flowsOrder H08-download-detail-edge; Lane D owns the config +
+# runner).
+#
+# HUMAN BEHAVIOR IT MODELS: a user whose download failed opens its
+# detail screen, backs out, opens it again, backs out again — the
+# way someone re-checks a confusing screen — then taps Retry to try
+# again; later they open a finished download's detail to check what
+# actually landed (name, host, size).
+# BUG CLASS IT HUNTS: a detail screen that corrupts on repeated
+# open/back (stale host, stale totals, wrong buttons, crash on the
+# third open); a Retry that does nothing, or re-enqueues the WRONG
+# URL/name, or leaves the row in a state the list cannot render; a
+# completed detail that shows the wrong total or host.
+# DOES NOT PROVE: pause/resume/remove from the detail screen (H07
+# covers Remove; Pause/Resume buttons exist only while the download
+# is active, so their presence is timing-dependent and not asserted
+# here), hash rows (Expected/Verified hash appear only when a hash
+# is set — a plain 1MB.zip has none), or the segment map (drawn, but
+# it has no text to assert).
+#
+# NO-FAIL-FAST (owner rule, 2026-12-03 17:50 PKT): this flow is
+# INDEPENDENT — it launches the app itself (clearState) and drives
+# its own downloads from scratch; it does NOT depend on any other
+# flow. See `.maestro-hard/config.yaml`.
+#
+# NEW COMMANDS: none. Every command below is the proven set already
+# used in `.maestro/` (launchApp, waitForAnimationToEnd,
+# extendedWaitUntil, tapOn, inputText, pressKey, assertVisible,
+# assertNotVisible, takeScreenshot, scrollUntilVisible, runFlow,
+# swipe).
+#
+# TARGETS (locked, same as flows 03/08/09):
+# - https://download.thinkbroadband.com/1MB.zip — returns 403 to the
+#   emulator (UK-only / no automated downloads, proven by run 8's
+#   captured body); it FAILS with LINK_EXPIRED. That failure is the
+#   EXPECTED server block and is the fixture this flow needs: a
+#   FAILED row is what carries a Retry button.
+# - https://www.pdf995.com/samples/pdf.pdf — Content-Length 433994,
+#   downloads fine; the completed-detail fixture.
+#
+# RETRY DEVIATION — TASK PREMISE CORRECTED BY SOURCE (read before
+# editing this section): the brief said "tap Retry — assert the
+# editor opens again — then tap Cancel in the editor (retry must not
+# force a start)". The source proves the OPPOSITE: detail Retry does
+# NOT open the editor. MainActivity.kt:1269 wires the detail
+# screen's onRetry to `neoViewModel.redownload(detailId)`; the
+# ViewModel's redownload enqueues the same URL again as a fresh row
+# (NeoViewModel.kt: "downloads the same URL again as a fresh row
+# (a plain redownload — same URL, same name, defaults)"), and
+# DownloadDetailScreen.kt:236-239 comments it the same way ("Retry
+# re-enqueues from scratch (redownload)"). The editor (with its
+# Cancel button) is the browser hand-off dialog only
+# (DownloadEditorDialog.kt, title "Download"/"Refresh download");
+# no Retry path opens it. Asserting an editor after Retry would
+# fail the flow on a NON-bug, so this flow asserts the source-true
+# behavior instead: Retry is accepted (detail stays intact: name +
+# Host still shown), and back on the list the row ends FAILED again
+# (the re-enqueue hits the same server block). There is no editor
+# Cancel step because there is no editor to cancel — Retry IS a
+# start by design, and the flow proves the re-run fails the same way
+# rather than corrupting state. If the product ever changes Retry to
+# open the editor, this section must be rewritten, not patched over.
+#
+# SELECTORS (from source, not guessed):
+# - Editor dialog: title "Download", confirm "Start"
+#   (DownloadEditorDialog.kt). Warn dialog if non-Wi-Fi: title
+#   "Use mobile data?", confirm "Download" (NeoDmApp.kt:372).
+#   Both handled exactly as in flow 03, once per download.
+#   CI-fix-31 (F12 hardening): after Start the flow waits for the
+#   editor to actually close (notVisible "^Start$", bounded 15 s).
+# - "^Downloads$" / "^Browser$" — bottom tabs (NeoDmApp.kt:674,712).
+# - Row tap opens detail: DownloadsScreen.kt DownloadRow is
+#   combinedClickable(onClick = onDownloadClick) and MainActivity
+#   navigates to NeoDMDestination.Detail. The detail screen itself
+#   is DownloadDetailScreen.kt (feature-downloads).
+# - "Failed" — the list row's status label for a FAILED row
+#   (DownloadsListScreen.kt statusText: FAILED -> "Failed"). The
+#   flow waits for it (bounded 120 s) after Start: the 403 ->
+#   LINK_EXPIRED failure is fast, but the bound covers a slow
+#   emulator. "Done" — the same table's COMPLETED label.
+# - Detail fields asserted (strings from
+#   feature-downloads/src/main/res/values/strings.xml):
+#   "1MB.zip" / "pdf.pdf" — the file name, title row.
+#   "Host" — the DetailRow label (detail_host), value
+#   "download.thinkbroadband.com" (hostOf(row.url)) for the zip
+#   and "www.pdf995.com" for the pdf.
+#   ".*1\\.0 MiB.*" — the zip's progress total, as a partial match:
+#   the progress node text is "<downloaded> / <total> (<percent>%)"
+#   with formatBytes (DownloadFormat.kt: "%.1f %s", MiB units), and
+#   the server reports Content-Length 1048576, so the total renders
+#   "1.0 MiB" inside "0 B / 1.0 MiB (0%)" (flow 09 pattern).
+#   Maestro text is a FULL-node regex (run 3, S-5), so the bare
+#   "1.0 MiB" never matches.
+#   ".*423\\.8 KiB.*" — the pdf's progress total, same pattern:
+#   433,994 bytes / 1024 = 423.8 KiB via formatBytes ("%.1f %s"),
+#   so the completed node reads "423.8 KiB / 423.8 KiB (100%)".
+#   CORRECTED from the brief's `.*424.*`: 433,994 bytes is 423.8
+#   KiB, not 424 KiB — "424" would never match (verified by
+#   computing formatBytes(433994) from DownloadFormat.kt).
+#   "Retry" — the FAILED row's button (detail_retry string,
+#   DownloadDetailScreen.kt:236-239; anchored "^Retry$" because
+#   BrowserScreen.kt also has a page-error "Retry" button).
+#   "^Back$" — the detail_back TextButton (top of the screen).
+# - NOT asserted (no fixed text exists to assert): the status line
+#   is the engine's status verbatim ("RUNNING" / "COMPLETED" /
+#   ...) — which one shows depends on timing, so no value is safe
+#   to assert; the live speed ("1.2 MiB/s") changes every second.
+#   The re-fail wait after Retry is WEAK BY NECESSITY, stated
+#   honestly: the row already shows "Failed" from the first
+#   failure, and the re-enqueue's QUEUED/RUNNING states are
+#   sub-second, so the wait cannot distinguish "re-failed" from
+#   "never left FAILED" — the proof that Retry was accepted is the
+#   tap landing on the enabled button + the detail staying intact
+#   + the row still present as FAILED after the round-trip.
+# - Battery prompt "Keep downloads running" (UX-21) is dismissed
+#   with "Later" if it appears (see flow 03).
+appId: com.dreamsofts.neodm
+name: H08 - Download detail hard - repeat open, failed retry, completed
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Download 1: 1MB.zip (same start as flow 03; it will FAIL with
+# LINK_EXPIRED after the 403 — the expected server block). ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://download.thinkbroadband.com/1MB.zip"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 60000
+- assertVisible: "1MB.zip"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "1MB.zip"
+    timeout: 120000
+- assertVisible: "1MB.zip"
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# Wait for the expected server-side failure before opening detail:
+# Retry only exists on a FAILED row.
+- extendedWaitUntil:
+    visible: "Failed"
+    timeout: 120000
+- assertVisible: "Failed"
+# --- Detail, opened THREE times with Back between each. ---
+# Every open must show the same name + host + total; repeat
+# navigation must not corrupt the screen.
+- tapOn: "1MB.zip"
+- extendedWaitUntil:
+    visible: "Host"
+    timeout: 30000
+- assertVisible: "1MB.zip"
+- assertVisible: "Host"
+- assertVisible: "download.thinkbroadband.com"
+- assertVisible:
+    text: ".*1\\.0 MiB.*"
+- assertVisible: "^Back$"
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+- tapOn: "1MB.zip"
+- extendedWaitUntil:
+    visible: "Host"
+    timeout: 30000
+- assertVisible: "1MB.zip"
+- assertVisible: "Host"
+- assertVisible: "download.thinkbroadband.com"
+- assertVisible:
+    text: ".*1\\.0 MiB.*"
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+- tapOn: "1MB.zip"
+- extendedWaitUntil:
+    visible: "Host"
+    timeout: 30000
+- assertVisible: "1MB.zip"
+- assertVisible: "Host"
+- assertVisible: "download.thinkbroadband.com"
+- assertVisible:
+    text: ".*1\\.0 MiB.*"
+# --- RETRY on the failed row (third open). ---
+# Hesitate first, like a user unsure whether to retry: the Retry
+# button must still be there on the third open. Retry re-enqueues
+# from scratch — NO editor opens (see header deviation note). The
+# detail must stay intact after the tap (name + Host still shown);
+# back on the list the row ends FAILED again (same server block).
+- tapOn:
+    text: "^Retry$"
+    label: "Retry the failed download (re-enqueues from scratch)"
+- waitForAnimationToEnd
+- assertVisible: "1MB.zip"
+- assertVisible: "Host"
+- assertVisible: "download.thinkbroadband.com"
+- tapOn:
+    text: "^Back$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Failed"
+    timeout: 120000
+- assertVisible: "Failed"
+- assertVisible: "1MB.zip"
+# --- Download 2: pdf.pdf, from a NEW tab so the omnibox is fresh. ---
+- tapOn:
+    text: "^Browser$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Browser menu$"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^New tab$"
+- waitForAnimationToEnd
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 120000
+- assertVisible: "pdf.pdf"
+# Wait for the pdf to complete (run-8 logcat: Started -> Completed
+# in ~0.4 s, so this is normally immediate).
+- extendedWaitUntil:
+    visible: "Done"
+    timeout: 120000
+- assertVisible: "Done"
+# Completed detail: name + host + the rendered total.
+- tapOn: "pdf.pdf"
+- extendedWaitUntil:
+    visible: "Host"
+    timeout: 30000
+- assertVisible: "pdf.pdf"
+- assertVisible: "Host"
+- assertVisible: "www.pdf995.com"
+- assertVisible:
+    text: ".*423\\.8 KiB.*"
+- assertVisible: "^Back$"
+- takeScreenshot: H08-download-detail-edge

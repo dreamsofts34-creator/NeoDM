@@ -1,0 +1,200 @@
+# NeoDM emulator HARD E2E — H13: storage with real files (non-empty state).
+#
+# HUMAN BEHAVIOR IT MODELS: a user downloads a file, then — wondering
+# where their space went — opens Settings → Download folder to check
+# how much storage downloads use and which files are the biggest.
+# Unlike normal flow 13 (empty state on a fresh install), this flow
+# creates a REAL completed download first, so the Storage screen is
+# exercised with a non-empty library.
+# BUG CLASS IT HUNTS: storage accounting that only works for the
+# empty state — a total that stays "0 B" after real files land, a
+# biggest-files list that never populates, or an auto-delete counter
+# that counts fresh files as old. Also the download→Storage
+# hand-off: a completed file that Storage cannot see at all.
+# DOES NOT PROVE: the "Choose folder…" system picker (never tapped —
+# it opens SYSTEM UI Maestro cannot drive, and granting a folder
+# would change the download destination for the rest of the run;
+# same gap as normal flow 13), duplicate detection, the auto-delete
+# confirm dialog (never reached — zero candidates, button disabled),
+# or storage accounting for files in a SAF-granted folder.
+#
+# INDEPENDENT — launches with clearState: true, dismisses onboarding,
+# and creates its own download from scratch; it assumes nothing
+# about any other hard flow. (H14/H15 later depend on THIS flow's
+# pdf.pdf — see their headers — but H13 itself depends on no one.)
+#
+# TARGET: https://www.pdf995.com/samples/pdf.pdf — HEAD 200,
+# Content-Type application/pdf, Content-Length 433994, ranged GET
+# 206 (re-verified by the normal-suite lane 2026-12-03; run 8
+# proved it end to end: `Completed: pdf.pdf`, 433,994 bytes).
+# ~424 KiB, well under the owner's ~1 MB test-file cap.
+#
+# SELECTORS (from source, not guessed):
+# - Editor dialog: title "Download", confirm "Start"
+#   (DownloadEditorDialog.kt — same as normal flows 03/08).
+#   Warn dialog if non-Wi-Fi: title "Use mobile data?", confirm
+#   "Download" (NeoDmApp.kt:372). Both handled as in flow 03.
+# - "Done" — the finished row's status label (DownloadsScreen.kt:
+#   line 397: `done -> "Done"`; default filter is All,
+#   NeoState.kt:786, so a finished row stays visible). The row
+#   action button's content description is also "Done" when
+#   finished (DownloadsScreen.kt:451). The wait below uses the
+#   180 s bound because ARM translation on the x86_64 emulator
+#   is slow; a 434 KiB file normally finishes in seconds.
+# - "Storage" — Storage screen title (StorageScreen.kt:
+#   R.string.storage_title = "Storage", headlineSmall).
+# - "Downloads use %1$s" — total line (StorageScreen.kt:95,
+#   R.string.storage_total_n; formatSize(433994) = "424.0 KiB",
+#   so the line reads "Downloads use 424.0 KiB" — asserted as
+#   regex ".*Downloads use.*" AND assertNotVisible
+#   "Downloads use 0 B", so the test fails if the total never
+#   moves off zero).
+# - "Biggest files" — section title (StorageScreen.kt:116,
+#   R.string.storage_biggest). Its rows render
+#   "%1$s — %2$s" (strings.xml: storage_file_row_n, e.g.
+#   "pdf.pdf — 424.0 KiB"), so asserting "pdf.pdf" proves the
+#   file is listed. The row sits in a LazyColumn — scrolled
+#   into view first (centerElement, S-6 pattern).
+# - "Auto-delete old files (0)" — action button with zero
+#   candidates (StorageScreen.kt:155, R.string.storage_
+#   autodelete_n). Candidates are completed downloads older
+#   than 30 days (AUTO_DELETE_AGE_MS = 30L * 24 * 60 * 60 * 1000,
+#   StorageScreen.kt:223; strings.xml: storage_autodelete_note:
+#   "Only completed downloads older than 30 days are listed.").
+#   The file downloaded minutes ago is fresh, so the count
+#   MUST still be 0 — a non-zero count here would mean the age
+#   rule is broken.
+# - "Download folder" — Settings row AND Storage section title
+#   (same anchored-tap pattern as normal flow 13: "^Download
+#   folder$" on the Settings list).
+# - "Default folder (Downloads)" — folder value with no SAF
+#   folder granted (StorageScreen.kt:
+#   R.string.storage_folder_default).
+appId: com.dreamsofts.neodm
+name: H13 - Storage with real files (non-empty state)
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+# Dismiss first-run onboarding (S-2, E2E run 2): every clearState
+# launch shows the Welcome overlay ("Welcome to NeoDM", Skip
+# bottom-left) — but the DataStore read that reveals it can take
+# tens of seconds on the slow emulator (observed pop-in 14-74 s
+# after launch), so WAIT for it to appear (up to 90 s) instead of
+# assuming it is there at launch, tap Skip, then wait until it is
+# gone before driving the app. Bounded, so a stuck overlay fails
+# the flow loudly instead of hanging.
+- extendedWaitUntil:
+    visible: "Welcome to NeoDM"
+    timeout: 90000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    notVisible: "Welcome to NeoDM"
+    timeout: 10000
+# --- Download pdf.pdf first (same start as normal flow 08). ---
+- tapOn: "Search Google or type URL"
+- inputText: "https://www.pdf995.com/samples/pdf.pdf"
+- pressKey: enter
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 60000
+- assertVisible: "pdf.pdf"
+# No hideKeyboard here: the editor no longer auto-focuses (F09 app
+# fix), so BACK would dismiss the dialog instead of hiding a keyboard.
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Start$"
+- waitForAnimationToEnd
+# CI-fix-31 (F12 hardening): the editor must actually be closed
+# before the flow drives on — wait for its "Start" button to
+# disappear (bounded 15 s, so a stuck or re-opened editor fails
+# loudly HERE instead of at a confusing downstream tap). "^Start$"
+# is editor-only here (no "Start" node on the browser/Downloads
+# screens; the warn dialog's confirm is "Download").
+- extendedWaitUntil:
+    notVisible: "^Start$"
+    timeout: 15000
+- waitForAnimationToEnd
+- assertNotVisible: "^Start$"
+# Warn-before-data dialog ("Use mobile data?") — appears ONLY if the
+# emulator's active transport is not Wi-Fi. Conditional per the
+# official Maestro conditions doc; skipped harmlessly otherwise.
+- runFlow:
+    when:
+      visible: "Use mobile data?"
+    commands:
+      - tapOn:
+          text: "^Download$"
+          label: "Confirm mobile-data download"
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Downloads$"
+- extendedWaitUntil:
+    visible: "pdf.pdf"
+    timeout: 120000
+- assertVisible: "pdf.pdf"
+# Battery-optimization prompt ("Keep downloads running") — appears
+# at most once per session while a download runs. Dismissed with
+# "Later" if it shows up.
+- runFlow:
+    when:
+      visible: "Keep downloads running"
+    commands:
+      - tapOn: "Later"
+- waitForAnimationToEnd
+# Wait for the download to actually FINISH: the row label flips to
+# "Done" (DownloadsScreen.kt:397; default filter All keeps the
+# finished row visible, NeoState.kt:786). 180 s bound for the slow
+# emulator; a stuck download fails loudly here, not at Storage.
+- extendedWaitUntil:
+    visible: "Done"
+    timeout: 180000
+- assertVisible: "Done"
+- assertVisible: "pdf.pdf"
+# --- Storage screen: the total must have moved off zero. ---
+- tapOn:
+    text: "^Settings$"
+- extendedWaitUntil:
+    visible: "DOWNLOADS"
+    timeout: 30000
+- assertVisible: "DOWNLOADS"
+# S-3 (E2E run 2): "Download folder" is the 9th DOWNLOADS row
+# (SettingsScreen.kt:143) — below the fold on the 320x640 screen
+# and not composed until scrolled into view. Scroll the Settings
+# list down to it before tapping. (Maestro tapOn does NOT scroll
+# to its target.)
+- scrollUntilVisible:
+    element: "Download folder"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    text: "^Download folder$"
+- extendedWaitUntil:
+    visible: "Storage"
+    timeout: 30000
+- assertVisible: "Storage"
+# The total line exists and is NO LONGER zero: the regex proves the
+# line renders, the notVisible proves the accounting moved.
+- assertVisible:
+    text: ".*Downloads use.*"
+- assertNotVisible: "Downloads use 0 B"
+- assertVisible: "Download folder"
+- assertVisible: "Default folder (Downloads)"
+- assertVisible: "Biggest files"
+# The completed file must be listed under Biggest files — scroll
+# the list into view first (S-6 pattern: centerElement).
+- scrollUntilVisible:
+    element: "pdf.pdf"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
+- assertVisible: "pdf.pdf"
+# Fresh file, not 30 days old: the auto-delete count stays 0.
+- assertVisible: "Auto-delete old files (0)"
+- pressKey: back
+- waitForAnimationToEnd
+- assertVisible: "DOWNLOADS"
+- takeScreenshot: H13-storage-real-files
