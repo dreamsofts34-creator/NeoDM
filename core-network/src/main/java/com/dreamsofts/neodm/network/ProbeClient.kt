@@ -27,10 +27,31 @@ data class ProbeResult(
     val rangeSupported: Boolean,
     /** Strong ETag only (no `W/` prefix). */
     val etag: String?,
-    /** `W/` ETag, diagnostics only — never a resume validator. */
+    /**
+     * `W/` ETag. An identity validator for resume decisions (RFC 9110
+     * §8.8.3 weak comparison: equal opaque tags mean the same file),
+     * but NEVER sent as `If-Range` — the transport sends the strong
+     * ETag else Last-Modified only (a weak validator must not gate a
+     * byte range). Engine-power fix 2026-12-05: the old
+     * "diagnostics-only, never a resume validator" rule treated a
+     * weak-ETag-only host as validator-less and restarted every
+     * resume from zero.
+     */
     val etagWeak: String?,
     /** Raw `Last-Modified` header. */
     val lastModified: String?,
+    /**
+     * Whole-file content hash, when the server sends one on a full-body
+     * (200) response: `X-Goog-Hash` (Google's `crc32c=`/`md5=` whole-file
+     * hash) else `Content-MD5`. A validator for resume decisions on
+     * hosts that send no ETag/Last-Modified (Google Drive
+     * video-download links send neither, only this hash — proven live
+     * 2026-12-05). Captured ONLY on 200: on a 206 the same header
+     * would describe the range, not the file, and comparing it
+     * against a stored whole-file hash would false-mismatch.
+     * Engine-power fix 2026-12-05.
+     */
+    val contentHash: String? = null,
     /** Sanitized file name. */
     val fileName: String,
     val mimeType: String?,

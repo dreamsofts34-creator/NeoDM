@@ -24,7 +24,9 @@ import okhttp3.Response
  * Size comes from `Content-Range: bytes 0-0/TOTAL` on a 206. A 200 to the
  * ranged GET → `rangeSupported = false`, size from `Content-Length` when
  * present, else null (stream mode, not an error). Strong ETag → `etag`,
- * `W/` ETag → `etagWeak` only. `Content-Type: text/html` → `isTrap = true`.
+ * `W/` ETag → `etagWeak` only. A 200 also captures a whole-file hash
+ * (`X-Goog-Hash` else `Content-MD5`) into `contentHash` — a 206 never
+ * does (a range hash is not a file hash). `Content-Type: text/html` → `isTrap = true`.
  * Self-signed/invalid TLS → `TLS_ERROR` with the default `X509TrustManager`
  * — no custom trust manager exists in Phase 1.
  */
@@ -189,6 +191,19 @@ class OkHttpProbeClient(
             etagHeader.startsWith("W/") -> null to etagHeader
             else -> etagHeader to null
         }
+        // Whole-file content hash — 200 ONLY. On a 206 the same
+        // header would describe the range, not the file (a range hash
+        // compared against a stored whole-file hash would
+        // false-mismatch on every resume). `X-Goog-Hash` is Google's
+        // whole-file hash (crc32c=/md5=); `Content-MD5` is the same
+        // idea on other hosts. Engine-power fix 2026-12-05: Google
+        // Drive video-download links send no ETag/Last-Modified —
+        // this hash is their only validator.
+        val contentHash = if (status == 200) {
+            res.header("X-Goog-Hash") ?: res.header("Content-MD5")
+        } else {
+            null
+        }
         val contentType = res.header("Content-Type")
         val mimeType = contentType?.substringBefore(';')?.trim()
         val isTrap = mimeType?.equals("text/html", ignoreCase = true) == true
@@ -201,6 +216,7 @@ class OkHttpProbeClient(
             etag = etag,
             etagWeak = etagWeak,
             lastModified = res.header("Last-Modified"),
+            contentHash = contentHash,
             fileName = fileName,
             mimeType = mimeType,
             isTrap = isTrap,

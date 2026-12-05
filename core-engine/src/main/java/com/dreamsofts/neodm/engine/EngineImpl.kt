@@ -1150,6 +1150,66 @@ class EngineImpl(
     }
 
     /**
+     * Resume identity model (engine-power fix 2026-12-05). The
+     * validators that prove a re-probed file is the SAME file the
+     * partial bytes belong to, in order:
+     *
+     * 1. Strong ETag (exact match).
+     * 2. Weak ETag (RFC 9110 §8.8.3 weak comparison — equal opaque
+     *    tags mean the same file). Identity ONLY: a weak ETag is
+     *    never sent as `If-Range` (the transport sends the strong
+     *    ETag else Last-Modified only), so this comparison never
+     *    touches the wire protocol. A `W/` tag compares against a
+     *    `W/` tag, a strong tag against a strong tag; a strong-vs-
+     *    weak pair with the same opaque tag also matches (the
+     *    opaque tag is what identifies the representation).
+     * 3. `Last-Modified` (exact match).
+     * 4. Whole-file content hash (`X-Goog-Hash` / `Content-MD5`,
+     *    captured on 200 responses only — see `ProbeResult`).
+     *    Google Drive video-download links send no ETag and no
+     *    Last-Modified — this hash is their only validator (proven
+     *    live 2026-12-05: the signed endpoint answers every ranged
+     *    GET with 200 and no validators except `X-Goog-Hash`).
+     *
+     * A mismatch on ANY validator both sides present proves the
+     * file changed → restart from zero. No validator on EITHER
+     * side → the resume is unsafe → restart from zero (the
+     * "never splice blindly" guard). At least one validator
+     * matching (and none mismatching) proves identity → resume
+     * from the durable offset, by range when the server honours
+     * it, by skipping the durable prefix when it answers 200
+     * (FR-026 refinement — the parallel path already skips on a
+     * 200 via `handleRangeIgnored`; the single-stream path is the
+     * only one that restarted).
+     */
+    private fun etagIdentity(etag: String?, etagWeak: String?): String? {
+        // The opaque tag, without the `W/` prefix: `W/"abc"` and
+        // `"abc"` are the same representation for identity purposes.
+        etag?.let { return it.trim().removePrefix("W/").removeSurrounding("\"") }
+        etagWeak?.let { return it.trim().removePrefix("W/").removeSurrounding("\"") }
+        return null
+    }
+
+    /** True when both sides present an ETag identity and they differ. */
+    private fun etagMismatch(
+        rowEtag: String?, rowEtagWeak: String?,
+        probeEtag: String?, probeEtagWeak: String?,
+    ): Boolean {
+        val row = etagIdentity(rowEtag, rowEtagWeak) ?: return false
+        val probe = etagIdentity(probeEtag, probeEtagWeak) ?: return false
+        return row != probe
+    }
+
+    /** True when the row carries at least one resume validator. */
+    private fun hasValidators(
+        etag: String?, etagWeak: String?, lastModified: String?, contentHash: String?,
+    ): Boolean = etag != null || etagWeak != null || lastModified != null || contentHash != null
+
+    /** True when both sides present a content hash and they differ. */
+    private fun contentHashMismatch(rowHash: String?, probeHash: String?): Boolean =
+        rowHash != null && probeHash != null && rowHash != probeHash
+
+    /**
      * Shared per-download progress state (T032a): throttles Progress
      * events to the checkpoint cadence across all segment workers.
      * `lastEmitMs` starts at run start, so the first periodic emit waits
@@ -3648,6 +3708,12 @@ class EngineImpl(
 
             var offset = trustedOffset(currentRow)
             var restartReason: String? = null
+            // Engine-power (2026-12-05): resume-by-skip — set below
+            // when the re-probe proves identity but the server
+            // answers 200 to a ranged request (no ranges). The
+            // transfer then discards the durable prefix instead of
+            // restarting from zero.
+            var resumeBySkipping = false
             if (offset > 0) {
                 // Safe resume: re-probe and compare validators before any byte is written.
                 val reprobe = probeFor(currentRow.finalUrl ?: currentRow.url, credentialFor(currentRow), proxyConfigFor(currentRow), row = currentRow)
@@ -3700,10 +3766,24 @@ class EngineImpl(
                 // carried into the decision, not the adopted values.
                 val rowEtagBefore = currentRow.etag
                 val rowLastModBefore = currentRow.lastModified
+                val rowWeakEtagBefore = currentRow.etagWeak
+                val rowHashBefore = currentRow.contentHash
                 when {
-                    currentRow.etag != null && reprobe.etag != currentRow.etag -> restartReason = "FILE_CHANGED"
-                    currentRow.etag == null && currentRow.lastModified != null &&
+                    // Engine-power (2026-12-05): the ETag comparison
+                    // is the identity model — strong or weak, either
+                    // side. A weak-only host previously fell through
+                    // to the no-validator arm and restarted every
+                    // resume.
+                    etagMismatch(currentRow.etag, currentRow.etagWeak, reprobe.etag, reprobe.etagWeak) ->
+                        restartReason = "FILE_CHANGED"
+                    currentRow.lastModified != null &&
                         reprobe.lastModified != currentRow.lastModified -> restartReason = "FILE_CHANGED"
+                    // Engine-power (2026-12-05): the content-hash
+                    // comparison — the only validator Google Drive
+                    // video-download links send. A hash both sides
+                    // present that differs proves the file changed.
+                    contentHashMismatch(currentRow.contentHash, reprobe.contentHash) ->
+                        restartReason = "FILE_CHANGED"
                     // Follow-up fix 2026-11-27 (SC-9.1): FTP(S) has no
                     // ETag/Last-Modified by design — resume safety rests
                     // on the probe's SIZE (FtpTransport doc, FR-903). A
@@ -3740,17 +3820,22 @@ class EngineImpl(
                     // so the restart stands (RESUME_UNSAFE_NO_VALIDATOR).
                     // That is the "never splice blindly" guard, kept
                     // as an explicit test (ResumeTest, both-null leg).
-                    currentRow.etag == null && currentRow.lastModified == null -> {
+                    // Engine-power (2026-12-05): the guard now covers
+                    // all four validators — weak ETag and content hash
+                    // included — and adoption stores all four.
+                    !hasValidators(currentRow.etag, currentRow.etagWeak, currentRow.lastModified, currentRow.contentHash) -> {
                         if (reprobe.totalBytes != null && currentRow.totalBytes != null &&
                             reprobe.totalBytes != currentRow.totalBytes
                         ) {
                             restartReason = "FILE_CHANGED"
-                        } else if (reprobe.etag == null && reprobe.lastModified == null) {
+                        } else if (!hasValidators(reprobe.etag, reprobe.etagWeak, reprobe.lastModified, reprobe.contentHash)) {
                             restartReason = "RESUME_UNSAFE_NO_VALIDATOR"
                         } else {
                             val adopted = currentRow.copy(
                                 etag = reprobe.etag,
+                                etagWeak = reprobe.etagWeak,
                                 lastModified = reprobe.lastModified,
+                                contentHash = reprobe.contentHash,
                                 updatedAt = nowMs(),
                             )
                             repository.update(adopted)
@@ -3758,15 +3843,35 @@ class EngineImpl(
                         }
                     }
                 }
+                // Engine-power (2026-12-05): identity proven but the
+                // server honours no ranges — the transfer skips the
+                // durable prefix of the 200 body instead of
+                // restarting. Decided here so the A4 line below
+                // names it; applied in downloadAttempt.
+                resumeBySkipping = restartReason == null && !reprobe.rangeSupported
                 // CI-fix-38 (A4): the resume re-probe decision — the
                 // validators on both sides and whether the resume
                 // proceeds from the durable offset or restarts.
                 healLog.logDiagnostic(
                     "NeoDM/download",
-                    "Resume re-probe id=$id offset=$offset rowEtag=${if (rowEtagBefore != null) "present" else "absent"} rowLastMod=${if (rowLastModBefore != null) "present" else "absent"} reprobeEtag=${if (reprobe.etag != null) "present" else "absent"} reprobeLastMod=${if (reprobe.lastModified != null) "present" else "absent"} reprobeTotal=${reprobe.totalBytes} decision=${restartReason?.let { "RESTART:$it" } ?: "RESUME"}",
+                    "Resume re-probe id=$id offset=$offset rowEtag=${if (rowEtagBefore != null) "present" else "absent"} rowWeakEtag=${if (rowWeakEtagBefore != null) "present" else "absent"} rowLastMod=${if (rowLastModBefore != null) "present" else "absent"} rowHash=${if (rowHashBefore != null) "present" else "absent"} reprobeEtag=${if (reprobe.etag != null) "present" else "absent"} reprobeWeakEtag=${if (reprobe.etagWeak != null) "present" else "absent"} reprobeLastMod=${if (reprobe.lastModified != null) "present" else "absent"} reprobeHash=${if (reprobe.contentHash != null) "present" else "absent"} reprobeTotal=${reprobe.totalBytes} rangeSupported=${reprobe.rangeSupported} decision=${restartReason?.let { "RESTART:$it" } ?: if (resumeBySkipping) "RESUME_BY_SKIP" else "RESUME"}",
                 )
                 if (restartReason != null) {
-                    restartDownload(currentRow, reason = restartReason)
+                    // Engine-power (2026-12-05): pass the re-probe —
+                    // the restart refreshes the stored validators
+                    // (etagWeak/contentHash included) from it. Without
+                    // the probe the row kept its STALE validators, so
+                    // the next resume compared the old hash against
+                    // the server's new one and restarted from zero
+                    // AGAIN, forever. The parallel path already passes
+                    // its probe (runParallel, :4055/:4153); the inline
+                    // path must match. The returned row MUST be kept:
+                    // downloadAttempt's commitRow/checkpoint writes
+                    // the in-memory row back, so a discarded return
+                    // would clobber the fresh validators with the
+                    // stale ones (parent gate: the hash-change leg
+                    // kept the old hash until this assignment landed).
+                    currentRow = restartDownload(currentRow, probe = reprobe, reason = restartReason)
                     offset = 0
                 } else {
                     // CI-fix-38 (Fix 4a): the re-probe proved ranges
@@ -3791,7 +3896,7 @@ class EngineImpl(
             // releases it.
             val buffer = pool.acquire()
             val outcome = try {
-                downloadAttempt(currentRow, offset, handle, buffer)
+                downloadAttempt(currentRow, offset, handle, buffer, resumeBySkipping)
             } finally {
                 pool.release(buffer)
             }
@@ -5395,6 +5500,19 @@ class EngineImpl(
         ) {
             return SegmentAttemptOutcome.FileChanged(probe)
         }
+        // Engine-power (2026-12-05): the identity model extended —
+        // weak ETag and content hash, the same validators the resume
+        // re-probes use. The two checks above stay (a vanished strong
+        // validator is still a change on this path); these add the
+        // comparisons the old subset missed, so a segment's 200
+        // answers the same "same file?" question as a single-stream
+        // 200.
+        if (etagMismatch(row.etag, row.etagWeak, probe.etag, probe.etagWeak)) {
+            return SegmentAttemptOutcome.FileChanged(probe)
+        }
+        if (contentHashMismatch(row.contentHash, probe.contentHash)) {
+            return SegmentAttemptOutcome.FileChanged(probe)
+        }
         return fetchSegmentSlice(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)
     }
 
@@ -6106,10 +6224,11 @@ class EngineImpl(
      * inner decision; the vocabulary matches C4's parallel log.
      */
     private suspend fun reProbeForResume(row: DownloadEntity): ReprobeDecision {
-        val hadValidators = row.etag != null || row.lastModified != null
+        val hadValidators = hasValidators(row.etag, row.etagWeak, row.lastModified, row.contentHash)
         val decision = reProbeForResumeInner(row)
         val after = runCatching { repository.get(row.id) }.getOrNull()
-        val adopted = !hadValidators && (after?.etag != null || after?.lastModified != null)
+        val adopted = !hadValidators && after != null &&
+            hasValidators(after.etag, after.etagWeak, after.lastModified, after.contentHash)
         healLog.logDiagnostic(
             "NeoDM/download",
             "Resume re-probe id=${row.id} decision=${reprobeDecisionLabel(decision)} adoptedValidators=$adopted",
@@ -6153,9 +6272,18 @@ class EngineImpl(
         // portal page — park, never restart or fail on a portal answer.
         if (reprobe.isTrap && !isHtmlExpected(row)) return ReprobeDecision.Portal
         when {
-            row.etag != null && reprobe.etag != row.etag -> return ReprobeDecision.Restart(reprobe)
-            row.etag == null && row.lastModified != null &&
+            // Engine-power (2026-12-05): the ETag comparison is the
+            // identity model — strong or weak, either side.
+            etagMismatch(row.etag, row.etagWeak, reprobe.etag, reprobe.etagWeak) ->
+                return ReprobeDecision.Restart(reprobe)
+            row.lastModified != null &&
                 reprobe.lastModified != row.lastModified -> return ReprobeDecision.Restart(reprobe)
+            // Engine-power (2026-12-05): the content-hash comparison
+            // — the only validator Google Drive video-download links
+            // send. A hash both sides present that differs proves the
+            // file changed.
+            contentHashMismatch(row.contentHash, reprobe.contentHash) ->
+                return ReprobeDecision.Restart(reprobe)
             // Follow-up fix 2026-11-27 (SC-12.2): a recovery-seeded row
             // has no validators to compare — restarting the whole
             // download would re-fetch bytes already on disk (the
@@ -6170,14 +6298,19 @@ class EngineImpl(
             // download restarts from zero (RESUME_UNSAFE_NO_VALIDATOR),
             // mirroring the single-stream inline re-probe. The two
             // paths must never disagree on this guard again.
-            row.etag == null && row.lastModified == null -> {
-                if (reprobe.etag == null && reprobe.lastModified == null) {
+            // Engine-power (2026-12-05): the guard now covers all
+            // four validators — weak ETag and content hash included
+            // — and adoption stores all four.
+            !hasValidators(row.etag, row.etagWeak, row.lastModified, row.contentHash) -> {
+                if (!hasValidators(reprobe.etag, reprobe.etagWeak, reprobe.lastModified, reprobe.contentHash)) {
                     return ReprobeDecision.Restart(reprobe, "RESUME_UNSAFE_NO_VALIDATOR")
                 }
                 repository.update(
                     row.copy(
                         etag = reprobe.etag,
+                        etagWeak = reprobe.etagWeak,
                         lastModified = reprobe.lastModified,
+                        contentHash = reprobe.contentHash,
                         updatedAt = nowMs(),
                     ),
                 )
@@ -7041,6 +7174,12 @@ class EngineImpl(
             etag = probe.etag,
             etagWeak = probe.etagWeak,
             lastModified = probe.lastModified,
+            contentHash = probe.contentHash,
+            // Engine-power (2026-12-05): `acceptRanges` is the probe's
+            // verdict, not a default — it was never written by this
+            // path, so the row always read "no ranges" even when the
+            // probe had proven them.
+            acceptRanges = probe.rangeSupported,
             // Spec 025 §9 (gap fix 2026-12-03, Gap 17): the
             // filename precedence is override → probe → the
             // listener's Content-Disposition → the probe's
@@ -7229,6 +7368,16 @@ class EngineImpl(
          * allocates one itself.
          */
         buffer: ByteArray,
+        /**
+         * Engine-power (2026-12-05): resume-by-skip — the re-probe
+         * proved identity (A4 decision RESUME_BY_SKIP) but the
+         * server honours no ranges, so a ranged request answers 200.
+         * The read loop then discards the first `offset` bytes of
+         * the body and writes the rest, instead of restarting from
+         * zero. False by default (fresh downloads, range-proven
+         * resumes).
+         */
+        resumeBySkipping: Boolean = false,
     ): AttemptOutcome {
         if (faultHooks?.throwInWorker == true) {
             throw RuntimeException("injected: worker fault")
@@ -7298,6 +7447,12 @@ class EngineImpl(
         }
         val segmentId = repository.getSegments(id).firstOrNull()?.id
         var downloaded = offset
+        // Engine-power (2026-12-05): the resume-by-skip remainder —
+        // set in the 200 branch below, ONLY when the server actually
+        // answered 200 to the ranged request. A 206 body starts AT
+        // the offset, so it must never be skipped (discarding it
+        // would corrupt the file); the flag stays 0 on that path.
+        var skipRemaining = 0L
         var lastCheckpointMs = nowMs()
         var lastCheckpointBytes = offset
         var progressBytes = offset
@@ -7375,7 +7530,9 @@ class EngineImpl(
                 // requested range, the status, and the Content-Range
                 // the server answered with. A resume from the durable
                 // offset proves itself here (206 + matching start);
-                // a 200 here is the range-ignored restart below.
+                // a 200 here is the range-ignored case below — a
+                // restart when identity is unproven, a skip when the
+                // re-probe proved it (RESUME_BY_SKIP).
                 val contentRangeHeader = conn.header("Content-Range")
                 healLog.logDiagnostic(
                     "NeoDM/transfer",
@@ -7436,15 +7593,44 @@ class EngineImpl(
                         return AttemptOutcome.Terminal(ErrorClassifier.reasonForStatus(status))
                     }
                     status == 200 && offset > 0 -> {
-                        // 200 to a ranged resume: discard the partial file, restart from zero (FR-026).
-                        // CI-fix-38 (A5): the range-ignored restart, named
-                        // on the diagnostic sink so a resume-from-zero is
-                        // attributable to the server ignoring the range.
-                        healLog.logDiagnostic(
-                            "NeoDM/transfer",
-                            "Range ignored id=$id offset=$offset action=RESTART_FROM_ZERO",
-                        )
-                        return AttemptOutcome.RestartFromZero("RANGE_IGNORED")
+                        if (resumeBySkipping) {
+                            // Engine-power (2026-12-05): resume-by-skip
+                            // (FR-026 refinement) — the re-probe proved
+                            // identity (A4 decision RESUME_BY_SKIP) but
+                            // the server ignores the range and answers
+                            // 200 with the whole file. The read loop
+                            // below discards the first `offset` bytes
+                            // of the body and writes the rest — the
+                            // durable prefix is kept, not re-fetched.
+                            // The declared length still guards the
+                            // skip: a 200 body whose Content-Length
+                            // disagrees with the row is a changed file,
+                            // not the same one (restart, never splice).
+                            val declared = conn.header("Content-Length")?.toLongOrNull()
+                            if (declared != null && row.totalBytes != null && declared != row.totalBytes) {
+                                healLog.logDiagnostic(
+                                    "NeoDM/transfer",
+                                    "Skip aborted id=$id offset=$offset declaredLength=$declared totalBytes=${row.totalBytes}",
+                                )
+                                return AttemptOutcome.RestartFromZero("FILE_CHANGED")
+                            }
+                            skipRemaining = offset
+                            healLog.logDiagnostic(
+                                "NeoDM/transfer",
+                                "Resume by skip id=$id offset=$offset status=200",
+                            )
+                            // Fall through to the read loop — no return.
+                        } else {
+                            // 200 to a ranged resume: discard the partial file, restart from zero (FR-026).
+                            // CI-fix-38 (A5): the range-ignored restart, named
+                            // on the diagnostic sink so a resume-from-zero is
+                            // attributable to the server ignoring the range.
+                            healLog.logDiagnostic(
+                                "NeoDM/transfer",
+                                "Range ignored id=$id offset=$offset action=RESTART_FROM_ZERO",
+                            )
+                            return AttemptOutcome.RestartFromZero("RANGE_IGNORED")
+                        }
                     }
                     status == 206 && offset > 0 -> {
                         val start = parseRangeStart(conn.header("Content-Range"))
@@ -7557,37 +7743,75 @@ class EngineImpl(
                     }
                     if (read == -1) break
                     handle.lastByteAtMs = nowMs()
-                    try {
-                        writer.write(buffer, read, downloaded)
-                    } catch (e: IOException) {
-                        if (isOutOfSpace(e)) {
-                            // FR-015: checkpoint the bytes that landed
-                            // before the failing write first, then stop.
-                            checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)
-                            return AttemptOutcome.Paused("OUT_OF_SPACE")
+                    // Engine-power (2026-12-05): resume-by-skip — the
+                    // server answered 200 to a ranged resume, so this
+                    // chunk starts at byte 0 of the file, not at the
+                    // offset. Discard the chunk's overlap with the
+                    // durable prefix and write only the tail past the
+                    // offset (4-arg write: the tail starts at
+                    // `writeOffset` inside the buffer). A whole chunk
+                    // inside the prefix writes nothing — the
+                    // checkpoint/progress ticks below run only on
+                    // bytes that actually landed.
+                    var writeOffset = 0
+                    var writeLen = read
+                    if (skipRemaining > 0) {
+                        val skip = minOf(read.toLong(), skipRemaining)
+                        skipRemaining -= skip
+                        writeOffset = skip.toInt()
+                        writeLen = read - writeOffset
+                    }
+                    if (writeLen > 0) {
+                        try {
+                            // 4-arg write: bytes[writeOffset..writeOffset+writeLen)
+                            // at file offset `downloaded`.
+                            writer.write(buffer, writeOffset, writeLen, downloaded)
+                        } catch (e: IOException) {
+                            if (isOutOfSpace(e)) {
+                                // FR-015: checkpoint the bytes that landed
+                                // before the failing write first, then stop.
+                                checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)
+                                return AttemptOutcome.Paused("OUT_OF_SPACE")
+                            }
+                            return AttemptOutcome.Retryable(ErrorClassifier.reasonForException(e), null, null)
                         }
-                        return AttemptOutcome.Retryable(ErrorClassifier.reasonForException(e), null, null)
-                    }
-                    downloaded += read
-                    val now = nowMs()
-                    if (now - lastCheckpointMs >= deviceProfile.checkpointIntervalMs ||
-                        downloaded - lastCheckpointBytes >= checkpointBytesThreshold
-                    ) {
-                        // Phase 8.1: the tick goes through the download's
-                        // coordinator (see the segment path's tick).
-                        if (!checkpointCoordinator.checkpoint(segmentId, downloaded, now)) {
-                            return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                        downloaded += writeLen
+                        val now = nowMs()
+                        if (now - lastCheckpointMs >= deviceProfile.checkpointIntervalMs ||
+                            downloaded - lastCheckpointBytes >= checkpointBytesThreshold
+                        ) {
+                            // Phase 8.1: the tick goes through the download's
+                            // coordinator (see the segment path's tick).
+                            if (!checkpointCoordinator.checkpoint(segmentId, downloaded, now)) {
+                                return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                            }
+                            lastCheckpointMs = now
+                            lastCheckpointBytes = downloaded
                         }
-                        lastCheckpointMs = now
-                        lastCheckpointBytes = downloaded
+                        if (now - progressAtMs >= deviceProfile.progressTickIntervalMs) {
+                            val elapsed = (now - progressAtMs).coerceAtLeast(1)
+                            val bps = (downloaded - progressBytes) * 1_000 / elapsed
+                            emit(id, DownloadEvent.Progress(downloaded, row.totalBytes, bps))
+                            progressBytes = downloaded
+                            progressAtMs = now
+                        }
                     }
-                    if (now - progressAtMs >= deviceProfile.progressTickIntervalMs) {
-                        val elapsed = (now - progressAtMs).coerceAtLeast(1)
-                        val bps = (downloaded - progressBytes) * 1_000 / elapsed
-                        emit(id, DownloadEvent.Progress(downloaded, row.totalBytes, bps))
-                        progressBytes = downloaded
-                        progressAtMs = now
+                }
+                // Engine-power (2026-12-05): the 200 body ended before
+                // the durable prefix was consumed — the server sent
+                // fewer bytes than the offset it was asked to skip.
+                // Nothing was written past the offset, so the part is
+                // intact; retry (the next attempt re-probes and skips
+                // again). Never complete short, never restart.
+                if (skipRemaining > 0) {
+                    if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
+                        return AttemptOutcome.Paused("CHECKPOINT_FAILED")
                     }
+                    healLog.logDiagnostic(
+                        "NeoDM/transfer",
+                        "Skip shortfall id=$id offset=$offset remaining=$skipRemaining",
+                    )
+                    return AttemptOutcome.Retryable("TRUNCATED_BODY", null, null)
                 }
                 // EOF: a short read never completes (FR-019 size check).
                 // Commit the durable offset first, so the retry resumes
@@ -7740,6 +7964,7 @@ class EngineImpl(
                 etag = probe.etag,
                 etagWeak = probe.etagWeak,
                 lastModified = probe.lastModified,
+                contentHash = probe.contentHash,
                 mimeType = probe.mimeType,
             )
         }

@@ -2116,9 +2116,16 @@ class EngineHarnessTest {
     }
 
     @Test
-    fun `200 response to a ranged resume discards the partial and restarts from zero`() = runBlocking {
+    fun `200 response to a ranged resume skips the durable prefix when identity is proven`() = runBlocking {
         // "no-range" answers every request — including a ranged resume —
-        // with a 200 and the full body.
+        // with a 200 and the full body. Engine-power (2026-12-05): the
+        // row carries one segment, so the resume takes the single-stream
+        // path; its strong ETag + Last-Modified match the server's, so
+        // identity is proven and the 200 body is consumed by skipping
+        // the durable prefix instead of discarding it and re-fetching
+        // with a plain GET (the pre-skip behaviour this test used to
+        // pin). The durable 256 KiB is kept, the file completes with
+        // the generation-1 hash, and no plain GET ever happens.
         val id = insertCraftedRow(
             status = DownloadStatus.PAUSED,
             segmentState = SegmentState.RUNNING,
@@ -2138,8 +2145,15 @@ class EngineHarnessTest {
         val ranged200Index = entries.indexOfFirst { it.range != null && it.status == 200 }
         assertTrue("a ranged request must have been answered 200", ranged200Index >= 0)
         assertTrue(
-            "the partial must have been discarded and the file re-fetched with a plain GET after the 200",
-            entries.drop(ranged200Index + 1).any { it.range == null },
+            "the skip must consume the 200 body — no plain GET re-fetch after the 200",
+            entries.none { it.range == null },
+        )
+        val intervals = entries.mapNotNull { parseRangeInterval(it.range) }
+            .filterNot { it.first == 0L && it.second == 0L } // the re-probe
+        assertEquals("exactly one transfer range after the resume", 1, intervals.size)
+        assertEquals(
+            "the transfer must start at the checkpointed offset",
+            256 * 1024L, intervals[0].first,
         )
     }
 
@@ -2274,6 +2288,10 @@ class EngineHarnessTest {
                     etag = null,
                     etagWeak = null,
                     lastModified = null,
+                    // Engine-power (2026-12-05): the strip covers all
+                    // four validators — the 206 probe carries no hash
+                    // anyway, but the guard must not depend on that.
+                    contentHash = null,
                 )
         }
         val stripKit = EngineTestKit(server, probeClientOverride = strippingProbe)
@@ -2307,6 +2325,7 @@ class EngineHarnessTest {
             )
             assertTrue("no validator may be adopted from a validator-less re-probe", row.etag == null)
             assertTrue("no last-modified may be adopted from a validator-less re-probe", row.lastModified == null)
+            assertTrue("no content hash may be adopted from a validator-less re-probe", row.contentHash == null)
         } finally {
             stripKit.close()
         }

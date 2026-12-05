@@ -83,6 +83,7 @@ class ResumeTest {
         etag: String? = strongEtag(generation),
         etagWeak: String? = null,
         lastModified: String? = this.lastModified,
+        contentHash: String? = null,
         useKit: EngineTestKit = kit,
     ): Long {
         // CI-20: same startup-reconcile seeding race the CI-54/CI-2 lanes
@@ -109,6 +110,7 @@ class ResumeTest {
                 etag = etag,
                 etagWeak = etagWeak,
                 lastModified = lastModified,
+                contentHash = contentHash,
                 transferKind = TransferKind.RANGE,
                 status = DownloadStatus.PAUSED,
                 partPath = "",
@@ -267,14 +269,124 @@ class ResumeTest {
         )
     }
 
+    /**
+     * Engine-power (2026-12-05): a 200 to a ranged resume SKIPS the
+     * durable prefix instead of restarting from zero — when the
+     * re-probe proved identity (the range-200 server sends a strong
+     * ETag + Last-Modified). The old leg asserted the restart (FR-026
+     * as written); the restart now stands only when identity is
+     * UNPROVEN (see the both-null guard leg below). Fails pre-fix
+     * (the transfer restarts from zero, sending an un-ranged
+     * request), passes post-fix (one ranged transfer, RESUME_BY_SKIP
+     * on the diagnostic sink).
+     */
     @Test
-    fun `200 to a ranged resume discards the partial file and restarts from zero`() = runBlocking {
-        val id = insertPausedRow("range-200", half)
+    fun `200 to a ranged resume skips the durable prefix when identity is proven`() = runBlocking {
+        val lines = mutableListOf<String>()
+        val skipKit = EngineTestKit(server, logcatRecorder = { _, message -> lines.add(message) })
+        try {
+            val id = insertPausedRow("range-200", half, useKit = skipKit)
+            val logBefore = server.log().size
+            skipKit.engine.resume(id)
+            awaitStatus(id, DownloadStatus.COMPLETED, useKit = skipKit)
+            val row = skipKit.repository.get(id)!!
+            assertEquals(server.expectedHash(1), row.actualHash)
+            assertEquals(server.fileSize(), row.downloadedBytes)
+            // No byte re-fetched: no request without a Range (a restart
+            // from zero would send one), and the single transfer range
+            // starts at the checkpointed offset.
+            val entries = server.log().drop(logBefore)
+                .filter { it.path.endsWith("/range-200/file.bin") }
+            assertTrue("skip-resume must never fetch from zero", entries.none { it.range == null })
+            val intervals = entries.mapNotNull { parseRangeInterval(it.range) }
+                .filterNot { it.first == 0L && it.second == 0L } // the re-probe
+            assertEquals("exactly one transfer range after the resume", 1, intervals.size)
+            assertEquals("the transfer must start at the checkpointed offset", half, intervals[0].first)
+            assertTrue("the A4 line must name the skip decision", lines.any { it.contains("RESUME_BY_SKIP") })
+        } finally {
+            skipKit.close()
+        }
+    }
+
+    /**
+     * Engine-power (2026-12-05): the phone bug — a host that answers
+     * every ranged GET with 200 and sends no ETag/Last-Modified,
+     * only `X-Goog-Hash` (Google Drive video-download links, proven
+     * live 2026-12-05). The row carries the hash from the enqueue
+     * probe; the resume re-probe compares it, proves identity, and
+     * the transfer skips the durable prefix instead of restarting
+     * from zero. Fails pre-fix (no contentHash anywhere → both-null
+     * → RESUME_UNSAFE_NO_VALIDATOR → un-ranged restart).
+     */
+    @Test
+    fun `range-ignored resume with matching content hash skips the durable prefix`() = runBlocking {
+        val lines = mutableListOf<String>()
+        val skipKit = EngineTestKit(server, logcatRecorder = { _, message -> lines.add(message) })
+        try {
+            val id = insertPausedRow(
+                "range-ignored", half,
+                etag = null, lastModified = null,
+                contentHash = FakeHarness.RANGE_IGNORED_CONTENT_HASH,
+                useKit = skipKit,
+            )
+            val logBefore = server.log().size
+            skipKit.engine.resume(id)
+            awaitStatus(id, DownloadStatus.COMPLETED, useKit = skipKit)
+            val row = skipKit.repository.get(id)!!
+            assertEquals(server.expectedHash(1), row.actualHash)
+            assertEquals(server.fileSize(), row.downloadedBytes)
+            assertEquals(
+                "the hash survives the resume",
+                FakeHarness.RANGE_IGNORED_CONTENT_HASH, row.contentHash,
+            )
+            val entries = server.log().drop(logBefore)
+                .filter { it.path.endsWith("/range-ignored/file.bin") }
+            assertTrue("skip-resume must never fetch from zero", entries.none { it.range == null })
+            val intervals = entries.mapNotNull { parseRangeInterval(it.range) }
+                .filterNot { it.first == 0L && it.second == 0L } // the re-probe
+            assertEquals("exactly one transfer range after the resume", 1, intervals.size)
+            assertEquals("the transfer must start at the checkpointed offset", half, intervals[0].first)
+            assertTrue("the A4 line must name the skip decision", lines.any { it.contains("RESUME_BY_SKIP") })
+            assertTrue("the A5 line must name the skip", lines.any { it.contains("Resume by skip") })
+        } finally {
+            skipKit.close()
+        }
+    }
+
+    /**
+     * Engine-power (2026-12-05): the same host, but the stored hash
+     * no longer matches the server's — the file changed. The resume
+     * MUST restart from zero (FILE_CHANGED) and adopt the server's
+     * fresh hash, so the next resume compares against the new file.
+     * The restart passes the re-probe to `restartDownload`, so the
+     * adopted hash lands on the row (a restart that kept the stale
+     * hash would restart from zero on EVERY later resume too).
+     */
+    @Test
+    fun `range-ignored resume restarts when the content hash changes`() = runBlocking {
+        val id = insertPausedRow(
+            "range-ignored", half,
+            etag = null, lastModified = null,
+            contentHash = "crc32c=AAAAAAAAAAAAAAAAAAAAAA==",
+        )
+        val logBefore = server.log().size
         kit.engine.resume(id)
         awaitStatus(id, DownloadStatus.COMPLETED)
         val row = kit.repository.get(id)!!
         assertEquals(server.expectedHash(1), row.actualHash)
         assertEquals(server.fileSize(), row.downloadedBytes)
+        // The hash mismatch proved a changed file — the restart
+        // re-downloaded from zero and adopted the server's hash.
+        assertTrue(
+            "a changed file must restart from zero",
+            server.log().drop(logBefore).any {
+                it.path.endsWith("/range-ignored/file.bin") && it.range == null
+            },
+        )
+        assertEquals(
+            "the restart must adopt the server's fresh hash",
+            FakeHarness.RANGE_IGNORED_CONTENT_HASH, row.contentHash,
+        )
     }
 
     @Test
@@ -345,7 +457,10 @@ class ResumeTest {
      * ETag/Last-Modified, so no scenario can produce this case —
      * the leg strips the validators with a decorating probe client
      * (same seam as ResumeHarnessTest's decoy probe), leaving the
-     * server, the row and the transfer untouched.
+     * server, the row and the transfer untouched. Engine-power
+     * (2026-12-05): the strip covers all four validators — weak
+     * ETag and content hash included — and the leg asserts none of
+     * them is ever adopted.
      */
     @Test
     fun `no-validator resume restarts from zero when the re-probe also returns no validators`() = runBlocking {
@@ -356,6 +471,7 @@ class ResumeTest {
                     etag = null,
                     etagWeak = null,
                     lastModified = null,
+                    contentHash = null,
                 )
         }
         val stripKit = EngineTestKit(server, probeClientOverride = strippingProbe)
@@ -380,28 +496,59 @@ class ResumeTest {
             )
             assertTrue("no validator may be adopted from a validator-less re-probe", row.etag == null)
             assertTrue("no last-modified may be adopted from a validator-less re-probe", row.lastModified == null)
+            assertTrue("no content hash may be adopted from a validator-less re-probe", row.contentHash == null)
         } finally {
             stripKit.close()
         }
     }
 
+    /**
+     * Engine-power (2026-12-05): a weak ETag IS an identity
+     * validator (RFC 9110 §8.8.3 weak comparison — equal opaque tags
+     * mean the same file), not diagnostics-only. The decorating probe
+     * strips Last-Modified so the weak ETag is the ONLY validator on
+     * both sides: pre-fix the resume restarted (the no-validator arm
+     * saw no strong ETag and no Last-Modified); post-fix it resumes
+     * from the offset by range. The weak value is never sent as
+     * `If-Range` — the transport sends the strong ETag else
+     * Last-Modified only, so no request carries a `W/` If-Range.
+     */
     @Test
-    fun `weak etag is never a resume validator - last-modified validates instead`() = runBlocking {
-        val probe = kit.probeClient.probe(server.url("weak-etag"))
-        assertNull("weak ETag must not be stored as a strong validator", probe.etag)
-        assertTrue("weak ETag is diagnostics-only", probe.etagWeak?.startsWith("W/") == true)
-
-        val id = insertPausedRow(
-            "weak-etag", half, etag = null, etagWeak = probe.etagWeak,
-        )
-        kit.engine.resume(id)
-        awaitStatus(id, DownloadStatus.COMPLETED)
-        val row = kit.repository.get(id)!!
-        assertEquals(server.expectedHash(1), row.actualHash)
-        // No request ever carried a W/ value as If-Range.
-        assertTrue(
-            server.log().none { it.ifRange?.startsWith("W/") == true },
-        )
+    fun `weak etag validates resume identity when it is the only validator`() = runBlocking {
+        val realProbe = OkHttpProbeClient(OkHttpClient.Builder().followRedirects(false).build())
+        val weakOnlyProbe = object : ProbeClient {
+            override suspend fun probe(url: String, headers: Map<String, String>) =
+                realProbe.probe(url, headers).copy(lastModified = null)
+        }
+        val weakKit = EngineTestKit(server, probeClientOverride = weakOnlyProbe)
+        try {
+            val probe = weakKit.probeClient.probe(server.url("weak-etag"))
+            assertNull("weak ETag must not be stored as a strong validator", probe.etag)
+            assertTrue("weak ETag is recorded", probe.etagWeak?.startsWith("W/") == true)
+            val id = insertPausedRow(
+                "weak-etag", half, etag = null, etagWeak = probe.etagWeak, lastModified = null,
+                useKit = weakKit,
+            )
+            val logBefore = server.log().size
+            weakKit.engine.resume(id)
+            awaitStatus(id, DownloadStatus.COMPLETED, useKit = weakKit)
+            val row = weakKit.repository.get(id)!!
+            assertEquals(server.expectedHash(1), row.actualHash)
+            assertEquals(server.fileSize(), row.downloadedBytes)
+            // Resumed from the offset, never from zero.
+            assertTrue(
+                "weak-etag resume must never fetch from zero",
+                server.log().drop(logBefore).none {
+                    it.path.endsWith("/weak-etag/file.bin") && it.range == null
+                },
+            )
+            // No request ever carried a W/ value as If-Range.
+            assertTrue(
+                server.log().none { it.ifRange?.startsWith("W/") == true },
+            )
+        } finally {
+            weakKit.close()
+        }
     }
 
     @Test

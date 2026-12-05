@@ -65,6 +65,65 @@ class HealLogTest {
         log.log("core-engine", "STALL_DETECTED", "RECYCLE_CONNECTION", "RECOVERED")
     }
 
+    // ---- Engine-power (2026-12-05): the export sink ----
+
+    @Test
+    fun `diagnostic lines reach the export sink as well as logcat`() {
+        val logcatLines = mutableListOf<Pair<String, String>>()
+        val exportedLines = mutableListOf<Pair<String, String>>()
+        val log = HealLog(
+            sink = null,
+            logcat = { tag, message -> logcatLines.add(tag to message) },
+            exportLog = { tag, message -> exportedLines.add(tag to message) },
+        )
+        log.logDiagnostic("NeoDM/download", "resume id=1 offset=524288 decision=RESUME_BY_SKIP")
+
+        assertEquals(listOf("NeoDM/download" to "resume id=1 offset=524288 decision=RESUME_BY_SKIP"), logcatLines)
+        assertEquals(listOf("NeoDM/download" to "resume id=1 offset=524288 decision=RESUME_BY_SKIP"), exportedLines)
+    }
+
+    @Test
+    fun `a throwing export sink never blocks logcat or the caller`() {
+        val logcatLines = mutableListOf<String>()
+        val log = HealLog(
+            sink = null,
+            logcat = { _, message -> logcatLines.add(message) },
+            exportLog = { _, _ -> throw IllegalStateException("injected: export down") },
+        )
+        log.logDiagnostic("NeoDM/download", "resume id=1 offset=524288 decision=RESUME_BY_SKIP")
+
+        assertEquals(listOf("resume id=1 offset=524288 decision=RESUME_BY_SKIP"), logcatLines)
+    }
+
+    @Test
+    fun `a throwing logcat never blocks the export sink`() {
+        val exportedLines = mutableListOf<String>()
+        val log = HealLog(
+            sink = null,
+            logcat = { _, _ -> throw IllegalStateException("injected: logcat down") },
+            exportLog = { _, message -> exportedLines.add(message) },
+        )
+        log.logDiagnostic("NeoDM/download", "resume id=1 offset=524288 decision=RESUME_BY_SKIP")
+
+        assertEquals(listOf("resume id=1 offset=524288 decision=RESUME_BY_SKIP"), exportedLines)
+    }
+
+    @Test
+    fun `export lines are redacted like logcat lines`() {
+        val exportedLines = mutableListOf<String>()
+        val log = HealLog(
+            sink = null,
+            logcat = null,
+            exportLog = { _, message -> exportedLines.add(message) },
+        )
+        log.logDiagnostic("NeoDM/download", "probe https://example.test/f.bin?token=abc123 status=200")
+
+        assertEquals(1, exportedLines.size)
+        assertFalse(exportedLines[0].contains("example.test"))
+        assertFalse(exportedLines[0].contains("abc123"))
+        assertTrue(exportedLines[0].contains("[redacted-url]"))
+    }
+
     @Test
     fun `urls and credential parameters are redacted at write time`() {
         val redacted = HealLog.redact(

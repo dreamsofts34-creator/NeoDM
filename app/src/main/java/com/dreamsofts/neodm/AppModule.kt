@@ -58,8 +58,10 @@ import com.dreamsofts.neodm.browser.CaptureSink
 import com.dreamsofts.neodm.data.EngineSettings
 import com.dreamsofts.neodm.network.DohResolver
 import com.dreamsofts.neodm.presence.AppPresenceProvider
+import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.runtime.BrowserUserAgentProvider
 import com.dreamsofts.neodm.runtime.HealLog
+import com.dreamsofts.neodm.runtime.HealLogExportSink
 import com.dreamsofts.neodm.runtime.PresenceProvider
 import dagger.Binds
 import dagger.Module
@@ -143,6 +145,20 @@ abstract class AppModule {
     abstract fun bindCaptureSink(bridge: BrowserBridge): CaptureSink
 
     companion object {
+        /**
+         * Engine-power (2026-12-05): the heal-log export sink — every
+         * redacted diagnostic line (pause/resume offsets, Range/206 vs
+         * 200, segment plan, multithreading decision) ALSO goes to
+         * NeoLog, so the owner's Debug export carries it. Logcat alone
+         * never reached him (phone verdict #4: the export had no
+         * engine lines at all). NeoLog is thread-safe and the export
+         * includes every buffered entry.
+         */
+        @Provides
+        @Singleton
+        fun provideHealLogExportSink(): HealLogExportSink =
+            HealLogExportSink { tag, message -> NeoLog.i(tag, message) }
+
         /** Rung-1 host selection (T073): UIDT on API 34+, dataSync FGS below. */
         @Provides
         @Singleton

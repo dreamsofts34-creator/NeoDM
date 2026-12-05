@@ -92,6 +92,40 @@ class ProbeHarnessTest {
     }
 
     @Test
+    fun `range-ignored probe captures the whole-file hash as its only validator`() = runBlocking {
+        // Engine-power (2026-12-05): the Google Drive video-download
+        // host sends no ETag, no Last-Modified, no Accept-Ranges —
+        // only `X-Goog-Hash`. The probe must capture it, or the
+        // resume has no identity to compare and restarts from zero.
+        if (isRealHarness()) {
+            // The real harness does not implement this scenario.
+            return@runBlocking
+        }
+        val result = probe.probe(server.url("range-ignored"))
+        assertNull(result.failureReason)
+        assertFalse(result.rangeSupported)
+        assertEquals(server.fileSize(), result.totalBytes)
+        assertNull(result.etag)
+        assertNull(result.etagWeak)
+        assertNull(result.lastModified)
+        assertEquals(FakeHarness.RANGE_IGNORED_CONTENT_HASH, result.contentHash)
+    }
+
+    @Test
+    fun `a 206 never captures a content hash`() = runBlocking {
+        // Engine-power (2026-12-05): the 206 carries an `X-Goog-Hash`
+        // for the RANGE it serves (see FakeHarness.RANGE_CONTENT_HASH).
+        // A range hash is not a file hash — capturing it would
+        // false-mismatch every resume against the stored whole-file
+        // hash. Fails pre-fix (the guard is the `status == 200`
+        // condition in buildResult), passes post-fix.
+        val result = probe.probe(server.url("range-ok"))
+        assertNull(result.failureReason)
+        assertTrue(result.rangeSupported)
+        assertNull(result.contentHash)
+    }
+
+    @Test
     fun `redirect-chain is followed with a recorded trail`() = runBlocking {
         val result = probe.probe(server.url("redirect-chain"))
         if (isRealHarness()) {

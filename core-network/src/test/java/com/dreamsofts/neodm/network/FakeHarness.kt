@@ -122,6 +122,26 @@ class FakeHarness(
 ) : ScenarioServer {
 
     companion object {
+        /**
+         * Engine-power (2026-12-05): the whole-file hash the
+         * `"range-ignored"` scenario serves as its only validator
+         * (`X-Goog-Hash: crc32c=...`, mirroring Google Drive's
+         * video-download links). Same value as the engine harness —
+         * keep the two in sync.
+         */
+        const val RANGE_IGNORED_CONTENT_HASH = "crc32c=ZmFrZS1jcmMzMmM="
+
+        /**
+         * Engine-power (2026-12-05): the hash a 206 response carries
+         * for the RANGE it serves (not the whole file). The probe
+         * must never capture it as `contentHash` — a range hash
+         * compared against a stored whole-file hash would
+         * false-mismatch every resume. Deliberately different from
+         * [RANGE_IGNORED_CONTENT_HASH] so a captured range hash is
+         * visibly wrong.
+         */
+        const val RANGE_CONTENT_HASH = "crc32c=cmFuZ2UtaGFzaA=="
+
         fun deterministicByte(offset: Long, generation: Int): Byte =
             ((offset + generation - 1) % 256).toByte()
 
@@ -260,6 +280,12 @@ class FakeHarness(
                 }
             }
             "range-200" -> serveFull(exchange, method, path, range, ifRange, acceptRanges = "bytes")
+            // Engine-power (2026-12-05): the Google Drive
+            // video-download host, as proven live — every request
+            // answers 200 with the whole file, no ETag, no
+            // Last-Modified, no Accept-Ranges, only `X-Goog-Hash` as
+            // a validator.
+            "range-ignored" -> serveRangeIgnored(exchange, method, path, range, ifRange)
             "out-of-range-416" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
             "truncated-body" -> {
                 if (range != null) serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
@@ -369,6 +395,11 @@ class FakeHarness(
         }
         val (start, end) = parsed
         headers["Content-Range"] = "bytes $start-$end/$size"
+        // Engine-power (2026-12-05): the 206 carries a hash for the
+        // RANGE it serves — the probe must not capture it (see
+        // RANGE_CONTENT_HASH). A server that hashes ranges is real;
+        // the whole-file hash lives on 200s only.
+        headers["X-Goog-Hash"] = RANGE_CONTENT_HASH
         val slice = deterministicBytes(size, generation).copyOfRange(start.toInt(), (end + 1).toInt())
         serveBody(exchange, method, path, range, ifRange, headers, 206, slice, throttle, chunked)
     }
@@ -414,6 +445,29 @@ class FakeHarness(
         serveBody(
             exchange, method, path, range, ifRange,
             fileHeaders(1, weak = false, acceptRanges = acceptRanges),
+            200, deterministicBytes(size, 1), null, false,
+        )
+    }
+
+    /**
+     * Engine-power (2026-12-05): the range-ignoring host — 200 with
+     * the whole file on every request, no ETag, no Last-Modified, no
+     * Accept-Ranges, only the `X-Goog-Hash` whole-file hash. The
+     * probe must capture the hash on the 200 (and never on a 206).
+     */
+    private fun serveRangeIgnored(
+        exchange: HttpExchange,
+        method: String,
+        path: String,
+        range: String?,
+        ifRange: String?,
+    ) {
+        serveBody(
+            exchange, method, path, range, ifRange,
+            mapOf(
+                "X-Goog-Hash" to RANGE_IGNORED_CONTENT_HASH,
+                "Content-Type" to "application/octet-stream",
+            ),
             200, deterministicBytes(size, 1), null, false,
         )
     }

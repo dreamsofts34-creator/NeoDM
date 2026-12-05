@@ -40,7 +40,14 @@ data class DownloadEntity(
     val totalBytes: Long? = null,
     /** Strong ETag only (no `W/` prefix). Null = none. */
     val etag: String? = null,
-    /** Weak ETag as received, diagnostics only; never a resume validator. */
+    /**
+     * Weak ETag as received. An identity validator for resume
+     * decisions (RFC 9110 §8.8.3 weak comparison), never sent as
+     * `If-Range`. Engine-power fix 2026-12-05: the old
+     * "diagnostics-only, never a resume validator" rule treated a
+     * weak-ETag-only host as validator-less and restarted every
+     * resume from zero.
+     */
     val etagWeak: String? = null,
     /** Raw `Last-Modified` header value (HTTP-date string). */
     val lastModified: String? = null,
@@ -374,4 +381,13 @@ data class DownloadEntity(
     val createdAt: Long,
     /** Epoch ms; updated on every status change. */
     val updatedAt: Long,
+    /**
+     * Whole-file content hash from the probe (`X-Goog-Hash` else
+     * `Content-MD5`, 200 responses only). Identity validator for
+     * resume decisions on hosts that send no ETag/Last-Modified —
+     * Google Drive video-download links send neither, only this hash.
+     * NULL = the probe saw no hash (unknown identity). Added in
+     * schema v7 (`MIGRATION_6_7`). Engine-power fix 2026-12-05.
+     */
+    val contentHash: String? = null,
 )

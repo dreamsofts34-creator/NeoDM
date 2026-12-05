@@ -36,8 +36,10 @@ import org.junit.Test
  *
  * Against live harness scenarios: `dropped-connection`,
  * `reset-connection`, `mid-download-change` (ETag flip → restart, never
- * splice), `weak-etag` (weak ETag never validates resume), `range-200`,
- * `out-of-range-416`. The harness request log (`/__harness/log`) proves
+ * splice), `weak-etag` (weak ETag validates resume identity, never sent
+ * as If-Range), `range-200`, `range-ignored` (200-only host with an
+ * `X-Goog-Hash` as its sole validator → resume by skipping the durable
+ * prefix), `out-of-range-416`. The harness request log (`/__harness/log`) proves
  * no byte range is fetched twice on an unchanged-file resume.
  *
  * Runs against the embedded fake harness by default; against the real
@@ -877,14 +879,17 @@ class ResumeHarnessTest {
     }
 
     @Test
-    fun `weak-etag download completes - weak etag never validates resume`() = runBlocking {
+    fun `weak-etag download completes - weak etag is recorded as an identity validator`() = runBlocking {
         val id = kit.engine.enqueue(EnqueueRequest(server.url("weak-etag")))
         awaitStatus(id, DownloadStatus.COMPLETED)
         val row = kit.repository.get(id)!!
         assertEquals(server.expectedHash(1), row.actualHash)
         assertEquals(server.fileSize(), row.downloadedBytes)
         assertTrue("row must carry no strong ETag", row.etag == null)
-        assertTrue("weak ETag is diagnostics-only", row.etagWeak?.startsWith("W/") == true)
+        // Engine-power (2026-12-05): the weak ETag is an identity
+        // validator (RFC 9110 §8.8.3), not diagnostics-only — a
+        // weak-only resume compares it. It is never SENT as If-Range.
+        assertTrue("weak ETag is recorded", row.etagWeak?.startsWith("W/") == true)
         assertTrue(
             "no request may carry a W/ value as If-Range",
             server.log().none { it.ifRange?.startsWith("W/") == true },
@@ -892,13 +897,18 @@ class ResumeHarnessTest {
     }
 
     @Test
-    fun `range-200 download completes by restarting from zero when range is ignored`() = runBlocking {
+    fun `range-200 download completes in stream mode when range is ignored`() = runBlocking {
         val id = kit.engine.enqueue(EnqueueRequest(server.url("range-200")))
         awaitStatus(id, DownloadStatus.COMPLETED)
         val row = kit.repository.get(id)!!
         assertEquals(server.expectedHash(1), row.actualHash)
         assertEquals(server.fileSize(), row.downloadedBytes)
         assertTrue("probe must have found no range support", row.transferKind.name == "STREAM")
+        // Engine-power (2026-12-05): the row carries the strong
+        // validators the resume-by-skip path compares on a later
+        // pause/resume (ResumeTest pins the skip itself).
+        assertTrue("row must carry the strong ETag", row.etag != null)
+        assertTrue("row must carry Last-Modified", row.lastModified != null)
     }
 
     @Test
@@ -1028,8 +1038,19 @@ class ResumeHarnessTest {
      * range (200) and the download restarts from zero and completes.
      * The "Range ignored" diagnostic line is the observable record.
      */
+    /**
+     * Engine-power (2026-12-05): the single-stream mirror of the
+     * parallel segment-slice behaviour — a STREAM resume against a
+     * range-ignoring server SKIPS the durable prefix instead of
+     * restarting from zero, when the re-probe proved identity (the
+     * no-range server sends a matching strong ETag + Last-Modified).
+     * The old leg asserted the range-ignored restart (FR-026 as
+     * written); the restart now stands only when identity is
+     * UNPROVEN. Fails pre-fix (the transfer restarts from zero and
+     * logs RESTART_FROM_ZERO), passes post-fix (RESUME_BY_SKIP).
+     */
     @Test
-    fun `stream resume against a range-ignoring server restarts from zero and completes`() = runBlocking {
+    fun `stream resume against a range-ignoring server skips the durable prefix and completes`() = runBlocking {
         val diagnostics = Collections.synchronizedList(mutableListOf<String>())
         val diagKit = EngineTestKit(server, logcatRecorder = { tag, msg -> diagnostics.add("$tag $msg") })
         try {
@@ -1068,14 +1089,31 @@ class ResumeHarnessTest {
                     state = SegmentState.PENDING,
                 ),
             )
+            val logBefore = server.log().size
             diagKit.engine.resume(id)
             awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000, useKit = diagKit)
             val row = diagKit.repository.get(id)!!
             assertEquals(server.expectedHash(1), row.actualHash)
             assertEquals(total, row.downloadedBytes)
             assertTrue(
-                "the 200-to-ranged resume must log the range-ignored restart, got $diagnostics",
-                diagnostics.any { it.contains("Range ignored") && it.contains("action=RESTART_FROM_ZERO") },
+                "the 200-to-ranged resume must log the skip decision, got $diagnostics",
+                diagnostics.any { it.contains("RESUME_BY_SKIP") },
+            )
+            assertTrue(
+                "the transfer must log the skip, got $diagnostics",
+                diagnostics.any { it.contains("Resume by skip") },
+            )
+            assertTrue(
+                "no restart from zero may be logged for a proven resume, got $diagnostics",
+                diagnostics.none { it.contains("action=RESTART_FROM_ZERO") },
+            )
+            // No byte re-fetched: the re-probe and the transfer are
+            // both ranged — a restart from zero would send an
+            // un-ranged request.
+            assertTrue(
+                "skip-resume must never fetch from zero",
+                server.log().drop(logBefore).filter { it.path.endsWith("/no-range/file.bin") }
+                    .none { it.range == null },
             )
         } finally {
             diagKit.close()

@@ -11,6 +11,24 @@ fun interface HealLogSink {
 }
 
 /**
+ * Sink for redacted diagnostic lines into the app's exportable log
+ * (NeoLog). `:core-runtime` cannot depend on `:app`, so the binding
+ * is an Optional following the existing `Optional<HealLogSink>` +
+ * `RuntimeOptionalModule @BindsOptionalOf` pattern — `:app`'s
+ * `AppModule` provides the sink (`NeoLog.i`), `:core-runtime` only
+ * declares it. Engine-power fix 2026-12-05: `logDiagnostic` used to
+ * write to logcat ONLY, so the CI-fix-38 A/B/C advanced logs (pause
+ * offset, Range/206 vs 200, segment plan, multithreading decision)
+ * never reached the owner's Debug export — the phone log proved it
+ * (verdict #4: the export had no engine lines at all). The export
+ * sink closes that gap: every diagnostic line now lands in NeoLog
+ * (buffer + rotating file + export) as well as logcat.
+ */
+fun interface HealLogExportSink {
+    fun export(tag: String, message: String)
+}
+
+/**
  * Redacted ring-buffer writer (data-model.md `heal_log`, FR-039,
  * FR-1208, FR-1210).
  *
@@ -35,12 +53,25 @@ fun interface HealLogSink {
  * plain lambda (not `android.util.Log`) so the engine stays JVM-safe:
  * unit tests pass null and the call no-ops. Production wires it to
  * `Log.i` in [com.dreamsofts.neodm.runtime.RuntimeModule].
+ *
+ * Engine-power (2026-12-05): [exportLog] is the same lines into the
+ * app's exportable log (production `:app` → NeoLog). Logcat alone was
+ * not enough — the owner's phone Debug export contains only NeoLog
+ * lines, so the CI-fix-38 A/B/C diagnostics never reached him.
+ * Same plain-lambda shape, same never-throws contract.
  */
 class HealLog(
     /** Null in tests / before the database exists: writes are dropped, never crash. */
     private val sink: HealLogSink?,
     /** Null in tests: diagnostic lines are dropped, never crash. */
     private val logcat: ((tag: String, message: String) -> Unit)? = null,
+    /**
+     * Null in tests / before the app binds it: diagnostic lines go to
+     * logcat only. When bound (`:app` → NeoLog), every diagnostic
+     * line is ALSO written to the exportable log. Engine-power fix
+     * 2026-12-05.
+     */
+    private val exportLog: ((tag: String, message: String) -> Unit)? = null,
 ) {
     suspend fun log(module: String, event: String, action: String?, outcome: String?) {
         val target = sink ?: return
@@ -52,17 +83,32 @@ class HealLog(
     }
 
     /**
-     * A redacted diagnostic line to logcat only (never Room): HTTP
-     * status + UA presence, never URLs, cookies, or tokens. Callers
-     * must already have redacted the message; this is a second
-     * [redact] pass as defence in depth. Never throws.
+     * A redacted diagnostic line to logcat AND to the exportable log
+     * (when the export sink is bound — production `:app` → NeoLog,
+     * so the owner's Debug export carries the engine's pause/resume
+     * offsets, Range/206 vs 200, segment plan and multithreading
+     * decision). Never Room. Callers must already have redacted the
+     * message; this is a second [redact] pass as defence in depth.
+     * Each target is guarded separately: a throwing logcat never
+     * blocks the export, a throwing export never blocks logcat.
+     * Never throws.
      */
     fun logDiagnostic(tag: String, message: String) {
-        val target = logcat ?: return
-        try {
-            target(tag, redact(message))
-        } catch (_: Exception) {
-            // Diagnostic logging never throws.
+        if (logcat == null && exportLog == null) return
+        val safe = redact(message)
+        logcat?.let { target ->
+            try {
+                target(tag, safe)
+            } catch (_: Exception) {
+                // Diagnostic logging never throws.
+            }
+        }
+        exportLog?.let { target ->
+            try {
+                target(tag, safe)
+            } catch (_: Exception) {
+                // Diagnostic logging never throws.
+            }
         }
     }
 

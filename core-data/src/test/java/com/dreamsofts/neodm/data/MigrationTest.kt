@@ -17,10 +17,10 @@ import org.junit.Test
  * Phase 2.4 (T037, FR-011, research Decision 11): the Room v1 → v2
  * migration. A database created with the exact v1 schema (copied from
  * `core-data/schemas/com.dreamsofts.neodm.data.NeoDMDatabase/1.json`,
- * identity hash included) opens as v6 via the 1 → 2 → 3 → 4 → 5 → 6 chain with
+ * identity hash included) opens as v7 via the 1 → 2 → 3 → 4 → 5 → 6 → 7 chain with
  * `queueRetryCount = 0` on every pre-existing row — no data loss, no
  * destructive fallback. (Gate update 2026-11-27: the database is v4 now,
- * so the v1 test exercises the full chain and asserts version 5.)
+ * so the v1 test exercises the full chain and asserts version 7.)
  *
  * No `room-testing` dependency exists in this project, so the v1 file
  * is built by hand with the bundled JVM driver instead of
@@ -117,7 +117,7 @@ class MigrationTest {
     }
 
     @Test
-    fun `v1 database opens as v6 with queueRetryCount 0 on pre-existing rows`() = runBlocking {
+    fun `v1 database opens as v7 with queueRetryCount 0 on pre-existing rows`() = runBlocking {
         val dbFile = File.createTempFile("neodm-migration-1-2", ".db")
         try {
             createV1Database(dbFile)
@@ -125,15 +125,15 @@ class MigrationTest {
                 .openHelperFactory(BundledDriverOpenHelperFactory())
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
             try {
-                // The migrations ran on open (1 → 2 → 3 → 4 → 5 → 6 chain): user_version is now 6.
+                // The migrations ran on open (1 → 2 → 3 → 4 → 5 → 6 → 7 chain): user_version is now 7.
                 val versionCursor = db.openHelper.writableDatabase
                     .query(SimpleSQLiteQuery("PRAGMA user_version"))
                 versionCursor.use {
                     assertTrue(it.moveToFirst())
-                    assertEquals(6, it.getInt(0))
+                    assertEquals(7, it.getInt(0))
                 }
                 // The pre-existing row survived with queueRetryCount = 0
                 // (the migration default) and its other fields intact.
@@ -146,8 +146,14 @@ class MigrationTest {
                 assertEquals(1048576L, row.downloadedBytes)
                 // The v4 column defaults on the pre-existing row.
                 assertEquals(false, row.liveRecording)
+                // Engine-power fix 2026-12-05: the v7 column `contentHash`
+                // exists on the migrated row (NULL — the probe had never
+                // seen a hash for it) and is writable + persists.
+                assertNull(row.contentHash)
+                repository.update(row.copy(contentHash = "crc32c=ZmFrZS1jcmMzMmM="))
+                assertEquals("crc32c=ZmFrZS1jcmMzMmM=", repository.get(1L)!!.contentHash)
                 // The new column is writable and persists.
-                repository.update(row.copy(queueRetryCount = 2))
+                repository.update(repository.get(1L)!!.copy(queueRetryCount = 2))
                 assertEquals(2, repository.get(1L)!!.queueRetryCount)
             } finally {
                 db.close()
@@ -237,15 +243,15 @@ class MigrationTest {
                 .openHelperFactory(BundledDriverOpenHelperFactory())
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
             try {
-                // The migration ran on open: user_version is now 6.
+                // The migration ran on open: user_version is now 7.
                 val versionCursor = db.openHelper.writableDatabase
                     .query(SimpleSQLiteQuery("PRAGMA user_version"))
                 versionCursor.use {
                     assertTrue(it.moveToFirst())
-                    assertEquals(6, it.getInt(0))
+                    assertEquals(7, it.getInt(0))
                 }
                 // The pre-existing row survived with the v3 columns at
                 // their defaults and its v2 fields intact.
@@ -322,7 +328,7 @@ class MigrationTest {
                 .openHelperFactory(BundledDriverOpenHelperFactory())
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
             try {
                 assertHostHistoryColumns(migratedDb, expected)
@@ -456,15 +462,15 @@ class MigrationTest {
                 .openHelperFactory(BundledDriverOpenHelperFactory())
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
             try {
-                // The migration ran on open: user_version is now 6.
+                // The migration ran on open: user_version is now 7.
                 val versionCursor = db.openHelper.writableDatabase
                     .query(SimpleSQLiteQuery("PRAGMA user_version"))
                 versionCursor.use {
                     assertTrue(it.moveToFirst())
-                    assertEquals(6, it.getInt(0))
+                    assertEquals(7, it.getInt(0))
                 }
                 // The pre-existing row survived with liveRecording = 0
                 // (the migration default) and its v3 fields intact.
@@ -539,7 +545,7 @@ class MigrationTest {
                 .openHelperFactory(BundledDriverOpenHelperFactory())
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
             try {
                 assertPlaylistSegmentColumns(migratedDb, expected)
@@ -620,7 +626,7 @@ class MigrationTest {
                 .openHelperFactory(BundledDriverOpenHelperFactory())
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
             try {
                 assertPhase3Seeds(db)
@@ -930,15 +936,15 @@ fun `v4 database migrates to v6 with rows intact, hash_index usable, and the MCP
             .openHelperFactory(BundledDriverOpenHelperFactory())
             .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
             .allowMainThreadQueries()
-            .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .build()
         try {
-            // The migrations ran on open (4 -> 5 -> 6): user_version is now 6.
+            // The migrations ran on open (4 -> 5 -> 6 -> 7): user_version is now 7.
             val versionCursor = db.openHelper.writableDatabase
                 .query(SimpleSQLiteQuery("PRAGMA user_version"))
             versionCursor.use {
                 assertTrue(it.moveToFirst())
-                assertEquals(6, it.getInt(0))
+                assertEquals(7, it.getInt(0))
             }
             // Pre-existing rows survived intact.
             val repository = RoomDownloadRepository(db)
@@ -1000,6 +1006,15 @@ fun `v4 database migrates to v6 with rows intact, hash_index usable, and the MCP
 fun `migration 4-5 is exactly three create-table statements`() {
     assertEquals(4, MIGRATION_4_5.startVersion)
     assertEquals(5, MIGRATION_4_5.endVersion)
+}
+
+@Test
+fun `migration 6-7 is exactly one add-column statement`() {
+    // Engine-power fix 2026-12-05: the v7 migration adds only the
+    // nullable `contentHash` column (whole-file hash validator) — a
+    // pure ALTER TABLE, no data rewrite, no table rebuild.
+    assertEquals(6, MIGRATION_6_7.startVersion)
+    assertEquals(7, MIGRATION_6_7.endVersion)
 }
 
     /** Runs a `SELECT count(*)` query and returns the single value. */

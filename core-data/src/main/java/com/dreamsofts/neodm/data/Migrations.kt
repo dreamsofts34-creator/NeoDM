@@ -409,6 +409,25 @@ val MIGRATION_5_6: Migration = object : Migration(5, 6) {
 }
 
 /**
+ * **v6 → v7 (engine-power fix, 2026-12-05):** one new `downloads`
+ * column — `contentHash TEXT` (nullable, no default). The whole-file
+ * content hash the probe captures on a 200 response (`X-Goog-Hash`
+ * else `Content-MD5`): the identity validator for resume decisions
+ * on hosts that send no ETag/Last-Modified (Google Drive
+ * video-download links send neither, only this hash — proven live
+ * 2026-12-05). Existing rows get NULL (unknown identity — the next
+ * resume re-probe fills it), so the migration is a single
+ * `ALTER TABLE`. The schema JSON for v7 is
+ * `schemas/.../NeoDMDatabase/7.json` (Room regenerates the
+ * identityHash at compile time).
+ */
+val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE downloads ADD COLUMN contentHash TEXT")
+    }
+}
+
+/**
  * Phase 3 reference-data seeds (T009): the two built-in queues and the
  * six built-in categories (data-model.md §1.1). Main is inserted first,
  * so the migration's backfill resolves it by name, never by a hardcoded

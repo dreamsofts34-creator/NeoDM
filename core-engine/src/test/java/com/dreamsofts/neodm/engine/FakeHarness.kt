@@ -371,6 +371,15 @@ class FakeHarness(
 ) : ScenarioServer {
 
     companion object {
+        /**
+         * Engine-power (2026-12-05): the whole-file hash the
+         * `"range-ignored"` scenario serves as its only validator
+         * (`X-Goog-Hash: crc32c=...`, mirroring Google Drive's
+         * video-download links). An opaque fixed string — the engine
+         * compares it for identity, never decodes it.
+         */
+        const val RANGE_IGNORED_CONTENT_HASH = "crc32c=ZmFrZS1jcmMzMmM="
+
         fun deterministicByte(offset: Long, generation: Int): Byte =
             ((offset + generation - 1) % 256).toByte()
 
@@ -671,6 +680,13 @@ class FakeHarness(
                 }
             }
             "range-200" -> serveFull(exchange, method, path, range, ifRange, acceptRanges = "bytes")
+            // Engine-power (2026-12-05): the Google Drive
+            // video-download host, as proven live — every request
+            // answers 200 with the whole file, no ETag, no
+            // Last-Modified, no Accept-Ranges, only `X-Goog-Hash` as
+            // a validator. The engine must resume by skipping the
+            // durable prefix, never restart from zero.
+            "range-ignored" -> serveRangeIgnored(exchange, method, path, range, ifRange)
             "out-of-range-416" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
             "truncated-body" -> {
                 if (range != null) serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
@@ -948,6 +964,30 @@ class FakeHarness(
         serveBody(
             exchange, method, path, range, ifRange,
             fileHeaders(1, weak = false, acceptRanges = acceptRanges),
+            200, deterministicBytes(size, 1), null, false,
+        )
+    }
+
+    /**
+     * Engine-power (2026-12-05): the range-ignoring host — 200 with
+     * the whole file on every request, no ETag, no Last-Modified, no
+     * Accept-Ranges, only the `X-Goog-Hash` whole-file hash. The
+     * probe captures the hash on the 200; the resume re-probe
+     * compares it; the transfer skips the durable prefix.
+     */
+    private fun serveRangeIgnored(
+        exchange: HttpExchange,
+        method: String,
+        path: String,
+        range: String?,
+        ifRange: String?,
+    ) {
+        serveBody(
+            exchange, method, path, range, ifRange,
+            mapOf(
+                "X-Goog-Hash" to RANGE_IGNORED_CONTENT_HASH,
+                "Content-Type" to "application/octet-stream",
+            ),
             200, deterministicBytes(size, 1), null, false,
         )
     }

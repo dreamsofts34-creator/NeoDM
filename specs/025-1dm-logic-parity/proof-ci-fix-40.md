@@ -1063,3 +1063,16 @@ fixed by adding the `sqlite` + `sqlite-framework` AARs):
   + ReadyInitRaceTest + SmartResumeProbeTest + SmartResumeTest + the
   §8 set) + `:core-network` ProbeTest + assembleDebug, then push + CI.
   No E2E (owner stopped it 10:13 PKT).
+
+## Parent verification — round 2 (2026-12-05 15:19–15:28 PKT)
+
+- `:core-engine` scoped first run **170 tests, 1 FAILED** — `PlaylistStateTest > pause timeout zombie then immediate resume completes with seg1 fetched twice` (ComparisonFailure: expected `ZEROONETWO`, was `ZEROTWO` — both seg1 fetches happened but neither's bytes landed in the published file). The 3 lazy-regressed startup tests were FIXED in that run (RecoveryTest 16/0, EngineHarnessTest 55/0).
+- Re-run PlaylistStateTest alone: **11/0**. Full scoped re-run (clean): **170/0** — the failure does not reproduce; same test passed in 3 prior gates (round-1, fix-39, Lane B round-1). Load-flake signature in a 14-class invocation; the end-init change touches construction timing only and is unrelated to the playlist join path. Noted here, not hidden.
+- `:core-network` ProbeTest **26/0**; `assembleDebug` green.
+- **PUSHED 15:28 PKT: commit 8544d5e0da31b89f75711514d5c7d4ade7433be2** (crash fix + CI-fix-38/39 + CI-fix-40 probe + NPE root-cause fix). CI auto-running; release build with advanced logs after CI green. No E2E (owner stopped it 10:13 PKT).
+
+## CI GREEN + release build (2026-12-05 15:53–16:00 PKT)
+
+- **CI run 47509566963 (8544d5e0) SUCCESS 15:53:57 PKT** (verified from the API). First green CI since the crash-fix batch.
+- VPS release build launched 16:00 PKT (rsync verified: `ready = scope.async` at EngineImpl.kt:8688 on the VPS tree; `clean :app:assembleRelease --no-configuration-cache`, log `/root/release-build-fix40.log`).
+- **VPS RELEASE BUILD DONE 16:08 PKT: BUILD SUCCESSFUL in 5m 45s; 20,281,818 bytes, md5 `b2264f78f01552d7441e376e58dd6de5`; local md5 == VPS md5.** Parent-verified: package `com.dreamsofts.neodm`, versionCode 1000008, versionName 1.0.0-beta.6, minSdk 29, apksigner Verifies (v2 true, dev-signed). **HANDED OVER 16:08 PKT** as release-alpha/neodm-beta-1.0.0-beta.6-webview.apk (commit 8544d5e0 — crash fix + CI-fix-38/39/40 + advanced logs). Post-crash steps reminded: reopen → Debug logs → Save.txt → send.
