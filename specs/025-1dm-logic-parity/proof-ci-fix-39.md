@@ -114,3 +114,10 @@ is left untouched:
 - Whether the adopt leg passes under CI load (parent Gradle gate decides).
 - The `BlobDownloadBridge` throw path and `JsBridge` `Error`-class caveat
   from the crash-fix batch are separate follow-ups, untouched here.
+
+## Parent verification (2026-12-05 12:00–12:05 PKT)
+
+- `:core-engine` scoped **168/0** (EngineHarnessTest 55/0 — adopt + both-null legs pass; full §8 set + ChaosTest 21/0).
+- `:core-network` ProbeTest **26/0** (up-to-date from the round-2 gate; CI-fix-39 changed no production code, so the result stands).
+- `assembleDebug` up-to-date (stands — production tree unchanged since the 11:23 build).
+- **PUSHED 12:05 PKT: commit b2641384e41827bd7aea73b2c39fa98db8027be1.** CI auto-running; release build with advanced logs after CI green. No E2E (owner stopped it 10:13 PKT).
