@@ -71,6 +71,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -1531,223 +1532,37 @@ class EngineImpl(
      * DEGRADED `RECOVERY_PARTIAL` when any finding needs the user to
      * know); crashed RUNNING rows rest at PAUSED (research Decision 8,
      * option B — no auto-start is built in this phase).
+     *
+     * CI-fix-40 Lane B-A (root cause, 2026-12-05): this was
+     * `scope.async(ioDispatcher) { ... }` started EAGERLY in the
+     * property initializer — i.e. DURING construction, before the
+     * fields declared below it were initialized (Kotlin runs property
+     * initializers in declaration order). Under load the async chain
+     * (reconcile → resume → promote → startWorker → runWorker) could
+     * reach `runWorker` while the constructing thread was still
+     * initializing `networkWaitReasons` (:1625), `resumeAttempts`
+     * (:1622) and the policy flags — those fields still held their JVM
+     * default (null), so `row.errorReason in networkWaitReasons`
+     * (:3113) threw `NullPointerException: ... CollectionsKt.contains,
+     * parameter <this>` and the worker failed the row `WORKER_FAILED`
+     * within ~30 ms of the restart (CI run 47499495974, probe only).
+     * Moving one field above `ready` would only move the crash to the
+     * next post-`ready` read (`resumeAttempts.remove(id)`, :3117) —
+     * the race is the bug, not the field. Lane B-A fixed it by making
+     * `ready` lazy, but that broke the eager-startup contract
+     * (RecoveryTest + EngineHarnessTest rely on `ready` running at
+     * construction; the parent gate failed 3 startup tests with
+     * timeouts), so round 2 reverted the lazy form: the async is now
+     * created in the `init` block at the END of the class body.
+     * Kotlin runs property initializers and `init` blocks in
+     * declaration order, so by then every field is initialized and no
+     * async work can read a field that still holds its JVM default —
+     * same whole-class coverage as the lazy form, with eager startup
+     * preserved. Every public entry point still awaits it first
+     * (`enqueue`, `pause`, `resume`, `cancel`, `restartModule`,
+     * `awaitReady`).
      */
-    private val ready = scope.async(ioDispatcher) {
-        // Phase 2.5 (T023, contracts §1.8/§1.9): observe the global-cap
-        // and full-speed-when-away Flows live. The collectors are
-        // children of `scope`, not of this async, so they keep running
-        // after reconcile finishes; the next acquire uses the new rate
-        // (existing tokens kept, capacity recomputed by the bucket).
-        if (engineSettings != null) {
-            scope.launch {
-                engineSettings.globalSpeedLimitBps.collect { limiter.setGlobalRate(it) }
-            }
-            scope.launch {
-                engineSettings.fullSpeedWhenAway.collect { fullSpeedWhenAwayEnabled = it }
-            }
-            // Phase 2.13 (T104): live read of the charging-only option.
-            scope.launch {
-                engineSettings.chargingOnlyDownloads.collect { chargingOnlyEnabled = it }
-            }
-        }
-        try {
-            // Phase 2.12 (T086): the Doctor owns startup when one is
-            // wired (an explicit [doctor] from tests, or one built
-            // from the journal snapshot + database in production) —
-            // health check, snapshot rebuild when corrupt, reconcile
-            // (time-budgeted, large repairs in the background). Without
-            // a Doctor the legacy inline path runs exactly as before.
-            val activeDoctor = doctor
-                ?: if (journalSnapshot != null || database != null) buildDoctor() else null
-            val republishIds: List<Long>
-            // Spec 025 G2 (§11): the ids reconcile rested at PAUSED
-            // because the download was killed mid-flight — the
-            // smart-download resume step below re-queues them when the
-            // pref is on. The legacy path reads them off the report;
-            // the Doctor path reads them off its outcome (which now
-            // carries them — see DoctorReconcileOutcome).
-            var killedRunningIds: List<Long> = emptyList()
-            if (activeDoctor != null) {
-                val doctorReport = activeDoctor.runAtStartup()
-                when (doctorReport.health) {
-                    DoctorHealth.CHECK_TIMED_OUT -> {
-                        databaseHealthy = false
-                        reportHealth(Health.FAILED, "DB_CHECK_TIMEOUT")
-                        healLog.log("core-engine", "DB_CHECK_TIMEOUT", "REPORTED", "APP_ALIVE")
-                        return@async
-                    }
-                    DoctorHealth.CORRUPT -> when (val rebuilt = doctorReport.rebuilt) {
-                        is DoctorRebuildOutcome.FailedSafe,
-                        DoctorRebuildOutcome.NothingToRebuild -> {
-                            databaseHealthy = false
-                            reportHealth(Health.FAILED, "DB_CORRUPT")
-                            healLog.log("core-engine", "DB_CORRUPT", "REPORTED", "APP_ALIVE")
-                            return@async
-                        }
-                        is DoctorRebuildOutcome.Rebuilt -> {
-                            // The database is fresh and reconcile already
-                            // ran inside the Doctor. The user is told on
-                            // the HealthBus (the RebuildNotifier posts
-                            // it) and on the Self-heal activity screen
-                            // (the Doctor's DB_REBUILD HealLog entry).
-                            reportHealth(Health.DEGRADED, "DB_REBUILT")
-                        }
-                        null -> {
-                            databaseHealthy = false
-                            reportHealth(Health.FAILED, "DB_CORRUPT")
-                            return@async
-                        }
-                    }
-                    DoctorHealth.HEALTHY -> Unit
-                }
-                // A reconcile that went to the background re-publishes
-                // on the next start (its rows are still VERIFYING then);
-                // nothing is lost by not starting them now.
-                republishIds = doctorReport.reconcile?.republishIds.orEmpty()
-                killedRunningIds = doctorReport.reconcile?.killedRunningIds.orEmpty()
-            } else {
-                when (val health = healthCheck?.invoke()) {
-                    null, DatabaseHealth.Healthy -> Unit
-                    is DatabaseHealth.Corrupt -> {
-                        databaseHealthy = false
-                        reportHealth(Health.FAILED, "DB_CORRUPT")
-                        healLog.log("core-engine", "DB_CORRUPT", "REPORTED", "APP_ALIVE")
-                        return@async
-                    }
-                    DatabaseHealth.CheckTimedOut -> {
-                        databaseHealthy = false
-                        reportHealth(Health.FAILED, "DB_CHECK_TIMEOUT")
-                        healLog.log("core-engine", "DB_CHECK_TIMEOUT", "REPORTED", "APP_ALIVE")
-                        return@async
-                    }
-                }
-                republishIds = runRecoveryStep().also { report ->
-                    killedRunningIds = report.perDownload
-                        .filter { it.finding == RecoveryFindingKind.KILLED_RUNNING }
-                        .map { it.downloadId }
-                }.republishIds
-            }
-            // Journal snapshot (T087): a fresh snapshot at startup —
-            // forced, so the rebuild source exists even when the last
-            // write was recent.
-            noteStateChange(force = true)
-            // Disk-full auto-resume on engine start (T091).
-            resumeIfSpaceAvailableInternal()
-            // Phase 3.5 (T044): cap-period auto-resume on engine start —
-            // WAITING_LIMIT rows whose period rolled over restart
-            // without a user tap (the cap paused them, not a crash).
-            resumeLimitParked()
-            // Spec 025 G2 (§26): a new session retries fresh — the
-            // `retriedInSession` flag resets for every row at engine
-            // start (a retry in the new session sets it again).
-            runCatching { repository.clearRetriedInSession() }
-            // Spec 025 G2 (§11): "smart download" — resume the rows
-            // killed mid-flight (reconcile rested them at PAUSED) when
-            // the pref is on. The re-queued rows join the normal
-            // promotion below (same row ID, same byte count); the
-            // network policy collectors still park any row the live
-            // network does not allow. Off (or no settings wired) =
-            // the old behaviour: the rows rest PAUSED until the user
-            // resumes them.
-            resumeInterruptedAfterKill(killedRunningIds)
-            for (id in republishIds) startWorker(id)
-            // Phase 2.4 (T032/FR-012, T040): REFRESHING_LINK rows re-enter
-            // the refresh wait — LinkExpired is re-emitted once per engine
-            // start so the expiry notification is re-posted once — and
-            // QUEUED re-try rows whose nextRetryAt is already past are
-            // startable by a later engine start. Recovery itself never
-            // auto-starts them; this engine start does.
-            for (row in repository.getByStatus(DownloadStatus.REFRESHING_LINK)) {
-                emit(row.id, DownloadEvent.LinkExpired(row.referrer, row.fileName, row.totalBytes, row.etag))
-                if (linkRefresher == null) {
-                    failRow(row, "LINK_EXPIRED")
-                } else {
-                    launchRefreshAwait(row)
-                }
-            }
-            // Phase 3.4 (T034, FR-3.4-02/03): engine start promotes every
-            // queue — due re-try rows restart in priority order, up to each
-            // queue's cap, and a row with a future nextRetryAt is never
-            // promotable (the 2.4 rule, replicated in QueuePromotion).
-            // Recovery itself still starts nothing; this engine start does,
-            // through the dispatcher. The old loop started due rows
-            // directly, without a cap.
-            promoteAllQueues()
-            // Phase 2.11 (T063/T065/T069): observe the network policy
-            // and the two global network rules live. The collectors are
-            // children of `scope`, not of this async, so they keep
-            // running after reconcile finishes. They launch AFTER
-            // reconcile: re-evaluation reads and writes rows, and must
-            // never race the startup clamp. The snapshot flow emits its
-            // current value on collect, so a WAITING_NETWORK row that
-            // is already eligible schedules its resume at startup
-            // (FR-1108: recovery leaves it waiting; the policy — not
-            // recovery — restarts it). With no policy wired the engine
-            // behaves exactly as before (the collectors do not exist).
-            if (networkPolicy != null) {
-                scope.launch {
-                    networkPolicy.snapshot.collect { reevaluateNetworkPolicy(mergedSnapshot()) }
-                }
-                if (engineSettings != null) {
-                    scope.launch {
-                        engineSettings.wifiOnlyGlobal.collect {
-                            wifiOnlyGlobal = it
-                            reevaluateNetworkPolicy(mergedSnapshot())
-                        }
-                    }
-                    scope.launch {
-                        engineSettings.allowMeteredGlobal.collect {
-                            allowMeteredGlobal = it
-                            reevaluateNetworkPolicy(mergedSnapshot())
-                        }
-                    }
-                    scope.launch {
-                        engineSettings.stopOnRoaming.collect {
-                            stopOnRoaming = it
-                            reevaluateNetworkPolicy(mergedSnapshot())
-                        }
-                    }
-                }
-            }
-            // Phase 2.13 (T104): wire the pressure reactions. The
-            // collectors are children of `scope`, so they keep running
-            // after reconcile finishes. When the signals allow starts
-            // again, exactly the pressure-deferred downloads resume —
-            // nothing else is ever auto-started by a signal change.
-            reactor?.collectIn(scope)
-            if (deviceSignals != null) {
-                scope.launch {
-                    deviceSignals.thermalStatus.collect {
-                        if (canStartNewDownloads()) resumePressureDeferred()
-                        // Phase 3.14 (T103): a thermal change is also a
-                        // policy change — a cooled device un-parks
-                        // THERMAL_LIMIT rows.
-                        reevaluateNetworkPolicy(mergedSnapshot())
-                    }
-                }
-                scope.launch {
-                    deviceSignals.isCharging.collect {
-                        if (canStartNewDownloads()) resumePressureDeferred()
-                        // Phase 3.14 (T103): plugging in un-parks
-                        // CHARGING_REQUIRED rows (staggered resume).
-                        reevaluateNetworkPolicy(mergedSnapshot())
-                    }
-                }
-                scope.launch {
-                    deviceSignals.batteryPct.collect {
-                        // Phase 3.14 (T103): crossing the minimum
-                        // un-parks BATTERY_LOW rows.
-                        reevaluateNetworkPolicy(mergedSnapshot())
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            reportHealth(Health.DEGRADED, "RECOVERY_FAILED")
-            healLog.log("core-engine", "RECOVERY_FAILED", "REPORTED", "APP_ALIVE")
-        }
-    }
+    private val ready: Deferred<Unit>
 
     /** Fail-safe rejection (contract §7.3): mutating entry points refuse when the database is unhealthy. */
     private fun requireDatabaseHealthy() {
@@ -8846,6 +8661,246 @@ class EngineImpl(
         // but the call still delivers to an active collector before
         // returning whenever the buffer has room.
         events.emit(id to event)
+    }
+
+    /**
+     * CI-fix-40 Lane B round 2 (2026-12-05): the startup async is
+     * created HERE — the last initializer in the class body — not
+     * in the `ready` property initializer (the original eager form,
+     * which raced construction) and not in a `by lazy` delegate
+     * (Lane B-A's form, which broke the eager-startup contract).
+     * Kotlin runs property initializers and `init` blocks in
+     * declaration order, so by the time this block runs every field
+     * is initialized — `networkWaitReasons` (:1625),
+     * `resumeAttempts` (:1622), the policy flags, `directRemuxStep`
+     * (:7901) — and no async work can ever read a field that still
+     * holds its JVM default. That closes the Lane B-A race for the
+     * WHOLE class (present fields and any future field added after
+     * `ready`), exactly like the lazy form did.
+     *
+     * Unlike the lazy form, startup timing is unchanged: the async
+     * is created EAGERLY during construction, so the startup
+     * reconcile runs at construction exactly as it did before
+     * CI-fix-40 (RecoveryTest and EngineHarnessTest both rely on
+     * that eager contract). No caller has to await anything first.
+     */
+    init {
+        ready = scope.async(ioDispatcher) {
+            // Phase 2.5 (T023, contracts §1.8/§1.9): observe the global-cap
+            // and full-speed-when-away Flows live. The collectors are
+            // children of `scope`, not of this async, so they keep running
+            // after reconcile finishes; the next acquire uses the new rate
+            // (existing tokens kept, capacity recomputed by the bucket).
+            if (engineSettings != null) {
+                scope.launch {
+                    engineSettings.globalSpeedLimitBps.collect { limiter.setGlobalRate(it) }
+                }
+                scope.launch {
+                    engineSettings.fullSpeedWhenAway.collect { fullSpeedWhenAwayEnabled = it }
+                }
+                // Phase 2.13 (T104): live read of the charging-only option.
+                scope.launch {
+                    engineSettings.chargingOnlyDownloads.collect { chargingOnlyEnabled = it }
+                }
+            }
+            try {
+                // Phase 2.12 (T086): the Doctor owns startup when one is
+                // wired (an explicit [doctor] from tests, or one built
+                // from the journal snapshot + database in production) —
+                // health check, snapshot rebuild when corrupt, reconcile
+                // (time-budgeted, large repairs in the background). Without
+                // a Doctor the legacy inline path runs exactly as before.
+                val activeDoctor = doctor
+                    ?: if (journalSnapshot != null || database != null) buildDoctor() else null
+                val republishIds: List<Long>
+                // Spec 025 G2 (§11): the ids reconcile rested at PAUSED
+                // because the download was killed mid-flight — the
+                // smart-download resume step below re-queues them when the
+                // pref is on. The legacy path reads them off the report;
+                // the Doctor path reads them off its outcome (which now
+                // carries them — see DoctorReconcileOutcome).
+                var killedRunningIds: List<Long> = emptyList()
+                if (activeDoctor != null) {
+                    val doctorReport = activeDoctor.runAtStartup()
+                    when (doctorReport.health) {
+                        DoctorHealth.CHECK_TIMED_OUT -> {
+                            databaseHealthy = false
+                            reportHealth(Health.FAILED, "DB_CHECK_TIMEOUT")
+                            healLog.log("core-engine", "DB_CHECK_TIMEOUT", "REPORTED", "APP_ALIVE")
+                            return@async
+                        }
+                        DoctorHealth.CORRUPT -> when (val rebuilt = doctorReport.rebuilt) {
+                            is DoctorRebuildOutcome.FailedSafe,
+                            DoctorRebuildOutcome.NothingToRebuild -> {
+                                databaseHealthy = false
+                                reportHealth(Health.FAILED, "DB_CORRUPT")
+                                healLog.log("core-engine", "DB_CORRUPT", "REPORTED", "APP_ALIVE")
+                                return@async
+                            }
+                            is DoctorRebuildOutcome.Rebuilt -> {
+                                // The database is fresh and reconcile already
+                                // ran inside the Doctor. The user is told on
+                                // the HealthBus (the RebuildNotifier posts
+                                // it) and on the Self-heal activity screen
+                                // (the Doctor's DB_REBUILD HealLog entry).
+                                reportHealth(Health.DEGRADED, "DB_REBUILT")
+                            }
+                            null -> {
+                                databaseHealthy = false
+                                reportHealth(Health.FAILED, "DB_CORRUPT")
+                                return@async
+                            }
+                        }
+                        DoctorHealth.HEALTHY -> Unit
+                    }
+                    // A reconcile that went to the background re-publishes
+                    // on the next start (its rows are still VERIFYING then);
+                    // nothing is lost by not starting them now.
+                    republishIds = doctorReport.reconcile?.republishIds.orEmpty()
+                    killedRunningIds = doctorReport.reconcile?.killedRunningIds.orEmpty()
+                } else {
+                    when (val health = healthCheck?.invoke()) {
+                        null, DatabaseHealth.Healthy -> Unit
+                        is DatabaseHealth.Corrupt -> {
+                            databaseHealthy = false
+                            reportHealth(Health.FAILED, "DB_CORRUPT")
+                            healLog.log("core-engine", "DB_CORRUPT", "REPORTED", "APP_ALIVE")
+                            return@async
+                        }
+                        DatabaseHealth.CheckTimedOut -> {
+                            databaseHealthy = false
+                            reportHealth(Health.FAILED, "DB_CHECK_TIMEOUT")
+                            healLog.log("core-engine", "DB_CHECK_TIMEOUT", "REPORTED", "APP_ALIVE")
+                            return@async
+                        }
+                    }
+                    republishIds = runRecoveryStep().also { report ->
+                        killedRunningIds = report.perDownload
+                            .filter { it.finding == RecoveryFindingKind.KILLED_RUNNING }
+                            .map { it.downloadId }
+                    }.republishIds
+                }
+                // Journal snapshot (T087): a fresh snapshot at startup —
+                // forced, so the rebuild source exists even when the last
+                // write was recent.
+                noteStateChange(force = true)
+                // Disk-full auto-resume on engine start (T091).
+                resumeIfSpaceAvailableInternal()
+                // Phase 3.5 (T044): cap-period auto-resume on engine start —
+                // WAITING_LIMIT rows whose period rolled over restart
+                // without a user tap (the cap paused them, not a crash).
+                resumeLimitParked()
+                // Spec 025 G2 (§26): a new session retries fresh — the
+                // `retriedInSession` flag resets for every row at engine
+                // start (a retry in the new session sets it again).
+                runCatching { repository.clearRetriedInSession() }
+                // Spec 025 G2 (§11): "smart download" — resume the rows
+                // killed mid-flight (reconcile rested them at PAUSED) when
+                // the pref is on. The re-queued rows join the normal
+                // promotion below (same row ID, same byte count); the
+                // network policy collectors still park any row the live
+                // network does not allow. Off (or no settings wired) =
+                // the old behaviour: the rows rest PAUSED until the user
+                // resumes them.
+                resumeInterruptedAfterKill(killedRunningIds)
+                for (id in republishIds) startWorker(id)
+                // Phase 2.4 (T032/FR-012, T040): REFRESHING_LINK rows re-enter
+                // the refresh wait — LinkExpired is re-emitted once per engine
+                // start so the expiry notification is re-posted once — and
+                // QUEUED re-try rows whose nextRetryAt is already past are
+                // startable by a later engine start. Recovery itself never
+                // auto-starts them; this engine start does.
+                for (row in repository.getByStatus(DownloadStatus.REFRESHING_LINK)) {
+                    emit(row.id, DownloadEvent.LinkExpired(row.referrer, row.fileName, row.totalBytes, row.etag))
+                    if (linkRefresher == null) {
+                        failRow(row, "LINK_EXPIRED")
+                    } else {
+                        launchRefreshAwait(row)
+                    }
+                }
+                // Phase 3.4 (T034, FR-3.4-02/03): engine start promotes every
+                // queue — due re-try rows restart in priority order, up to each
+                // queue's cap, and a row with a future nextRetryAt is never
+                // promotable (the 2.4 rule, replicated in QueuePromotion).
+                // Recovery itself still starts nothing; this engine start does,
+                // through the dispatcher. The old loop started due rows
+                // directly, without a cap.
+                promoteAllQueues()
+                // Phase 2.11 (T063/T065/T069): observe the network policy
+                // and the two global network rules live. The collectors are
+                // children of `scope`, not of this async, so they keep
+                // running after reconcile finishes. They launch AFTER
+                // reconcile: re-evaluation reads and writes rows, and must
+                // never race the startup clamp. The snapshot flow emits its
+                // current value on collect, so a WAITING_NETWORK row that
+                // is already eligible schedules its resume at startup
+                // (FR-1108: recovery leaves it waiting; the policy — not
+                // recovery — restarts it). With no policy wired the engine
+                // behaves exactly as before (the collectors do not exist).
+                if (networkPolicy != null) {
+                    scope.launch {
+                        networkPolicy.snapshot.collect { reevaluateNetworkPolicy(mergedSnapshot()) }
+                    }
+                    if (engineSettings != null) {
+                        scope.launch {
+                            engineSettings.wifiOnlyGlobal.collect {
+                                wifiOnlyGlobal = it
+                                reevaluateNetworkPolicy(mergedSnapshot())
+                            }
+                        }
+                        scope.launch {
+                            engineSettings.allowMeteredGlobal.collect {
+                                allowMeteredGlobal = it
+                                reevaluateNetworkPolicy(mergedSnapshot())
+                            }
+                        }
+                        scope.launch {
+                            engineSettings.stopOnRoaming.collect {
+                                stopOnRoaming = it
+                                reevaluateNetworkPolicy(mergedSnapshot())
+                            }
+                        }
+                    }
+                }
+                // Phase 2.13 (T104): wire the pressure reactions. The
+                // collectors are children of `scope`, so they keep running
+                // after reconcile finishes. When the signals allow starts
+                // again, exactly the pressure-deferred downloads resume —
+                // nothing else is ever auto-started by a signal change.
+                reactor?.collectIn(scope)
+                if (deviceSignals != null) {
+                    scope.launch {
+                        deviceSignals.thermalStatus.collect {
+                            if (canStartNewDownloads()) resumePressureDeferred()
+                            // Phase 3.14 (T103): a thermal change is also a
+                            // policy change — a cooled device un-parks
+                            // THERMAL_LIMIT rows.
+                            reevaluateNetworkPolicy(mergedSnapshot())
+                        }
+                    }
+                    scope.launch {
+                        deviceSignals.isCharging.collect {
+                            if (canStartNewDownloads()) resumePressureDeferred()
+                            // Phase 3.14 (T103): plugging in un-parks
+                            // CHARGING_REQUIRED rows (staggered resume).
+                            reevaluateNetworkPolicy(mergedSnapshot())
+                        }
+                    }
+                    scope.launch {
+                        deviceSignals.batteryPct.collect {
+                            // Phase 3.14 (T103): crossing the minimum
+                            // un-parks BATTERY_LOW rows.
+                            reevaluateNetworkPolicy(mergedSnapshot())
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reportHealth(Health.DEGRADED, "RECOVERY_FAILED")
+                healLog.log("core-engine", "RECOVERY_FAILED", "REPORTED", "APP_ALIVE")
+            }
+        }
     }
 
     companion object {
