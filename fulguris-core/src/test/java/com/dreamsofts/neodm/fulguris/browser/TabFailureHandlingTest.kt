@@ -106,7 +106,7 @@ internal class TabFailureFixture {
         newTabTitle = "New tab",
     )
 
-    class FakeHost(
+    open class FakeHost(
         override val activityContext: Context,
     ) : FulgurisHost {
         /** When set, tab construction throws this (a broken WebView). */
@@ -121,8 +121,14 @@ internal class TabFailureFixture {
         val pageFinishedTabs = mutableListOf<WebPageTab>()
         /** Tabs the client's early `rearmCrashMarker` call reached, in order (N2 residual). */
         val crashMarkerRearms = mutableListOf<WebPageTab>()
+        /** `createWebView` stage boundaries, in order (Lane A diagnostics). */
+        val createStages = mutableListOf<Triple<Long, String, String>>()
         /** SSL-error dialog answers captured, in order (re-audit R7 D2). */
         val sslErrorResults = mutableListOf<(Boolean) -> Unit>()
+
+        open override fun onTabCreateStage(tabId: Long, stage: String, urlHost: String) {
+            createStages += Triple(tabId, stage, urlHost)
+        }
 
         override fun onTabWebViewCreated(tab: WebPageTab) {
             throwOnTabWebViewCreated?.let { throw it }

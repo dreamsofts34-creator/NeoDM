@@ -2,6 +2,7 @@ package com.dreamsofts.neodm.neo
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -100,6 +101,7 @@ import com.dreamsofts.neodm.fulguris.view.UrlInitializer
 import com.dreamsofts.neodm.fulguris.view.WebPageTab
 import com.dreamsofts.neodm.fulguris.view.WebViewEx
 import com.dreamsofts.neodm.fulguris.view.webrtc.WebRtcPermissionsModel
+import com.dreamsofts.neodm.logging.LastStageMarker
 import com.dreamsofts.neodm.logging.LogTags
 import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.runtime.SafeMode
@@ -1420,6 +1422,15 @@ class FulgurisBrowserHost(
 
     override fun onRenderProcessGone(tab: WebPageTab) {
         val wasCurrent = tab == currentTab()
+        // Lane A diagnostics (phone verdict #3 Bug A): the core's
+        // FulgurisLog lines for this event never reach NeoLog, so
+        // every branch below writes its own NeoLog line (tab id +
+        // host only + didCrash) and records the last-stage marker —
+        // a crash report must name which branch fired. Logging
+        // only: the card / retry / delete logic below is unchanged.
+        val urlHost = NeoLog.hostOf(tab.url)
+        val markerStage =
+            if (tab.renderProcessCrashed) "render-process-gone" else "render-process-killed"
         // Spec 022 (R2-F1b, L2): a BACKGROUND tab's renderer crash
         // must not yank the user to the crashed tab — only a crash in
         // the visible tab re-selects (and reloads) it. A crashed
@@ -1430,6 +1441,8 @@ class FulgurisBrowserHost(
         // renderer itself was already destroyed silently in the
         // tab's onRenderProcessGone.)
         if (!wasCurrent) {
+            NeoLog.i(LogTags.CRASH, "render-process-gone tab=${tab.id} url=$urlHost didCrash=${tab.renderProcessCrashed} background=true")
+            runCatching { LastStageMarker.record(markerStage, tab.id.toLong(), urlHost) }
             syncTabsToState()
             return
         }
@@ -1438,6 +1451,8 @@ class FulgurisBrowserHost(
         // committed a URL — there is nothing to show and nothing to
         // reload, so the tab is removed silently, no card.
         if (shouldSilentlyRemoveCrashedTab(tab.renderProcessCrashed, tab.url)) {
+            NeoLog.i(LogTags.CRASH, "render-process-killed tab=${tab.id} url=$urlHost didCrash=${tab.renderProcessCrashed} removed-silently=true")
+            runCatching { LastStageMarker.record(markerStage, tab.id.toLong(), urlHost) }
             val position = tabsManager.indexOfTab(tab)
             if (position >= 0) deleteTabAt(position)
             return
@@ -1453,9 +1468,15 @@ class FulgurisBrowserHost(
         // while the card is showing must not overwrite the first
         // card's URL. At the retry threshold the card offers no
         // Reload, only Close.
-        if (!crashCardShowing.compareAndSet(false, true)) return
+        if (!crashCardShowing.compareAndSet(false, true)) {
+            NeoLog.i(LogTags.CRASH, "render-process-gone tab=${tab.id} url=$urlHost didCrash=${tab.renderProcessCrashed} card-already-showing=true")
+            runCatching { LastStageMarker.record(markerStage, tab.id.toLong(), urlHost) }
+            return
+        }
         val retries = (crashRetries[tab.id] ?: 0) + 1
         crashRetries[tab.id] = retries
+        NeoLog.e(LogTags.CRASH, "render-process-gone tab=${tab.id} url=$urlHost didCrash=${tab.renderProcessCrashed} retry=$retries canRetry=${canRetryAfterCrash(retries)}")
+        runCatching { LastStageMarker.record(markerStage, tab.id.toLong(), urlHost) }
         state.showTabCrashed(tab.url.takeIf { it.isNotBlank() }, canRetry = canRetryAfterCrash(retries))
     }
 
@@ -2065,6 +2086,37 @@ class FulgurisBrowserHost(
      */
     override fun onTabWebViewCreated(tab: WebPageTab) {
         tab.mediaCaptureSink = sniffer.captureSink(tab.id.toString())
+        // Lane A diagnostics (phone verdict #3 Bug A): one line
+        // per tab creation with the memory headroom + the WebView
+        // build — a tab-load crash is only diagnosable with the
+        // conditions the tab was created under. Guarded: a failed
+        // memory / package read must never break tab creation.
+        runCatching {
+            val activityManager =
+                activityContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memInfo = ActivityManager.MemoryInfo()
+            activityManager?.getMemoryInfo(memInfo)
+            val webViewVersion = runCatching {
+                WebViewCompat.getCurrentWebViewPackage(activityContext)?.versionName
+            }.getOrNull() ?: "unknown"
+            NeoLog.i(
+                LogTags.BROWSER,
+                "tab-created tab=${tab.id} mem-avail-mb=${memInfo.availMem / 1_048_576} " +
+                    "mem-total-mb=${memInfo.totalMem / 1_048_576} webview=$webViewVersion",
+            )
+        }
+    }
+
+    /**
+     * Lane A diagnostics (phone verdict #3 Bug A): one NeoLog
+     * line per [createWebView] stage boundary, plus the
+     * last-stage marker — the last stage before a tab-load crash
+     * names where creation died. The marker call is guarded: a
+     * missing / failing marker must never break the log line.
+     */
+    override fun onTabCreateStage(tabId: Long, stage: String, urlHost: String) {
+        NeoLog.i(LogTags.BROWSER, "tab-create tab=$tabId stage=$stage url=$urlHost")
+        runCatching { LastStageMarker.record(stage, tabId, urlHost) }
     }
 
     /** A banner was clicked: the sniffer parses the JSON and opens the URL when one is found. */

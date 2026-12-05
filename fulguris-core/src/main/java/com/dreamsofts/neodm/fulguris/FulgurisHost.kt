@@ -418,6 +418,21 @@ interface FulgurisHost {
     fun onTabWebViewCreated(tab: WebPageTab) = Unit
 
     /**
+     * A tab's WebView creation reached a stage boundary (Lane A
+     * deep-diagnostics, phone verdict #3 Bug A): the core reports
+     * each stage so the host can log it in NeoLog — the last
+     * stage before a tab-load crash names where creation died.
+     * [tabId] is the tab's view id; [stage] is one of "start",
+     * "client-built", "profile-bound", "settings-applied",
+     * "doc-start-installed", "sw-bridge-installed", "created";
+     * [urlHost] is the tab URL's host ("-" when unknown) — never
+     * a full URL. Default no-op; the app host overrides it.
+     * The core wraps every call in runCatching, so a throwing
+     * host can never break tab creation.
+     */
+    fun onTabCreateStage(tabId: Long, stage: String, urlHost: String) = Unit
+
+    /**
      * A banner was clicked (spec 025 Batch F, §5 —
      * `handleBannerClick`): the banner JSON (its `url` / `href` /
      * `link` field). Default no-op; the app host overrides it to

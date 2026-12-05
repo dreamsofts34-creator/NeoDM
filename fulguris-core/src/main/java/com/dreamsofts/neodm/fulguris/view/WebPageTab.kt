@@ -868,11 +868,16 @@ class WebPageTab(
      * Create our WebView.
      */
     private fun createWebView() {
+        // Lane A diagnostics (phone verdict #3 Bug A): one stage
+        // line per creation boundary, via the host seam — the last
+        // stage before a tab-load crash names where creation died.
+        reportCreateStage("start")
 
         webPageClient = WebPageClient(this, host, prefs, domainSettings, networkAdBlock)
         // The WebView is built programmatically (the fork has no layouts).
         // Scrollbar colours are set in code below.
         webView = WebViewEx(context)
+        reportCreateStage("client-built")
         webView?.apply {
             proxy = this@WebPageTab
             // Incognito profile binding (NeoDM adaptation): the
@@ -882,6 +887,7 @@ class WebPageTab(
             if (isIncognito) {
                 host.bindIncognitoProfile(this)
             }
+            reportCreateStage("profile-bound")
             FulgurisLog.d("WebView scrollbar defaults: size=${prefs.scrollbarSize}, delay=${prefs.scrollbarDelayBeforeFade}, duration=${prefs.scrollbarFadeDuration}")
             scrollBarSize = FileUtils.dpToPx(prefs.scrollbarSize.toFloat())
             isScrollbarFadingEnabled = prefs.scrollbarFading
@@ -910,6 +916,7 @@ class WebPageTab(
         }
 
         initializePreferences()
+        reportCreateStage("settings-applied")
 
         // Spec 025 Batch D (§3): the JS-to-native bridge + the
         // document-start scripts (installed once per WebView; they
@@ -917,12 +924,14 @@ class WebPageTab(
         // tied to the WebView, not the renderer — so
         // reinitWebViewOnCrash needs no re-install).
         installDocumentStartScripts()
+        reportCreateStage("doc-start-installed")
 
         // Spec 025 Batch E (§4): the service-worker download
         // bridge (installed once per WebView, next to the Batch D
         // scripts — its page script is itself a document-start
         // script, and its probe is the pipeline's step 1).
         installServiceWorkerBridge()
+        reportCreateStage("sw-bridge-installed")
 
         // Spec 025 Batch F (§5): the WebView is ready — the host
         // wires the tab's media-capture sink (the sniffer) now, so
@@ -931,12 +940,31 @@ class WebPageTab(
         // live JsBridge, so this is safe even though the bridge was
         // constructed above with the (still NO_OP) field value.
         host.onTabWebViewCreated(this)
+        reportCreateStage("created")
 
         // If search was active enable it again
         if (searchActive) {
             find(searchQuery)
         }
     }
+
+    /**
+     * Lane A diagnostics (phone verdict #3 Bug A): report one
+     * [createWebView] stage boundary to the host seam (the host
+     * logs it in NeoLog). Never throws — a failing stage logger
+     * must never break tab creation. The URL host comes from the
+     * tab's current URL (the target URL while the view is still
+     * being built); never a full URL.
+     */
+    private fun reportCreateStage(stage: String) {
+        runCatching {
+            host.onTabCreateStage(id.toLong(), stage, currentUrlHost())
+        }
+    }
+
+    /** The host of the tab's current URL, "-" when there is none (home / blank / malformed). */
+    private fun currentUrlHost(): String = runCatching { Uri.parse(url).host }
+        .getOrNull()?.takeIf { it.isNotBlank() } ?: "-"
 
     /**
      * Install the Batch D document-start engine on this tab's

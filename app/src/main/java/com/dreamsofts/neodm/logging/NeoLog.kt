@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.net.URI
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.ArrayDeque
@@ -40,8 +43,17 @@ object LogTags {
      */
     const val CRASH = "crash"
 
+    /**
+     * Low-memory pressure (phone verdict #3, Bug A diagnostics,
+     * Lane C): the application-level trim-memory / low-memory lines
+     * land here, so a crash preceded by an LMK kill is diagnosable
+     * from the export — the trim lines sit next to the last stage
+     * in the replayed log.
+     */
+    const val MEMORY = "memory"
+
     /** All tags, in the order the Debug logs screen shows them. */
-    val ALL = listOf(ENGINE, BROWSER, NETWORK, DOWNLOAD, UI, SETTINGS, CRASH)
+    val ALL = listOf(ENGINE, BROWSER, NETWORK, DOWNLOAD, UI, SETTINGS, CRASH, MEMORY)
 }
 
 /** One captured log line. */
@@ -111,9 +123,12 @@ data class WebViewSettingsSnapshot(
  * the rotating log file (1 MB, current + 1 backup, in
  * `filesDir/logs/`), and logcat (for developers). The buffer is
  * always on; the file starts once [init] runs (NeoDMApplication
- * calls it at cold start). A logging failure never crashes the app —
- * the file write and the logcat mirror are both guarded. Logs only:
- * no upload, no auto-send, no analytics.
+ * calls it at cold start). [init] replays the file's last lines
+ * back into the buffer, so a relaunch after a process death still
+ * shows the previous session's lines — including the crash entry —
+ * on the screen and in the export. A logging failure never crashes
+ * the app — the file write and the logcat mirror are both guarded.
+ * Logs only: no upload, no auto-send, no analytics.
  */
 object NeoLog {
     const val MAX_ENTRIES = 500
@@ -142,6 +157,11 @@ object NeoLog {
     /** Production init (NeoDMApplication.onCreate): the rotating file starts at cold start. */
     fun init(context: Context) {
         fileDir = File(context.filesDir, "logs").apply { mkdirs() }
+        // The previous session's lines survive a process death in
+        // the file even though the buffer died with it — replay
+        // them so the screen and the export show the crash entry +
+        // last stage, not just post-relaunch lines.
+        replayFromFiles()
     }
 
     /** Test init: a temp dir (null = memory only) + small caps. Resets the buffer. */
@@ -152,8 +172,18 @@ object NeoLog {
             this.maxFileBytes = maxFileBytes
             buffer.clear()
             _entriesFlow.value = emptyList()
+            replayFromFiles()
         }
     }
+
+    /**
+     * The logs dir [init]/[initForTest] set, or null before init.
+     * [LastStageMarker] derives its file from this dir, so
+     * `record()` works after `NeoLog.init(context)` with no extra
+     * init call — the marker and the rotating file always live
+     * together.
+     */
+    internal fun logsDir(): File? = fileDir
 
     fun v(tag: String, message: String) = log(LogLevel.VERBOSE, tag, message)
     fun d(tag: String, message: String) = log(LogLevel.DEBUG, tag, message)
@@ -179,7 +209,12 @@ object NeoLog {
 
     fun size(): Int = synchronized(lock) { buffer.size }
 
-    /** Clears the buffer and truncates the log files. */
+    /**
+     * Clears the buffer and truncates the log files. The last-stage
+     * marker file is deliberately NOT deleted: it records the last
+     * death/stage, not the log content — a user clearing the logs
+     * must not erase the one line that names where the app died.
+     */
     fun clear() {
         synchronized(lock) {
             buffer.clear()
@@ -189,9 +224,13 @@ object NeoLog {
         }
     }
 
-    /** The export: device/app header + the buffered lines, oldest first. */
+    /** The export: device/app header + last stage + the buffered lines, oldest first. */
     fun exportText(info: DeviceInfo = deviceInfo()): String = buildString {
         append(formatHeader(info))
+        // The marker names the last stage even if the buffer replay
+        // missed it (e.g. the log file itself was rotated away) —
+        // the owner's export always says where the tab was.
+        appendLine("Last stage: ${LastStageMarker.readLast() ?: "none recorded"}")
         for (entry in entries()) appendLine(entry.format())
     }
 
@@ -296,4 +335,119 @@ object NeoLog {
             file.appendBytes(bytes)
         }
     }
+
+    /**
+     * Replays the rotating log file into the buffer at init
+     * (phone verdict #3, Bug A — Lane B). The buffer dies with the
+     * process, but the file survives it: without this, the owner's
+     * next Debug-logs export after a crash held only
+     * post-relaunch lines — the crash entry + last stage were in
+     * the file but never reached the export.
+     *
+     * The backup file holds the OLDER lines (rotation moves the
+     * current file there), so it is replayed first, then the
+     * current file; only the last [maxEntries] lines survive,
+     * oldest first, so ordering + [entriesFlow] stay correct. A
+     * missing file replays nothing; a corrupt file replays only
+     * its parseable lines; this never throws out of init.
+     *
+     * Multi-line messages (a crash stack trace spans many file
+     * lines) are re-joined: a line that does not match the entry
+     * header is a continuation of the previous entry.
+     */
+    private fun replayFromFiles() {
+        runCatching {
+            val parsed = ArrayList<LogEntry>()
+            var pendingTime = 0L
+            var pendingLevel = LogLevel.INFO
+            var pendingTag = ""
+            var pendingMessage: StringBuilder? = null
+            fun flush() {
+                pendingMessage?.let {
+                    parsed.add(LogEntry(pendingTime, pendingLevel, pendingTag, it.toString()))
+                }
+                pendingMessage = null
+            }
+            // Backup first (older), current second (newer).
+            val files = listOfNotNull(backupLogFile(), currentLogFile())
+            for (file in files) {
+                if (!file.exists()) continue
+                file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    for (line in lines) {
+                        val header = parseReplayLine(line)
+                        if (header != null) {
+                            flush()
+                            pendingTime = header.timeMillis
+                            pendingLevel = header.level
+                            pendingTag = header.tag
+                            pendingMessage = StringBuilder(header.message)
+                        } else if (pendingMessage != null) {
+                            pendingMessage!!.append('\n').append(line)
+                        }
+                        // A line before any header is a corrupt
+                        // head: dropped, never fatal.
+                    }
+                }
+            }
+            flush()
+            val tail = if (parsed.size > maxEntries) {
+                parsed.subList(parsed.size - maxEntries, parsed.size)
+            } else {
+                parsed
+            }
+            synchronized(lock) {
+                for (entry in tail) {
+                    buffer.addLast(entry)
+                    while (buffer.size > maxEntries) buffer.removeFirst()
+                }
+                _entriesFlow.value = buffer.toList()
+            }
+        }
+    }
+
+    /** One parsed file line: `HH:mm:ss.SSS L/tag: message`. Null when the line is not a header. */
+    private fun parseReplayLine(line: String): ReplayHeader? {
+        val match = replayLineRegex.matchEntire(line) ?: return null
+        return runCatching {
+            // groupValues, not destructuring: Destructured only
+            // exposes a fixed small number of components.
+            val g = match.groupValues
+            val level = LogLevel.values().firstOrNull { it.label == g[5] } ?: return null
+            ReplayHeader(
+                resolveReplayTime(g[1].toInt(), g[2].toInt(), g[3].toInt(), g[4].toInt()),
+                level,
+                g[6],
+                g[7],
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * A file line carries only the time of day — the date is
+     * recovered as today, unless that lands in the future, in
+     * which case the line was written yesterday (midnight rollover
+     * between the write and this replay).
+     */
+    private fun resolveReplayTime(hour: Int, minute: Int, second: Int, millis: Int): Long {
+        val now = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        var instant = LocalDateTime.of(
+            LocalDate.now(zone),
+            LocalTime.of(hour, minute, second, millis * 1_000_000),
+        ).atZone(zone).toInstant().toEpochMilli()
+        if (instant > now) instant -= 24 * 60 * 60 * 1000L
+        return instant
+    }
+
+    /** A parsed replay header (the first line of one log entry). */
+    private data class ReplayHeader(
+        val timeMillis: Long,
+        val level: LogLevel,
+        val tag: String,
+        val message: String,
+    )
+
+    /** Matches one [LogEntry.format] line (message = rest of the line). */
+    private val replayLineRegex =
+        Regex("""^(\d{2}):(\d{2}):(\d{2})\.(\d{3}) ([VDIWE])/([^:\s]+): (.*)$""")
 }
