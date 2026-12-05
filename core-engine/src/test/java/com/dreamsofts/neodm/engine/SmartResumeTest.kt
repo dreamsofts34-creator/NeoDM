@@ -216,7 +216,17 @@ class SmartResumeTest {
         // ~8 s window is deterministic in every context; the download
         // simply takes ~8 s instead of ~1 s.
         engine2.restartModule()
-        awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000)
+        // CI-fix-38 (Fix 5): the 120 s COMPLETED bound is justified
+        // against the worst-case chain, not the nominal ~8 s
+        // transfer: if the worker's episode exhausts under load, the
+        // queue-level delayed restart waits QUEUE_RETRY_DELAY_MS
+        // (30 s) before re-driving, then the capped re-transfer takes
+        // ~8 s (4 MiB at 512 KiB/s) — 38 s before CI scheduling delay
+        // is counted at all. The old 60 s bound left ~22 s of load
+        // margin; 120 s keeps the test a strand detector (a stranded
+        // row never completes) without timing out on a slow-but-live
+        // worker.
+        awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 120_000)
         val row = k().repository.get(id)!!
         assertEquals(srv().fileSize(), row.downloadedBytes)
         assertEquals(srv().expectedHash(1), row.actualHash)

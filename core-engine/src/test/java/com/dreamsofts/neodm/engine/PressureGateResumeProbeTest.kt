@@ -5,11 +5,23 @@ import com.dreamsofts.neodm.runtime.FakeDeviceSignals
 import com.dreamsofts.neodm.runtime.HealLogSink
 import com.dreamsofts.neodm.runtime.ThermalStatus
 import java.io.File
+import java.io.IOException
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okio.Timeout
+import kotlin.reflect.KClass
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -79,7 +91,7 @@ class PressureGateResumeProbeTest {
         kit = null
     }
 
-    private fun buildKit(): EngineTestKit {
+    private fun buildKit(downloadClientOverride: Call.Factory? = null): EngineTestKit {
         val sink = HealLogSink { module, event, action, outcome ->
             healEntries.add("$module|$event|$action|$outcome")
         }
@@ -89,6 +101,7 @@ class PressureGateResumeProbeTest {
             networkPolicy = policy,
             engineSettings = settings,
             healLogSink = sink,
+            downloadClientOverride = downloadClientOverride,
         ).also { kit = it }
     }
 
@@ -250,6 +263,157 @@ class PressureGateResumeProbeTest {
             }
         } finally {
             collectJob.cancel()
+        }
+    }
+
+    /**
+     * CI-fix-38 (Fix 2 zombie variant): a pause that times out leaves
+     * a zombie worker registered; a manual resume while the phone is
+     * still hot must refuse at the gate AND defer the id (not strand
+     * it), so that setThermal(NONE) then resumes it with NO second
+     * manual tap. The first transfer open is latched (its cancel is
+     * a no-op, like FakeCall), so pause() cannot join the worker and
+     * force-finalizes after the 10 s bound.
+     * CI-fix-38 round 2 (failure 2): the file is the throttled
+     * "slow" scenario (1 MiB @ 256 KiB/s ≈ 4 s), NOT "range-ok".
+     * The deferred worker's lifetime must exceed the 100 ms
+     * `hasLiveWorker` poll below: "range-ok" serves 1 MiB
+     * unthrottled, so the worker registered, transferred, published
+     * and unregistered inside one poll interval and `sawLiveWorker`
+     * stayed false although the download COMPLETED with no manual
+     * tap — a sampling miss, not a dropped resume (the gate run
+     * failed exactly that assert with status=COMPLETED,
+     * sawDeferredCleared=true, sawRunning=true). With "slow" the
+     * worker lives ~40 poll intervals, so the observation is robust
+     * instead of timing luck. `sawLiveWorker` is kept: it
+     * discriminates "a worker was registered during the deferred
+     * resume" from a row that reached COMPLETED by any other path.
+     * The hash assert is unaffected — "slow" serves the same 1 MiB
+     * generation-1 bytes as "range-ok".
+     */
+    @Test
+    fun `deferred resume after a pause-timeout zombie reaches RUNNING when thermal drops`() = runBlocking {
+        val latch = CountDownLatch(1)
+        val k = buildKit(downloadClientOverride = LatchedTransferFactory(latch))
+        try {
+            // Round 2 (failure 2): "slow", not "range-ok" — see the
+            // KDoc: the deferred worker must outlive the 100 ms poll.
+            val id = k.engine.enqueue(EnqueueRequest(server.url("slow")))
+            assertTrue("setup: must reach RUNNING", awaitStatus(id, DownloadStatus.RUNNING))
+            // The worker is latched inside its first transfer open.
+            k.engine.pause(id)
+            assertTrue("setup: pause must force-finalize to PAUSED", awaitStatus(id, DownloadStatus.PAUSED))
+            assertTrue("setup: the zombie handle must still be registered", k.engine.hasLiveWorker(id))
+
+            signals.setThermal(ThermalStatus.MODERATE)
+            delay(300)
+            // Manual resume while hot: the stale-handle wait must
+            // force-remove the zombie, start a worker, and the gate
+            // must refuse + defer it (not strand it).
+            k.engine.resume(id)
+            assertTrue(
+                "setup: the manual resume must be refused by the gate",
+                awaitHealEntry("core-engine|PRESSURE_DEFERRED|DEFERRED|THERMAL_LIMIT"),
+            )
+            assertTrue(
+                "setup: row must stay PAUSED after refusal",
+                k.repository.get(id)?.status == DownloadStatus.PAUSED,
+            )
+            assertTrue("setup: the refused resume must defer the id", k.engine.isPressureDeferred(id))
+
+            // The transition under test: cooling must auto-resume with
+            // no second manual tap.
+            signals.setThermal(ThermalStatus.NONE)
+            val deadline = System.currentTimeMillis() + 60_000
+            var sawRunning = false
+            var sawLiveWorker = false
+            var sawDeferredCleared = false
+            while (System.currentTimeMillis() < deadline) {
+                val row = k.repository.get(id)
+                if (!k.engine.isPressureDeferred(id)) sawDeferredCleared = true
+                if (k.engine.hasLiveWorker(id)) sawLiveWorker = true
+                if (row?.status == DownloadStatus.RUNNING || row?.status == DownloadStatus.COMPLETED) {
+                    sawRunning = true
+                    break
+                }
+                delay(100)
+            }
+            val rowAfter = k.repository.get(id)
+            assertTrue(
+                "deferred resume after a pause zombie must reach RUNNING/COMPLETED without a manual tap — " +
+                    "status=${rowAfter?.status} err=${rowAfter?.errorReason} deferred=${k.engine.isPressureDeferred(id)} " +
+                    "sawDeferredCleared=$sawDeferredCleared sawLiveWorker=$sawLiveWorker sawRunning=$sawRunning",
+                sawRunning && sawDeferredCleared && sawLiveWorker,
+            )
+            // The deferred resume's worker must complete the download.
+            assertTrue(
+                "the deferred resume must complete the download",
+                awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000),
+            )
+            assertTrue("the completed download must match the harness hash", k.repository.get(id)?.actualHash == server.expectedHash(1))
+        } finally {
+            // Release the zombie: its open then runs the real request,
+            // its read loop sees pauseRequested and unwinds cleanly.
+            latch.countDown()
+        }
+    }
+}
+
+/**
+ * CI-fix-38 (Fix 2 test double): a transfer factory whose FIRST
+ * execute() blocks on [latch] and whose cancel() is a no-op — the
+ * latched open never observes a pause/cancel, exactly like
+ * FakeCall, so pause() times out and leaves a zombie worker.
+ * Later calls delegate to a real OkHttp client against the harness.
+ */
+private class LatchedTransferFactory(
+    private val latch: CountDownLatch,
+) : Call.Factory {
+    private val real = OkHttpClient.Builder().followRedirects(false).build()
+    private val latched = AtomicBoolean(false)
+
+    override fun newCall(request: Request): Call {
+        val realCall = real.newCall(request)
+        return object : Call {
+            private val cancelled = AtomicBoolean(false)
+
+            override fun request(): Request = request
+
+            override fun execute(): Response {
+                if (latched.compareAndSet(false, true)) {
+                    latch.await(60, TimeUnit.SECONDS)
+                }
+                if (cancelled.get()) throw IOException("Canceled")
+                return realCall.execute()
+            }
+
+            override fun enqueue(responseCallback: Callback) = realCall.enqueue(responseCallback)
+
+            override fun cancel() {
+                cancelled.set(true)
+            }
+
+            override fun isExecuted(): Boolean = realCall.isExecuted()
+
+            override fun isCanceled(): Boolean = cancelled.get()
+
+            override fun timeout(): Timeout = realCall.timeout()
+
+            override fun clone(): Call = newCall(request)
+
+            // OkHttp 5.x Call members (delegated to the real call).
+            override fun addEventListener(eventListener: EventListener) =
+                realCall.addEventListener(eventListener)
+
+            override fun <T : Any> tag(type: KClass<T>): T? = realCall.tag(type)
+
+            override fun <T> tag(type: Class<out T>): T? = realCall.tag(type)
+
+            override fun <T : Any> tag(type: KClass<T>, computeIfAbsent: () -> T): T =
+                realCall.tag(type, computeIfAbsent)
+
+            override fun <T : Any> tag(type: Class<T>, computeIfAbsent: () -> T): T =
+                realCall.tag(type, computeIfAbsent)
         }
     }
 }

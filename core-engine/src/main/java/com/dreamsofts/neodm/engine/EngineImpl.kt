@@ -710,6 +710,14 @@ class EngineImpl(
         val status = result.httpStatus?.toString() ?: "none"
         val reason = result.failureReason ?: "ok"
         healLog.logDiagnostic("NeoDM/probe", "host=$host status=$status reason=$reason ua=$ua")
+        // CI-fix-38 (B1): the probe result — range support, size,
+        // validators, chunked, Content-Range, redirect count. The
+        // phone Debug export answers "why no multithreading" and
+        // "why did the resume restart" from this line alone.
+        healLog.logDiagnostic(
+            "NeoDM/probe",
+            "Probe result host=$host status=$status rangeSupported=${result.rangeSupported} totalBytes=${result.totalBytes} etag=${if (result.etag != null) "present" else "absent"} lastModified=${if (result.lastModified != null) "present" else "absent"} chunked=${result.chunked} contentRange=${result.contentRange ?: "absent"} redirects=${result.redirectTrail.size}",
+        )
     }
 
     /**
@@ -1119,7 +1127,14 @@ class EngineImpl(
     /** The supervisor's resume re-probe decision (FR-026). */
     private sealed interface ReprobeDecision {
         data object Ok : ReprobeDecision
-        data class Restart(val probe: ProbeResult) : ReprobeDecision
+        /**
+         * CI-fix-38 round 2: [reason] is the restart reason recorded
+         * on the row — "FILE_CHANGED" for a validator mismatch, or
+         * "RESUME_UNSAFE_NO_VALIDATOR" when neither side has a
+         * validator to compare (never splice blindly). Defaults to
+         * "FILE_CHANGED" so pre-existing constructions are unchanged.
+         */
+        data class Restart(val probe: ProbeResult, val reason: String = "FILE_CHANGED") : ReprobeDecision
         data class Retryable(val outcome: AttemptOutcome.Retryable) : ReprobeDecision
         data class Terminal(val reason: String) : ReprobeDecision
         /** Phase 2.4 (T020/FR-006): the re-probe answered 403/410 — auth/expired, refresh flow. */
@@ -1376,16 +1391,40 @@ class EngineImpl(
             "THERMAL_LIMIT"
         }
 
-    /** Phase 2.13 (T104): resumes exactly the pressure-deferred ids that are still held. */
+    /**
+     * Phase 2.13 (T104): resumes exactly the pressure-deferred ids that are still held.
+     *
+     * CI-fix-38 (Fix 2): remove-after-confirm — the id leaves the
+     * deferred set only once a worker is confirmed registered (or
+     * the row is no longer in a held status). The old code removed
+     * the id BEFORE attempting the start, so a start dropped by
+     * `startWorker`'s `putIfAbsent` (a stale handle still
+     * registered — e.g. the manual resume's worker unwinding from
+     * its gate refusal, or a pause zombie) never re-added it:
+     * `runWorker` never ran, so its re-deferral never happened, and
+     * no future signal emission re-fired (thermal already NONE) —
+     * the row stranded in PAUSED until a manual tap. A dropped
+     * start now keeps the id deferred and schedules ONE bounded
+     * re-drive ([redrivePressureDeferred]) after the stale handle
+     * clears.
+     */
     private suspend fun resumePressureDeferred() {
         val ids = pressureDeferredIds.toList()
         for (id in ids) {
-            pressureDeferredIds.remove(id)
-            val row = repository.get(id) ?: continue
+            val row = repository.get(id) ?: run {
+                pressureDeferredIds.remove(id)
+                continue
+            }
             // Phase 3.4 (T034): a deferred row re-enters its queue's
             // promotion — it competes for a slot like any QUEUED row.
             if (row.status == DownloadStatus.QUEUED) {
                 promoteQueue(row.queueId)
+                val current = repository.get(id)
+                if (workers.containsKey(id) || current?.status != DownloadStatus.QUEUED) {
+                    pressureDeferredIds.remove(id)
+                } else {
+                    redrivePressureDeferred(id)
+                }
             } else if (row.status == DownloadStatus.PAUSED ||
                 row.status == DownloadStatus.RETRY_WAIT ||
                 row.status == DownloadStatus.WAITING_NETWORK ||
@@ -1403,7 +1442,48 @@ class EngineImpl(
                 // still-disallowed network re-defers / re-parks instead
                 // of transferring. RUNNING / PROBING / terminal rows
                 // moved on by another path and need no deferred retry.
-                startWorker(id)
+                if (startWorker(id)) {
+                    pressureDeferredIds.remove(id)
+                } else {
+                    redrivePressureDeferred(id)
+                }
+            } else {
+                pressureDeferredIds.remove(id)
+            }
+        }
+    }
+
+    /**
+     * CI-fix-38 (Fix 2): one bounded re-drive of a deferred resume
+     * whose start was dropped against a stale handle. Waits for the
+     * stale handle to clear (a winding-down worker clears in
+     * milliseconds; a stuck one is force-removed after 5 s), then
+     * tries the start once. If the start still drops, or the gate
+     * still refuses, the id stays deferred for the next signal
+     * emission or manual resume — the re-drive never loops.
+     */
+    private fun redrivePressureDeferred(id: Long) {
+        scope.launch {
+            clearStaleWorkerHandle(id)
+            val row = runCatching { repository.get(id) }.getOrNull() ?: run {
+                pressureDeferredIds.remove(id)
+                return@launch
+            }
+            when (row.status) {
+                DownloadStatus.PAUSED, DownloadStatus.RETRY_WAIT,
+                DownloadStatus.WAITING_NETWORK, DownloadStatus.WAITING_LIMIT,
+                -> {
+                    if (!canStartNewDownloads()) return@launch
+                    if (startWorker(id)) pressureDeferredIds.remove(id)
+                }
+                DownloadStatus.QUEUED -> {
+                    promoteQueue(row.queueId)
+                    val current = runCatching { repository.get(id) }.getOrNull()
+                    if (workers.containsKey(id) || current?.status != DownloadStatus.QUEUED) {
+                        pressureDeferredIds.remove(id)
+                    }
+                }
+                else -> pressureDeferredIds.remove(id)
             }
         }
     }
@@ -2601,6 +2681,14 @@ class EngineImpl(
         }
         val handle = workers[id] ?: return // Not running → no-op.
         if (row.status != DownloadStatus.RUNNING && row.status != DownloadStatus.RETRY_WAIT) return
+        val segments = runCatching { repository.getSegments(id) }.getOrNull().orEmpty()
+        // CI-fix-38 (A1): the pause request, with the durable state a
+        // resume must trust — ids + byte counts, host-only, no URLs.
+        val partFile = File(row.partPath)
+        healLog.logDiagnostic(
+            "NeoDM/download",
+            "Pause requested id=$id status=${row.status} durableBytes=${row.downloadedBytes} partLen=${if (partFile.exists()) partFile.length() else 0} segBytes=${segments.sumOf { it.downloadedBytes }} workersPresent=true",
+        )
         handle.pauseRequested = true
         handle.currentCall.get()?.cancel()
         // Sim run 5 (S01/S02/S03): cancel the in-flight *attempts*
@@ -2617,7 +2705,6 @@ class EngineImpl(
         // delay (up to 60 s) — cancelling the supervisor job wakes it,
         // and its CancellationException path checkpoints the durable
         // offset first. STREAM keeps the exact Phase 1 behaviour.
-        val segments = runCatching { repository.getSegments(id) }.getOrNull().orEmpty()
         val isParallel = row.transferKind == TransferKind.RANGE && segments.size > 1
         if (row.status == DownloadStatus.RETRY_WAIT || isParallel) handle.job?.cancel()
         // Sim run 5 (S01/S02/S03): the join-start line — a future
@@ -2648,6 +2735,18 @@ class EngineImpl(
                 handle.job?.cancel()
                 finalizePause(row, handle)
             }
+            // CI-fix-38 (A2): the pause outcome — whether the worker
+            // joined before the bound, and the durable state the
+            // resume will trust. A timed-out join leaves the worker
+            // alive as a zombie: its handle stays registered
+            // (finalizePause no longer removes it), so the resume
+            // path can see it and wait it out.
+            val after = repository.get(id)
+            val afterPart = after?.let { File(it.partPath) }
+            healLog.logDiagnostic(
+                "NeoDM/download",
+                "Pause finalized id=$id joined=$joined timedOut=${!joined} durableBytes=${after?.downloadedBytes} partLen=${if (afterPart?.exists() == true) afterPart.length() else 0} workerAlive=${handle.job?.isActive}",
+            )
         } catch (_: CancellationException) {
             // pause() itself was cancelled; the worker still finalizes.
         }
@@ -2664,6 +2763,13 @@ class EngineImpl(
             return // No-op on terminal rows (a retry after FAILED is a fresh enqueue).
         }
         if (row.status == DownloadStatus.RUNNING || row.status == DownloadStatus.PROBING) return
+        // CI-fix-38 (A3): the resume request, with the durable state
+        // it will resume from — ids + byte counts, host-only.
+        val resumePart = File(row.partPath)
+        healLog.logDiagnostic(
+            "NeoDM/download",
+            "Resume requested id=$id status=${row.status} durableBytes=${row.downloadedBytes} partLen=${if (resumePart.exists()) resumePart.length() else 0} workersPresent=${workers.containsKey(id)}",
+        )
         // B-1 (phone verdict #3, 2026-12-04): a second manual resume of
         // a REFRESHING_LINK row must re-drive the refresh, never silently
         // no-op against the already-running await (runWorker's
@@ -2683,10 +2789,21 @@ class EngineImpl(
                 staleAwait.cancel()
                 withTimeoutOrNull(5_000) { staleAwait.join() }
             }
-            withTimeoutOrNull(5_000) {
-                while (workers[id] != null) delay(10)
-            }
-            workers[id]?.let { stale -> workers.remove(id, stale) }
+            clearStaleWorkerHandle(id)
+        }
+        // CI-fix-38 (Fix 1b): a PAUSED row with a still-registered
+        // handle is a pause zombie — pause() force-finalized while
+        // the worker was stuck (its join timed out), so the handle
+        // stays registered and the worker is still alive. A bare
+        // `workers.containsKey` early-return would no-op the resume
+        // forever (the zombie never clears a latched open). Wait
+        // briefly for it to unwind, then force-remove the stale
+        // handle so startWorker can register the fresh worker; the
+        // zombie's finally removes by (key, value), so it cannot
+        // disturb the fresh handle. The zombie itself stays harmless:
+        // its pause checks keep answering true until it unwinds.
+        if (row.status == DownloadStatus.PAUSED && workers.containsKey(id)) {
+            clearStaleWorkerHandle(id)
         }
         if (workers.containsKey(id)) return
         // Phase 3.1 (T006/Q2): a QUEUED row resumes through promotion,
@@ -2765,10 +2882,13 @@ class EngineImpl(
                 staleAwait.cancel()
                 withTimeoutOrNull(5_000) { staleAwait.join() }
             }
-            withTimeoutOrNull(5_000) {
-                while (workers[id] != null) delay(10)
-            }
-            workers[id]?.let { stale -> workers.remove(id, stale) }
+            clearStaleWorkerHandle(id)
+        }
+        // CI-fix-38 (Fix 1b): same zombie handling as resume() — a
+        // PAUSED row with a still-registered handle must not no-op
+        // the force start against the stale handle.
+        if (row.status == DownloadStatus.PAUSED && workers.containsKey(id)) {
+            clearStaleWorkerHandle(id)
         }
         if (workers.containsKey(id)) return
         // Spec 025 G1 (UX-14): a force start is the user's explicit
@@ -2929,11 +3049,30 @@ class EngineImpl(
 
     // ---- Worker ----
 
-    private fun startWorker(id: Long) {
+    /**
+     * CI-fix-38 (Fix 1b / Fix 2): waits briefly for a stale worker
+     * handle to clear, then force-removes it if it is still stuck.
+     * A handle is stale when its worker already finalized the row
+     * (a pause zombie: [finalizePause] keeps it registered so the
+     * worker stays visible) or is winding down (a gate refusal
+     * returning, a refresh await ending). The old worker's finally
+     * removes by (key, value), so it cannot remove a fresh handle
+     * registered after this force-remove. Returns true when no
+     * handle remains registered.
+     */
+    private suspend fun clearStaleWorkerHandle(id: Long): Boolean {
+        withTimeoutOrNull(5_000) {
+            while (workers[id] != null) delay(10)
+        }
+        workers[id]?.let { stale -> workers.remove(id, stale) }
+        return workers[id] == null
+    }
+
+    private fun startWorker(id: Long): Boolean {
         // Fail-safe mode (contract §7.3): no worker starts on an
         // unhealthy database — the public entry points already reject,
         // this is the belt-and-braces guard for the ready republish loop.
-        if (!databaseHealthy) return
+        if (!databaseHealthy) return false
         // Register the handle BEFORE launching: the old launch-then-put
         // order let the worker coroutine run first, see no handle in the
         // map and return silently, stranding the row in QUEUED forever
@@ -2941,13 +3080,25 @@ class EngineImpl(
         // download request, no retries). putIfAbsent is the atomic guard
         // against two concurrent starts for the same id.
         val handle = WorkerHandle()
-        if (workers.putIfAbsent(id, handle) != null) return
+        val existing = workers.putIfAbsent(id, handle)
+        if (existing != null) {
+            // CI-fix-38 (Fix 2 / A8): a dropped start is never
+            // silent — the caller decides whether to re-drive it
+            // (resumePressureDeferred keeps the id deferred), and
+            // the drop is visible in the phone Debug export.
+            healLog.logDiagnostic(
+                "NeoDM/download",
+                "Start dropped id=$id staleHandlePresent=true jobActive=${existing.job?.isActive} pauseRequested=${existing.pauseRequested}",
+            )
+            return false
+        }
         // Phase 3.5 (T044): any engine activity re-checks the parked
         // rows — a WAITING_LIMIT row whose cap period rolled over
         // resumes without a user tap. Async and store-guarded (no-op
         // without a cap store), so it never blocks the start.
         scope.launch { resumeLimitParked() }
         handle.job = scope.launch(ioDispatcher) { runWorker(id, handle) }
+        return true
     }
 
     /** Main's row id, or null when the database/queue is absent (tests). */
@@ -3068,6 +3219,13 @@ class EngineImpl(
                 pressureDeferredIds.add(id)
                 val refusalReason = pressureRefusalReason()
                 healLog.log("core-engine", "PRESSURE_DEFERRED", "DEFERRED", refusalReason)
+                // CI-fix-38 (A7): the refusal on the diagnostic sink
+                // too, so the phone Debug export shows why the start
+                // was refused and that the id is deferred.
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Gate refused id=$id reason=$refusalReason deferredSet=${pressureDeferredIds.contains(id)}",
+                )
                 repository.update(row.copy(errorReason = refusalReason, updatedAt = nowMs()))
                 emit(id, DownloadEvent.PressureDeferred(refusalReason))
                 return
@@ -3195,6 +3353,16 @@ class EngineImpl(
             // preflight above is skipped (a playlist's byte total is
             // unknown until it completes).
             if (row.transferKind == TransferKind.PLAYLIST) {
+                // CI-fix-38 (C1): the playlist dispatch carries the
+                // same line as the byte-range dispatch below.
+                val playlistSegments = runCatching {
+                    (playlistSegmentDao ?: database?.playlistSegmentDao())
+                        ?.getSegments(id)?.size ?: -1
+                }.getOrNull() ?: -1
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Worker dispatch id=$id kind=PLAYLIST segments=$playlistSegments isParallel=false swDrainTaken=false",
+                )
                 runPlaylist(row, handle)
                 return
             }
@@ -3215,11 +3383,67 @@ class EngineImpl(
             // chunks; the limiter only throttles HTTP reads) — the
             // row's speed cap does not apply to a drained download.
             val swDrain = swDrains.remove(id)
+            var swDrainTaken = false
+            var swDrainFallback = false
             if (swDrain != null) {
+                swDrainTaken = true
                 if (runServiceWorker(row, handle, swDrain)) return
+                swDrainFallback = true
                 row = repository.get(id) ?: return
                 if (DownloadStateMachine.isTerminal(row.status)) return
             }
+            // CI-fix-38 round 2 (failure 4): the SW enqueue path never
+            // probed or planned — a failed drain's HTTP fallback has no
+            // segment plan at all, so the dispatch below would
+            // single-stream it forever. runSingleStream at offset 0
+            // never re-probes, and the round-1 upgrade
+            // (tryUpgradeStreamToParallel) only fires on a resume with
+            // durable bytes — neither ever runs on this fresh fallback.
+            // Plan the fallback like a normal HTTP start (probe → plan
+            // → split when ranges are proven) when nothing was ever
+            // planned. A row that already carries segments (e.g. a
+            // refresh-resume drain on a download with durable segments)
+            // keeps its plan; the resume re-probe + upgrade path owns
+            // that case (sibling test 6b, which passes).
+            if (swDrainFallback && repository.getSegments(id).isEmpty()) {
+                val fallbackProbe = probeWithRetry(
+                    row.finalUrl ?: row.url,
+                    credentialFor(row),
+                    proxyConfigFor(row),
+                    row = row,
+                )
+                if (fallbackProbe != null && fallbackProbe.failureReason == null) {
+                    if (fallbackProbe.isTrap && !isHtmlExpected(row)) {
+                        // A portal answer is a park, never a transfer
+                        // (same as the enqueue trap path and the
+                        // single-stream re-probe trap path).
+                        parkForNetwork(row, NetworkWaitReason.CAPTIVE_PORTAL)
+                        return
+                    }
+                    // The file keeps the name the enqueue chose (the
+                    // drain's file identity comes from the page, not
+                    // the probe); the probe still supplies the total,
+                    // validators, and the segment plan. The planner's
+                    // enqueue shape writes QUEUED — this worker is
+                    // already RUNNING, so the status is overridden.
+                    row = applyProbeAndPlan(
+                        row, fallbackProbe, row.fileName, null,
+                        statusOverride = DownloadStatus.RUNNING,
+                    )
+                }
+                // Probe failure (null, or a failureReason): fall through
+                // to the unplanned single-stream attempt below —
+                // downloadAttempt owns the retry/terminal call there,
+                // exactly as before this fix.
+            }
+            // CI-fix-38 (C2): whether the drain was taken, and whether
+            // it failed back to HTTP — the drain path bypasses the
+            // segment plan, so a no-split download that took a drain
+            // is explained by this line, not by the probe.
+            healLog.logDiagnostic(
+                "NeoDM/download",
+                "SW drain id=$id taken=$swDrainTaken fallbackHttp=$swDrainFallback drainFailed=$swDrainFallback",
+            )
 
             // Parallel fan-out (T030): RANGE with >1 planned segments runs
             // the supervisor + segment workers; anything else keeps the
@@ -3249,6 +3473,12 @@ class EngineImpl(
             }
             val effectiveSegments = restoredSegments ?: segments
             val isParallel = row.transferKind == TransferKind.RANGE && effectiveSegments.size > 1
+            // CI-fix-38 (C1): the dispatch decision — kind, plan size,
+            // and whether a SW drain was taken instead of HTTP.
+            healLog.logDiagnostic(
+                "NeoDM/download",
+                "Worker dispatch id=$id kind=${if (isParallel) "RANGE" else "STREAM"} segments=${effectiveSegments.size} isParallel=$isParallel swDrainTaken=$swDrainTaken",
+            )
             if (isParallel) {
                 runParallel(row, handle)
             } else {
@@ -3334,13 +3564,31 @@ class EngineImpl(
      * segments and re-fetches only the unfinished ones.
      */
     private suspend fun runPlaylist(row: DownloadEntity, handle: WorkerHandle) {
-        val downloader = playlistDownloader()
+        val downloader = playlistDownloader(handle)
         if (downloader == null) {
             failRow(row, "PLAYLIST_UNSUPPORTED")
             return
         }
         when (val outcome = downloader.run(row)) {
             is PlaylistOutcome.AllDone -> {
+                // CI-fix-38 (Fix 1c): a zombie worker's join can land
+                // after pause() force-finalized the row — the ROW is
+                // the truth here, and the pause flag is read off THIS
+                // run's own handle, never the `workers` map (the map
+                // may already hold a fresh resume worker's handle
+                // whose pauseRequested is false — round 2, failure 1:
+                // reading the map blinded the zombie and let it
+                // publish concurrently with the fresh worker). A
+                // PAUSED row must never publish: take the Paused
+                // outcome instead, so the zombie finalizes harmlessly
+                // and the fresh worker owns the completion.
+                val currentRow = repository.get(row.id)
+                if (currentRow?.status == DownloadStatus.PAUSED ||
+                    handle.pauseRequested
+                ) {
+                    if (currentRow != null) finalizePause(currentRow, handle)
+                    return
+                }
                 // Phase 5.4 (T126/T127): the remux outcome is the
                 // observable record — emitted before the publish, so
                 // the "remuxing…" state resolves to its result.
@@ -3371,8 +3619,14 @@ class EngineImpl(
         }
     }
 
-    /** Builds the playlist coordinator, or null when no DAO is wired. */
-    private fun playlistDownloader(): PlaylistDownloader? {
+    /**
+     * Builds the playlist coordinator, or null when no DAO is wired.
+     * CI-fix-38 round 2 (failure 1): the coordinator is built for
+     * one worker run, so it gets that run's own [handle] — the host
+     * reads pause/cancel/network-wait off it, never off the `workers`
+     * map (see [EnginePlaylistHost]).
+     */
+    private fun playlistDownloader(handle: WorkerHandle): PlaylistDownloader? {
         val dao = playlistSegmentDao ?: database?.playlistSegmentDao() ?: return null
         return PlaylistDownloader(
             playlistDao = dao,
@@ -3381,7 +3635,7 @@ class EngineImpl(
             spacePreflight = spacePreflight,
             bufferPool = pool,
             source = EnginePlaylistSegmentSource(),
-            host = EnginePlaylistHost(),
+            host = EnginePlaylistHost(handle),
             // Phase 5.4 (T124–T127): the remux step — the free-space
             // function is the preflight's, so the step's re-check
             // reads the same source as the enqueue preflight.
@@ -3395,13 +3649,28 @@ class EngineImpl(
     /**
      * Phase 5.3 (T114): the engine side of the playlist host seam —
      * the downloader's only way to reach the engine's private state.
-     * Every method looks the handle up in `workers` by id, so
-     * [WorkerHandle] / [throttledSource] / [emit] stay private.
+     *
+     * CI-fix-38 round 2 (failure 1): the host is built for ONE worker
+     * run and holds that run's own [handle]. Every pause/cancel/
+     * network-wait/attempt read goes through it — NEVER through the
+     * `workers` map. The map is a registry for outsiders (pause(),
+     * resume(), hasLiveWorker); a worker that reads its own pause
+     * flag off the map goes blind the moment resume() force-removes
+     * its handle and registers a fresh one (pauseRequested=false):
+     * the zombie then finished the download and published
+     * concurrently with the fresh worker, and the row stranded
+     * (the loser's join `partFile.delete()` unlinked the file under
+     * the winner's in-flight publish → PUBLISH_FAILED → FAILED).
+     * The byte-range/single-stream paths already read their own
+     * handle ([throttledSource], [streamIntoSegment]); the playlist
+     * path was the outlier. [WorkerHandle] / [throttledSource] /
+     * [emit] stay private behind this seam.
      */
-    private inner class EnginePlaylistHost : PlaylistHost {
+    private inner class EnginePlaylistHost(
+        private val handle: WorkerHandle,
+    ) : PlaylistHost {
 
         override fun throttled(source: Source, downloadId: Long): BufferedSource {
-            val handle = workers[downloadId] ?: return source.buffer()
             return throttledSource(source, downloadId, handle, null)
         }
 
@@ -3409,19 +3678,30 @@ class EngineImpl(
             this@EngineImpl.headersFor(row)
 
         override fun isPaused(downloadId: Long): Boolean =
-            workers[downloadId]?.pauseRequested == true
+            handle.pauseRequested
 
         override fun isCancelled(downloadId: Long): Boolean =
-            workers[downloadId]?.cancelRequested == true
+            handle.cancelRequested
 
         override fun isNetworkWait(downloadId: Long): Boolean =
-            workers[downloadId]?.networkWaitRequested == true
+            handle.networkWaitRequested
 
         override fun networkWaitReason(downloadId: Long): NetworkWaitReason? =
-            workers[downloadId]?.networkWaitReason
+            handle.networkWaitReason
 
         override fun noteBytes(downloadId: Long) {
-            workers[downloadId]?.let { it.lastByteAtMs = nowMs() }
+            handle.lastByteAtMs = nowMs()
+        }
+
+        override fun registerOpenAttempt(downloadId: Long, attempt: OpenAttemptHandle?) {
+            // CI-fix-38 (Fix 1c): the playlist path's run-5
+            // pendingCall — a segment stalled in its blocking open
+            // is cancelled by pause() through the worker handle,
+            // like the byte-range and single-stream attempts. It is
+            // registered on THIS run's handle, so a pause still
+            // reaches a zombie's in-flight open even after resume()
+            // force-removed its handle from the map.
+            handle.pendingCall.set(attempt)
         }
 
         override suspend fun emit(downloadId: Long, event: DownloadEvent) {
@@ -3437,7 +3717,6 @@ class EngineImpl(
             // connection rule as the byte-range path — recorded on the
             // host row, and the run is marked so the completion
             // consumer suppresses its +1 raise (SC-6.1).
-            val handle = workers[downloadId] ?: return
             if (host.isNotEmpty()) {
                 hostHistory?.recordEvidence(host, nowMs())
                 handle.hostLimitEvidenceSeen = true
@@ -3459,6 +3738,7 @@ class EngineImpl(
             url: String,
             range: LongRange?,
             headers: Map<String, String>,
+            onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
         ): TransportConnection {
             val transport = transportFor(row, url)
             val credential = credentialFor(row)
@@ -3469,9 +3749,15 @@ class EngineImpl(
                     credential,
                     null,
                     headers,
+                    onAttemptStarted = onAttemptStarted,
                 )
             } else {
-                transport.openStream(url, credential, headers)
+                transport.openStream(
+                    url,
+                    credential,
+                    headers,
+                    onAttemptStarted = onAttemptStarted,
+                )
             }
         }
 
@@ -3559,7 +3845,10 @@ class EngineImpl(
                             failRow(currentRow, "LINK_EXPIRED")
                             return
                         }
-                        enterRefreshingLink(currentRow)
+                        enterRefreshingLink(
+                            currentRow,
+                            trigger = if (reprobe.failureReason == "LINK_EXPIRED") "410" else "403",
+                        )
                         return
                     }
                     val outcome = handleProbeFailure(currentRow, reprobe, attempt)
@@ -3591,6 +3880,11 @@ class EngineImpl(
                 if (reprobe.isTrap && !isHtmlExpected(currentRow)) {
                     return finalizeNetworkWait(currentRow, handle, NetworkWaitReason.CAPTIVE_PORTAL)
                 }
+                // CI-fix-38 (A4): the stored validators BEFORE any
+                // adoption below — the log must show what the row
+                // carried into the decision, not the adopted values.
+                val rowEtagBefore = currentRow.etag
+                val rowLastModBefore = currentRow.lastModified
                 when {
                     currentRow.etag != null && reprobe.etag != currentRow.etag -> restartReason = "FILE_CHANGED"
                     currentRow.etag == null && currentRow.lastModified != null &&
@@ -3611,11 +3905,69 @@ class EngineImpl(
                             restartReason = "FILE_CHANGED"
                         }
                     }
-                    currentRow.etag == null && currentRow.lastModified == null -> restartReason = "RESUME_UNSAFE_NO_VALIDATOR"
+                    // CI-fix-38 (Fix 3): no stored validators — the
+                    // parallel path was already fixed for exactly this
+                    // case on 2026-11-27 (reProbeForResume, SC-12.2):
+                    // adopt the server's fresh validators and resume
+                    // from the durable offset instead of restarting
+                    // from zero. The single-stream inline re-probe was
+                    // never updated, so the same condition had opposite
+                    // outcomes on the two paths — a resume that
+                    // restarted every file without validators (phone
+                    // verdict #3, Bug B, on EVERY file). A re-probe
+                    // size that disagrees with the row is still a
+                    // genuine FILE_CHANGED restart.
+                    // CI-fix-38 round 2: adoption applies ONLY when
+                    // the re-probe PROVIDES at least one validator.
+                    // When the re-probe ALSO carries none, there is
+                    // nothing to adopt and nothing to compare against
+                    // — resuming from the offset would splice blindly,
+                    // so the restart stands (RESUME_UNSAFE_NO_VALIDATOR).
+                    // That is the "never splice blindly" guard, kept
+                    // as an explicit test (ResumeTest, both-null leg).
+                    currentRow.etag == null && currentRow.lastModified == null -> {
+                        if (reprobe.totalBytes != null && currentRow.totalBytes != null &&
+                            reprobe.totalBytes != currentRow.totalBytes
+                        ) {
+                            restartReason = "FILE_CHANGED"
+                        } else if (reprobe.etag == null && reprobe.lastModified == null) {
+                            restartReason = "RESUME_UNSAFE_NO_VALIDATOR"
+                        } else {
+                            val adopted = currentRow.copy(
+                                etag = reprobe.etag,
+                                lastModified = reprobe.lastModified,
+                                updatedAt = nowMs(),
+                            )
+                            repository.update(adopted)
+                            currentRow = adopted
+                        }
+                    }
                 }
+                // CI-fix-38 (A4): the resume re-probe decision — the
+                // validators on both sides and whether the resume
+                // proceeds from the durable offset or restarts.
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Resume re-probe id=$id offset=$offset rowEtag=${if (rowEtagBefore != null) "present" else "absent"} rowLastMod=${if (rowLastModBefore != null) "present" else "absent"} reprobeEtag=${if (reprobe.etag != null) "present" else "absent"} reprobeLastMod=${if (reprobe.lastModified != null) "present" else "absent"} reprobeTotal=${reprobe.totalBytes} decision=${restartReason?.let { "RESTART:$it" } ?: "RESUME"}",
+                )
                 if (restartReason != null) {
-                    restartDownload(currentRow)
+                    restartDownload(currentRow, reason = restartReason)
                     offset = 0
+                } else {
+                    // CI-fix-38 (Fix 4a): the re-probe proved ranges
+                    // for a row the enqueue probe left single-stream
+                    // (its ranged GET answered 200) — upgrade to RANGE
+                    // and re-plan segments from the durable offset
+                    // instead of streaming the rest. The upgrade is
+                    // the "later ranged transfer" half of the probe
+                    // robustness fix; a file below the split floor, a
+                    // range-less server, or an FTP transport stays
+                    // single-stream, exactly as before.
+                    val upgraded = tryUpgradeStreamToParallel(currentRow, offset, reprobe)
+                    if (upgraded != null) {
+                        runParallel(upgraded, handle)
+                        return
+                    }
                 }
             }
 
@@ -3646,7 +3998,10 @@ class EngineImpl(
                         failRow(currentRow, "OFFSET_REJECTED")
                         return
                     }
-                    restartDownload(currentRow)
+                    // CI-fix-38 (B6): the restart carries its reason
+                    // (RANGE_IGNORED / OFFSET_MISMATCH / REST_UNSUPPORTED),
+                    // like the parallel path's FILE_CHANGED restarts.
+                    restartDownload(currentRow, reason = outcome.reason)
                 }
                 is AttemptOutcome.Retryable -> {
                     // Phase 2.12 (T083, contracts §8.2): the single-stream
@@ -3770,18 +4125,28 @@ class EngineImpl(
             // Resume re-probe once per run when durable bytes exist (FR-026).
             val durable = segments.sumOf { it.downloadedBytes }
             if (durable > 0) {
-                when (val decision = reProbeForResume(currentRow)) {
+                val decision = reProbeForResume(currentRow)
+                // CI-fix-38 (C4): the parallel re-probe decision with
+                // the durable bytes it was taken over.
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Parallel re-probe id=$id durable=$durable decision=${reprobeDecisionLabel(decision)}",
+                )
+                when (decision) {
                     is ReprobeDecision.Restart -> {
                         wholeRestarts++
                         if (wholeRestarts > 2) {
-                            failRow(currentRow, "FILE_CHANGED")
+                            failRow(currentRow, decision.reason)
                             return
                         }
                         // Validator mismatch: the whole download restarts
                         // from zero with a clear file-changed reason (T042,
                         // FR-026) — never splice, no segment keeps durable
-                        // bytes from the old file.
-                        currentRow = restartDownload(currentRow, decision.probe, "FILE_CHANGED")
+                        // bytes from the old file. The same restart applies
+                        // when neither side has a validator (round 2,
+                        // RESUME_UNSAFE_NO_VALIDATOR) — the reason carried
+                        // on the decision names which case fired.
+                        currentRow = restartDownload(currentRow, decision.probe, decision.reason)
                         continue
                     }
                     is ReprobeDecision.Retryable -> {
@@ -4263,6 +4628,13 @@ class EngineImpl(
                 }
 
                 for (segment in todo.take(cap)) launchWorker(segment)
+                // CI-fix-38 (C3): the fan-out — segments to run, live
+                // workers after the initial launch, and the DONE bytes
+                // carried into this run.
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Fan-out id=$id segments=${todo.size} liveWorkers=$liveWorkers doneBytes=$doneBytes",
+                )
                 while (true) {
                     if (liveWorkers == 0) {
                         // An ending outcome was already recorded: the run
@@ -4745,6 +5117,14 @@ class EngineImpl(
             segHandle.pendingCall.set(null)
             opened.use { conn ->
                 val status = conn.status
+                // CI-fix-38 (B3): the segment open — the requested
+                // range, the status, and the Content-Range the server
+                // answered with. (rangeEnd lives in the try above, so
+                // the same expression is recomputed here.)
+                healLog.logDiagnostic(
+                    "NeoDM/transfer",
+                    "Segment open id=$id seg=${segment.segmentIndex} range=bytes=$offset-${segment.endByte ?: row.totalBytes?.minus(1) ?: ""} status=$status contentRange=${conn.header("Content-Range") ?: "absent"}",
+                )
                 // CI-fix-31 (F09-P0): the run-6 error evidence, read
                 // ONCE — the 403 branch's `connection_limit` signal
                 // shares this prefix (a second read would see an
@@ -4944,7 +5324,15 @@ class EngineImpl(
         while (true) {
             if (supervisorHandle.cancelRequested) return SegmentAttemptOutcome.Cancelled
             if (supervisorHandle.pauseRequested) {
-                if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
+                val flushOk = checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
+                // CI-fix-38 (A6): the segment pause checkpoint — the
+                // segment index, the committed bytes, and whether the
+                // flush held.
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Pause checkpoint id=$id seg=${segment.segmentIndex} committedBytes=$downloaded flushOk=$flushOk",
+                )
+                if (!flushOk) {
                     return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
                 }
                 return SegmentAttemptOutcome.Paused()
@@ -5896,7 +6284,35 @@ class EngineImpl(
     }
 
     /** The supervisor's resume re-probe (FR-026): validator mismatch → restart, size change → fail. */
+    /**
+     * CI-fix-38 (B4): the resume re-probe decision, with whether the
+     * server's fresh validators were adopted (the no-validator
+     * resume). The wrapper logs once per re-probe, whatever the
+     * inner decision; the vocabulary matches C4's parallel log.
+     */
     private suspend fun reProbeForResume(row: DownloadEntity): ReprobeDecision {
+        val hadValidators = row.etag != null || row.lastModified != null
+        val decision = reProbeForResumeInner(row)
+        val after = runCatching { repository.get(row.id) }.getOrNull()
+        val adopted = !hadValidators && (after?.etag != null || after?.lastModified != null)
+        healLog.logDiagnostic(
+            "NeoDM/download",
+            "Resume re-probe id=${row.id} decision=${reprobeDecisionLabel(decision)} adoptedValidators=$adopted",
+        )
+        return decision
+    }
+
+    /** CI-fix-38 (B4/C4): the shared re-probe decision vocabulary. */
+    private fun reprobeDecisionLabel(decision: ReprobeDecision): String = when (decision) {
+        is ReprobeDecision.Ok -> "OK"
+        is ReprobeDecision.Restart -> "RESTART:${decision.reason}"
+        is ReprobeDecision.Retryable -> "RETRYABLE"
+        is ReprobeDecision.Terminal -> "TERMINAL"
+        is ReprobeDecision.Portal -> "PORTAL"
+        is ReprobeDecision.AuthExpired -> "AUTH_EXPIRED"
+    }
+
+    private suspend fun reProbeForResumeInner(row: DownloadEntity): ReprobeDecision {
         // Phase 2.4 (T043/FR-013): the host gate, as before every new request.
         awaitHostGate(row.finalUrl ?: row.url)
         val reprobe = probeFor(row.finalUrl ?: row.url, credentialFor(row), proxyConfigFor(row), row = row)
@@ -5932,7 +6348,17 @@ class EngineImpl(
             // tail). Adopt the server's fresh validators (T085) and
             // resume from the durable offsets; the adopted validators
             // are persisted so later resumes compare against them.
+            // CI-fix-38 round 2: adoption applies ONLY when the
+            // re-probe PROVIDES at least one validator. When it ALSO
+            // carries none, there is nothing to adopt and nothing to
+            // compare against — resuming would splice blindly, so the
+            // download restarts from zero (RESUME_UNSAFE_NO_VALIDATOR),
+            // mirroring the single-stream inline re-probe. The two
+            // paths must never disagree on this guard again.
             row.etag == null && row.lastModified == null -> {
+                if (reprobe.etag == null && reprobe.lastModified == null) {
+                    return ReprobeDecision.Restart(reprobe, "RESUME_UNSAFE_NO_VALIDATOR")
+                }
                 repository.update(
                     row.copy(
                         etag = reprobe.etag,
@@ -6174,7 +6600,7 @@ class EngineImpl(
      * A row arriving as PROBING (probe-expired, T020) passes through
      * RUNNING first: the table has no PROBING → REFRESHING_LINK row.
      */
-    private suspend fun enterRefreshingLink(row: DownloadEntity) {
+    private suspend fun enterRefreshingLink(row: DownloadEntity, trigger: String = "PROBE") {
         val current = repository.get(row.id) ?: return
         if (DownloadStateMachine.isTerminal(current.status)) return
         var parked = current
@@ -6189,6 +6615,12 @@ class EngineImpl(
             updatedAt = nowMs(),
         )
         repository.update(parked)
+        // CI-fix-38 (B5): the refresh entry — what expired the link
+        // (403 / 410 / PROBE) and the status it parked in.
+        healLog.logDiagnostic(
+            "NeoDM/refresh",
+            "Refresh enter id=${row.id} trigger=$trigger status=${parked.status}",
+        )
         emit(row.id, DownloadEvent.StateChanged(DownloadStatus.REFRESHING_LINK, "LINK_EXPIRED"))
         emit(
             row.id,
@@ -6319,6 +6751,13 @@ class EngineImpl(
         val mismatch = (fresh.fileName != null && fresh.fileName != current.fileName) ||
             (fresh.totalBytes != null && fresh.totalBytes != current.totalBytes) ||
             (fresh.etag != null && fresh.etag != current.etag)
+        // CI-fix-38 (B5): which validators disagreed, for the
+        // diagnostic — the field names only, never the values.
+        val mismatchFields = buildList {
+            if (fresh.fileName != null && fresh.fileName != current.fileName) add("fileName")
+            if (fresh.totalBytes != null && fresh.totalBytes != current.totalBytes) add("totalBytes")
+            if (fresh.etag != null && fresh.etag != current.etag) add("etag")
+        }.joinToString(",").ifEmpty { "none" }
         if (mismatch) {
             val restarted = restartDownload(
                 current.copy(url = fresh.url, finalUrl = null),
@@ -6339,6 +6778,12 @@ class EngineImpl(
             }
             emit(id, DownloadEvent.LinkRefreshed(fresh.url, 0))
             refreshedIds.add(id)
+            // CI-fix-38 (B5): the refresh applied as a restart — the
+            // fresh link disagreed with the stored validators.
+            healLog.logDiagnostic(
+                "NeoDM/refresh",
+                "Refresh apply id=$id mismatch=true mismatchFields=$mismatchFields resumedFrom=0 restarted=true",
+            )
             resumeAfterRefresh(id)
             return
         }
@@ -6346,6 +6791,12 @@ class EngineImpl(
         repository.update(current.copy(url = fresh.url, finalUrl = null, updatedAt = nowMs()))
         emit(id, DownloadEvent.LinkRefreshed(fresh.url, resumedFrom))
         refreshedIds.add(id)
+        // CI-fix-38 (B5): the refresh applied as a resume from the
+        // durable offset — zero bytes re-downloaded.
+        healLog.logDiagnostic(
+            "NeoDM/refresh",
+            "Refresh apply id=$id mismatch=false mismatchFields=$mismatchFields resumedFrom=$resumedFrom restarted=false",
+        )
         resumeAfterRefresh(id)
     }
 
@@ -6373,10 +6824,7 @@ class EngineImpl(
         // clear within 5 s it is stuck: drop the stale handle so the
         // new worker can register. The old worker's finally removes
         // by (key, value), so it cannot remove the new handle.
-        withTimeoutOrNull(5_000) {
-            while (workers[id] != null) delay(10)
-        }
-        workers[id]?.let { stale -> workers.remove(id, stale) }
+        clearStaleWorkerHandle(id)
         startWorker(id)
     }
 
@@ -6556,6 +7004,82 @@ class EngineImpl(
     }
 
     /**
+     * CI-fix-38 (Fix 4a): upgrades a single-stream resume to RANGE
+     * when the resume re-probe proves ranges ([ProbeResult.rangeSupported])
+     * for a row the enqueue probe left STREAM (its ranged GET answered
+     * 200). Returns the fresh RANGE row, or null when the upgrade does
+     * not apply — the caller keeps streaming.
+     *
+     * The re-plan is built from the durable offset: the single-stream
+     * `.part` holds a contiguous prefix `[0, offset)`, so a planned
+     * segment fully below the offset is DONE, the straddling segment
+     * carries `offset - start` durable bytes, and the segments above
+     * it start at zero — zero bytes are re-fetched. The caller runs
+     * [runParallel] on the returned row; its own resume re-probe
+     * re-validates the adopted validators before any segment opens.
+     * No upgrade for FTP(S) (no range probe), for an unknown or
+     * below-floor total, or when the planner yields one segment.
+     */
+    private suspend fun tryUpgradeStreamToParallel(
+        row: DownloadEntity,
+        durableOffset: Long,
+        reprobe: ProbeResult,
+    ): DownloadEntity? {
+        if (!reprobe.rangeSupported) return null
+        if (row.transport != com.dreamsofts.neodm.data.Transport.HTTP) return null
+        val totalBytes = reprobe.totalBytes ?: row.totalBytes ?: return null
+        if (totalBytes < SegmentPlanner.MIN_SPLIT_BYTES) return null
+        val manyConnections = try {
+            engineSettings?.manyConnections?.first() ?: false
+        } catch (_: Exception) {
+            false
+        }
+        val effectiveConnections = ConnectionPolicy.effectiveConnections(
+            null, manyConnections, deviceProfile,
+        )
+        val plan = SegmentPlanner.plan(totalBytes, effectiveConnections)
+        if (plan.isEmpty()) return null
+        val segments = plan.map { planned ->
+            val length = planned.endByteExclusive - planned.startByte
+            val durable = (durableOffset - planned.startByte).coerceIn(0L, length)
+            SegmentEntity(
+                downloadId = row.id,
+                segmentIndex = planned.segmentIndex,
+                startByte = planned.startByte,
+                endByte = planned.endByteExclusive - 1,
+                downloadedBytes = durable,
+                state = if (durable == length) SegmentState.DONE else SegmentState.PENDING,
+            )
+        }
+        repository.replaceSegments(row.id, segments, nowMs())
+        val upgraded = row.copy(transferKind = TransferKind.RANGE, updatedAt = nowMs())
+        repository.update(upgraded)
+        logSplitDecision(row.id, totalBytes, true, effectiveConnections, segments.size, "RANGE", "SPLIT")
+        return upgraded
+    }
+
+    /**
+     * CI-fix-38 (B2): the split decision, shared by
+     * [applyProbeAndPlan] and [tryUpgradeStreamToParallel] so the
+     * phone Debug export shows why a download runs single-stream
+     * or splits — ids + byte counts, host-only.
+     */
+    private fun logSplitDecision(
+        id: Long,
+        totalBytes: Long?,
+        rangeSupported: Boolean,
+        effectiveConnections: Int,
+        segments: Int,
+        kind: String,
+        reason: String,
+    ) {
+        healLog.logDiagnostic(
+            "NeoDM/download",
+            "Split decision id=$id totalBytes=$totalBytes rangeSupported=$rangeSupported effectiveConnections=$effectiveConnections tier=${deviceProfile.tier} segments=$segments kind=$kind reason=$reason",
+        )
+    }
+
+    /**
      * T039 (FR-011, research Decision 7): the queue-level re-try
      * handler. On episode exhaustion with `queueRetryCount < 3` the
      * download is re-queued (QUEUED + `nextRetryAt = now + 30 s` +
@@ -6602,7 +7126,31 @@ class EngineImpl(
                 runCatching { workers[id]?.job?.join() }
                 val latest = runCatching { repository.get(id) }.getOrNull() ?: return@launch
                 if (latest.status == DownloadStatus.QUEUED && latest.nextRetryAt == nextRetryAt) {
-                    startWorker(id)
+                    // CI-fix-38 (Fix 5): the delayed restart is the
+                    // completion await's last trigger — a start dropped
+                    // against a stale handle must not strand the row
+                    // in QUEUED with no further trigger (the SmartResume
+                    // family: a worker delayed past QUEUE_RETRY_DELAY_MS
+                    // + re-transfer time). Retry once after the stale
+                    // handle clears; if that also drops, the row stays
+                    // QUEUED for a manual resume instead of failing.
+                    if (startWorker(id)) {
+                        healLog.logDiagnostic("NeoDM/download", "Delayed restart id=$id started=true")
+                    } else {
+                        healLog.logDiagnostic(
+                            "NeoDM/download",
+                            "Delayed restart id=$id started=false redrive=true",
+                        )
+                        clearStaleWorkerHandle(id)
+                        val retry = runCatching { repository.get(id) }.getOrNull()
+                        if (retry?.status == DownloadStatus.QUEUED && retry.nextRetryAt == nextRetryAt) {
+                            val started = startWorker(id)
+                            healLog.logDiagnostic(
+                                "NeoDM/download",
+                                "Delayed restart redrive id=$id started=$started",
+                            )
+                        }
+                    }
                 }
             } catch (_: CancellationException) {
                 // Engine scope cancelled: the row stays QUEUED for a later start.
@@ -6613,7 +7161,9 @@ class EngineImpl(
     /**
      * Probe + plan, shared by [enqueue] and the refresh-resume path
      * (T028): the effective connection count, the segment table, and the
-     * row's probe-derived fields. Returns the updated row (QUEUED).
+     * row's probe-derived fields. Returns the updated row (QUEUED,
+     * unless [statusOverride] is given — the drain-fallback plan runs
+     * mid-worker on a row that is already RUNNING).
      */
     private suspend fun applyProbeAndPlan(
         row: DownloadEntity,
@@ -6630,6 +7180,15 @@ class EngineImpl(
          * truth at probe time).
          */
         contentDisposition: String? = null,
+        /**
+         * CI-fix-38 round 2 (failure 4): the drain-fallback plan
+         * runs mid-worker, after the worker already moved the row
+         * QUEUED → PROBING → RUNNING — the planner's enqueue shape
+         * (QUEUED) would flip a live row back to QUEUED in the DB
+         * and strand its publish (QUEUED → VERIFYING is not a legal
+         * edge). Null keeps the enqueue default.
+         */
+        statusOverride: DownloadStatus? = null,
     ): DownloadEntity {
         val manyConnections = try {
             engineSettings?.manyConnections?.first() ?: false
@@ -6647,6 +7206,20 @@ class EngineImpl(
         } else {
             emptyList()
         }
+        // CI-fix-38 (B2): the split decision — why this download runs
+        // single-stream or splits. The phone Debug export answers
+        // "why no multithreading" from this line alone.
+        val splitReason = when {
+            plan.isNotEmpty() -> "SPLIT"
+            probeTotalBytes == null -> "NO_LENGTH"
+            !probe.rangeSupported -> "NO_RANGE"
+            probeTotalBytes < SegmentPlanner.MIN_SPLIT_BYTES -> "BELOW_MIN_SPLIT"
+            else -> "CONNECTIONS_1"
+        }
+        logSplitDecision(
+            row.id, probeTotalBytes, probe.rangeSupported, effectiveConnections,
+            plan.size, if (plan.isNotEmpty()) "RANGE" else "STREAM", splitReason,
+        )
         val updated = row.copy(
             finalUrl = probe.finalUrl,
             totalBytes = probe.totalBytes,
@@ -6673,7 +7246,7 @@ class EngineImpl(
             // (a redirect may change it); the transfer selects on it.
             transport = transportForScheme(probe.finalUrl),
             transferKind = if (plan.isNotEmpty()) TransferKind.RANGE else TransferKind.STREAM,
-            status = DownloadStatus.QUEUED,
+            status = statusOverride ?: DownloadStatus.QUEUED,
             updatedAt = nowMs(),
         )
         repository.update(updated)
@@ -6983,6 +7556,16 @@ class EngineImpl(
                 val host = HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "unknown-host"
                 val ua = if (headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) "present" else "absent"
                 healLog.logDiagnostic("NeoDM/transfer", "host=$host status=$status ua=$ua")
+                // CI-fix-38 (A5): the range request outcome — the
+                // requested range, the status, and the Content-Range
+                // the server answered with. A resume from the durable
+                // offset proves itself here (206 + matching start);
+                // a 200 here is the range-ignored restart below.
+                val contentRangeHeader = conn.header("Content-Range")
+                healLog.logDiagnostic(
+                    "NeoDM/transfer",
+                    "Range request id=$id offset=$offset range=bytes=$offset-${range?.endInclusive ?: ""} status=$status contentRange=${contentRangeHeader ?: "absent"}",
+                )
                 // CI-fix-31 (F09-P0): a non-2xx answer carries the
                 // run-6 evidence (safe headers + error-body prefix)
                 // — see logErrorResponse. The body is consumed only
@@ -7039,11 +7622,24 @@ class EngineImpl(
                     }
                     status == 200 && offset > 0 -> {
                         // 200 to a ranged resume: discard the partial file, restart from zero (FR-026).
+                        // CI-fix-38 (A5): the range-ignored restart, named
+                        // on the diagnostic sink so a resume-from-zero is
+                        // attributable to the server ignoring the range.
+                        healLog.logDiagnostic(
+                            "NeoDM/transfer",
+                            "Range ignored id=$id offset=$offset action=RESTART_FROM_ZERO",
+                        )
                         return AttemptOutcome.RestartFromZero("RANGE_IGNORED")
                     }
                     status == 206 && offset > 0 -> {
                         val start = parseRangeStart(conn.header("Content-Range"))
                         if (start != null && start != offset) {
+                            // CI-fix-38 (A5): the offset mismatch, with
+                            // the start the server actually served.
+                            healLog.logDiagnostic(
+                                "NeoDM/transfer",
+                                "Offset mismatch id=$id offset=$offset contentRangeStart=$start",
+                            )
                             return AttemptOutcome.RestartFromZero("OFFSET_MISMATCH")
                         }
                     }
@@ -7055,7 +7651,14 @@ class EngineImpl(
                 while (true) {
                     if (handle.cancelRequested) return AttemptOutcome.Cancelled
                     if (handle.pauseRequested) {
-                        if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
+                        val flushOk = checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)
+                        // CI-fix-38 (A6): the pause checkpoint — the
+                        // committed bytes and whether the flush held.
+                        healLog.logDiagnostic(
+                            "NeoDM/download",
+                            "Pause checkpoint id=$id seg=single committedBytes=$downloaded flushOk=$flushOk",
+                        )
+                        if (!flushOk) {
                             return AttemptOutcome.Paused("CHECKPOINT_FAILED")
                         }
                         return AttemptOutcome.Paused()
@@ -7281,8 +7884,17 @@ class EngineImpl(
          */
         reason: String? = null,
     ): DownloadEntity {
+        // CI-fix-38 (B6): the restart from zero — the reason, the
+        // durable bytes discarded, and whether the .part existed.
+        // Ids + byte counts only; no URLs or filenames.
+        val partToDelete = File(row.partPath)
+        val partExisted = partToDelete.exists()
+        healLog.logDiagnostic(
+            "NeoDM/download",
+            "Restart from zero id=${row.id} reason=${reason ?: "UNSPECIFIED"} discardedBytes=${row.downloadedBytes} partDeleted=$partExisted",
+        )
         try {
-            File(row.partPath).delete()
+            partToDelete.delete()
         } catch (_: Exception) {
         }
         val segments = repository.getSegments(row.id)
@@ -7881,6 +8493,26 @@ class EngineImpl(
         // to wake it (pause during a retry delay): run under NonCancellable.
         withContext(NonCancellable) {
             val current = repository.get(row.id) ?: return@withContext
+            // CI-fix-38 round 2 (failure 1): ownership — only the
+            // currently-registered worker may finalize a pause. A
+            // zombie (pause-timeout) worker whose handle resume()
+            // force-removed must NOT write PAUSED over a row a fresh
+            // worker now owns: its runWorker CancellationException
+            // catch and its Paused outcome both land here, and an
+            // unguarded write flips the fresh worker's RUNNING row
+            // back to PAUSED, so the fresh worker's publish then
+            // drops on the illegal PAUSED → VERIFYING transition
+            // and the row strands. The same guard covers the
+            // stream/parallel zombie, whose pause checks already
+            // read its own handle and whose finalize would otherwise
+            // flip the fresh row the same way. Every legitimate
+            // caller passes the registered handle (pause()'s force
+            // path, the runWorker catch, runPlaylist, the
+            // stream/parallel pause paths, publishStep's NeedsSpace
+            // path), so the guard only ever skips a zombie — or a
+            // pause/resume race the resume already won, which must
+            // not be undone either.
+            if (workers[row.id] !== handle) return@withContext
             if (current.status == DownloadStatus.RUNNING || current.status == DownloadStatus.RETRY_WAIT) {
                 // Phase 2.4 (T013/FR-019): a pause is a user decision, not a
                 // failure — the interrupted episode's retry count is
@@ -7902,7 +8534,30 @@ class EngineImpl(
         // Phase 2.11 (T063): a pause ends the episode — the resume
         // backoff resets (a later resume starts fresh).
         resumeAttempts.remove(row.id)
-        workers.remove(row.id, handle)
+        // CI-fix-38 (Fix 1a): the handle is NOT removed here.
+        // `runWorker`'s finally always removes it by (key, value)
+        // when the worker unwinds — every finalizePause call site
+        // except pause()'s force-finalize runs inside runWorker, so
+        // the finally covers them. Removing it here made a worker
+        // whose join timed out INVISIBLE while still alive: the row
+        // was PAUSED but `isPaused(id)` (which reads the `workers`
+        // map) answered false, so the zombie finished the download
+        // and its publish silently dropped on the illegal
+        // PAUSED → VERIFYING transition — while resume() started a
+        // second live worker on the same row. Keeping the handle
+        // registered (marked paused) until the worker's finally
+        // removes it keeps the zombie visible: its pause checks
+        // answer true and it takes the Paused outcome instead of
+        // AllDone. resume()/forceStart() wait the stale handle out
+        // (see clearStaleWorkerHandle) before starting a fresh one.
+        // CI-fix-38 round 2 (failure 1): keeping the handle
+        // registered is NOT sufficient on its own — resume()'s
+        // clearStaleWorkerHandle force-removes it before the fresh
+        // worker starts, so a zombie that read its pause flag off
+        // the map went blind at exactly that moment. The zombie
+        // now reads its OWN handle (EnginePlaylistHost holds it),
+        // and finalizePause itself is ownership-guarded above: a
+        // zombie finalizes nothing once a fresh handle owns the row.
         maybeStopHost()
     }
 

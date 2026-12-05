@@ -6,6 +6,7 @@ import com.dreamsofts.neodm.data.PlaylistSegmentEntity
 import com.dreamsofts.neodm.data.SegmentState
 import com.dreamsofts.neodm.runtime.BufferPool
 import com.dreamsofts.neodm.runtime.DeviceProfile
+import com.dreamsofts.neodm.runtime.OpenAttemptHandle
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -115,6 +116,16 @@ interface PlaylistHost {
 
     /** Records one host-limit evidence event (−1 connection, floor 1). */
     suspend fun noteHostLimitEvidence(downloadId: Long, host: String, signal: String)
+
+    /**
+     * CI-fix-38 (Fix 1c): registers (or clears, with null) an
+     * in-flight segment open attempt — the run-5 `pendingCall` for
+     * the playlist path, which previously never registered one, so a
+     * segment stalled in its blocking open could not be woken by a
+     * pause. The engine holds it on the worker handle, where
+     * `pause()` cancels it alongside the single-stream attempt.
+     */
+    fun registerOpenAttempt(downloadId: Long, attempt: OpenAttemptHandle?)
 }
 
 /** The outcome of one playlist run, mapped by the engine to its finalizers. */
@@ -230,7 +241,17 @@ class PlaylistDownloader(
                 (segment.state == SegmentState.DONE && !temp.exists())
             ) {
                 playlistDao.update(segment.copy(state = SegmentState.PENDING))
-                runCatching { temp.delete() }
+                // CI-fix-38 (Fix 1c): a RUNNING segment may belong to
+                // a still-live worker (a pause zombie) writing that
+                // temp right now — deleting it under that worker
+                // corrupts its join (its copy reads a deleted file).
+                // The temp is deleted anyway by streamToTemp when
+                // THIS run fetches the segment, so only delete when
+                // the segment was DONE (its temp is already gone, so
+                // the delete is a no-op there).
+                if (segment.state == SegmentState.DONE) {
+                    runCatching { temp.delete() }
+                }
             }
         }
         val reconciled = playlistDao.getSegments(id)
@@ -411,12 +432,23 @@ class PlaylistDownloader(
         val headers = host.headersFor(row)
         val connection = try {
             playlistDao.update(segment.copy(state = SegmentState.RUNNING))
-            source.openSegment(row, segment.url, range, headers)
+            // CI-fix-38 (Fix 1c): register the pre-open attempt with
+            // the engine (the run-5 pendingCall wiring) — a segment
+            // stalled in its blocking open is now cancellable by a
+            // pause, like the byte-range and single-stream paths.
+            source.openSegment(
+                row, segment.url, range, headers,
+                onAttemptStarted = { host.registerOpenAttempt(id, it) },
+            )
         } catch (e: kotlinx.coroutines.CancellationException) {
+            host.registerOpenAttempt(id, null)
             throw e
         } catch (e: Exception) {
+            host.registerOpenAttempt(id, null)
             return classifyOpenFailure(row, e)
         }
+        // The open returned — the connection owns the transfer now.
+        host.registerOpenAttempt(id, null)
         return try {
             connection.use { conn ->
                 when (conn.status) {
@@ -728,7 +760,7 @@ class PlaylistDownloader(
                 if (host.isNetworkWait(row.id)) {
                     return JoinOutcome.NetworkWait(host.networkWaitReason(row.id))
                 }
-                offset += copyFile(File(segment.tempFile), writer, offset, buffer)
+                offset += copySegmentTemp(row, segment, writer, offset, buffer)
             }
             writer.force()
             return JoinOutcome.Ok
@@ -766,6 +798,53 @@ class PlaylistDownloader(
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * CI-fix-38 (Fix 1c): copies one segment temp into the join,
+     * tolerating a concurrent worker (a pause zombie or the fresh
+     * resume worker) re-fetching the same segment: its streamToTemp
+     * deletes the temp and rewrites the same bytes, so a temp that
+     * is missing is waited out (bounded, 2 s) and a copy whose
+     * length moved under it is retried — the join never fails on a
+     * temp that is being rewritten, and never publishes a short
+     * copy. The writer writes positionally, so a retry overwrites
+     * any short prefix the previous attempt laid down. After three
+     * attempts the join fails honestly (JOIN_FAILED).
+     */
+    private suspend fun copySegmentTemp(
+        row: DownloadEntity,
+        segment: PlaylistSegmentEntity,
+        writer: SegmentWriter,
+        offset: Long,
+        buffer: ByteArray,
+    ): Long {
+        val tempFile = File(segment.tempFile)
+        var attempts = 0
+        while (true) {
+            var waited = 0L
+            while (!tempFile.exists() && waited < 2_000) {
+                delayMs(50)
+                waited += 50
+            }
+            val copied = try {
+                copyFile(tempFile, writer, offset, buffer)
+            } catch (_: java.io.FileNotFoundException) {
+                // Deleted under us by a concurrent re-fetch — retry.
+                attempts++
+                if (attempts >= 3) {
+                    throw java.io.IOException("segment temp vanished during join: ${segment.segmentIndex}")
+                }
+                delayMs(50)
+                continue
+            }
+            if (tempFile.exists() && tempFile.length() == copied) return copied
+            attempts++
+            if (attempts >= 3) {
+                throw java.io.IOException("segment temp changed during join: ${segment.segmentIndex}")
+            }
+            delayMs(50)
         }
     }
 

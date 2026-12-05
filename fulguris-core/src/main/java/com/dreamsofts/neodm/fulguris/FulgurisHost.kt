@@ -449,6 +449,22 @@ interface FulgurisHost {
     fun onNavigationStalled(tab: WebPageTab, urlHost: String, progress: Int, stalledMs: Long) = Unit
 
     /**
+     * A ServiceWorker bridge event (phone-crash fix, owner order
+     * 2026-12-05 — "advanced logs in the APK"): the bridge
+     * received a non-String `WebMessageListener` message and
+     * reports what it did with it, so the phone Debug-logs export
+     * shows the decision instead of a crash. [detail] is one
+     * preformatted line (payload type + decision — e.g.
+     * "type=arraybuffer size=41 decision=ignored-malformed");
+     * never a payload, never a full URL. Default no-op; the app
+     * host overrides it to log the line in NeoLog. The core also
+     * logs it via FulgurisLog, so it is visible in logcat without
+     * the override. The core wraps every call in runCatching, so
+     * a throwing host can never break the bridge.
+     */
+    fun onSwBridgeMessage(tab: WebPageTab, detail: String) = Unit
+
+    /**
      * A banner was clicked (spec 025 Batch F, §5 —
      * `handleBannerClick`): the banner JSON (its `url` / `href` /
      * `link` field). Default no-op; the app host overrides it to

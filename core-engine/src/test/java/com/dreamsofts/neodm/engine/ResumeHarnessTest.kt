@@ -5,18 +5,26 @@ import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.SegmentEntity
 import com.dreamsofts.neodm.data.SegmentState
 import com.dreamsofts.neodm.data.TransferKind
+import com.dreamsofts.neodm.network.OkHttpProbeClient
+import com.dreamsofts.neodm.network.ProbeClient
+import com.dreamsofts.neodm.network.ProbeResult
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -942,5 +950,339 @@ class ResumeHarnessTest {
             server.log().any { it.path.endsWith("/out-of-range-416/file.bin") && it.status == 416 },
         )
         assertTrue("no retry storm: the download finished promptly", kit.delays.size < 5)
+    }
+
+    // ---- CI-fix-38 (Fix 3): STREAM resume with no validators ----
+
+    /**
+     * The single-stream mirror of the parallel SC-12.2 fix: a STREAM
+     * row with no stored ETag/Last-Modified must adopt the resume
+     * re-probe's fresh validators and resume from the durable offset
+     * — not restart from zero (RESUME_UNSAFE_NO_VALIDATOR), which is
+     * what the phone saw on EVERY file (Bug B). The 1 MiB fake file
+     * is below the split floor, so the resume stays single-stream
+     * and this leg pins the STREAM path itself, not the upgrade.
+     */
+    @Test
+    fun `stream resume with no validators adopts the fresh ones and re-fetches zero bytes`() = runBlocking {
+        kit.engine.awaitReady()
+        val total = server.fileSize()
+        val offset = total / 2
+        val url = server.url("range-ok")
+        val now = System.currentTimeMillis()
+        val id = kit.repository.insert(
+            DownloadEntity(
+                url = url,
+                finalUrl = url,
+                fileName = "file.bin",
+                mimeType = "application/octet-stream",
+                totalBytes = total,
+                etag = null,
+                lastModified = null,
+                transferKind = TransferKind.STREAM,
+                status = DownloadStatus.PAUSED,
+                partPath = "",
+                downloadedBytes = offset,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        val partFile = File(kit.partDir, "$id.part")
+        partFile.writeBytes(FakeHarness.deterministicBytes(total, 1).copyOf(offset.toInt()))
+        kit.repository.update(kit.repository.get(id)!!.copy(partPath = partFile.absolutePath))
+        kit.repository.insertSegment(
+            SegmentEntity(
+                downloadId = id,
+                segmentIndex = 0,
+                startByte = 0,
+                endByte = total - 1,
+                downloadedBytes = offset,
+                state = SegmentState.PENDING,
+            ),
+        )
+        val logBefore = server.log().size
+        kit.engine.resume(id)
+        awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000)
+        val row = kit.repository.get(id)!!
+        assertEquals(server.expectedHash(1), row.actualHash)
+        assertEquals(total, row.downloadedBytes)
+        assertTrue("the resume must adopt the server's fresh etag", row.etag != null)
+        assertTrue("the resume must adopt the server's fresh last-modified", row.lastModified != null)
+        // Exactly one transfer range after the resume, starting at the
+        // checkpointed offset — the 1-byte re-probe excepted — so no
+        // durable byte was fetched twice.
+        val ranges = server.log().drop(logBefore)
+            .filter { it.path.endsWith("/range-ok/file.bin") }
+            .mapNotNull { parseRangeInterval(it.range) }
+            .filterNot { it.first == 0L && it.second == 0L }
+        assertEquals("exactly one transfer range after the resume", 1, ranges.size)
+        assertEquals("the transfer must start at the checkpointed offset", offset, ranges[0].first)
+        assertEquals("the transfer must run to the end of the file", total - 1, ranges[0].second)
+    }
+
+    /**
+     * CI-fix-38 (Fix 3, regression pin): a 200 answer to a ranged
+     * resume is the CORRECT restart — RANGE_IGNORED restarts from
+     * zero. The seeded STREAM row carries matching validators, so
+     * the re-probe resumes; the `no-range` server then ignores the
+     * range (200) and the download restarts from zero and completes.
+     * The "Range ignored" diagnostic line is the observable record.
+     */
+    @Test
+    fun `stream resume against a range-ignoring server restarts from zero and completes`() = runBlocking {
+        val diagnostics = Collections.synchronizedList(mutableListOf<String>())
+        val diagKit = EngineTestKit(server, logcatRecorder = { tag, msg -> diagnostics.add("$tag $msg") })
+        try {
+            diagKit.engine.awaitReady()
+            val total = server.fileSize()
+            val offset = total / 2
+            val url = server.url("no-range")
+            val now = System.currentTimeMillis()
+            val id = diagKit.repository.insert(
+                DownloadEntity(
+                    url = url,
+                    finalUrl = url,
+                    fileName = "file.bin",
+                    mimeType = "application/octet-stream",
+                    totalBytes = total,
+                    etag = "\"$total-1\"",
+                    lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+                    transferKind = TransferKind.STREAM,
+                    status = DownloadStatus.PAUSED,
+                    partPath = "",
+                    downloadedBytes = offset,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            val partFile = File(diagKit.partDir, "$id.part")
+            partFile.writeBytes(FakeHarness.deterministicBytes(total, 1).copyOf(offset.toInt()))
+            diagKit.repository.update(diagKit.repository.get(id)!!.copy(partPath = partFile.absolutePath))
+            diagKit.repository.insertSegment(
+                SegmentEntity(
+                    downloadId = id,
+                    segmentIndex = 0,
+                    startByte = 0,
+                    endByte = total - 1,
+                    downloadedBytes = offset,
+                    state = SegmentState.PENDING,
+                ),
+            )
+            diagKit.engine.resume(id)
+            awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000, useKit = diagKit)
+            val row = diagKit.repository.get(id)!!
+            assertEquals(server.expectedHash(1), row.actualHash)
+            assertEquals(total, row.downloadedBytes)
+            assertTrue(
+                "the 200-to-ranged resume must log the range-ignored restart, got $diagnostics",
+                diagnostics.any { it.contains("Range ignored") && it.contains("action=RESTART_FROM_ZERO") },
+            )
+        } finally {
+            diagKit.close()
+        }
+    }
+
+    // ---- CI-fix-38 (Fix 4): multithreading ----
+
+    /**
+     * A probe that answers 206 to the ranged GET on a splittable
+     * file must plan a RANGE download with at least 2 segments and
+     * fan out with at least 2 distinct segment Range requests.
+     */
+    @Test
+    fun `probe 206 on a splittable file plans range segments and fans out`() = runBlocking {
+        val big = FakeHarness(8L * 1024 * 1024)
+        val bigKit = EngineTestKit(big)
+        try {
+            val id = bigKit.engine.enqueue(EnqueueRequest(big.url("range-ok")))
+            awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000, useKit = bigKit)
+            val row = bigKit.repository.get(id)!!
+            assertEquals(TransferKind.RANGE, row.transferKind)
+            val segments = bigKit.repository.getSegments(id)
+            assertTrue("a splittable file must plan at least 2 segments", segments.size >= 2)
+            assertEquals(big.expectedHash(1), row.actualHash)
+            assertEquals(big.fileSize(), row.downloadedBytes)
+            val starts = big.log()
+                .filter { it.path.endsWith("/range-ok/file.bin") }
+                .mapNotNull { parseRangeInterval(it.range) }
+                .filterNot { it.first == 0L && it.second == 0L }
+                .map { it.first }.toSet()
+            assertTrue("at least 2 distinct segment ranges must have been requested", starts.size >= 2)
+        } finally {
+            bigKit.close()
+            big.close()
+        }
+    }
+
+    /**
+     * The probe robustness half of Fix 4: the first probe answers
+     * like a 200-to-ranged-GET server (no range support), so the
+     * download plans STREAM — and a later ranged transfer (the
+     * resume re-probe, which answers 206) still upgrades the row to
+     * RANGE and re-plans segments instead of streaming the rest.
+     * The decoy probe fakes only the FIRST probe call; every later
+     * probe delegates to the real probe against the same server.
+     */
+    @Test
+    fun `stream row upgrades to range when the resume re-probe proves ranges`() = runBlocking {
+        val big = FakeHarness(8L * 1024 * 1024)
+        val realProbe = OkHttpProbeClient(OkHttpClient.Builder().followRedirects(false).build())
+        val probeCalls = AtomicInteger(0)
+        val decoyProbe = object : ProbeClient {
+            override suspend fun probe(url: String, headers: Map<String, String>): ProbeResult {
+                if (probeCalls.incrementAndGet() == 1) {
+                    return ProbeResult(
+                        finalUrl = url,
+                        redirectTrail = emptyList(),
+                        totalBytes = big.fileSize(),
+                        rangeSupported = false,
+                        etag = "\"${big.fileSize()}-1\"",
+                        etagWeak = null,
+                        lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+                        fileName = "file.bin",
+                        mimeType = "application/octet-stream",
+                        isTrap = false,
+                        failureReason = null,
+                        httpStatus = 200,
+                    )
+                }
+                return realProbe.probe(url, headers)
+            }
+        }
+        val bigKit = EngineTestKit(big, probeClientOverride = decoyProbe)
+        try {
+            // "slow" throttles the initial STREAM transfer so the
+            // pause lands mid-download with a durable offset.
+            val id = bigKit.engine.enqueue(EnqueueRequest(big.url("slow")))
+            withTimeout(60_000) {
+                while (bigKit.repository.get(id)?.status != DownloadStatus.RUNNING) delay(50)
+            }
+            withTimeout(60_000) {
+                while (true) {
+                    val part = bigKit.repository.get(id)?.partPath.orEmpty()
+                    if (part.isNotEmpty() && File(part).length() > 0) break
+                    delay(50)
+                }
+            }
+            bigKit.engine.pause(id)
+            awaitStatus(id, DownloadStatus.PAUSED, timeoutMs = 60_000, useKit = bigKit)
+            val paused = bigKit.repository.get(id)!!
+            assertTrue("pause must have saved a durable offset", paused.downloadedBytes > 0)
+            assertEquals("the 200 probe must have planned STREAM", TransferKind.STREAM, paused.transferKind)
+            assertEquals("STREAM plans one whole-file segment", 1, bigKit.repository.getSegments(id).size)
+            bigKit.engine.resume(id)
+            awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 120_000, useKit = bigKit)
+            val row = bigKit.repository.get(id)!!
+            assertEquals(big.expectedHash(1), row.actualHash)
+            assertEquals(big.fileSize(), row.downloadedBytes)
+            assertEquals("the 206 re-probe must have upgraded the row to RANGE", TransferKind.RANGE, row.transferKind)
+            val segments = bigKit.repository.getSegments(id)
+            assertTrue("the upgrade must have re-planned at least 2 segments", segments.size >= 2)
+            val starts = big.log()
+                .filter { it.path.endsWith("/slow/file.bin") }
+                .mapNotNull { parseRangeInterval(it.range) }
+                .filterNot { it.first == 0L && it.second == 0L }
+                .map { it.first }.toSet()
+            assertTrue("the upgraded run must have fanned out over ranges", starts.size >= 2)
+        } finally {
+            bigKit.close()
+            big.close()
+        }
+    }
+
+    // ---- CI-fix-38 (Fix 7): refreshed-link resume vs restart ----
+
+    /**
+     * A refreshed link whose validators CHANGED restarts from zero
+     * with REFRESHED_FILE_CHANGED: LinkRefreshed carries resumedFrom
+     * 0 and a transfer range re-fetches from byte 0.
+     */
+    @Test
+    fun `refreshed link with changed validators restarts from zero`() = runBlocking {
+        val refresher = LinkRefresher {
+            RefreshedLink(
+                url = server.url("range-ok"),
+                fileName = "changed.bin",
+                totalBytes = server.fileSize(),
+                etag = "\"${server.fileSize()}-1\"",
+            )
+        }
+        val rkit = EngineTestKit(server, linkRefresher = refresher)
+        try {
+            val id = seedPausedParallelRow(rkit, "forbidden-first-request")
+            val logBefore = server.log().size
+            val events = Collections.synchronizedList(mutableListOf<DownloadEvent>())
+            val collectJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                rkit.engine.observe(id).collect { events.add(it) }
+            }
+            try {
+                rkit.engine.resume(id)
+                awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000, useKit = rkit)
+                val refreshed = events.filterIsInstance<DownloadEvent.LinkRefreshed>().singleOrNull()
+                assertNotNull("a LinkRefreshed event is expected", refreshed)
+                assertEquals("a changed file restarts from zero", 0L, refreshed?.resumedFromOffsetBytes)
+                val ranges = server.log().drop(logBefore)
+                    .filter { it.path.endsWith("/range-ok/file.bin") }
+                    .mapNotNull { parseRangeInterval(it.range) }
+                    .filterNot { it.first == 0L && it.second == 0L }
+                assertTrue("the restart must re-fetch from zero", ranges.any { it.first == 0L })
+                val row = rkit.repository.get(id)!!
+                assertEquals(server.expectedHash(1), row.actualHash)
+                assertEquals(server.fileSize(), row.downloadedBytes)
+            } finally {
+                collectJob.cancel()
+            }
+        } finally {
+            rkit.close()
+        }
+    }
+
+    /**
+     * A refreshed link whose validators are UNCHANGED resumes from
+     * the durable offset: LinkRefreshed carries resumedFrom == the
+     * checkpointed offset and no range starts at byte 0 (the 1-byte
+     * re-probe excepted) — zero bytes re-downloaded.
+     */
+    @Test
+    fun `refreshed link with unchanged validators resumes from the durable offset`() = runBlocking {
+        val refresher = LinkRefresher {
+            RefreshedLink(
+                url = server.url("range-ok"),
+                fileName = "file.bin",
+                totalBytes = server.fileSize(),
+                etag = "\"${server.fileSize()}-1\"",
+            )
+        }
+        val rkit = EngineTestKit(server, linkRefresher = refresher)
+        try {
+            val id = seedPausedParallelRow(rkit, "forbidden-first-request")
+            val logBefore = server.log().size
+            val events = Collections.synchronizedList(mutableListOf<DownloadEvent>())
+            val collectJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                rkit.engine.observe(id).collect { events.add(it) }
+            }
+            try {
+                rkit.engine.resume(id)
+                awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000, useKit = rkit)
+                val refreshed = events.filterIsInstance<DownloadEvent.LinkRefreshed>().singleOrNull()
+                assertNotNull("a LinkRefreshed event is expected", refreshed)
+                assertEquals(
+                    "an unchanged file resumes from the durable offset",
+                    server.fileSize() / 2, refreshed?.resumedFromOffsetBytes,
+                )
+                val ranges = server.log().drop(logBefore)
+                    .filter { it.path.endsWith("/range-ok/file.bin") }
+                    .mapNotNull { parseRangeInterval(it.range) }
+                    .filterNot { it.first == 0L && it.second == 0L }
+                assertTrue("no range may start at byte 0 on an unchanged resume", ranges.none { it.first == 0L })
+                val row = rkit.repository.get(id)!!
+                assertEquals(server.expectedHash(1), row.actualHash)
+                assertEquals(server.fileSize(), row.downloadedBytes)
+            } finally {
+                collectJob.cancel()
+            }
+        } finally {
+            rkit.close()
+        }
     }
 }

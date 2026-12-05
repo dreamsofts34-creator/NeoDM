@@ -103,6 +103,20 @@ data class SwBridgeDeps(
     /** The 8 s prepare timeout (default: main-looper `Handler`). */
     val timeoutScheduler: SwTimeoutScheduler = HandlerSwTimeoutScheduler(),
     /**
+     * Reports a bridge event for the phone Debug log (owner order
+     * 2026-12-05 — "advanced logs in the APK"): a non-String
+     * message must be visible in the Debug-logs export, not just
+     * logcat — the export reads NeoLog, never FulgurisLog. The app
+     * host wires this to NeoLog via `FulgurisHost.onSwBridgeMessage`
+     * (WebPageTab passes it in when it builds the bridge); the
+     * default is a no-op, so logcat-only builds and unit tests are
+     * unaffected. The bridge wraps every call in runCatching, so a
+     * throwing handler can never break the bridge. The [detail] is
+     * one preformatted line (payload type + decision, never a
+     * payload, never a full URL).
+     */
+    val onBridgeEvent: (String) -> Unit = {},
+    /**
      * Runs a script in the page (default: no-op — the bridge is
      * constructed without a WebView in tests; [ServiceWorkerDownloadBridge.install]
      * supplies the real one). [ServiceWorkerDownloadBridge.command]
@@ -307,8 +321,37 @@ class ServiceWorkerDownloadBridge(
             // probes; the worker layer just cannot.
             FulgurisLog.w("SW bridge: could not set the ServiceWorkerClient: ${it.message}")
         }
+        // The payload type decides which accessor may be read
+        // (1DM's lambda$install$0 dispatches on the message's type
+        // field the same way — see DECOMPILE.md §3): getData()
+        // throws unless the type is STRING and getArrayBuffer()
+        // throws unless it is ARRAY_BUFFER — the old code read both
+        // unguarded, so the first ArrayBuffer message killed the
+        // app (phone log 2026-12-05 10:07:36, google.com).
+        // getType() never throws, so it is the only safe first
+        // read. The whole callback is also wrapped: a malformed
+        // message from any page must never kill the app again.
         val listener = WebMessageListener { _, message, sourceOrigin, isMainFrame, _ ->
-            onPostMessage(message.data, message.arrayBuffer, sourceOrigin.toString(), isMainFrame)
+            try {
+                when (message.type) {
+                    WebMessageCompat.TYPE_STRING ->
+                        onPostMessage(message.data, null, sourceOrigin.toString(), isMainFrame)
+                    WebMessageCompat.TYPE_ARRAY_BUFFER ->
+                        onPostMessage(null, message.arrayBuffer, sourceOrigin.toString(), isMainFrame)
+                    else -> logBridgeEvent(
+                        "type=unknown(${message.type}) decision=ignored-unknown-type " +
+                            "mainFrame=$isMainFrame origin=${originHostOf(sourceOrigin.toString())}",
+                    )
+                }
+            } catch (t: Throwable) {
+                // The backstop: whatever the page sent (or whatever
+                // the platform handed us), swallow it and log — the
+                // main thread must never die here.
+                logBridgeEvent(
+                    "decision=ignored-after-error " +
+                        "error=${t.javaClass.simpleName}: ${t.message?.take(120)}",
+                )
+            }
         }
         runCatching {
             deps.addWebMessageListener(webView, listenerName, setOf("*"), listener)
@@ -556,7 +599,10 @@ class ServiceWorkerDownloadBridge(
         val run = Runnable {
             try {
                 deps.evaluateJavascript(script)
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                // Any failure (not just Exception — an Error here
+                // used to escape onto the main thread) closes the
+                // prepared download, except for `release`.
                 if (op != "release") closePrepared(id)
             }
         }
@@ -580,16 +626,53 @@ class ServiceWorkerDownloadBridge(
     // -- Receive (page → Kotlin) ------------------------------------------------
 
     /**
+     * Logs a bridge event twice: to logcat ([FulgurisLog]) and to
+     * the host's Debug log ([SwBridgeDeps.onBridgeEvent] — NeoLog
+     * once WebPageTab wires it, so the line survives in the phone
+     * Debug-logs export). [detail] is a single preformatted line
+     * (payload type + decision, never a payload, never a full
+     * URL). Never throws (both sinks are runCatching-guarded).
+     */
+    private fun logBridgeEvent(detail: String) {
+        FulgurisLog.w("SW bridge: $detail")
+        runCatching { deps.onBridgeEvent(detail) }
+    }
+
+    /** The host of an origin string ("-" when unknown) — never a full URL. */
+    private fun originHostOf(origin: String?): String =
+        runCatching { origin?.let { Uri.parse(it).host } }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: "-"
+
+    /**
      * A message posted by the page (called by the
      * `WebMessageListener`). Binary (`ArrayBuffer`) messages carry
      * chunks; text messages are JSON. Messages from a subframe are
      * ignored (the script installs on the top window only), as are
      * messages whose origin does not match the current document's.
+     * Every non-String message is logged with its decision (owner
+     * order 2026-12-05): a stray `ArrayBuffer` must show up in the
+     * Debug log instead of crashing the app.
      */
     fun onPostMessage(data: String?, arrayBuffer: ByteArray?, sourceOrigin: String?, isMainFrame: Boolean) {
-        if (!isMainFrame) return
+        if (!isMainFrame) {
+            if (arrayBuffer != null) {
+                logBridgeEvent(
+                    "type=arraybuffer size=${arrayBuffer.size} decision=ignored-subframe " +
+                        "origin=${originHostOf(sourceOrigin)}",
+                )
+            }
+            return
+        }
         val currentOrigin = origin
-        if (currentOrigin != null && sourceOrigin != null && sourceOrigin != currentOrigin) return
+        if (currentOrigin != null && sourceOrigin != null && sourceOrigin != currentOrigin) {
+            if (arrayBuffer != null) {
+                logBridgeEvent(
+                    "type=arraybuffer size=${arrayBuffer.size} decision=ignored-origin-mismatch " +
+                        "origin=${originHostOf(sourceOrigin)}",
+                )
+            }
+            return
+        }
         if (arrayBuffer != null) {
             receiveBinary(arrayBuffer)
         } else if (data != null) {
@@ -630,20 +713,44 @@ class ServiceWorkerDownloadBridge(
         }
     }
 
-    /** Parses + routes a binary (`ArrayBuffer`) chunk message. */
+    /** Parses + routes a binary (`ArrayBuffer`) chunk message. Every outcome is logged (type + decision). */
     fun receiveBinary(buffer: ByteArray) {
-        val parsed = parseBinaryChunk(buffer) ?: return
+        val parsed = parseBinaryChunk(buffer)
+        if (parsed == null) {
+            logBridgeEvent("type=arraybuffer size=${buffer.size} decision=ignored-malformed")
+            return
+        }
         val (header, payload) = parsed
         val id = header.optString("id", "")
+        // The log id is truncated: a crafted header could carry a
+        // ~500-char id, and the log line must stay one short line.
+        // The lookup below uses the full id (unchanged behaviour).
+        val logId = id.take(36)
         val doc = header.optString("document", "")
-        if (doc.isEmpty() || doc.length > MAX_DOCUMENT_LENGTH) return
+        if (doc.isEmpty() || doc.length > MAX_DOCUMENT_LENGTH) {
+            logBridgeEvent("type=arraybuffer size=${buffer.size} decision=ignored-bad-document id=$logId")
+            return
+        }
         val currentDocument = document
-        if (currentDocument != null && doc != currentDocument) return
-        val prepared = preparedById(id) ?: return
+        if (currentDocument != null && doc != currentDocument) {
+            logBridgeEvent("type=arraybuffer size=${buffer.size} decision=ignored-document-mismatch id=$logId")
+            return
+        }
+        val prepared = preparedById(id)
+        if (prepared == null) {
+            logBridgeEvent("type=arraybuffer size=${buffer.size} decision=ignored-no-prepared-download id=$logId")
+            return
+        }
+        val sequence = header.optInt("sequence", SEQUENCE_NONE)
+        val end = header.optBoolean("end", false)
         prepared.receiveChunk(
-            sequence = header.optInt("sequence", SEQUENCE_NONE),
-            end = header.optBoolean("end", false),
-            chunk = SwChunk.Binary(payload, header.optBoolean("end", false)),
+            sequence = sequence,
+            end = end,
+            chunk = SwChunk.Binary(payload, end),
+        )
+        logBridgeEvent(
+            "type=arraybuffer size=${buffer.size} decision=chunk-offered " +
+                "id=$logId seq=$sequence end=$end bytes=${payload.size}",
         )
     }
 
@@ -677,7 +784,10 @@ class ServiceWorkerDownloadBridge(
         document = doc
         this.origin = origin
         this.controlled = controlled
-        onDocumentChanged?.invoke(doc)
+        // A throwing document listener must not kill the message
+        // path (the hello itself is already applied above).
+        runCatching { onDocumentChanged?.invoke(doc) }
+            .onFailure { FulgurisLog.w("SW bridge: onDocumentChanged threw: ${it.javaClass.simpleName}") }
     }
 
     /** `ready`: validates the prepared download, then fires its callback. Any failure closes it. */

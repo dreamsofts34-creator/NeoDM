@@ -174,6 +174,123 @@ class PlaylistStateTest {
         assertEquals("ZEROONETWO", published.readText())
     }
 
+    /**
+     * CI-fix-38 (Fix 1): the pause-timeout zombie. seg1's execute()
+     * is latched, so pause() cannot join the worker (10 s bound) and
+     * force-finalizes — but the worker stays alive, invisible in the
+     * old code (finalizePause removed its handle, so isPaused()
+     * answered false and the zombie finished the download while
+     * resume() started a second worker on the same row; the row
+     * never COMPLETED). With the fix the handle stays registered
+     * (the zombie sees the pause and takes the Paused outcome) and
+     * resume() waits the stale handle out before starting fresh.
+     * Immediate resume while the zombie is still latched: the row
+     * must reach COMPLETED with seg1 fetched exactly twice (zombie
+     * + fresh worker), content ZEROONETWO, never FAILED.
+     */
+    @Test
+    fun `pause timeout zombie then immediate resume completes with seg1 fetched twice`() = runBlocking {
+        val seg0 = "https://example.com/seg0.ts"
+        val seg1 = "https://example.com/seg1.ts"
+        val seg2 = "https://example.com/seg2.ts"
+        val bodies = mapOf(
+            seg0 to "ZERO".toByteArray(),
+            seg1 to "ONE".toByteArray(),
+            seg2 to "TWO".toByteArray(),
+        )
+        // seg1's execute() blocks until the test releases it — every
+        // fetch of seg1 latches, zombie and fresh worker alike.
+        val latch = CountDownLatch(1)
+        val factory = PlaylistCallFactory(bodies, blockedUrl = seg1, blockLatch = latch)
+        val k = startKit(factory)
+        val id = k.engine.enqueue(
+            EnqueueRequest(
+                url = "https://example.com/master.m3u8",
+                fileNameOverride = "playlist.ts",
+                transferKind = TransferKind.PLAYLIST,
+                segments = segments(bodies),
+            ),
+        )
+        withTimeout(30_000) {
+            while (k.playlistSegmentDao.countDone(id) < 2) delay(25)
+        }
+        // The 10 s join timeout fires; the row force-finalizes PAUSED
+        // while the zombie is still latched in seg1's execute().
+        k.engine.pause(id)
+        awaitStatus(k, id, DownloadStatus.PAUSED)
+        assertTrue("the zombie handle must still be registered", k.engine.hasLiveWorker(id))
+        // Immediate resume: the stale-handle wait (5 s) must not
+        // strand the row — it force-removes the zombie handle and
+        // starts the fresh worker.
+        k.engine.resume(id)
+        // The fresh worker starts its own seg1 fetch while the zombie
+        // is still latched — release the latch only once both fetches
+        // are in flight, so the count proves the zombie + fresh pair.
+        withTimeout(30_000) {
+            while (factory.requestCount(seg1) < 2) delay(25)
+        }
+        latch.countDown()
+        awaitStatus(k, id, DownloadStatus.COMPLETED, timeoutMs = 60_000)
+        assertEquals("seg1 fetched once by the zombie, once by the fresh worker", 2, factory.requestCount(seg1))
+        assertEquals("seg0 must not be re-fetched", 1, factory.requestCount(seg0))
+        assertEquals("seg2 must not be re-fetched", 1, factory.requestCount(seg2))
+        val row = k.repository.get(id)!!
+        assertEquals(DownloadStatus.COMPLETED, row.status)
+        val published = java.io.File(java.net.URI(row.publishedUri!!))
+        assertEquals("ZEROONETWO", published.readText())
+    }
+
+    /**
+     * CI-fix-38 (Fix 1) variant: the latch is released and the old
+     * worker allowed to finish (it takes the Paused outcome) BEFORE
+     * the resume — the row must still complete with seg1 re-fetched
+     * exactly once by the fresh worker and the joined bytes intact.
+     */
+    @Test
+    fun `pause timeout zombie finishes first then resume completes`() = runBlocking {
+        val seg0 = "https://example.com/seg0.ts"
+        val seg1 = "https://example.com/seg1.ts"
+        val seg2 = "https://example.com/seg2.ts"
+        val bodies = mapOf(
+            seg0 to "ZERO".toByteArray(),
+            seg1 to "ONE".toByteArray(),
+            seg2 to "TWO".toByteArray(),
+        )
+        val latch = CountDownLatch(1)
+        val factory = PlaylistCallFactory(bodies, blockedUrl = seg1, blockLatch = latch)
+        val k = startKit(factory)
+        val id = k.engine.enqueue(
+            EnqueueRequest(
+                url = "https://example.com/master.m3u8",
+                fileNameOverride = "playlist.ts",
+                transferKind = TransferKind.PLAYLIST,
+                segments = segments(bodies),
+            ),
+        )
+        withTimeout(30_000) {
+            while (k.playlistSegmentDao.countDone(id) < 2) delay(25)
+        }
+        k.engine.pause(id)
+        awaitStatus(k, id, DownloadStatus.PAUSED)
+        // Let the zombie finish first: releasing the latch lets its
+        // fetch return, its pause check fires, and the worker unwinds
+        // (its handle clears in runWorker's finally).
+        latch.countDown()
+        withTimeout(30_000) {
+            while (k.engine.hasLiveWorker(id)) delay(25)
+        }
+        assertEquals("seg1 fetched once before the resume", 1, factory.requestCount(seg1))
+        k.engine.resume(id)
+        awaitStatus(k, id, DownloadStatus.COMPLETED, timeoutMs = 60_000)
+        assertEquals("seg1 re-fetched once after resume", 2, factory.requestCount(seg1))
+        assertEquals("seg0 must not be re-fetched", 1, factory.requestCount(seg0))
+        assertEquals("seg2 must not be re-fetched", 1, factory.requestCount(seg2))
+        val row = k.repository.get(id)!!
+        assertEquals(DownloadStatus.COMPLETED, row.status)
+        val published = java.io.File(java.net.URI(row.publishedUri!!))
+        assertEquals("ZEROONETWO", published.readText())
+    }
+
     @Test
     fun `progress never carries a faked byte total`() = runBlocking {
         val bodies = mapOf(

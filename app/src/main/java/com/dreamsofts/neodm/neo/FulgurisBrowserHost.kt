@@ -2129,6 +2129,18 @@ class FulgurisBrowserHost(
         NeoLog.w(LogTags.BROWSER, "navigation stalled tab=${tab.id} host=$urlHost progress=$progress idleMs=$stalledMs")
     }
 
+    /**
+     * Phone-crash fix (owner order 2026-12-05 — "advanced logs in
+     * the APK"): a non-String bridge message reaches NeoLog — the
+     * phone Debug-logs export shows the payload type + decision
+     * (e.g. "type=arraybuffer size=41 decision=ignored-malformed")
+     * instead of a crash. Host only in the detail, never a payload
+     * or a full URL.
+     */
+    override fun onSwBridgeMessage(tab: WebPageTab, detail: String) {
+        NeoLog.i(LogTags.BROWSER, "sw-bridge tab=${tab.id} $detail")
+    }
+
     /** A banner was clicked: the sniffer parses the JSON and opens the URL when one is found. */
     override fun onBannerClick(bannerJson: String) {
         sniffer.handleBannerClick(bannerJson) { url ->

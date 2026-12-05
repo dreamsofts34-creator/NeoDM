@@ -121,6 +121,7 @@ import com.dreamsofts.neodm.fulguris.constant.WINDOWS_DESKTOP_USER_AGENT_PREFIX
 import com.dreamsofts.neodm.fulguris.download.FulgurisDownloadListener
 import com.dreamsofts.neodm.fulguris.extensions.ihs
 import com.dreamsofts.neodm.fulguris.sw.ServiceWorkerDownloadBridge
+import com.dreamsofts.neodm.fulguris.sw.SwBridgeDeps
 import com.dreamsofts.neodm.fulguris.extensions.removeFromParent
 import com.dreamsofts.neodm.fulguris.favicon.FaviconModel
 import com.dreamsofts.neodm.fulguris.isSupported
@@ -1052,7 +1053,16 @@ class WebPageTab(
      */
     private fun installServiceWorkerBridge() {
         val view = webView ?: return
-        val bridge = ServiceWorkerDownloadBridge()
+        // Phone-crash fix (owner order 2026-12-05 — "advanced logs
+        // in the APK"): the bridge reports every non-String message
+        // (payload type + decision) to the host, which logs it in
+        // NeoLog — the phone Debug-logs export shows what the
+        // bridge did instead of crashing.
+        val bridge = ServiceWorkerDownloadBridge(
+            SwBridgeDeps(onBridgeEvent = { detail ->
+                runCatching { host.onSwBridgeMessage(this, detail) }
+            }),
+        )
         if (bridge.install(view)) {
             serviceWorkerBridge = bridge
         } else {

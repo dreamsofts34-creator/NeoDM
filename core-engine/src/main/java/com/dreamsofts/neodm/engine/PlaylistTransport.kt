@@ -1,6 +1,7 @@
 package com.dreamsofts.neodm.engine
 
 import com.dreamsofts.neodm.data.DownloadEntity
+import com.dreamsofts.neodm.runtime.OpenAttemptHandle
 import com.dreamsofts.neodm.runtime.TransportConnection
 
 /**
@@ -36,13 +37,17 @@ interface PlaylistSegmentSource {
      * [headers] carries the row + site-rule headers (Referer,
      * User-Agent, Cookie, Authorization). FTP ignores headers (no
      * header concept) and resolves auth from the row's credential
-     * reference.
+     * reference. [onAttemptStarted] is the run-5 pre-open handle
+     * (see [PlaylistHost.registerOpenAttempt]): the transport calls
+     * it before its blocking open, so a pause can cancel a segment
+     * stalled waiting for response headers.
      */
     suspend fun openSegment(
         row: DownloadEntity,
         url: String,
         range: LongRange?,
         headers: Map<String, String>,
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)? = null,
     ): TransportConnection
 
     /** Fetches one AES-128 key (16 bytes) from [keyUri], or null on failure. */

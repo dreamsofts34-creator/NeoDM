@@ -165,12 +165,23 @@ class OkHttpProbeClient(
         // when a Content-Range total is present.
         val chunked = res.header("Transfer-Encoding")
             ?.contains("chunked", ignoreCase = true) == true
-        val rangeSupported = !chunked && rangeProven && is206 &&
-            parseContentRangeTotal(contentRange) != null
+        // CI-fix-38 (Fix 4b): a HEAD fallback that advertises
+        // `Accept-Ranges: bytes` WITH a `Content-Length` proves ranges
+        // — the server states it serves ranges for a known length, so
+        // the download may plan segments from it. Without the
+        // advertisement (or without a length) the fallback stays
+        // range-unproven, exactly as before.
+        val acceptRangesBytes = res.header("Accept-Ranges")
+            ?.equals("bytes", ignoreCase = true) == true
+        val totalBytesFromLength = res.header("Content-Length")?.toLongOrNull()
+        val rangeSupported = !chunked && (
+            (rangeProven && is206 && parseContentRangeTotal(contentRange) != null) ||
+                (!rangeProven && !is206 && acceptRangesBytes && totalBytesFromLength != null)
+            )
         val totalBytes = when {
             chunked -> null
-            rangeSupported -> parseContentRangeTotal(contentRange)
-            else -> res.header("Content-Length")?.toLongOrNull()
+            rangeSupported -> parseContentRangeTotal(contentRange) ?: totalBytesFromLength
+            else -> totalBytesFromLength
         }
         val etagHeader = res.header("ETag")
         val (etag, etagWeak) = when {
@@ -197,6 +208,9 @@ class OkHttpProbeClient(
             // CI-fix-30 (F09): the exact status, for the engine's
             // redacted probe logging (run 5 must prove it from logcat).
             httpStatus = status,
+            // CI-fix-38 (B1): chunked + raw Content-Range for the probe diagnostic.
+            chunked = chunked,
+            contentRange = contentRange,
         )
     }
 

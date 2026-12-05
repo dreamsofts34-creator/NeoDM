@@ -395,4 +395,25 @@ class ProbeTest {
         assertEquals("http://h.test/page", head.header("Referer"))
         assertEquals("*/*", head.header("Accept"))
     }
+
+    /**
+     * CI-fix-38 (Fix 4b): the HEAD fallback's `Accept-Ranges: bytes`
+     * + `Content-Length` is range-proven — the same server that
+     * answers 200 to a ranged GET (no 206) still advertises byte
+     * ranges, and treating it as range-less strands the download in
+     * STREAM on every such link. The control (HEAD without
+     * Accept-Ranges) stays range-less — see the HEAD-fallback test
+     * above, whose HEAD response carries no Accept-Ranges header.
+     */
+    @Test
+    fun `HEAD fallback with accept-ranges and content-length is range proven`() = runTest {
+        val factory = FakeFactory { req ->
+            if (req.method == "GET") throw java.io.IOException("no route")
+            response(req, 200, mapOf("Accept-Ranges" to "bytes", "Content-Length" to "424"))
+        }
+        val result = OkHttpProbeClient(factory).probe("http://h.test/file.bin")
+        assertNull(result.failureReason)
+        assertTrue("Accept-Ranges: bytes + Content-Length must prove ranges", result.rangeSupported)
+        assertEquals(424L, result.totalBytes)
+    }
 }

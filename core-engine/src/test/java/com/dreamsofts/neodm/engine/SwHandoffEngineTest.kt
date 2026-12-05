@@ -317,4 +317,65 @@ class SwHandoffEngineTest {
             refreshKit.close()
         }
     }
+
+    /**
+     * CI-fix-38 (Fix 4, test 6c): the drain is a secondary no-split
+     * candidate — runWorker takes a pending drain BEFORE the
+     * probe/plan dispatch, so a drain download never splits. When
+     * the drain FAILS, the HTTP fallback must go through the normal
+     * probe/plan path and split: a failing drain on a splittable
+     * 8 MiB file must complete with the drain taken exactly once
+     * and the fallback fanned out over at least 2 segment ranges.
+     */
+    @Test
+    fun `failed drain fallback on a splittable file splits into parallel segments`() = runBlocking {
+        val big = FakeHarness(8L * 1024 * 1024)
+        val bigKit = EngineTestKit(big)
+        try {
+            val drain = FakeDrain(id = "sw-split", bytes = ByteArray(1024), fail = true)
+            val id = bigKit.engine.enqueue(
+                EnqueueRequest(
+                    url = big.url("range-ok"),
+                    swPrepared = drain,
+                ),
+            )
+            withTimeout(60_000) {
+                while (true) {
+                    val row = bigKit.repository.get(id)
+                    if (row != null && row.status == DownloadStatus.COMPLETED) break
+                    delay(50)
+                }
+            }
+            assertEquals("the drain is taken exactly once", 1, drain.drainCalls)
+            assertTrue("the dead drain is closed", drain.closed)
+            val row = bigKit.repository.get(id)!!
+            assertEquals(DownloadStatus.COMPLETED, row.status)
+            assertEquals(big.expectedHash(1), row.actualHash)
+            assertEquals(big.fileSize(), row.downloadedBytes)
+            assertEquals("the fallback must plan RANGE", com.dreamsofts.neodm.data.TransferKind.RANGE, row.transferKind)
+            assertTrue(
+                "the fallback must plan at least 2 segments",
+                bigKit.repository.getSegments(id).size >= 2,
+            )
+            val starts = big.log()
+                .filter { it.path.endsWith("/range-ok/file.bin") }
+                .mapNotNull { parseRangeStart(it.range) }
+                .filterNot { it == 0L }
+                .toSet()
+            // The 1-byte probe (bytes=0-0) is filtered above; the
+            // segment fan-out must request at least 2 distinct
+            // non-zero starts.
+            assertTrue("the fallback must fan out over ranges", starts.size >= 2)
+        } finally {
+            bigKit.close()
+            big.close()
+        }
+    }
+
+    /** "bytes=A-B" / "bytes=A-" -> A, else null. */
+    private fun parseRangeStart(range: String?): Long? {
+        if (range == null) return null
+        val match = Regex("""bytes=(\d+)-""").find(range) ?: return null
+        return match.groupValues[1].toLongOrNull()
+    }
 }

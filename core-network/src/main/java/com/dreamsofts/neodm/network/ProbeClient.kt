@@ -52,4 +52,12 @@ data class ProbeResult(
      * proxy failure) or the probe implementation predates it.
      */
     val httpStatus: Int? = null,
+    /**
+     * CI-fix-38 (Fix 4b / B1): whether the final response was
+     * chunked (`Transfer-Encoding: chunked`), and the raw
+     * `Content-Range` header when the server sent one. The engine's
+     * probe diagnostic logs both (redacted, host-only context).
+     */
+    val chunked: Boolean = false,
+    val contentRange: String? = null,
 )
