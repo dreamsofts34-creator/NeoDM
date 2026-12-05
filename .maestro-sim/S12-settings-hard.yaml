@@ -428,6 +428,15 @@ name: S12 - Settings hard - every screen, toggle flips, persistence
     timeout: 30000
 - assertVisible: "Ad-blocker"
 - assertVisible: "FILTER LISTS"
+# MANUAL RULES sits below a 7+-row filter list + licence note, so
+# it is below the fold on this 320x640 viewport — scroll to it
+# first (sim run 4: asserted without scrolling, failed).
+- scrollUntilVisible:
+    element: "MANUAL RULES"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - assertVisible: "MANUAL RULES"
 - assertVisible:
     text: ".*Add a rule.*"

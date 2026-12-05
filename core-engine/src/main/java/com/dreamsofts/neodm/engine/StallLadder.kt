@@ -2,6 +2,8 @@ package com.dreamsofts.neodm.engine
 
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.runtime.HealLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The stall ladder (Phase 2.12, T083, contracts §8.2–§8.3/§8.11,
@@ -36,6 +38,23 @@ import com.dreamsofts.neodm.runtime.HealLog
  * succeed) while the engine wires the real steps. The engine owns
  * the episode rule — the ladder runs at most once per stall
  * detection — and calls [run] only when that rule allows.
+ *
+ * The LINK_REFRESH step is BOUNDED (sim run 4 fix, mirrors B-1):
+ * the refresher is awaited with [linkRefreshTimeoutMs]
+ * ([DEFAULT_LINK_REFRESH_TIMEOUT_MS], 5 minutes, in production —
+ * the same value as the engine's refresh await, wired from
+ * `EngineImpl.refreshTimeoutMs` so production has ONE bound for
+ * both refresh paths). The production refresher waits on a
+ * capture/tab-close that lands in seconds on a working connection;
+ * past 5 minutes the tab is dead or the user walked away, so the
+ * step fails honestly as `FAILED: REFRESH_TIMEOUT` and the ladder
+ * moves on to the mirror step and finally
+ * `Failed("STALL_UNRECOVERED")` — never a worker suspended forever
+ * in RUNNING with no progress and no failure. The bound is applied
+ * with `withTimeoutOrNull`, which converts only ITS OWN timeout
+ * into null: a parent cancellation (user pause/cancel) still throws
+ * `CancellationException`, and [runStep] rethrows it instead of
+ * recording it as a failed step, so the interrupt path is unchanged.
  */
 enum class StallStep {
     RECYCLE_CONNECTION,
@@ -85,7 +104,34 @@ class StallLadder(
      * does not switch would re-stall on the primary forever.
      */
     private val applyMirror: (suspend (DownloadEntity, String) -> Boolean)? = null,
+    /**
+     * Bound on the LINK_REFRESH step (sim run 4 fix, mirrors B-1):
+     * the refresher is awaited with `withTimeoutOrNull` for this
+     * long; on ITS OWN timeout the step fails honestly as
+     * `FAILED: REFRESH_TIMEOUT` and the ladder moves on (mirror,
+     * then `Failed("STALL_UNRECOVERED")`). A parent cancellation
+     * still propagates — `withTimeoutOrNull` only converts its own
+     * timeout into null. Production passes the engine's
+     * `refreshTimeoutMs`, so both refresh paths share ONE bound;
+     * tests pass a short value. Default is
+     * [DEFAULT_LINK_REFRESH_TIMEOUT_MS].
+     */
+    private val linkRefreshTimeoutMs: Long = DEFAULT_LINK_REFRESH_TIMEOUT_MS,
 ) {
+    companion object {
+        /**
+         * Default LINK_REFRESH bound — 5 minutes, the same value as
+         * `EngineImpl.DEFAULT_REFRESH_TIMEOUT_MS` (B-1). Captures land
+         * in seconds on a working connection; past 5 minutes the
+         * refresh tab is dead or the user walked away, so the refresh
+         * is not coming back. Kept as this class's own constant (not
+         * a reference to the engine's) so the pure coordinator does
+         * not depend on the engine; the engine wires its own value
+         * in, so production still has ONE bound.
+         */
+        const val DEFAULT_LINK_REFRESH_TIMEOUT_MS = 300_000L
+    }
+
     suspend fun run(download: DownloadEntity): StallLadderResult {
         // Step 1 — recycle: a fresh connection answers again.
         val recycled = runStep(download, StallStep.RECYCLE_CONNECTION, "RECYCLE_CONNECTION") {
@@ -101,10 +147,39 @@ class StallLadder(
         if (reduced) return StallLadderResult.Recovered(StallStep.REDUCE_CONNECTIONS)
 
         // Step 3 — refresh: a fresh link, applied and re-probed.
+        // BOUNDED (sim run 4 fix, mirrors B-1): the refresher waits
+        // on a capture/tab-close with no timeout of its own, so the
+        // ladder bounds the await — a refresh that never resolves
+        // must fail the step, never suspend the worker forever.
         val refreshed = runStep(download, StallStep.LINK_REFRESH, "LINK_REFRESH") {
             val refresher = linkRefresher ?: return@runStep false
             val apply = applyRefreshedLink ?: return@runStep false
-            val fresh = refresher.refresh(download) ?: return@runStep false
+            // withTimeoutOrNull returns null BOTH on its own timeout
+            // AND when the refresher itself returns null (refresh
+            // impossible) — track completion so only the timeout is
+            // logged as REFRESH_TIMEOUT. A parent cancellation is NOT
+            // converted to null: withTimeoutOrNull rethrows it, and
+            // runStep rethrows CancellationException, so a user
+            // pause/cancel still interrupts the ladder.
+            var refreshReturned = false
+            val fresh = withTimeoutOrNull(linkRefreshTimeoutMs) {
+                refresher.refresh(download).also { refreshReturned = true }
+            }
+            if (fresh == null) {
+                if (!refreshReturned) {
+                    // Our own bound fired: the B-1 diagnostic wording
+                    // for run-5 logcat proof, then fail the step
+                    // honestly — runStep logs LINK_REFRESH as
+                    // FAILED: REFRESH_TIMEOUT and the ladder moves on
+                    // to the mirror step.
+                    healLog.logDiagnostic(
+                        "NeoDM/refresh",
+                        "id=${download.id} reason=REFRESH_TIMEOUT timeoutMs=$linkRefreshTimeoutMs",
+                    )
+                    throw IllegalStateException("REFRESH_TIMEOUT timeoutMs=$linkRefreshTimeoutMs")
+                }
+                return@runStep false
+            }
             apply(download, fresh)
         }
         if (refreshed) return StallLadderResult.Recovered(StallStep.LINK_REFRESH)
@@ -132,7 +207,15 @@ class StallLadder(
     /**
      * Runs one step, logging it. A step that throws is recorded as
      * failed and the ladder moves on (contracts §8.11) — the return
-     * is false, never an exception.
+     * is false, never an exception. A parent cancellation is the one
+     * exception to that rule: it is rethrown, never recorded as a
+     * failed step — CancellationException IS an Exception subclass,
+     * so without this catch the ladder would swallow a user
+     * pause/cancel and keep healing a download the user stopped.
+     * This is what lets the bounded LINK_REFRESH step use
+     * withTimeoutOrNull safely: only ITS OWN timeout becomes null
+     * (a failed step); an external cancellation rethrows from
+     * withTimeoutOrNull and propagates out of run() here.
      */
     private suspend fun runStep(
         download: DownloadEntity,
@@ -147,6 +230,8 @@ class StallLadder(
                 if (ok) "RECOVERED" else "FAILED",
             )
             ok
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             healLog.log(
                 "core-engine", "STALL", action,

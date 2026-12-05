@@ -315,113 +315,122 @@ fun OmniboxBar(
                     )
                 }
             }
-            // Sim run 3 S07: the placeholder used to live in this
-            // field's decorationBox, keyed on field.text — but after
-            // tap -> double-erase the field was provably empty (the
-            // blank-query history rows were rendering, the pill was
-            // visually empty) and the placeholder still did not
-            // compose for 17 s. The inner text updates through the
-            // field's own draw-state observation, so a missed
-            // recomposition of the field leaves its decorationBox
-            // stale while the rest of this bar recomposes. The
-            // placeholder is therefore emitted by this composition
-            // itself — the same one that renders the history rows,
-            // which DID update — behind the field, keyed on
-            // isBlank() so a whitespace residue cannot suppress it
-            // either. The decorationBox parameter is gone (its
-            // default just renders the inner field).
-            Box(Modifier.weight(1f)) {
-                if (field.text.isBlank()) {
-                    Text(
-                        if (showLock) "Search or type a URL"
-                        else "Search ${state.searchEngineName()} or type URL",
-                        color = c.mute, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                BasicTextField(
-                    value = field,
-                    onValueChange = {
-                        field = it
-                        suggestions = if (it.text.isBlank()) emptyList() else state.omniboxSuggestions(it.text)
-                    },
-                    singleLine = true,
-                    textStyle = TextStyle(color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                    cursorBrush = SolidColor(c.pri),
-                    // E2E run 3 (F08b): a URL field must never let the IME
-                    // mutate what was typed — autocapitalize turned
-                    // "pdf.pdf" into "PDF.pdf" and the case-sensitive host
-                    // then served its homepage instead of the file. Uri
-                    // keyboard + no capitalization + no autocorrect (Chrome's
-                    // omnibox behaves the same way).
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Go,
-                    ),
-                    keyboardActions = KeyboardActions(onGo = { submit(field.text) }),
-                    modifier = Modifier.fillMaxWidth()
-                        .focusRequester(focusRequester)
-                        .onFocusChanged { focusState ->
-                            focused = focusState.isFocused
-                            if (focusState.isFocused) {
-                                // The clipboard is read when the omnibox
-                                // gains focus (Chrome's "Text you copied").
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                    as? ClipboardManager
-                                clipboardText = clipboard?.primaryClip?.getItemAt(0)
-                                    ?.coerceToText(context)?.toString()?.trim()
-                                    ?.takeIf { it.isNotEmpty() }
-                                // Select all on focus (Chrome-like: one tap replaces the URL).
-                                field = field.copy(selection = TextRange(0, field.text.length))
-                                // CI-fix-31 (S-11): the tap that gains focus
-                                // ALSO places the cursor where it lands (on
-                                // tap-up, after onFocusChanged runs) — run 5
-                                // proved the immediate select-all above is
-                                // overwritten: a centre tap left the cursor
-                                // after "https://" and inputText inserted
-                                // mid-string ("https://https//www.wikipedia
-                                // .orgexample.com/"). Re-apply the full
-                                // selection once the tap has settled. The
-                                // text-unchanged guard keeps a fast typist's
-                                // keystrokes intact: typing replaces the
-                                // selection, so the guard only skips when
-                                // the user already started typing. A second
-                                // tap after this still places the cursor
-                                // (Chrome's behaviour — only the focus-gain
-                                // tap selects all).
-                                val textAtFocus = field.text
-                                scope.launch {
-                                    delay(150)
-                                    // Sim run 3 S07: erase-aware — the
-                                    // text-unchanged guard already skips a
-                                    // fire that lands after the user started
-                                    // erasing or typing, and the non-blank
-                                    // guard keeps the re-apply from writing
-                                    // a (no-op) selection onto an emptied
-                                    // field. The re-apply only ever rewrites
-                                    // the selection, never the text: the
-                                    // run-3 log timing exonerates it as the
-                                    // placeholder racer (it fired ~1.8 s
-                                    // before the first erase), so the
-                                    // placeholder fix below does not depend
-                                    // on it.
-                                    if (focused && field.text.isNotEmpty() && field.text == textAtFocus) {
-                                        field = field.copy(selection = TextRange(0, field.text.length))
-                                    }
+            // Sim run 4 (P0): the placeholder lived here as a sibling
+            // behind the field (the run-3 S07 fix) — but Compose's
+            // accessibility layer PRUNES a semantics node fully
+            // covered by a later-drawn sibling with important
+            // semantics, so the transparent BasicTextField covering
+            // it 100% left no AccessibilityNodeInfo: Maestro /
+            // UiAutomator (and TalkBack) could not find the text on
+            // the NTP even though it rendered on screen. The
+            // placeholder therefore lives back inside this field's
+            // decorationBox — the framework-blessed pattern
+            // (TextFieldDecorator exists so decorations are part of
+            // the field, hence part of its semantics) — keyed on
+            // isBlank(), strictly stronger than run 3's isEmpty(),
+            // so a whitespace residue cannot suppress it either.
+            // Run-3 S07 note, settled by the S07 unit test below:
+            // the decorationBox lambda reads field.text (snapshot
+            // State), so its recomposition scope is subscribed to
+            // it and it recomposes when the field empties; the
+            // run-3 17 s absence is best explained by the isEmpty()
+            // gate (blank-query history rows render on isBlank(),
+            // so a whitespace residue would show exactly that
+            // symptom), a hypothesis never tested at unit level —
+            // the S07 test was written against the sibling tree.
+            BasicTextField(
+                value = field,
+                onValueChange = {
+                    field = it
+                    suggestions = if (it.text.isBlank()) emptyList() else state.omniboxSuggestions(it.text)
+                },
+                singleLine = true,
+                textStyle = TextStyle(color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                cursorBrush = SolidColor(c.pri),
+                // E2E run 3 (F08b): a URL field must never let the IME
+                // mutate what was typed — autocapitalize turned
+                // "pdf.pdf" into "PDF.pdf" and the case-sensitive host
+                // then served its homepage instead of the file. Uri
+                // keyboard + no capitalization + no autocorrect (Chrome's
+                // omnibox behaves the same way).
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(onGo = { submit(field.text) }),
+                modifier = Modifier.weight(1f)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { focusState ->
+                        focused = focusState.isFocused
+                        if (focusState.isFocused) {
+                            // The clipboard is read when the omnibox
+                            // gains focus (Chrome's "Text you copied").
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                                as? ClipboardManager
+                            clipboardText = clipboard?.primaryClip?.getItemAt(0)
+                                ?.coerceToText(context)?.toString()?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                            // Select all on focus (Chrome-like: one tap replaces the URL).
+                            field = field.copy(selection = TextRange(0, field.text.length))
+                            // CI-fix-31 (S-11): the tap that gains focus
+                            // ALSO places the cursor where it lands (on
+                            // tap-up, after onFocusChanged runs) — run 5
+                            // proved the immediate select-all above is
+                            // overwritten: a centre tap left the cursor
+                            // after "https://" and inputText inserted
+                            // mid-string ("https://https//www.wikipedia
+                            // .orgexample.com/"). Re-apply the full
+                            // selection once the tap has settled. The
+                            // text-unchanged guard keeps a fast typist's
+                            // keystrokes intact: typing replaces the
+                            // selection, so the guard only skips when
+                            // the user already started typing. A second
+                            // tap after this still places the cursor
+                            // (Chrome's behaviour — only the focus-gain
+                            // tap selects all).
+                            val textAtFocus = field.text
+                            scope.launch {
+                                delay(150)
+                                // Sim run 3 S07: erase-aware — the
+                                // text-unchanged guard already skips a
+                                // fire that lands after the user started
+                                // erasing or typing, and the non-blank
+                                // guard keeps the re-apply from writing
+                                // a (no-op) selection onto an emptied
+                                // field. The re-apply only ever rewrites
+                                // the selection, never the text: the
+                                // run-3 log timing exonerates it as the
+                                // placeholder racer (it fired ~1.8 s
+                                // before the first erase), so the
+                                // placeholder fix below does not depend
+                                // on it.
+                                if (focused && field.text.isNotEmpty() && field.text == textAtFocus) {
+                                    field = field.copy(selection = TextRange(0, field.text.length))
                                 }
-                                if (field.text.isNotBlank()) {
-                                    suggestions = state.omniboxSuggestions(field.text)
-                                }
-                            } else {
-                                suggestions = emptyList()
-                                networkSuggestions = emptyList()
-                                clipboardText = null
                             }
-                        },
-                )
-            }
+                            if (field.text.isNotBlank()) {
+                                suggestions = state.omniboxSuggestions(field.text)
+                            }
+                        } else {
+                            suggestions = emptyList()
+                            networkSuggestions = emptyList()
+                            clipboardText = null
+                        }
+                    },
+                decorationBox = { inner ->
+                    if (field.text.isBlank()) {
+                        Text(
+                            if (showLock) "Search or type a URL"
+                            else "Search ${state.searchEngineName()} or type URL",
+                            color = c.mute, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                },
+            )
             if (!showLock) {
                 // The mic (spec 015, §4 — Chrome's voice search):
                 // the system voice recognizer, its result submitted

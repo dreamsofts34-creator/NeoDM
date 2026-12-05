@@ -5405,7 +5405,11 @@ class EngineImpl(
      * reduce → refresh → mirror → FAILED. The reduce step applies the
      * run-local connection cap (never a learned-limit change, never
      * host-limit evidence — T036). The refresh step applies a fresh
-     * link through [applyRefreshedLink] and re-probes it.
+     * link through [applyRefreshedLink] and re-probes it. The refresh
+     * step is bounded by [refreshTimeoutMs] — the same bound as the
+     * refresh await ([launchRefreshAwait]) — so a refresh that never
+     * resolves fails the step instead of suspending the worker
+     * forever (sim run 4 fix, mirrors B-1).
      * CI-fix-37: the caller stamps the episode timestamp on the
      * connection that stalled (the segment's own timestamp, or the run
      * handle's for single-stream) before calling — the ladder itself
@@ -5437,6 +5441,10 @@ class EngineImpl(
                 applyRefreshedLink(current, fresh)
                 probeFor(fresh.url, credentialFor(current), proxyConfigFor(current), row = current).failureReason == null
             },
+            // Sim run 4 fix: the ladder's LINK_REFRESH bound is the
+            // engine's refreshTimeoutMs — the same value B-1 uses —
+            // so production has ONE bound for both refresh paths.
+            linkRefreshTimeoutMs = refreshTimeoutMs,
         )
         return ladder.run(row)
     }

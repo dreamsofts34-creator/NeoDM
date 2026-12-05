@@ -93,6 +93,24 @@ class OmniboxLayoutTest {
     }
 
     @Test
+    fun `ntp omnibox shows the search-engine placeholder on a fresh state (sim run 4)`() {
+        // Sim run 4 regression: the placeholder lived as a sibling
+        // behind the field, and Compose's accessibility layer pruned
+        // it (fully covered by the transparent field), so Maestro /
+        // UiAutomator could not find "Search Google or type URL" on
+        // the NTP even though it rendered. A fresh NeoState() (no
+        // tabs, pageUrl == null) is the NTP state: isPage=false, so
+        // the hero OmniboxBar renders with showLock=false and the
+        // engine placeholder. This test would have caught it: the
+        // four existing tests are all page-variant.
+        val state = NeoState()
+        composeRule.setContent {
+            Box(Modifier.width(360.dp).fillMaxHeight()) { BrowserScreen(state) }
+        }
+        composeRule.onNodeWithText("Search Google or type URL").assertIsDisplayed()
+    }
+
+    @Test
     fun `placeholder returns after tap then double erase to empty (sim run 3 S07)`() {
         // Run 3 beat 2: tap the short example.com URL, double-erase
         // to empty with the history dropdown open — the field was

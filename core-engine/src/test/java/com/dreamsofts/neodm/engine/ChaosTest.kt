@@ -18,9 +18,11 @@ import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Collections
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -31,6 +33,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 
@@ -315,6 +318,100 @@ class ChaosTest {
             ladder.run(sampleRow("http://127.0.0.1:1/range-ok/file.bin")),
         )
         assertTrue(recorded.has("core-engine", "STALL", "MIRROR", "RECOVERED"))
+    }
+
+    // ---- Sim run 4 fix: the LINK_REFRESH step is bounded ----
+
+    @Test
+    fun `ladder link-refresh timeout fails honestly instead of stranding the worker - sim run 4`() = runBlocking {
+        val recorded = RecordingSink()
+        val ladder = StallLadder(
+            healLog = HealLog(recorded),
+            recycleProbe = { false },
+            reduceConnections = {},
+            // Suspends forever: without the bound this leg would hang
+            // the worker in RUNNING with no progress and no failure
+            // (the sim run 3 defect — the refresher waits on a
+            // capture/tab-close that never comes).
+            linkRefresher = LinkRefresher { delay(Long.MAX_VALUE); null },
+            mirrorProvider = null,
+            applyRefreshedLink = { _, _ -> error("apply must not run after a timed-out refresh") },
+            linkRefreshTimeoutMs = 200L,
+        )
+        val startedMs = System.currentTimeMillis()
+        val result = ladder.run(sampleRow("http://127.0.0.1:1/range-ok/file.bin"))
+        val elapsedMs = System.currentTimeMillis() - startedMs
+        assertEquals(StallLadderResult.Failed("STALL_UNRECOVERED"), result)
+        // Bounded wall time: the 200 ms timeout, not the 300 s
+        // production bound — the ladder returns in well under 5 s.
+        assertTrue("ladder took ${elapsedMs}ms, expected < 5_000ms", elapsedMs < 5_000)
+        // The timeout is recorded on the LINK_REFRESH line itself
+        // (B-1 diagnostic wording), then the ladder moves on to the
+        // mirror step and fails honestly: timeout → mirror → FAILED.
+        assertTrue(recorded.has("core-engine", "STALL", "LINK_REFRESH", "FAILED: REFRESH_TIMEOUT"))
+        assertTrue(recorded.has("core-engine", "STALL", "MIRROR_SKIPPED", "SKIPPED: no mirror provider"))
+        assertTrue(recorded.has("core-engine", "STALL", "STALL_FAILED", "FAILED: stall unrecovered"))
+    }
+
+    @Test
+    fun `ladder link-refresh inside the timeout still recovers`() = runBlocking {
+        val recorded = RecordingSink()
+        val ladder = StallLadder(
+            healLog = HealLog(recorded),
+            recycleProbe = { false },
+            reduceConnections = {},
+            linkRefresher = LinkRefresher { _ ->
+                delay(100)
+                RefreshedLink(
+                    url = "http://127.0.0.1:1/range-ok/file.bin",
+                    fileName = null,
+                    totalBytes = null,
+                    etag = null,
+                )
+            },
+            mirrorProvider = null,
+            applyRefreshedLink = { _, _ -> true },
+            linkRefreshTimeoutMs = 5_000L,
+        )
+        assertEquals(
+            StallLadderResult.Recovered(StallStep.LINK_REFRESH),
+            ladder.run(sampleRow("http://127.0.0.1:1/range-ok/file.bin")),
+        )
+        assertTrue(recorded.has("core-engine", "STALL", "LINK_REFRESH", "RECOVERED"))
+        assertFalse(recorded.has("core-engine", "STALL", "LINK_REFRESH", "FAILED: REFRESH_TIMEOUT"))
+    }
+
+    @Test
+    fun `parent cancellation mid-refresh propagates out of the ladder instead of failing it`() = runBlocking {
+        val recorded = RecordingSink()
+        val ladder = StallLadder(
+            healLog = HealLog(recorded),
+            recycleProbe = { false },
+            reduceConnections = {},
+            linkRefresher = LinkRefresher { delay(Long.MAX_VALUE); null },
+            mirrorProvider = null,
+            applyRefreshedLink = { _, _ -> true },
+            // Long on purpose: only the parent cancel below may end
+            // this refresh — never the ladder's own bound.
+            linkRefreshTimeoutMs = 60_000L,
+        )
+        // The ladder runs on its own job, as the engine runs it on a
+        // worker job: cancelling that job is the user pause/cancel.
+        val deferred = async { ladder.run(sampleRow("http://127.0.0.1:1/range-ok/file.bin")) }
+        delay(200) // let steps 1–2 pass and the refresh start
+        deferred.cancel()
+        try {
+            deferred.await()
+            fail("expected CancellationException to propagate out of ladder.run")
+        } catch (_: CancellationException) {
+            // Expected: the ladder does not swallow a parent cancel.
+        }
+        // No swallow-into-Failed: the refresh was never recorded as
+        // a failed step and the ladder never reached STALL_FAILED.
+        // (Steps 1–2 DID fail honestly before the cancel — only the
+        // interrupted LINK_REFRESH step must stay unrecorded.)
+        assertFalse(recorded.has("core-engine", "STALL", "LINK_REFRESH", "FAILED"))
+        assertFalse(recorded.has("core-engine", "STALL", "STALL_FAILED", "FAILED"))
     }
 
     // ---- T082 (US-12.1): the stall ladder, engine level ----
