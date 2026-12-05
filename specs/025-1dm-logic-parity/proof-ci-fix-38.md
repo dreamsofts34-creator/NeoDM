@@ -339,3 +339,10 @@ Extra (Fix 5): `handleEpisodeExhausted` (`:7038-7050`): `Delayed restart id=<id>
 - **Lane A open corner (not fixed, out of scope):** `runPlaylist`'s Paused branch calls `pauseWithReason(row.id, reason)` (EngineImpl.kt:5806) when the outcome carries a reason (e.g. `OUT_OF_SPACE`). `pauseWithReason` writes PAUSED directly with no ownership check, so a zombie's disk-full pause could still flip a fresh worker's row. Not on the failing test's path (reason is null there) and disk-full is genuinely shared state — consider an ownership guard there in a later round.
 - **Lane C observation (not a blocker):** the free-space preflight/reserve ran before the drain with the drain's expected length (1 KiB in the test); after fallback planning the total is 8 MiB, so the reserve under-accounts. Segment writers still fail honestly on ENOSPC, and the same shape exists for any resume whose total grows — left as-is, flagged here.
 - **3× "Running → Waiting" phone observation:** NOT re-checked in this round — it did not fall out of this round's work (no refresh-path change was needed for the 5 failures). The discriminator remains the B5 refresh log lines, to be read from the owner's next phone export after the release APK lands.
+
+## Parent verification — round 2 (2026-12-05 11:18–11:23 PKT)
+
+- `:core-engine` scoped **113/0** (all 5 round-1 failures fixed: PlaylistStateTest 11/0, PressureGateResumeProbeTest 2/0, ResumeTest 14/0, SwHandoffEngineTest 8/0, ResumeHarnessTest 20/0; ChaosTest 21/0, PauseJoinHangTest 2/0 — no regression from the `finalizePause` ownership guard).
+- `:core-network` ProbeTest **26/0**.
+- `assembleDebug` green.
+- **PUSHED 11:23 PKT: commit d8f37835518ac41888279982cac7502ef93c926a** (combined: crash fix + CI-fix-38 rounds 1+2 — ONE push, ONE CI, per the owner's minutes rule). CI auto-running; release build with advanced logs after CI green. No E2E (owner stopped it 10:13 PKT).

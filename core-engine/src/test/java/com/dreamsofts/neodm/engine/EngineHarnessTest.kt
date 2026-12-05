@@ -8,6 +8,8 @@ import com.dreamsofts.neodm.data.PublishState
 import com.dreamsofts.neodm.data.SegmentEntity
 import com.dreamsofts.neodm.data.SegmentState
 import com.dreamsofts.neodm.data.TransferKind
+import com.dreamsofts.neodm.network.OkHttpProbeClient
+import com.dreamsofts.neodm.network.ProbeClient
 import com.dreamsofts.neodm.runtime.DeviceProfile
 import com.dreamsofts.neodm.runtime.DeviceTier
 import com.dreamsofts.neodm.runtime.FaultHooks
@@ -29,6 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -1695,6 +1698,10 @@ class EngineHarnessTest {
         noValidators: Boolean = false,
         publishedUri: String? = null,
         publishState: PublishState = PublishState.NONE,
+        // CI-fix-39: tests that resume through a local kit (e.g. a
+        // stripping probe client) seed the row in that kit's
+        // repository/partDir; default is the class kit.
+        targetKit: EngineTestKit = kit,
     ): Long {
         // CI-2: await the kit engine's startup reconcile before seeding.
         // The reconcile runs in the background from setUp; if it lands
@@ -1706,11 +1713,11 @@ class EngineHarnessTest {
         // PAUSED row loses its durable offset. Awaiting ready makes the
         // reconcile finish on the empty database before the row exists.
         // This hardens every caller of this helper, not just one test.
-        kit.engine.awaitReady()
+        targetKit.engine.awaitReady()
         val total = server.fileSize()
         val now = System.currentTimeMillis()
         val url = server.url(scenario) + (tag?.let { "?t=$it" } ?: "")
-        val id = kit.repository.insert(
+        val id = targetKit.repository.insert(
             DownloadEntity(
                 url = url,
                 finalUrl = url,
@@ -1733,12 +1740,12 @@ class EngineHarnessTest {
                 updatedAt = now,
             ),
         )
-        val partFile = File(kit.partDir, "$id.part")
+        val partFile = File(targetKit.partDir, "$id.part")
         partFile.writeBytes(
             FakeHarness.deterministicBytes(total, 1).copyOf(partBytes.toInt()),
         )
-        kit.repository.update(kit.repository.get(id)!!.copy(partPath = partFile.absolutePath))
-        kit.repository.insertSegment(
+        targetKit.repository.update(targetKit.repository.get(id)!!.copy(partPath = partFile.absolutePath))
+        targetKit.repository.insertSegment(
             SegmentEntity(
                 downloadId = id,
                 segmentIndex = 0,
@@ -2193,10 +2200,24 @@ class EngineHarnessTest {
         // OFFSET_REJECTED instead of completing promptly.
     }
 
+    /**
+     * CI-fix-39 (Fix 3, round-2 sibling of ResumeTest): a row with NO
+     * stored validators resumes from the durable offset when the resume
+     * re-probe PROVIDES fresh validators — the engine adopts them
+     * (mirroring the parallel path's 2026-11-27 SC-12.2 fix) instead
+     * of restarting from zero. The old leg asserted the pre-Fix-3
+     * behaviour (a restart, i.e. a request with no Range) that
+     * restarted EVERY validator-less file on the phone (Bug B); it is
+     * superseded by this leg. The 1 MiB fake file is below the 2 MiB
+     * split floor, so no parallel upgrade fires and this leg pins the
+     * single-stream re-probe itself. Tag `t020d` is unique to this
+     * leg, so the server-log filter needs no logBefore slice.
+     */
     @Test
-    fun `resume without validators restarts from zero instead of splicing blindly`() = runBlocking {
+    fun `no-validator resume adopts the re-probe validators and continues from the saved offset`() = runBlocking {
         // No strong ETag and no Last-Modified: the resume cannot prove
-        // the file is unchanged, so it restarts from zero.
+        // the file is unchanged from the row alone — but the re-probe
+        // provides fresh validators, so the engine adopts them.
         val id = insertCraftedRow(
             status = DownloadStatus.PAUSED,
             segmentState = SegmentState.RUNNING,
@@ -2213,15 +2234,82 @@ class EngineHarnessTest {
         val row = kit.repository.get(id)!!
         assertEquals(server.expectedHash(1), row.actualHash)
         assertEquals(server.fileSize(), row.downloadedBytes)
+        assertTrue("the resume must adopt the server's fresh etag", row.etag != null)
+        assertTrue("the resume must adopt the server's fresh last-modified", row.lastModified != null)
+        // No byte re-fetched: exactly one non-probe transfer range,
+        // starting at the checkpointed offset — and no request without
+        // a Range at all, which is what a restart from zero would send.
+        // (The raw entries, not a mapNotNull'd list: dropping the
+        // nulls first would make the no-restart check vacuous.)
         val entries = server.log().filter { it.path.endsWith("/range-ok/file.bin?t=t020d") }
         assertTrue(
-            "the unsafe resume must never ask for the old offset",
-            entries.none { it.range == "bytes=262144-" },
+            "resume must fetch from the saved offset, never from zero",
+            entries.none { it.range == null },
         )
-        assertTrue(
-            "the unsafe resume must re-fetch from zero with a plain GET",
-            entries.any { it.range == null },
-        )
+        val intervals = entries.mapNotNull { parseRangeInterval(it.range) }
+            .filterNot { it.first == 0L && it.second == 0L } // the re-probe
+        assertEquals("exactly one transfer range after the resume", 1, intervals.size)
+        assertEquals("the transfer must start at the checkpointed offset", 256 * 1024L, intervals[0].first)
+    }
+
+    /**
+     * CI-fix-39 — the "never splice blindly" guard, kept explicitly
+     * in this class too: when the row has NO validators AND the
+     * resume re-probe ALSO returns none, there is nothing to adopt
+     * and nothing to compare against, so the resume MUST restart
+     * from zero (RESUME_UNSAFE_NO_VALIDATOR) instead of splicing
+     * the tail onto unvalidated bytes. The fake harness always sends
+     * ETag/Last-Modified, so no scenario can produce this case —
+     * the leg strips the validators with a decorating probe client
+     * (same seam as ResumeTest's decoy probe), leaving the server,
+     * the row and the transfer untouched. Tag `t020e` is unique to
+     * this leg.
+     */
+    @Test
+    fun `no-validator resume restarts from zero when the re-probe also returns no validators`() = runBlocking {
+        val realProbe = OkHttpProbeClient(OkHttpClient.Builder().followRedirects(false).build())
+        val strippingProbe = object : ProbeClient {
+            override suspend fun probe(url: String, headers: Map<String, String>) =
+                realProbe.probe(url, headers).copy(
+                    etag = null,
+                    etagWeak = null,
+                    lastModified = null,
+                )
+        }
+        val stripKit = EngineTestKit(server, probeClientOverride = strippingProbe)
+        try {
+            val id = insertCraftedRow(
+                status = DownloadStatus.PAUSED,
+                segmentState = SegmentState.RUNNING,
+                segmentBytes = 256 * 1024L,
+                partBytes = 256 * 1024L,
+                scenario = "range-ok",
+                tag = "t020e",
+                noValidators = true,
+                targetKit = stripKit,
+            )
+            val logBefore = server.log().size
+            withFreshEngine(targetKit = stripKit) { engine ->
+                engine.resume(id)
+                awaitStatusOn(stripKit.repository, id, DownloadStatus.COMPLETED, timeoutMs = 120_000)
+            }
+            val row = stripKit.repository.get(id)!!
+            assertEquals(server.expectedHash(1), row.actualHash)
+            assertEquals(server.fileSize(), row.downloadedBytes)
+            // The restart re-downloaded from zero (a request with no
+            // Range) — and no validator was ever adopted, because the
+            // re-probe supplied none.
+            assertTrue(
+                "unsafe resume must restart from zero",
+                server.log().drop(logBefore).any {
+                    it.path.endsWith("/range-ok/file.bin?t=t020e") && it.range == null
+                },
+            )
+            assertTrue("no validator may be adopted from a validator-less re-probe", row.etag == null)
+            assertTrue("no last-modified may be adopted from a validator-less re-probe", row.lastModified == null)
+        } finally {
+            stripKit.close()
+        }
     }
 
     @Test
