@@ -49,6 +49,7 @@ import com.dreamsofts.neodm.runtime.Health
 import com.dreamsofts.neodm.runtime.HealthBus
 import com.dreamsofts.neodm.runtime.HealthReport
 import com.dreamsofts.neodm.runtime.JournalSnapshot
+import com.dreamsofts.neodm.runtime.OpenAttemptHandle
 import com.dreamsofts.neodm.runtime.PresenceProvider
 import com.dreamsofts.neodm.runtime.PressureReactor
 import com.dreamsofts.neodm.runtime.ThermalStatus
@@ -762,6 +763,19 @@ class EngineImpl(
         @Volatile var pauseRequested: Boolean = false,
         @Volatile var cancelRequested: Boolean = false,
         val currentCall: AtomicReference<TransportConnection?> = AtomicReference(null),
+        /**
+         * Sim run 5 (S01/S02/S03): the in-flight connection *attempt*
+         * for the single-stream path — the [OpenAttemptHandle] the
+         * transport registered before its blocking open returned.
+         * `currentCall` only exists after the open returns, so a
+         * worker stalled waiting for response headers has no
+         * cancellable connection; this is what `pause()` and the
+         * stall watchdog cancel instead. Cleared when the open
+         * returns (the connection then owns the transfer); a stale
+         * handle is harmless (cancelling a finished call is a
+         * no-op) but clearing keeps the pause path precise.
+         */
+        val pendingCall: AtomicReference<OpenAttemptHandle?> = AtomicReference(null),
         @Volatile var lastByteAtMs: Long = 0,
         /**
          * Phase 2.5 (T027, contracts §1.7): epoch ms of the last
@@ -936,6 +950,17 @@ class EngineImpl(
         /** Set by the supervisor right after launch; the worker runs with this handle as a parameter. */
         @Volatile var job: Job? = null,
         val currentCall: AtomicReference<TransportConnection?> = AtomicReference(null),
+        /**
+         * Sim run 5 (S01/S02/S03): the in-flight connection *attempt*
+         * for this segment — the [OpenAttemptHandle] the transport
+         * registered before its blocking open returned. Same gap as
+         * the run handle's twin: `currentCall` only exists after the
+         * open returns, so a segment worker stalled waiting for
+         * response headers has no cancellable connection until this
+         * is set. Cancelled by [cancelSegmentCalls] and by the
+         * segment's stall watchdog; cleared when the open returns.
+         */
+        val pendingCall: AtomicReference<OpenAttemptHandle?> = AtomicReference(null),
         @Volatile var lastByteAtMs: Long = 0,
         /**
          * Phase 2.5 (T027, contracts §1.7): epoch ms of the last
@@ -2578,6 +2603,11 @@ class EngineImpl(
         if (row.status != DownloadStatus.RUNNING && row.status != DownloadStatus.RETRY_WAIT) return
         handle.pauseRequested = true
         handle.currentCall.get()?.cancel()
+        // Sim run 5 (S01/S02/S03): cancel the in-flight *attempts*
+        // too — a segment worker stalled inside a blocking open has
+        // no live connection yet, so currentCall alone cannot wake
+        // it (its handle is registered pre-open by the transport).
+        handle.pendingCall.get()?.cancel()
         cancelSegmentCalls(id)
         // If the worker is parked in a retry delay, cancelling the job
         // wakes it; the worker finalizes the pause (fsync + checkpoint)
@@ -2590,8 +2620,34 @@ class EngineImpl(
         val segments = runCatching { repository.getSegments(id) }.getOrNull().orEmpty()
         val isParallel = row.transferKind == TransferKind.RANGE && segments.size > 1
         if (row.status == DownloadStatus.RETRY_WAIT || isParallel) handle.job?.cancel()
+        // Sim run 5 (S01/S02/S03): the join-start line — a future
+        // hang is timestamped in logcat even when nothing else ever
+        // logs again (in run 5 the last line was "Pause requested"
+        // and then total silence).
+        healLog.logDiagnostic("NeoDM/download", "Pause joining worker id=$id")
         try {
-            handle.job?.join()
+            // Sim run 5 (S01/S02/S03): the join used to be unbounded
+            // — a segment worker blocked in a header stall never
+            // returned, so pause() never returned, finalizePause never
+            // ran, and the row stayed RUNNING forever. A pause must
+            // never hang the UI call chain: past the bound the pause
+            // force-finalizes (1DM does the same unconditionally — it
+            // flips the row to PAUSED and releases the work without
+            // joining its worker at all). finalizePause is idempotent
+            // (it re-reads the row and only transitions RUNNING /
+            // RETRY_WAIT), so a worker that unwinds late and finalizes
+            // again is a no-op; the job is also cancelled here so a
+            // zombie worker unwinds at its next suspension point
+            // instead of transferring into a paused row.
+            val joined = withTimeoutOrNull(PAUSE_JOIN_TIMEOUT_MS) {
+                handle.job?.join()
+                true
+            } ?: false
+            if (!joined) {
+                healLog.logDiagnostic("NeoDM/download", "Pause join timed out id=$id")
+                handle.job?.cancel()
+                finalizePause(row, handle)
+            }
         } catch (_: CancellationException) {
             // pause() itself was cancelled; the worker still finalizes.
         }
@@ -4617,9 +4673,12 @@ class EngineImpl(
         segHandle.attemptBeganMs = nowMs()
         // Phase 2.9 (T047): the transport opens the connection; the
         // watchdog cancels whatever connection is live at the time.
-        // (The connection is assigned after open returns — a stall
-        // *during* connect is bounded by the transport's own connect
-        // timeout instead.)
+        // Sim run 5 (S01/S02/S03): the watchdog also cancels the
+        // pre-open attempt handle — while the open has not returned
+        // there is no connection yet, and the old "bounded by the
+        // transport's own connect timeout" note was wrong for the
+        // header wait (connect timeout bounds TCP/TLS only;
+        // readTimeout is 0, so the header wait was unbounded).
         var connection: TransportConnection? = null
         // Phase 2.5 (T027, contracts §1.7): liveness is max(last byte,
         // last throttle-wait slice) — a throttled worker never trips the
@@ -4628,6 +4687,7 @@ class EngineImpl(
             // Phase 2.12 (T083): the stall flag is the ladder's trigger —
             // the retry loop reads it to run the heal ladder.
             segHandle.stallDetected = true
+            segHandle.pendingCall.get()?.cancel()
             connection?.cancel()
         }
         try {
@@ -4658,6 +4718,10 @@ class EngineImpl(
                     credentialFor(row),
                     TransportValidators(row.etag, row.lastModified),
                     headersFor(row),
+                    // Sim run 5 (S01/S02/S03): register the attempt
+                    // before the blocking open, so pause() and the
+                    // watchdog above can interrupt a header stall.
+                    onAttemptStarted = { segHandle.pendingCall.set(it) },
                 )
             } catch (e: RestUnsupportedException) {
                 // Phase 2.9 (FR-903): the server does not support REST
@@ -4674,6 +4738,11 @@ class EngineImpl(
             }
             connection = opened
             segHandle.currentCall.set(opened)
+            // Sim run 5 (S01/S02/S03): the attempt produced its
+            // connection — the connection owns the transfer now, so
+            // the pre-open handle is cleared (the finally below
+            // clears it again on every exit path).
+            segHandle.pendingCall.set(null)
             opened.use { conn ->
                 val status = conn.status
                 // CI-fix-31 (F09-P0): the run-6 error evidence, read
@@ -4793,6 +4862,7 @@ class EngineImpl(
         } finally {
             watchdog.cancel()
             segHandle.currentCall.set(null)
+            segHandle.pendingCall.set(null)
         }
     }
 
@@ -5152,6 +5222,9 @@ class EngineImpl(
             // Phase 2.12 (T083): the stall flag is the ladder's trigger —
             // the retry loop reads it to run the heal ladder.
             segHandle.stallDetected = true
+            // Sim run 5 (S01/S02/S03): cancel the pre-open attempt
+            // handle too — same header-stall gap as segmentAttempt.
+            segHandle.pendingCall.get()?.cancel()
             connection?.cancel()
         }
         try {
@@ -5160,12 +5233,16 @@ class EngineImpl(
                     row.finalUrl ?: row.url,
                     credentialFor(row),
                     headersFor(row),
+                    // Sim run 5 (S01/S02/S03): register the attempt
+                    // before the blocking open (see segmentAttempt).
+                    onAttemptStarted = { segHandle.pendingCall.set(it) },
                 )
             } catch (e: IOException) {
                 return ioFailureSegment(e, supervisorHandle, row.id, segment.segmentIndex, segHandle.attemptBeganMs, applyEvidence = true)
             }
             connection = opened
             segHandle.currentCall.set(opened)
+            segHandle.pendingCall.set(null)
             opened.use { conn ->
                 val status = conn.status
                 // CI-fix-31 (F09-P0): the run-6 error evidence, read
@@ -5260,6 +5337,7 @@ class EngineImpl(
         } finally {
             watchdog.cancel()
             segHandle.currentCall.set(null)
+            segHandle.pendingCall.set(null)
         }
     }
 
@@ -5878,7 +5956,13 @@ class EngineImpl(
     /** Cancel every in-flight segment call for a download (pause/cancel fast-path). */
     private fun cancelSegmentCalls(downloadId: Long) {
         for ((key, segHandle) in segmentHandles) {
-            if (key.downloadId == downloadId) segHandle.currentCall.get()?.cancel()
+            if (key.downloadId == downloadId) {
+                segHandle.currentCall.get()?.cancel()
+                // Sim run 5 (S01/S02/S03): a segment stalled inside
+                // its blocking open has no connection yet — cancel
+                // the pre-open attempt handle instead.
+                segHandle.pendingCall.get()?.cancel()
+            }
         }
     }
 
@@ -6808,8 +6892,11 @@ class EngineImpl(
         handle.attemptBeganMs = nowMs()
         awaitHostGate(row.finalUrl ?: row.url)
         // Phase 2.9 (T047): the transport opens the connection; the
-        // watchdog cancels whatever connection is live at the time (see
-        // segmentAttempt for the during-connect bound).
+        // watchdog cancels whatever connection is live at the time.
+        // Sim run 5 (S01/S02/S03): the old "(see segmentAttempt for
+        // the during-connect bound)" note pointed at a bound that did
+        // not exist for the header wait — the watchdog now cancels
+        // the pre-open attempt handle too, as in segmentAttempt.
         var connection: TransportConnection? = null
         // Phase 2.5 (T027, contracts §1.7): liveness is max(last byte,
         // last throttle-wait slice) — a throttled worker never trips the
@@ -6818,6 +6905,7 @@ class EngineImpl(
             // Phase 2.12 (T083): the stall flag is the ladder's trigger —
             // the retry loop reads it to run the heal ladder.
             handle.stallDetected = true
+            handle.pendingCall.get()?.cancel()
             connection?.cancel()
         }
         val segmentId = repository.getSegments(id).firstOrNull()?.id
@@ -6847,9 +6935,20 @@ class EngineImpl(
                             credentialFor(row),
                             TransportValidators(row.etag, row.lastModified),
                             headers,
+                            // Sim run 5 (S01/S02/S03): register the
+                            // attempt before the blocking open (see
+                            // segmentAttempt) — a STREAM worker stalls
+                            // in the same header wait, and pause()
+                            // only cancelled handle.currentCall before.
+                            onAttemptStarted = { handle.pendingCall.set(it) },
                         )
                     } else {
-                        transport.openStream(row.finalUrl ?: row.url, credentialFor(row), headers)
+                        transport.openStream(
+                            row.finalUrl ?: row.url,
+                            credentialFor(row),
+                            headers,
+                            onAttemptStarted = { handle.pendingCall.set(it) },
+                        )
                     }
                 }
             } catch (e: RestUnsupportedException) {
@@ -6872,6 +6971,9 @@ class EngineImpl(
             }
             connection = opened
             handle.currentCall.set(opened)
+            // Sim run 5 (S01/S02/S03): the attempt produced its
+            // connection — the connection owns the transfer now.
+            handle.pendingCall.set(null)
             opened.use { conn ->
                 val status = conn.status
                 // CI-fix-30 (F09): the redacted transfer line — the
@@ -7105,6 +7207,7 @@ class EngineImpl(
         } finally {
             watchdog.cancel()
             handle.currentCall.set(null)
+            handle.pendingCall.set(null)
             try {
                 writer.close()
             } catch (_: Exception) {
@@ -8115,6 +8218,23 @@ class EngineImpl(
          * capture, still bounded inside one session.
          */
         const val DEFAULT_REFRESH_TIMEOUT_MS = 300_000L
+        /**
+         * Sim run 5 (S01/S02/S03): the bound on `pause()`'s join of
+         * the worker supervisor. 1DM never joins its worker on pause
+         * at all — its service flips the row to PAUSED (state 106)
+         * and releases the work + callbacks fire-and-forget, so a
+         * stuck worker thread can never wedge the pause call chain
+         * (`DownloadService.m3377`, `DownloadInfo.updateStatusOnPause`
+         * in the 1DM decompile). NeoDM keeps the join (FR-024: pause
+         * returns only after the checkpoint is committed) but bounds
+         * it: past this the pause force-finalizes, so the row still
+         * flips to PAUSED promptly and the UI call chain never hangs.
+         * 10 s is an order of magnitude above a healthy unwind
+         * (checkpoint + fsync, milliseconds) and below the 20 s stall
+         * watchdog, so a timeout here always means a genuinely stuck
+         * worker, never a slow checkpoint.
+         */
+        const val PAUSE_JOIN_TIMEOUT_MS = 10_000L
         /**
          * CI-13: connection-settle grace before a replacement worker
          * (split thief / stranded relaunch) opens its request. A

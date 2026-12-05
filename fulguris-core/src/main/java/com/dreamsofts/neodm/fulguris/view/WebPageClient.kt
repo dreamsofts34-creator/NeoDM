@@ -213,6 +213,18 @@ class WebPageClient(
     // Track page load timing for profiling
     private var pageLoadStartTime: Long = 0
 
+    // Sim run 5 (S04/S05) navigation-stall watch: a main-frame load
+    // can sit at progress < 100 with no resource/error for 60+ s
+    // (OVH tarpitting the navigation GET after the run's 429s) and
+    // is otherwise invisible until Maestro's wait dies. The watch
+    // fires once per load after [navStallIdleMs] with no activity
+    // (page start / resource); [navStallReported] keeps it to one
+    // line per load — no per-frame spam.
+    private val navStallIdleMs = 30_000L
+    private var navStallCheck: Runnable? = null
+    private var navStallReported = false
+    private var lastNavActivityAtMs = 0L
+
     // Used to skip operations when onPageFinished is called multiple times, YouTube.com does that for instance
     private var onPageFinishedDone = false
 
@@ -522,6 +534,10 @@ class WebPageClient(
         failOpenCallback<Unit>("onLoadResource", Unit) {
         super.onLoadResource(view, url)
 
+        // Sim run 5 (S04/S05): a resource arriving is navigation
+        // activity — the stall watch only fires after 30 s of none.
+        lastNavActivityAtMs = System.currentTimeMillis()
+
         // Check if this resource if our main frame
         val isForMainFrame = webPageTab.targetUrl.toString() == url
         if (isForMainFrame) {
@@ -579,6 +595,9 @@ class WebPageClient(
      * catch knows whether the finish bookkeeping is owed.
      */
     private fun onPageFinishedUnsafe(view: WebView, url: String, enteredFinish: BooleanArray) {
+        // Sim run 5 (S04/S05): the load finished (or was aborted) —
+        // the stall watch for this navigation is done.
+        navStallCheck?.let { view.removeCallbacks(it) }
         // Calculate page load duration
         val pageLoadDuration = System.currentTimeMillis() - pageLoadStartTime
         // Only perform actions when fully loaded
@@ -700,6 +719,36 @@ class WebPageClient(
     }
 
     /**
+     * Sim run 5 (S04/S05): the navigation-stall watch, fired
+     * [navStallIdleMs] after the last navigation activity (page
+     * start / resource). A load still unfinished with progress
+     * < 100 and no resource/error since is stalled — log it once
+     * (host only, never a full URL) and report it to the host, so
+     * it lands in NeoLog via [FulgurisHost.onNavigationStalled].
+     * A load that is still moving re-arms for another idle window;
+     * a finished load cancels via [onPageFinished]. Never throws —
+     * a failing watch must not break the load it watches. Runs on
+     * the main thread (posted via the WebView), so reading
+     * [WebView.getProgress] here is safe.
+     */
+    private fun checkNavStall(view: WebView) {
+        runCatching {
+            if (!webPageTab.isLoading || onPageFinishedDone || navStallReported) return
+            val now = System.currentTimeMillis()
+            if (view.progress < 100 && now - lastNavActivityAtMs >= navStallIdleMs) {
+                navStallReported = true
+                val urlHost = webPageTab.targetUrl.host ?: "-"
+                runCatching { host.onNavigationStalled(webPageTab, urlHost, view.progress, now - pageLoadStartTime) }
+                FulgurisLog.w("$ihs : navigation stalled: host=$urlHost progress=${view.progress} idleMs=${now - lastNavActivityAtMs}")
+            } else {
+                // Still loading and still moving — watch the next
+                // idle window instead of reporting yet.
+                navStallCheck?.let { view.postDelayed(it, navStallIdleMs) }
+            }
+        }
+    }
+
+    /**
      * Overrides [WebViewClient.onPageStarted]
      * You have no guarantee that the root HTML document has been loaded when this is called.
      * However I believe it means the first and main resource of the page has been downloaded.
@@ -736,6 +785,16 @@ class WebPageClient(
         // See: https://github.com/Slion/Fulguris/issues/772
         onPageFinishedDone = false
         webPageTab.isLoading = true
+
+        // Sim run 5 (S04/S05): arm the navigation-stall watch — a
+        // fresh navigation resets the idle clock and the
+        // once-per-load flag. Any pending check for the previous
+        // navigation is dropped first.
+        navStallReported = false
+        lastNavActivityAtMs = System.currentTimeMillis()
+        navStallCheck?.let { view.removeCallbacks(it) }
+        navStallCheck = Runnable { checkNavStall(view) }
+            .also { view.postDelayed(it, navStallIdleMs) }
 
         // Audit D2/D3: a new navigation starts — no SSL error has
         // fired for THIS load yet. (An error fires after the start,

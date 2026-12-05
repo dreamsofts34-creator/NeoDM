@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -276,7 +277,15 @@ private fun BrowserToolbar(state: NeoState, isPage: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        IconBtn(NeoIcon.Home, "Home", onClick = { state.goHome() })
+        // Sim run 5 S07: on narrow widths (< 360 dp) the page
+        // toolbar drops Home — Home + Back + TabCount + Menu left
+        // only 126 dp for the omnibox, and lock + shield inside the
+        // pill starved the field to 0 px. Home stays on >= 360 dp
+        // widths and on the NTP top row (which has no omnibox).
+        val narrow = LocalConfiguration.current.screenWidthDp < 360
+        if (!(isPage && narrow)) {
+            IconBtn(NeoIcon.Home, "Home", onClick = { state.goHome() })
+        }
         // Back / Forward appear only when the current tab can move
         // that way — on a fresh page there is nothing to go back to,
         // and the omnibox keeps its room. Long-press opens the

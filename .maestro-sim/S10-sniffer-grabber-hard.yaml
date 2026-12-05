@@ -324,12 +324,21 @@ name: S10 - Sniffer hard - no media, search, no-match, Grabber download, direct 
 - waitForAnimationToEnd
 - assertVisible: "mov_bbb.mp4"
 - takeScreenshot: S10-grabber-search
-# Download from the row: the row's Download button (first "^Download$"
-# match — the multi-link bar is hidden with nothing selected) opens
-# the editor; Start enqueues it.
+# Download from the row: the row's Download button opens the editor;
+# Start enqueues it. Sim run 5 fix: tap index 1, not the first
+# "^Download$" match — in DEBUG builds the DebugNavRow ("Debug:
+# Download Health Self heal", MainActivity.kt) sorts first in the
+# accessibility hierarchy, so index 0 opens the Debug download
+# screen instead of the editor. The "mov_bbb" filter is applied, so
+# 1–2 Grabber rows match; index 1 is a row button in either case.
+# The multi-link bar is hidden with nothing selected.
 - tapOn:
     text: "^Download$"
+    index: 1
 - waitForAnimationToEnd
+# Guard: the editor must have opened, not the Debug download screen
+# (its title is "Debug download", DebugDownloadScreen.kt:88).
+- assertNotVisible: "Debug download"
 - extendedWaitUntil:
     visible: "^Start$"
     timeout: 30000

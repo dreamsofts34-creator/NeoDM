@@ -433,6 +433,22 @@ interface FulgurisHost {
     fun onTabCreateStage(tabId: Long, stage: String, urlHost: String) = Unit
 
     /**
+     * A main-frame navigation stalled (Lane D, sim run 5 S04/S05):
+     * progress stuck below 100 with no resource/error for 30 s —
+     * OVH tarpitting the navigation GET after the run's 429s, a
+     * stall otherwise invisible until Maestro's 60 s wait died.
+     * [urlHost] is the navigation target's host ("-" when unknown)
+     * — never a full URL. [progress] is the stuck WebView progress;
+     * [stalledMs] is the load's age when the stall was reported.
+     * Default no-op; the app host overrides it to log the stall in
+     * NeoLog. The core also logs it via FulgurisLog, so it is
+     * visible in logcat without the override. The core wraps every
+     * call in runCatching, so a throwing host can never break the
+     * load. Fires at most once per navigation.
+     */
+    fun onNavigationStalled(tab: WebPageTab, urlHost: String, progress: Int, stalledMs: Long) = Unit
+
+    /**
      * A banner was clicked (spec 025 Batch F, §5 —
      * `handleBannerClick`): the banner JSON (its `url` / `href` /
      * `link` field). Default no-op; the app host overrides it to

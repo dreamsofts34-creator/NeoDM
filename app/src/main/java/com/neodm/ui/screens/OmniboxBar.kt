@@ -262,7 +262,11 @@ fun OmniboxBar(
                 .background(c.card)
                 .padding(start = 14.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+            // Sim run 5 S07: 8 dp gaps on the page variant — with
+            // 12 dp gaps + 44 dp lock/shield the field measured 0 px
+            // on 320 dp widths (Back + lock + shield). Home variant
+            // keeps 12 dp (G + mic + scan have room there).
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(if (showLock) 8.dp else 12.dp),
         ) {
             if (showLock) {
                 // The lock (spec 015, §4 — Chrome's site info): tapping
@@ -275,23 +279,30 @@ fun OmniboxBar(
                 // Spec 025 H (§14): an invalid certificate shows the
                 // same warning even on HTTPS (the user proceeded past
                 // an SSL error — the connection is not private).
+                // Sim run 5 S07: 32 dp, not 44 dp — at 44 dp the lock
+                // + shield starved the field to 0 px on 320 dp widths.
+                // Tradeoff: a 32 dp hit target (below the 44 dp
+                // guideline); the glyph stays 22 dp and both icons
+                // open the same low-risk site-info sheet.
                 val isSecure = state.pageUrl?.startsWith("https://", ignoreCase = true) == true &&
                     !state.pageSslInvalid
                 if (isSecure) {
-                    IconBtn(NeoIcon.Lock, "Site info", onClick = { state.openSiteInfo() }, tint = c.mute)
+                    IconBtn(NeoIcon.Lock, "Site info", onClick = { state.openSiteInfo() }, tint = c.mute, size = 32.dp)
                 } else {
-                    IconBtn(NeoIcon.AlertTriangle, "Not secure", onClick = { state.openSiteInfo() }, tint = c.mute)
+                    IconBtn(NeoIcon.AlertTriangle, "Not secure", onClick = { state.openSiteInfo() }, tint = c.mute, size = 32.dp)
                 }
                 // Spec 025 Batch C (§7.5): the shield — the ad-blocker
                 // blocked something on this page. The count lives in
                 // the site-info sheet; the shield is the at-a-glance
                 // state (tapping it opens the same sheet).
+                // Sim run 5 S07: 32 dp, same as the lock (see above).
                 if (state.currentPageBlockedCount > 0) {
                     IconBtn(
                         NeoIcon.Shield,
                         "${state.currentPageBlockedCount} blocked on this page",
                         onClick = { state.openSiteInfo() },
                         tint = c.ok,
+                        size = 32.dp,
                     )
                 }
             } else if (isGoogle) {

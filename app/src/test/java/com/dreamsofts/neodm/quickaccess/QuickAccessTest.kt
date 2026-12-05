@@ -10,6 +10,7 @@ import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.ProxyOverride
 import com.dreamsofts.neodm.engine.SwPreparedDrain
+import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.network.ProbeResult
 import com.dreamsofts.neodm.runtime.CredentialRef
 import com.dreamsofts.neodm.widget.DownloadsWidgetUpdater
@@ -37,6 +38,7 @@ class QuickAccessTest {
     ) : DownloadCommands {
         val paused = mutableListOf<Long>()
         val resumed = mutableListOf<Long>()
+        var failPauseIds: Set<Long> = emptySet()
 
         override fun list(): Flow<List<DownloadSummary>> = flowOf(summaries)
         override fun observeBranch(
@@ -48,7 +50,10 @@ class QuickAccessTest {
         override suspend fun probe(url: String, proxyOverride: ProxyOverride?, ftpCredentialRef: CredentialRef?): ProbeResult =
             throw UnsupportedOperationException("not used by this test")
         override suspend fun add(request: EnqueueRequest): Long = 0
-        override suspend fun pause(id: Long) { paused += id }
+        override suspend fun pause(id: Long) {
+            if (id in failPauseIds) throw IllegalStateException("injected: pause failed")
+            paused += id
+        }
         override suspend fun resume(id: Long) { resumed += id }
         override suspend fun remove(id: Long, deleteFiles: Boolean) = Unit
         override suspend fun startQueue(queueId: Long?) = Unit
@@ -130,6 +135,66 @@ class QuickAccessTest {
             ),
         )
         assertEquals("NeoDM", QuickAccessActions.tileLabel(emptyList()))
+    }
+
+    @Test
+    fun `pauseAll logs the requested ids and one result line per id - sim run 5 S02`() = runBlocking {
+        // Sim run 5 (S02): the pause-all path emitted no log line at
+        // all, so the tap time was estimated and the hang invisible.
+        // The probe is the NeoLog buffer itself (same pattern as the
+        // failing-pause test in NeoViewModelScheduleTest).
+        NeoLog.initForTest(null)
+        try {
+            val summaries = listOf(
+                summary(1, DownloadStatus.RUNNING),
+                summary(2, DownloadStatus.RUNNING),
+                summary(3, DownloadStatus.COMPLETED),
+            )
+            val commands = FakeCommands(summaries)
+            QuickAccessActions.pauseAll(commands, summaries)
+            assertEquals(listOf(1L, 2L), commands.paused)
+            val messages = NeoLog.entries().map { it.message }
+            assertTrue(
+                "expected the ids probe line, got: $messages",
+                messages.any { it == "Pause-all requested ids=[1, 2]" },
+            )
+            assertTrue(
+                "expected a per-id result for id=1, got: $messages",
+                messages.any { it == "Pause-all paused id=1" },
+            )
+            assertTrue(
+                "expected a per-id result for id=2, got: $messages",
+                messages.any { it == "Pause-all paused id=2" },
+            )
+        } finally {
+            NeoLog.initForTest(null)
+        }
+    }
+
+    @Test
+    fun `pauseAll continues past a failing pause and logs it - sim run 5 S02`() = runBlocking {
+        NeoLog.initForTest(null)
+        try {
+            val summaries = listOf(
+                summary(1, DownloadStatus.RUNNING),
+                summary(2, DownloadStatus.RUNNING),
+            )
+            val commands = FakeCommands(summaries).also { it.failPauseIds = setOf(1L) }
+            QuickAccessActions.pauseAll(commands, summaries)
+            // The failure of id=1 must not swallow id=2.
+            assertEquals(listOf(2L), commands.paused)
+            val messages = NeoLog.entries().map { it.message }
+            assertTrue(
+                "expected the failure line for id=1, got: $messages",
+                messages.any { it.contains("Pause-all failed id=1") },
+            )
+            assertTrue(
+                "expected a per-id result for id=2, got: $messages",
+                messages.any { it == "Pause-all paused id=2" },
+            )
+        } finally {
+            NeoLog.initForTest(null)
+        }
     }
 
     @Test

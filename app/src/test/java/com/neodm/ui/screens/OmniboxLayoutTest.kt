@@ -120,17 +120,24 @@ class OmniboxLayoutTest {
         // Rendered with the Back button (canGoBack) showing, so the
         // pill is squeezed to the run-3 width; the recorded visits
         // keep the dropdown open on the blank query, as in the run.
-        // NO shield here (blockedCount left 0): the harness viewport
-        // is 320 px effective (Robolectric's 320x470 display clips
-        // the 360 dp box), and with Back + lock + shield all showing
-        // the pill measures 0 px — the URL can never display (proven
-        // by probe: field bounds 0,0,0,0). That collapse is a REAL
-        // narrow-width layout defect, recorded as an open item in the
-        // run-3 proof doc — it is not the S07 placeholder bug, and
-        // this test must not fail for its sake.
+        // Sim run 5 S07 (FIXED): this test now ALSO runs at the
+        // collapse configuration — canGoBack = true AND
+        // currentPageBlockedCount > 0 (shield showing), the exact
+        // state that failed in run 5. Before the fix the pill
+        // measured 126 dp while lock + shield + gaps + padding took
+        // 134 dp, so the field measured 0 px and the placeholder had
+        // nowhere to render (proven by probe: field bounds 0,0,0,0).
+        // The fix (BrowserScreen: Home dropped from the page toolbar
+        // below 360 dp; OmniboxBar: lock/shield 44 dp -> 32 dp, pill
+        // gaps 12 dp -> 8 dp on the page variant) leaves the field
+        // 72 dp wide at 320 dp, so the placeholder must be displayed
+        // after the double erase. The harness viewport is 320 px
+        // effective (Robolectric's 320x470 display clips the 360 dp
+        // box), which is exactly the collapsing width.
         val url = "https://example.com/"
         val state = pageState(url)
         state.canGoBack = true
+        state.currentPageBlockedCount = 3
         state.recordVisit("https://www.google.com/search?q=example+domain", "Google Search")
         state.recordVisit(
             "https://www.google.com/search?q=example+domain&sei=8g8Ta7qyGvON8L0PzLevmAM",

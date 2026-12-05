@@ -3,6 +3,7 @@ package com.dreamsofts.neodm.engine
 import com.dreamsofts.neodm.runtime.CredentialRef
 import com.dreamsofts.neodm.network.FtpTransport
 import com.dreamsofts.neodm.network.FtpsTransport
+import com.dreamsofts.neodm.runtime.OpenAttemptHandle
 import com.dreamsofts.neodm.runtime.RestUnsupportedException
 import com.dreamsofts.neodm.runtime.TransportConnection
 import com.dreamsofts.neodm.runtime.TransportRange
@@ -46,6 +47,17 @@ interface Transport {
      * headers (Referer, User-Agent, Cookie, Authorization). HTTP
      * applies them; FTP ignores them (no header concept). Default
      * empty keeps every existing caller compiling.
+     *
+     * Sim run 5 (S01/S02/S03): [onAttemptStarted] is the pre-open
+     * cancellation seam — the transport invokes it with the attempt's
+     * handle the moment the attempt is created, *before* the blocking
+     * open returns, so the engine can interrupt a worker stalled
+     * waiting for response headers (a stall the connection handle
+     * cannot reach, because the connection does not exist yet). A
+     * transport that cannot offer a pre-response handle (FTP) simply
+     * never invokes it; the engine's bounded pause join is the
+     * backstop there. Null = no registration (all pre-existing
+     * callers).
      */
     suspend fun openRange(
         url: String,
@@ -53,6 +65,7 @@ interface Transport {
         credential: CredentialRef?,
         validators: TransportValidators? = null,
         headers: Map<String, String> = emptyMap(),
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)? = null,
     ): TransportConnection
 
     /**
@@ -61,11 +74,14 @@ interface Transport {
      * (null = anonymous); HTTP ignores it.
      *
      * Phase 3.14 (T097): [headers] as in [openRange].
+     *
+     * Sim run 5 (S01/S02/S03): [onAttemptStarted] as in [openRange].
      */
     suspend fun openStream(
         url: String,
         credential: CredentialRef?,
         headers: Map<String, String> = emptyMap(),
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)? = null,
     ): TransportConnection
 
     /**
@@ -116,18 +132,24 @@ class FtpTransportAdapter(private val delegate: FtpTransport) : Transport {
 
     // Phase 3.14 (T097): the interface gained `headers`; FTP has no
     // header concept, so the adapter accepts it and does not forward it.
+    // Sim run 5 (S01/S02/S03): `onAttemptStarted` is likewise
+    // accepted and ignored — Commons Net FTP offers no pre-connect
+    // cancellable handle, so a header stall on FTP relies on the
+    // engine's bounded pause join as the backstop.
     override suspend fun openRange(
         url: String,
         range: TransportRange,
         credential: CredentialRef?,
         validators: TransportValidators?,
         headers: Map<String, String>,
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
     ): TransportConnection = delegate.openRange(url, range, credential, validators)
 
     override suspend fun openStream(
         url: String,
         credential: CredentialRef?,
         headers: Map<String, String>,
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
     ): TransportConnection =
         delegate.openStream(url, credential)
 
@@ -145,12 +167,14 @@ class FtpsTransportAdapter(private val delegate: FtpsTransport) : Transport {
         credential: CredentialRef?,
         validators: TransportValidators?,
         headers: Map<String, String>,
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
     ): TransportConnection = delegate.openRange(url, range, credential, validators)
 
     override suspend fun openStream(
         url: String,
         credential: CredentialRef?,
         headers: Map<String, String>,
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
     ): TransportConnection =
         delegate.openStream(url, credential)
 

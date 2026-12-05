@@ -162,13 +162,30 @@ name: S04 - Cancel, re-add, duplicate, retry on failed
     timeout: 10000
 # --- Download 1: 100Mb.dat — the cancel target (still running when
 # the cancel lands, by size). ---
-- tapOn: "Search Google or type URL"
-- inputText: "https://proof.ovh.net/files/100Mb.dat"
-- pressKey: enter
-- extendedWaitUntil:
-    visible: "100Mb.dat"
-    timeout: 60000
-- assertVisible: "100Mb.dat"
+# Sim run 5 fix (S04/S05 infra): OVH tarpits the navigation GET after
+# the run's 429 history — the first attempt can sit at progress 10
+# with no response for 60+ s. Retry the SAME URL once before failing
+# (Maestro `retry`, ≥ 1.39.4; re-runs the block only if a command in
+# it fails). Every attempt starts from a FRESH new tab — the retry
+# must not re-type into an omnibox that already holds the URL.
+# The re-add must stay the same 100 Mb file, so no alternate host.
+- retry:
+    maxRetries: 1
+    commands:
+      - tapOn:
+          text: "^Browser menu$"
+      - waitForAnimationToEnd
+      - tapOn:
+          text: "^New tab$"
+      - waitForAnimationToEnd
+      - assertVisible: "Search Google or type URL"
+      - tapOn: "Search Google or type URL"
+      - inputText: "https://proof.ovh.net/files/100Mb.dat"
+      - pressKey: enter
+      - extendedWaitUntil:
+          visible: "100Mb.dat"
+          timeout: 60000
+      - assertVisible: "100Mb.dat"
 # No hideKeyboard here: the editor no longer auto-focuses (F09 app
 # fix), so BACK would dismiss the dialog instead of hiding a keyboard.
 - waitForAnimationToEnd
@@ -237,23 +254,31 @@ name: S04 - Cancel, re-add, duplicate, retry on failed
 - takeScreenshot: S04-cancelled
 # --- RE-ADD the same URL: fresh new tab, editor must open again,
 # Start must work again, the row must be back. ---
-- tapOn:
-    text: "^Browser$"
-- waitForAnimationToEnd
-- tapOn:
-    text: "^Browser menu$"
-- waitForAnimationToEnd
-- tapOn:
-    text: "^New tab$"
-- waitForAnimationToEnd
-- assertVisible: "Search Google or type URL"
-- tapOn: "Search Google or type URL"
-- inputText: "https://proof.ovh.net/files/100Mb.dat"
-- pressKey: enter
-- extendedWaitUntil:
-    visible: "100Mb.dat"
-    timeout: 60000
-- assertVisible: "100Mb.dat"
+# Sim run 5 fix (S04/S05 infra): OVH tarpits the navigation GET after
+# the run's 429 history — the re-add leg stalled here in run 5 (60+ s,
+# no editor). Retry the SAME URL once before failing (Maestro `retry`,
+# ≥ 1.39.4; re-runs the block only if a command in it fails). The
+# re-add must stay the same 100 Mb file, so no alternate host.
+- retry:
+    maxRetries: 1
+    commands:
+      - tapOn:
+          text: "^Browser$"
+      - waitForAnimationToEnd
+      - tapOn:
+          text: "^Browser menu$"
+      - waitForAnimationToEnd
+      - tapOn:
+          text: "^New tab$"
+      - waitForAnimationToEnd
+      - assertVisible: "Search Google or type URL"
+      - tapOn: "Search Google or type URL"
+      - inputText: "https://proof.ovh.net/files/100Mb.dat"
+      - pressKey: enter
+      - extendedWaitUntil:
+          visible: "100Mb.dat"
+          timeout: 60000
+      - assertVisible: "100Mb.dat"
 - waitForAnimationToEnd
 - tapOn:
     text: "^Start$"
@@ -420,23 +445,29 @@ name: S04 - Cancel, re-add, duplicate, retry on failed
     when:
       notVisible: "100Mb.dat"
     commands:
-      - tapOn:
-          text: "^Browser$"
-      - waitForAnimationToEnd
-      - tapOn:
-          text: "^Browser menu$"
-      - waitForAnimationToEnd
-      - tapOn:
-          text: "^New tab$"
-      - waitForAnimationToEnd
-      - assertVisible: "Search Google or type URL"
-      - tapOn: "Search Google or type URL"
-      - inputText: "https://proof.ovh.net/files/100Mb.dat"
-      - pressKey: enter
-      - extendedWaitUntil:
-          visible: "100Mb.dat"
-          timeout: 60000
-      - assertVisible: "100Mb.dat"
+      # Sim run 5 fix (S04/S05 infra): same OVH navigation stall
+      # class as the re-add leg above — retry the SAME URL once
+      # before failing (Maestro `retry`, ≥ 1.39.4).
+      - retry:
+          maxRetries: 1
+          commands:
+            - tapOn:
+                text: "^Browser$"
+            - waitForAnimationToEnd
+            - tapOn:
+                text: "^Browser menu$"
+            - waitForAnimationToEnd
+            - tapOn:
+                text: "^New tab$"
+            - waitForAnimationToEnd
+            - assertVisible: "Search Google or type URL"
+            - tapOn: "Search Google or type URL"
+            - inputText: "https://proof.ovh.net/files/100Mb.dat"
+            - pressKey: enter
+            - extendedWaitUntil:
+                visible: "100Mb.dat"
+                timeout: 60000
+            - assertVisible: "100Mb.dat"
       - waitForAnimationToEnd
       - tapOn:
           text: "^Start$"

@@ -56,9 +56,13 @@ fun IconBtn(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tint: Color = Neo.colors.ink,
+    // Sim run 5 S07: the page-variant omnibox shrinks the lock /
+    // shield to 32 dp so the text field keeps room on 320 dp
+    // widths (see OmniboxBar). Default 44 dp everywhere else.
+    size: Dp = 44.dp,
 ) {
     Box(
-        modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
+        modifier.size(size).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Ico(icon, tint = tint, description = description) }
 }

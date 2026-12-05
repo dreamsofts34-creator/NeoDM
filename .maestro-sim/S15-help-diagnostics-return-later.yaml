@@ -453,8 +453,10 @@ name: S15 - Help and diagnostics, then return later after kill
     timeout: 30000
 - assertVisible: "pdf.pdf"
 - assertVisible: "Done"
-# Back through the screens to the Browser home.
-- pressKey: back
+# Return to the Browser tab via the bottom nav — pressKey: back from
+# the Downloads root tab exits the app to the launcher (sim run 5).
+- tapOn:
+    text: "^Browser$"
 - waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "Search DuckDuckGo or type URL"

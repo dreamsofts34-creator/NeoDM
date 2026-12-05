@@ -1,6 +1,7 @@
 package com.dreamsofts.neodm.engine
 
 import com.dreamsofts.neodm.runtime.CredentialRef
+import com.dreamsofts.neodm.runtime.OpenAttemptHandle
 import com.dreamsofts.neodm.runtime.TransportConnection
 import com.dreamsofts.neodm.runtime.TransportRange
 import com.dreamsofts.neodm.runtime.TransportValidators
@@ -35,6 +36,7 @@ class HttpTransport(
         credential: CredentialRef?,
         validators: TransportValidators?,
         headers: Map<String, String>,
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
     ): TransportConnection {
         val builder = Request.Builder().url(url)
             .header("Accept-Encoding", "identity")
@@ -50,24 +52,42 @@ class HttpTransport(
         }
         val validator = validators?.etag ?: validators?.lastModified
         if (validator != null) builder.header("If-Range", validator)
-        return execute(builder.build())
+        return execute(builder.build(), onAttemptStarted)
     }
 
     override suspend fun openStream(
         url: String,
         credential: CredentialRef?,
         headers: Map<String, String>,
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
     ): TransportConnection {
         val builder = Request.Builder().url(url)
             .header("Accept-Encoding", "identity")
         for ((name, value) in headers) builder.header(name, value)
-        return execute(builder.build())
+        return execute(builder.build(), onAttemptStarted)
     }
 
     override suspend fun supportsRange(url: String): Boolean = true
 
-    private fun execute(request: Request): TransportConnection {
+    private fun execute(
+        request: Request,
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
+    ): TransportConnection {
         val call = downloadClient.newCall(request)
+        // Sim run 5 (S01/S02/S03): register the call BEFORE the
+        // blocking execute() — a worker stalled waiting for response
+        // headers is otherwise un-cancellable (coroutine cancellation
+        // cannot interrupt a blocked thread; only Call.cancel() can,
+        // and the connection handle only exists after execute()
+        // returns). A pause racing this registration still wins:
+        // OkHttp's execute() throws at once on an already-cancelled
+        // call, so there is no un-cancellable window after newCall.
+        // NOT a callTimeout: OkHttp's callTimeout spans the whole
+        // call including the body, so any bound there would kill
+        // every download whose total transfer outlasts it; the
+        // readTimeout stays 0 and the stall watchdog still owns the
+        // 20 s rule (see DownloadHttpClient).
+        onAttemptStarted?.invoke(OpenAttemptHandle { call.cancel() })
         val response = call.execute()
         return HttpTransportConnection(response, call)
     }

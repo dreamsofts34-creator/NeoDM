@@ -441,7 +441,25 @@ name: S12 - Settings hard - every screen, toggle flips, persistence
 - assertVisible:
     text: ".*Add a rule.*"
 - assertVisible: "HIDE ELEMENT"
+# Sim run 5 fix: TRACKER LIST / WHITELIST sit below the fold after
+# centering MANUAL RULES (each section Group is ~200 px tall on this
+# 320x640 viewport) and are uncomposed until scrolled to — scroll to
+# each before asserting (the flow's own pattern, as for MANUAL RULES
+# above). The next step already scrolls DOWN to EasyList, so these
+# scrolls do not disturb the rest of the flow.
+- scrollUntilVisible:
+    element: "TRACKER LIST"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - assertVisible: "TRACKER LIST"
+- scrollUntilVisible:
+    element: "WHITELIST"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- waitForAnimationToEnd
 - assertVisible: "WHITELIST"
 - scrollUntilVisible:
     element: "EasyList"

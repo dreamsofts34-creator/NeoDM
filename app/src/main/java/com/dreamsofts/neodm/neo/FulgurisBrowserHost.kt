@@ -2119,6 +2119,16 @@ class FulgurisBrowserHost(
         runCatching { LastStageMarker.record(stage, tabId, urlHost) }
     }
 
+    /**
+     * Lane D (sim run 5 S04/S05): a stalled main-frame navigation
+     * reaches NeoLog — the core also logs it via FulgurisLog, so it
+     * is visible in logcat without this override. Host only, never
+     * a full URL. Fires at most once per navigation.
+     */
+    override fun onNavigationStalled(tab: WebPageTab, urlHost: String, progress: Int, stalledMs: Long) {
+        NeoLog.w(LogTags.BROWSER, "navigation stalled tab=${tab.id} host=$urlHost progress=$progress idleMs=$stalledMs")
+    }
+
     /** A banner was clicked: the sniffer parses the JSON and opens the URL when one is found. */
     override fun onBannerClick(bannerJson: String) {
         sniffer.handleBannerClick(bannerJson) { url ->
@@ -3856,7 +3866,21 @@ class FulgurisBrowserHost(
     }
 
     override fun backForwardEntries(): Pair<List<NavHistoryEntry>, Int> {
-        val view = currentView ?: return emptyList<NavHistoryEntry>() to -1
+        // Sim run 5 S09: resolve history from the current tab's
+        // WebView, not the hosted view. Dropping to the NTP releases
+        // the AndroidView hosting (unregisterView nulls currentView)
+        // while the tab keeps its WebView — so the old currentView
+        // read returned empty/-1 exactly when the NTP is showing,
+        // and goForward()'s NTP-restore branch never fired (menu
+        // Forward skipped example.com for wikipedia.org). The tab is
+        // still current on the NTP (TabsManager nulls currentTab
+        // only when the tab closes) and its view survives the drop
+        // (unregisterView destroys only a view no tab owns). The
+        // currentView fallback covers a tab with no live WebView
+        // (frozen / thaw failure / renderer death — the tab nulls
+        // its view on all of those). Same tab-first source
+        // goForwardCurrent() and goBackCurrent() already use.
+        val view = currentTab()?.webView ?: currentView ?: return emptyList<NavHistoryEntry>() to -1
         val list = view.copyBackForwardList() ?: return emptyList<NavHistoryEntry>() to -1
         val entries = (0 until list.size).map { i ->
             val item = list.getItemAtIndex(i)

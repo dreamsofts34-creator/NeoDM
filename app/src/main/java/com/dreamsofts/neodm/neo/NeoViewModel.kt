@@ -419,6 +419,12 @@ class NeoViewModel(
         viewModelScope.launch {
             runCatching {
                 val summaries = downloadCommands.list().first()
+                // Sim run 5 (S02): the bulk path was blind — log the
+                // id set here (mirroring the single-pause probe at
+                // pause(), "Pause requested id=…"); the per-id results
+                // are logged by QuickAccessActions.pauseAll below.
+                val runningIds = summaries.filter { it.status == DownloadStatus.RUNNING }.map { it.id }
+                NeoLog.i(LogTags.DOWNLOAD, "Pause-all requested ids=$runningIds")
                 QuickAccessActions.pauseAll(downloadCommands, summaries)
             }.onFailure { ui.toast("Could not pause all downloads") }
         }

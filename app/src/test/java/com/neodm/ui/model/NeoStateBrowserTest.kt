@@ -419,6 +419,49 @@ class NeoStateBrowserTest {
     }
 
     @Test
+    fun `forward from the NTP with a bridge that reports no history falls through to the raw forward (sim run 5 S09)`() {
+        // Sim run 5 S09: the pre-fix host returned emptyList to -1
+        // while on the NTP (currentView == null after the AndroidView
+        // release), so goForward()'s NTP-restore branch never fired.
+        // NeoState must degrade gracefully to the raw forward — no
+        // crash, no bogus restore. The host fix (backForwardEntries
+        // reads the tab's WebView) is covered by
+        // FulgurisBrowserHostBackForwardTest; this test pins the
+        // fall-through contract at the NeoState level for a bridge
+        // that genuinely has no history to report.
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://www.wikipedia.org"
+        state.canGoBack = true
+        bridge.fakeBackForward = listOf(
+            com.dreamsofts.neodm.browser.NavHistoryEntry("https://example.com", "Example Domain"),
+            com.dreamsofts.neodm.browser.NavHistoryEntry("https://www.wikipedia.org", "Wikipedia"),
+        ) to 0
+        bridge.goForwardEntries = 1
+        // Back #1: consumes the last entry (the live goBack is true,
+        // so the page URL is kept — the host moves the WebView).
+        state.handleBack()
+        assertEquals(1, bridge.goBackCalls)
+        assertEquals("https://www.wikipedia.org", state.pageUrl)
+        // Back #2: at the first entry, drops to the NTP.
+        state.handleBack()
+        assertEquals(2, bridge.goBackCalls)
+        assertNull(state.pageUrl)
+        // The NTP drop released the hosted view: the pre-fix bridge
+        // now reports no history.
+        bridge.fakeBackForward =
+            emptyList<com.dreamsofts.neodm.browser.NavHistoryEntry>() to -1
+        state.goForward()
+        // No restore — the raw forward runs instead (the pre-fix
+        // bug's observable behaviour: example.com is skipped
+        // on-device when the host reports nothing).
+        assertEquals(1, bridge.goForwardCalls)
+        assertNull(state.pageUrl)
+    }
+
+    @Test
     fun `back on the NTP returns to the Downloads tab (spec 021 A-01)`() {
         val state = stateWithTab()
         state.go(NavTab.Browser)
