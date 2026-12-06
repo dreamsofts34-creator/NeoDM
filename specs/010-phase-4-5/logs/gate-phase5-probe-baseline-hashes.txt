@@ -1,6 +1,0 @@
-56567c0e999949fb38f6a492591f2646  core-engine/src/main/java/com/dreamsofts/neodm/engine/EngineImpl.kt
-7aea9618a9a5158416c894a3e9c36dad  core-engine/src/main/java/com/dreamsofts/neodm/engine/PlaylistDownloader.kt
-03ef65e992da7ba70bcc4509a4aed40b  core-engine/src/main/java/com/dreamsofts/neodm/engine/PlaylistTransport.kt
-20935794e12821d03ed964f84e2119b6  harness/src/main/kotlin/com/dreamsofts/neodm/harness/scenarios/ManifestScenarios.kt
-b7e1d28a22f447dcc50632d620dfd0cf  feature-extractor/src/main/java/com/dreamsofts/neodm/extractor/GenericManifestExtractor.kt
-7cd501596db8f88958b937dd022054a7  core-engine/src/test/java/com/dreamsofts/neodm/engine/PlaylistHarnessTest.kt
