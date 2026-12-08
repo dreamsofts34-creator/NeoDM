@@ -50,8 +50,17 @@ interface PlaylistSegmentSource {
         onAttemptStarted: ((OpenAttemptHandle) -> Unit)? = null,
     ): TransportConnection
 
-    /** Fetches one AES-128 key (16 bytes) from [keyUri], or null on failure. */
-    suspend fun fetchKey(keyUri: String, row: DownloadEntity): ByteArray?
+    /**
+     * Fetches one AES-128 key (16 bytes) from [keyUri], or null on failure.
+     * [onAttemptStarted] is the run-5 pre-open handle (see [openSegment]):
+     * the transport calls it before its blocking open, so a pause can
+     * cancel a key fetch stalled waiting for response headers.
+     */
+    suspend fun fetchKey(
+        keyUri: String,
+        row: DownloadEntity,
+        onAttemptStarted: ((OpenAttemptHandle) -> Unit)? = null,
+    ): ByteArray?
 
     /**
      * Spec 025 Batch F (UX-28): the stored IV for a key URI (the

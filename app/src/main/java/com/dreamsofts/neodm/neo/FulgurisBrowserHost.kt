@@ -4334,6 +4334,10 @@ class FulgurisBrowserHost(
                 mimeType = observation.mimeType,
                 sizeBytes = observation.sizeBytes,
                 isPlaylist = observation.kind == MediaKind.PLAYLIST,
+                // F-13: the kind travels with the item so the
+                // notification can fire only for real media
+                // (video / audio / playlists), never plain images.
+                kind = observation.kind,
             )
         }
     }

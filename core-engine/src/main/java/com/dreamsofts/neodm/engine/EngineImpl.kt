@@ -71,6 +71,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1205,6 +1206,21 @@ class EngineImpl(
         etag: String?, etagWeak: String?, lastModified: String?, contentHash: String?,
     ): Boolean = etag != null || etagWeak != null || lastModified != null || contentHash != null
 
+    /**
+     * B-4 (2026-12-08): the mirror of the both-null guard — the row
+     * carries validators but the re-probe returned NONE of them. The
+     * three comparison arms all return false when a side is missing,
+     * so without this the resume would proceed with zero identity
+     * proof and splice blindly onto the old bytes. The resume paths
+     * and [handleRangeIgnored] all restart (FILE_CHANGED /
+     * RESUME_UNSAFE_NO_VALIDATOR) on this, never resume.
+     */
+    private fun validatorsVanished(
+        rowEtag: String?, rowEtagWeak: String?, rowLastModified: String?, rowContentHash: String?,
+        probeEtag: String?, probeEtagWeak: String?, probeLastModified: String?, probeContentHash: String?,
+    ): Boolean = hasValidators(rowEtag, rowEtagWeak, rowLastModified, rowContentHash) &&
+        !hasValidators(probeEtag, probeEtagWeak, probeLastModified, probeContentHash)
+
     /** True when both sides present a content hash and they differ. */
     private fun contentHashMismatch(rowHash: String?, probeHash: String?): Boolean =
         rowHash != null && probeHash != null && rowHash != probeHash
@@ -1673,6 +1689,15 @@ class EngineImpl(
     private val resumeJobs = ConcurrentHashMap<Long, Job>()
 
     /**
+     * B-8 (2026-12-08): engine-scope cap-rollover re-check jobs, one
+     * per queue with a WAITING_LIMIT row. [scheduleLimitRecheck] keeps
+     * at most one pending job per queue; the job removes itself when
+     * it fires, so a re-park always schedules a fresh one. A
+     * cancelled job never restarts anything (it only re-checks).
+     */
+    private val limitRecheckJobs = ConcurrentHashMap<Long, Job>()
+
+    /**
      * Phase 2.11 (T063, FR-1101): per-download resume-attempt counts
      * for the staggered backoff. Grows only when a resume actually
      * fires (see [scheduleResume]) — a flap that cancels the job
@@ -1730,11 +1755,14 @@ class EngineImpl(
      *   updates the reason (same wait, new name); the same reason is
      *   a no-op.
      * - QUEUED / PROBING / RETRY_WAIT / PAUSED rows are deliberately
-     *   untouched: QUEUED and PROBING cannot legally enter
-     *   WAITING_NETWORK (no table edge), PAUSED is a user decision the
-     *   network must never override, and a RETRY_WAIT row parks when
-     *   its delay elapses ([waitForRetry]'s post-delay check) — the
-     *   legal path is RETRY_WAIT → RUNNING → WAITING_NETWORK.
+     *   untouched here: a QUEUED row never reaches this loop waiting
+     *   (the pre-RUNNING gate parks a refused start straight to
+     *   WAITING_NETWORK, which the loop above drives), PROBING has no
+     *   park edge, PAUSED is a user decision the network must never
+     *   override, and a RETRY_WAIT row parks when its delay elapses
+     *   ([waitForRetry]'s post-delay check) — a refused RETRY_WAIT
+     *   start parks pre-RUNNING instead (the gate calls
+     *   [parkForNetwork] before any transition).
      */
     private suspend fun reevaluateNetworkPolicy(snapshot: ConnectivitySnapshot) {
         for (row in repository.getByStatus(DownloadStatus.RUNNING)) {
@@ -1783,15 +1811,18 @@ class EngineImpl(
      * The single durable writer for the network wait (contracts
      * §7.1–§7.3). RUNNING → WAITING_NETWORK with the reason in
      * `errorReason` (null for plain loss); an already-waiting row only
-     * updates its reason. The episode counters are discarded (a resume
+     * updates its reason. B-3 (2026-12-08): the gate runs BEFORE the
+     * RUNNING transition, so QUEUED / PAUSED / RETRY_WAIT are legal
+     * park sources too — a start the network forbids parks
+     * pre-RUNNING instead of flashing RUNNING first (the table
+     * carries those edges). The episode counters are discarded (a resume
      * starts a fresh episode — the wait is not a failure), the
      * next-retry instant is cleared, and a stale resume job is
      * cancelled so a flapping network cannot stack resumes. The resume
      * backoff is NOT bumped here — it grows only when a resume
-     * actually fires (see [scheduleResume]). Invalid sources (QUEUED /
-     * PROBING / RETRY_WAIT / PAUSED / terminal) are logged, never
-     * silently accepted — the table has no edge into WAITING_NETWORK
-     * from them.
+     * actually fires (see [scheduleResume]). Invalid sources (PROBING
+     * / terminal) are logged, never silently accepted — the table has
+     * no edge into WAITING_NETWORK from them.
      */
     private suspend fun parkForNetwork(row: DownloadEntity, reason: NetworkWaitReason?) {
         val current = repository.get(row.id) ?: return
@@ -1803,7 +1834,11 @@ class EngineImpl(
             }
             return
         }
-        if (current.status != DownloadStatus.RUNNING) {
+        if (current.status != DownloadStatus.RUNNING &&
+            current.status != DownloadStatus.QUEUED &&
+            current.status != DownloadStatus.PAUSED &&
+            current.status != DownloadStatus.RETRY_WAIT
+        ) {
             healLog.log("core-engine", "INVALID_TRANSITION", "REPORTED", "APP_ALIVE")
             return
         }
@@ -1932,6 +1967,11 @@ class EngineImpl(
         )
         emit(row.id, DownloadEvent.StateChanged(DownloadStatus.WAITING_LIMIT, "CAP_SPENT"))
         healLog.log("core-engine", "CAP_SPENT", "PARKED", "APP_ALIVE")
+        // B-8 (2026-12-08): the park is not the end of the story — a
+        // lone parked download must resume at the cap rollover without
+        // a tap or a restart, so arm the re-check now (a no-op without
+        // a cap store, and a no-op when the period has no end).
+        current.queueId?.let { scheduleLimitRecheck(it) }
     }
 
     /** Finalizes a limit park requested mid-run (mirrors [finalizeNetworkWait]). */
@@ -1970,8 +2010,68 @@ class EngineImpl(
                 emit(row.id, DownloadEvent.StateChanged(DownloadStatus.QUEUED))
                 healLog.log("core-engine", "CAP_RESET", "RESUMED", "APP_ALIVE")
                 startWorker(row.id)
+            } else {
+                // B-8 (2026-12-08): still spent — make sure a re-check
+                // is armed for the rollover instant (a no-op when one
+                // already is, e.g. armed by the park itself).
+                scheduleLimitRecheck(queueId)
             }
         }
+    }
+
+    /**
+     * B-8 (2026-12-08): arms the cap-rollover re-check for one queue.
+     * The job waits until the queue's current cap period ends
+     * ([QueueCap.periodEndMs]) and then runs [resumeLimitParked] —
+     * the same re-check engine start and worker starts already run —
+     * so a lone WAITING_LIMIT row resumes after the cap reset with
+     * the app alive, no tap and no restart. At most one pending job
+     * per queue: a second arm while one is pending is a no-op (the
+     * pending job covers the same period end). No period end (or an
+     * end already past) re-checks at once — the store is the
+     * authority, not the clock. The wait uses the injected [delayMs]
+     * (the same seam the resume backoff uses), so tests observe the
+     * scheduled instant from the recorded delays instead of sleeping
+     * for it. The job is created LAZY and registered before it
+     * starts, so a concurrent arm can never launch a duplicate.
+     *
+     * Re-arming: a re-check that still finds the cap spent does NOT
+     * arm a fresh job for the same period end (in tests the injected
+     * delay returns at once, so that would spin; in production the
+     * end is already past). It arms one only when the period end has
+     * MOVED while this job waited (cap edited mid-wait) and rows are
+     * still parked — the fresh job then waits for the new end.
+     */
+    private fun scheduleLimitRecheck(queueId: Long) {
+        if (queueCapStore == null) return
+        if (limitRecheckJobs[queueId]?.isActive == true) return
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            var waitedEnd: Long? = null
+            try {
+                val store = queueCapStore
+                waitedEnd = runCatching { store.capFor(queueId) }.getOrNull()?.periodEndMs()
+                if (waitedEnd != null) {
+                    val waitMs = waitedEnd - nowMs()
+                    if (waitMs > 0) delayMs(waitMs)
+                }
+                resumeLimitParked()
+            } finally {
+                limitRecheckJobs.remove(queueId, coroutineContext[Job])
+            }
+            // The re-check ran: arm a fresh job only when the period
+            // end moved while this job waited and rows are still
+            // parked (see the KDoc — same-end re-arming would spin).
+            val currentEnd =
+                runCatching { queueCapStore.capFor(queueId) }.getOrNull()?.periodEndMs()
+            if (waitedEnd != null && currentEnd != null && currentEnd > waitedEnd) {
+                val stillParked = runCatching {
+                    repository.getByStatus(DownloadStatus.WAITING_LIMIT)
+                }.getOrNull().orEmpty().any { it.queueId == queueId }
+                if (stillParked) scheduleLimitRecheck(queueId)
+            }
+        }
+        limitRecheckJobs[queueId] = job
+        job.start()
     }
 
     /**
@@ -2712,6 +2812,36 @@ class EngineImpl(
             noteStateChange()
             return
         }
+        // B-3 (2026-12-08): a manual resume of a WAITING_NETWORK row
+        // checks the policy FIRST — when the network still forbids
+        // the download, no worker starts (one would instantly
+        // re-park); the reason is refreshed on the row and the UI
+        // toasts it from the list state instead. A pending scheduled
+        // resume is left alone (the auto-redrive still owns it) and
+        // the backoff is untouched — the tap changed nothing.
+        if (row.status == DownloadStatus.WAITING_NETWORK) {
+            val current = repository.get(id) ?: return
+            if (current.status == DownloadStatus.WAITING_NETWORK) {
+                when (val decision = currentPolicyDecision(current)) {
+                    is NetworkDecision.Wait -> {
+                        val reasonName = decision.reason?.name
+                        if (current.errorReason != reasonName) {
+                            repository.update(
+                                current.copy(errorReason = reasonName, updatedAt = nowMs()),
+                            )
+                        }
+                        emit(id, DownloadEvent.StateChanged(DownloadStatus.WAITING_NETWORK, reasonName))
+                        healLog.logDiagnostic(
+                            "NeoDM/download",
+                            "Resume refused id=$id status=WAITING_NETWORK reason=$reasonName",
+                        )
+                        noteStateChange()
+                        return
+                    }
+                    NetworkDecision.Allowed -> Unit
+                }
+            }
+        }
         // Phase 2.11 (T063): a manual resume cancels any pending
         // scheduled resume for this download (the stale job's later
         // startWorker would be a no-op via putIfAbsent, but it must
@@ -3047,6 +3177,10 @@ class EngineImpl(
         }
     }
 
+    /** Saturating ×2 (B-7: the 2× free-space reserve must never overflow). */
+    private fun Long.timesTwoSaturating(): Long =
+        if (this > Long.MAX_VALUE / 2) Long.MAX_VALUE else this * 2
+
     private suspend fun runWorker(id: Long, handle: WorkerHandle) {
         try {
             if (faultHooks?.failDbOpen == true) {
@@ -3114,10 +3248,42 @@ class EngineImpl(
                     }
                     else -> Unit
                 }
-                if (!spacePreflight.reserve(File(row.partPath), totalBytes)) {
+                // B-7 (2026-12-08): the start check demands 2× totalBytes
+                // (file + publish copy) — the reservation must hold the
+                // same 2×, or a nearly-full phone downloads 100% and
+                // then fails at publish. The publish copy's share is
+                // released in publishStep (the .part is truncated back
+                // to totalBytes before the copy), so the copy reuses
+                // exactly the held space.
+                if (!spacePreflight.reserve(File(row.partPath), totalBytes.timesTwoSaturating())) {
                     failRow(row, "OUT_OF_SPACE")
                     return
                 }
+            }
+
+            // Phase 2.11 (T063, contracts §7.1–§7.3): the network gate
+            // — the single place a worker decides whether this run may
+            // transfer. B-3 (2026-12-08): it runs BEFORE the RUNNING
+            // transition (and before the execution host starts), so a
+            // start the network forbids parks pre-RUNNING — the row
+            // never flashes Running → Waiting on a flapping snapshot.
+            // A download that cannot start on the current network parks
+            // in WAITING_NETWORK (QUEUED / PAUSED / RETRY_WAIT are
+            // legal park sources now) instead of opening a connection
+            // it must not use, with the wait reason on the row (the
+            // list shows it). The gate is re-checked on every worker
+            // start (resume, refresh, scheduled resume), so a stale
+            // park can never start a transfer.
+            // Invariant: every row reaching a worker was probed at
+            // enqueue (the probe runs synchronously before the first
+            // startWorker), so finalUrl is always set here — there is
+            // no unprobed resume path to handle.
+            when (val decision = currentPolicyDecision(row)) {
+                is NetworkDecision.Wait -> {
+                    parkForNetwork(row, decision.reason)
+                    return
+                }
+                NetworkDecision.Allowed -> Unit
             }
 
             executionHost?.start()
@@ -3147,29 +3313,13 @@ class EngineImpl(
                 repository.update(row)
             }
 
-            // Phase 2.11 (T063, contracts §7.1–§7.3): the network gate
-            // — the single place a worker decides whether this run may
-            // transfer. A download that cannot start on the current
-            // network parks in WAITING_NETWORK instead of opening a
-            // connection it must not use. The gate is re-checked on
-            // every worker start (resume, refresh, scheduled resume),
-            // so a stale park can never start a transfer. A gate-pass
-            // clears a stale wait reason left by an earlier park (until
-            // a transfer starts, the row's errorReason is the last
-            // wait's reason) and resets the resume backoff: this run
-            // earned a transfer. No bucket is created for a parked
-            // download (the limiter setup below never runs for it).
-            // Invariant: every row reaching a worker was probed at
-            // enqueue (the probe runs synchronously before the first
-            // startWorker), so finalUrl is always set here — there is
-            // no unprobed resume path to handle.
-            when (val decision = currentPolicyDecision(row)) {
-                is NetworkDecision.Wait -> {
-                    parkForNetwork(row, decision.reason)
-                    return
-                }
-                NetworkDecision.Allowed -> Unit
-            }
+            // B-3: the gate already ran (pre-RUNNING, above) and passed
+            // — this run earned a transfer. A gate-pass clears a stale
+            // wait reason left by an earlier park (until a transfer
+            // starts, the row's errorReason is the last wait's reason)
+            // and resets the resume backoff. No bucket is created for
+            // a parked download (the limiter setup below never runs
+            // for it — the gate returned before it).
             if (row.errorReason in networkWaitReasons) {
                 row = row.copy(errorReason = null, updatedAt = nowMs())
                 repository.update(row)
@@ -3475,7 +3625,7 @@ class EngineImpl(
                 publishStep(row, handle, onPublished = { downloader.deleteAll(row.id) })
             }
             is PlaylistOutcome.Paused -> {
-                if (outcome.reason != null) pauseWithReason(row.id, outcome.reason)
+                if (outcome.reason != null) pauseWithReason(row.id, outcome.reason, handle)
                 val current = repository.get(row.id) ?: return
                 finalizePause(current, handle)
             }
@@ -3636,7 +3786,11 @@ class EngineImpl(
             }
         }
 
-        override suspend fun fetchKey(keyUri: String, row: DownloadEntity): ByteArray? {
+        override suspend fun fetchKey(
+            keyUri: String,
+            row: DownloadEntity,
+            onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
+        ): ByteArray? {
             // Spec 025 Batch F (UX-28): a stored key wins over the
             // network fetch — the key URI may be unfetchable (the key
             // was handed out of band). A stored key is 16 bytes by
@@ -3651,7 +3805,7 @@ class EngineImpl(
             }
             return try {
                 transportFor(row, keyUri)
-                    .openStream(keyUri, credentialFor(row), headersFor(row))
+                    .openStream(keyUri, credentialFor(row), headersFor(row), onAttemptStarted = onAttemptStarted)
                     .use { conn ->
                         if (conn.status != 200) return null
                         // A key is exactly 16 bytes — read bounded: any
@@ -3707,6 +3861,24 @@ class EngineImpl(
             if (DownloadStateMachine.isTerminal(currentRow.status)) return
 
             var offset = trustedOffset(currentRow)
+            // B-10 (2026-12-08): the `.part` is already complete — a
+            // publish stranded by the illegal PAUSED → VERIFYING
+            // transition (or a crash between the transfer and the
+            // publish) left the row PAUSED at 100% with an intact
+            // file. A retry must publish from that file, never
+            // re-request a range past the end: the server would answer
+            // 416 and the restart path would delete the complete
+            // `.part` and re-download it from zero. Skip the transfer
+            // entirely; publishStep owns the VERIFYING transition
+            // from RUNNING. trustedOffset clamps to the bytes actually
+            // on disk, so a truncated `.part` never takes this path.
+            // (Local capture: totalBytes is a cross-module public
+            // property, so the compiler cannot smart-cast it.)
+            val total = currentRow.totalBytes
+            if (total != null && total > 0 && offset >= total) {
+                publishStep(currentRow, handle)
+                return
+            }
             var restartReason: String? = null
             // Engine-power (2026-12-05): resume-by-skip — set below
             // when the re-probe proves identity but the server
@@ -3784,6 +3956,27 @@ class EngineImpl(
                     // present that differs proves the file changed.
                     contentHashMismatch(currentRow.contentHash, reprobe.contentHash) ->
                         restartReason = "FILE_CHANGED"
+                    // B-4 (2026-12-08): the mirror of the both-null
+                    // guard below — the row HAS validators but the
+                    // re-probe returned NONE of them. The three
+                    // comparison arms above all need both sides
+                    // present, so without this the resume would
+                    // proceed with zero identity proof and splice the
+                    // new bytes onto the old file. Restart, never
+                    // splice blindly.
+                    validatorsVanished(
+                        currentRow.etag, currentRow.etagWeak, currentRow.lastModified, currentRow.contentHash,
+                        reprobe.etag, reprobe.etagWeak, reprobe.lastModified, reprobe.contentHash,
+                    ) -> restartReason = "RESUME_UNSAFE_NO_VALIDATOR"
+                    // B-4 (2026-12-08): the total-size comparison the
+                    // parallel path already has
+                    // (reProbeForResumeInner) — validators matching
+                    // but the total changed still means a different
+                    // file. The no-validator and FTP arms below keep
+                    // their own size checks; this arm covers the
+                    // rows that carry validators.
+                    reprobe.totalBytes != null && currentRow.totalBytes != null &&
+                        reprobe.totalBytes != currentRow.totalBytes -> restartReason = "FILE_CHANGED"
                     // Follow-up fix 2026-11-27 (SC-9.1): FTP(S) has no
                     // ETag/Last-Modified by design — resume safety rests
                     // on the probe's SIZE (FtpTransport doc, FR-903). A
@@ -3907,7 +4100,7 @@ class EngineImpl(
                 }
                 is AttemptOutcome.Paused -> {
                     if (outcome.reason == "OUT_OF_SPACE" || outcome.reason == "CHECKPOINT_FAILED") {
-                        pauseWithReason(id, outcome.reason)
+                        pauseWithReason(id, outcome.reason, handle)
                     }
                     return finalizePause(currentRow, handle)
                 }
@@ -4131,7 +4324,7 @@ class EngineImpl(
                 }
                 is ParallelOutcome.Paused -> {
                     if (outcome.reason == "OUT_OF_SPACE" || outcome.reason == "CHECKPOINT_FAILED") {
-                        pauseWithReason(id, outcome.reason)
+                        pauseWithReason(id, outcome.reason, handle)
                     }
                     return finalizePause(currentRow, handle)
                 }
@@ -5023,9 +5216,10 @@ class EngineImpl(
                 healLog.log("core-engine", "REST_UNSUPPORTED", "FALLBACK_SINGLE_STREAM", "APP_ALIVE")
                 return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)
             } catch (e: IOException) {
-                if (!checkpointCoordinator.checkpoint(segment.id, offset - startByte, nowMs(), flushNow = true)) {
-                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
-                }
+                // B-2: a failed stop checkpoint retries the segment
+                // (or pauses with OUT_OF_SPACE on a full disk) instead
+                // of pausing with CHECKPOINT_FAILED.
+                checkpointFailureSegment(checkpointCoordinator, segment.id, offset - startByte, nowMs(), flushNow = true)?.let { return it }
                 return ioFailureSegment(e, supervisorHandle, id, segment.segmentIndex, segHandle.attemptBeganMs, applyEvidence = true)
             }
             connection = opened
@@ -5244,7 +5438,7 @@ class EngineImpl(
         while (true) {
             if (supervisorHandle.cancelRequested) return SegmentAttemptOutcome.Cancelled
             if (supervisorHandle.pauseRequested) {
-                val flushOk = checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
+                val flushOk = checkpointCoordinator.checkpointDetailed(segment.id, downloaded, nowMs(), flushNow = true) is CheckpointOutcome.Ok
                 // CI-fix-38 (A6): the segment pause checkpoint — the
                 // segment index, the committed bytes, and whether the
                 // flush held.
@@ -5252,9 +5446,11 @@ class EngineImpl(
                     "NeoDM/download",
                     "Pause checkpoint id=$id seg=${segment.segmentIndex} committedBytes=$downloaded flushOk=$flushOk",
                 )
-                if (!flushOk) {
-                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
-                }
+                // B-2: the pause is user-requested, so a failed
+                // checkpoint changes nothing about it — the durable
+                // offset simply stays at the last good commit. No
+                // CHECKPOINT_FAILED reason is recorded for a pause
+                // the user asked for.
                 return SegmentAttemptOutcome.Paused()
             }
             // Phase 2.11 (T063): the network asked this run to park —
@@ -5262,9 +5458,10 @@ class EngineImpl(
             // (a failed checkpoint is a pause with a reason, never a
             // wait — the offsets must stay at the last good commit).
             if (supervisorHandle.networkWaitRequested) {
-                if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
-                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
-                }
+                // B-2: best effort — a failed checkpoint leaves the
+                // durable offset at the last good commit; the park
+                // proceeds regardless, never a pause.
+                checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
                 return SegmentAttemptOutcome.NetworkWait(supervisorHandle.networkWaitReason)
             }
             // Phase 2.2 clip (contract §2.1, research Decision 3): the
@@ -5314,18 +5511,20 @@ class EngineImpl(
                     return SegmentAttemptOutcome.Cancelled
                 }
                 if (supervisorHandle.pauseRequested) {
-                    if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
-                        return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
-                    }
+                    // B-2: best effort — the pause is user-requested;
+                    // a failed checkpoint leaves the durable offset
+                    // at the last good commit.
+                    checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
                     return SegmentAttemptOutcome.Paused()
                 }
                 // Phase 2.11 (T063): the throttle wait ended on a network
                 // park (the flag predicate went false) — checkpoint
                 // first, exactly like the pause path.
                 if (supervisorHandle.networkWaitRequested) {
-                    if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
-                        return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
-                    }
+                    // B-2: best effort — a failed checkpoint leaves
+                    // the durable offset at the last good commit; the
+                    // park proceeds regardless, never a pause.
+                    checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
                     return SegmentAttemptOutcome.NetworkWait(supervisorHandle.networkWaitReason)
                 }
                 throw e
@@ -5344,9 +5543,7 @@ class EngineImpl(
                 // Commit the durable offset before retrying: the next
                 // attempt resumes from these bytes by range instead of
                 // re-fetching them from zero (FR-035).
-                if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
-                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
-                }
+                checkpointFailureSegment(checkpointCoordinator, segment.id, downloaded, nowMs(), flushNow = true)?.let { return it }
                 // Mid-body drop: an ordinary retryable failure, never host-
                 // limit evidence — the FR-004 rule is about a *new*
                 // connection failing, and this connection was transferring.
@@ -5391,9 +5588,7 @@ class EngineImpl(
                 // coordinator — it records this segment's offset and
                 // flushes (one force + one transaction, every active
                 // segment) only when the download's tick is due.
-                if (!checkpointCoordinator.checkpoint(segment.id, downloaded, now)) {
-                    return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
-                }
+                checkpointFailureSegment(checkpointCoordinator, segment.id, downloaded, now)?.let { return it }
                 lastCheckpointMs = now
                 lastCheckpointBytes = downloaded
             }
@@ -5436,9 +5631,7 @@ class EngineImpl(
         }
         // EOF: a short read never completes (FR-019 size check).
         if (downloaded != segLength) {
-            if (!checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)) {
-                return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
-            }
+            checkpointFailureSegment(checkpointCoordinator, segment.id, downloaded, nowMs(), flushNow = true)?.let { return it }
             return SegmentAttemptOutcome.Retryable("TRUNCATED_BODY", null, null)
         }
         // FR-006: completion is atomic — fsync, then one transaction
@@ -5453,8 +5646,15 @@ class EngineImpl(
             repository.completeSegment(row.id, segment.id, downloaded, nowMs())
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            return SegmentAttemptOutcome.Paused("CHECKPOINT_FAILED")
+        } catch (e: Exception) {
+            // B-2: a failed final fsync/commit retries the segment
+            // from its durable offset instead of pausing; a full
+            // disk pauses with OUT_OF_SPACE.
+            return if (isCheckpointOutOfSpace(e)) {
+                SegmentAttemptOutcome.Paused("OUT_OF_SPACE")
+            } else {
+                SegmentAttemptOutcome.Retryable("CHECKPOINT_FAILED", null, null)
+            }
         }
         return SegmentAttemptOutcome.Done
     }
@@ -5511,6 +5711,24 @@ class EngineImpl(
             return SegmentAttemptOutcome.FileChanged(probe)
         }
         if (contentHashMismatch(row.contentHash, probe.contentHash)) {
+            return SegmentAttemptOutcome.FileChanged(probe)
+        }
+        // B-4 (2026-12-08): a vanished content hash counts the same
+        // as a vanished strong ETag (P2-2) — the row proved its
+        // identity with the hash and the re-probe offers no hash to
+        // compare against, so the file is unproven. And the symmetric
+        // "never splice blindly" guard: a row that carries validators
+        // whose re-probe returns NONE of them is unproven in the same
+        // way (covers a vanished weak-only ETag too). Both restart the
+        // whole download instead of slice-consuming an unproven 200.
+        if (row.contentHash != null && probe.contentHash == null) {
+            return SegmentAttemptOutcome.FileChanged(probe)
+        }
+        if (validatorsVanished(
+                row.etag, row.etagWeak, row.lastModified, row.contentHash,
+                probe.etag, probe.etagWeak, probe.lastModified, probe.contentHash,
+            )
+        ) {
             return SegmentAttemptOutcome.FileChanged(probe)
         }
         return fetchSegmentSlice(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)
@@ -5761,8 +5979,26 @@ class EngineImpl(
      * event channel (`OUT_OF_SPACE`, `CHECKPOINT_FAILED`). Plain pauses
      * carry no reason. `finalizePause` (called after) preserves the
      * reason — it re-reads the row and only flips the status.
+     *
+     * B-1 (2026-12-08): the ownership guard, the same as
+     * [finalizePause] — only the currently-registered worker may
+     * write PAUSED over the row. A zombie (pause-timeout) worker whose
+     * handle resume() force-removed must NOT flip a fresh worker's
+     * RUNNING row to PAUSED: the write lands BEFORE finalizePause's
+     * guard runs, so without this check the zombie strands the fresh
+     * worker's publish on the illegal PAUSED → VERIFYING transition.
+     * The guard is checked FIRST, before any suspending work, so a
+     * refused zombie never suspends (its job may already be
+     * cancelled) and never emits.
      */
-    private suspend fun pauseWithReason(id: Long, reason: String) {
+    private suspend fun pauseWithReason(id: Long, reason: String, handle: WorkerHandle) {
+        if (workers[id] !== handle) {
+            healLog.logDiagnostic(
+                "NeoDM/download",
+                "pauseWithReason refused id=$id reason=$reason zombie=true",
+            )
+            return
+        }
         val current = repository.get(id) ?: return
         repository.update(
             current.copy(
@@ -6284,6 +6520,17 @@ class EngineImpl(
             // file changed.
             contentHashMismatch(row.contentHash, reprobe.contentHash) ->
                 return ReprobeDecision.Restart(reprobe)
+            // B-4 (2026-12-08): the mirror of the both-null guard
+            // below — the row HAS validators but the re-probe
+            // returned NONE of them. The three comparison arms above
+            // all need both sides present, so without this the resume
+            // would proceed with zero identity proof and splice the
+            // new bytes onto the old file. Restart, never splice
+            // blindly — mirroring the single-stream inline re-probe.
+            validatorsVanished(
+                row.etag, row.etagWeak, row.lastModified, row.contentHash,
+                reprobe.etag, reprobe.etagWeak, reprobe.lastModified, reprobe.contentHash,
+            ) -> return ReprobeDecision.Restart(reprobe, "RESUME_UNSAFE_NO_VALIDATOR")
             // Follow-up fix 2026-11-27 (SC-12.2): a recovery-seeded row
             // has no validators to compare — restarting the whole
             // download would re-fetch bytes already on disk (the
@@ -7400,6 +7647,11 @@ class EngineImpl(
         // and the stop/return checkpoints go through it; the durability
         // order (bytes → force → commit) is unchanged. The row-level
         // commit covers the no-segment-row case (`segmentId == null`).
+        // B-8 (2026-12-08): the cap check rides the commit, exactly
+        // as in the parallel path — a 1 MiB file plans a single
+        // segment and runs single-stream, so without this the cap was
+        // never checked mid-transfer and a spent-cap download ran to
+        // completion instead of parking.
         val checkpointCoordinator = CheckpointCoordinator(
             downloadId = id,
             intervalMs = deviceProfile.checkpointIntervalMs,
@@ -7410,6 +7662,7 @@ class EngineImpl(
             commitRow = { downloadedBytes, now ->
                 repository.update(row.copy(downloadedBytes = downloadedBytes, updatedAt = now))
             },
+            afterCommit = { maybeParkForLimit(row) },
         )
         // Phase 2.9 (T047): the ranged request is built by the
         // transport. Bounded like the old buildRequest: with a known
@@ -7652,16 +7905,18 @@ class EngineImpl(
                 while (true) {
                     if (handle.cancelRequested) return AttemptOutcome.Cancelled
                     if (handle.pauseRequested) {
-                        val flushOk = checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)
+                        val flushOk = checkpointCoordinator.checkpointDetailed(segmentId, downloaded, nowMs(), flushNow = true) is CheckpointOutcome.Ok
                         // CI-fix-38 (A6): the pause checkpoint — the
                         // committed bytes and whether the flush held.
                         healLog.logDiagnostic(
                             "NeoDM/download",
                             "Pause checkpoint id=$id seg=single committedBytes=$downloaded flushOk=$flushOk",
                         )
-                        if (!flushOk) {
-                            return AttemptOutcome.Paused("CHECKPOINT_FAILED")
-                        }
+                        // B-2: the pause is user-requested, so a failed
+                        // checkpoint changes nothing about it — the
+                        // durable offset simply stays at the last good
+                        // commit. No CHECKPOINT_FAILED reason is
+                        // recorded for a pause the user asked for.
                         return AttemptOutcome.Paused()
                     }
                     // Phase 2.11 (T063): the network asked this run to
@@ -7669,9 +7924,10 @@ class EngineImpl(
                     // pause path (a failed checkpoint is a pause with a
                     // reason, never a wait).
                     if (handle.networkWaitRequested) {
-                        if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
-                            return AttemptOutcome.Paused("CHECKPOINT_FAILED")
-                        }
+                        // B-2: best effort — a failed checkpoint leaves
+                        // the durable offset at the last good commit;
+                        // the park proceeds regardless, never a pause.
+                        checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)
                         return AttemptOutcome.NetworkWait(handle.networkWaitReason)
                     }
                     val read = try {
@@ -7706,18 +7962,22 @@ class EngineImpl(
                         // finalizes it.
                         if (handle.cancelRequested) return AttemptOutcome.Cancelled
                         if (handle.pauseRequested) {
-                            if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
-                                return AttemptOutcome.Paused("CHECKPOINT_FAILED")
-                            }
+                            // B-2: best effort — the pause is
+                            // user-requested; a failed checkpoint
+                            // leaves the durable offset at the last
+                            // good commit.
+                            checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)
                             return AttemptOutcome.Paused()
                         }
                         // Phase 2.11 (T063): the throttle wait ended on
                         // a network park — checkpoint first, exactly
                         // like the pause path.
                         if (handle.networkWaitRequested) {
-                            if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
-                                return AttemptOutcome.Paused("CHECKPOINT_FAILED")
-                            }
+                            // B-2: best effort — a failed checkpoint
+                            // leaves the durable offset at the last
+                            // good commit; the park proceeds regardless,
+                            // never a pause.
+                            checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)
                             return AttemptOutcome.NetworkWait(handle.networkWaitReason)
                         }
                         throw e
@@ -7736,9 +7996,7 @@ class EngineImpl(
                         // instead of re-fetching them from zero (a server
                         // that drops every full request would otherwise
                         // never complete). fsync-before-commit (FR-035).
-                        if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
-                            return AttemptOutcome.Paused("CHECKPOINT_FAILED")
-                        }
+                        checkpointFailureAttempt(checkpointCoordinator, segmentId, downloaded, nowMs(), flushNow = true)?.let { return it }
                         return ioFailure(e, handle)
                     }
                     if (read == -1) break
@@ -7782,9 +8040,7 @@ class EngineImpl(
                         ) {
                             // Phase 8.1: the tick goes through the download's
                             // coordinator (see the segment path's tick).
-                            if (!checkpointCoordinator.checkpoint(segmentId, downloaded, now)) {
-                                return AttemptOutcome.Paused("CHECKPOINT_FAILED")
-                            }
+                            checkpointFailureAttempt(checkpointCoordinator, segmentId, downloaded, now)?.let { return it }
                             lastCheckpointMs = now
                             lastCheckpointBytes = downloaded
                         }
@@ -7804,9 +8060,7 @@ class EngineImpl(
                 // intact; retry (the next attempt re-probes and skips
                 // again). Never complete short, never restart.
                 if (skipRemaining > 0) {
-                    if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
-                        return AttemptOutcome.Paused("CHECKPOINT_FAILED")
-                    }
+                    checkpointFailureAttempt(checkpointCoordinator, segmentId, downloaded, nowMs(), flushNow = true)?.let { return it }
                     healLog.logDiagnostic(
                         "NeoDM/transfer",
                         "Skip shortfall id=$id offset=$offset remaining=$skipRemaining",
@@ -7817,9 +8071,7 @@ class EngineImpl(
                 // Commit the durable offset first, so the retry resumes
                 // from the bytes already on disk by range (see above).
                 if (row.totalBytes != null && downloaded != row.totalBytes) {
-                    if (!checkpointCoordinator.checkpoint(segmentId, downloaded, nowMs(), flushNow = true)) {
-                        return AttemptOutcome.Paused("CHECKPOINT_FAILED")
-                    }
+                    checkpointFailureAttempt(checkpointCoordinator, segmentId, downloaded, nowMs(), flushNow = true)?.let { return it }
                     return AttemptOutcome.Retryable("TRUNCATED_BODY", null, null)
                 }
                 // Final fsync + atomic completion before verify+publish
@@ -7840,8 +8092,15 @@ class EngineImpl(
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    return AttemptOutcome.Paused("CHECKPOINT_FAILED")
+                } catch (e: Exception) {
+                    // B-2: a failed final fsync/commit retries the
+                    // attempt from its durable offset instead of
+                    // pausing; a full disk pauses with OUT_OF_SPACE.
+                    return if (isCheckpointOutOfSpace(e)) {
+                        AttemptOutcome.Paused("OUT_OF_SPACE")
+                    } else {
+                        AttemptOutcome.Retryable("CHECKPOINT_FAILED", null, null)
+                    }
                 }
                 emit(id, DownloadEvent.Progress(downloaded, row.totalBytes, 0))
                 return AttemptOutcome.Downloaded(downloaded)
@@ -7878,6 +8137,52 @@ class EngineImpl(
         val message = e.message ?: ""
         return message.contains("ENOSPC", ignoreCase = true) ||
             message.contains("No space left on device", ignoreCase = true)
+    }
+
+    /**
+     * B-2 (2026-12-08): a failed checkpoint is classified, never
+     * flattened to a pause. The coordinator already preserves the last
+     * good commit (FR-010); only the caller's mapping was wrong. A
+     * transient failure (Room lock, WAL contention, transient IO) is
+     * retryable — the segment/attempt retries from the last good
+     * commit instead of pausing a healthy download mid-transfer. A
+     * full disk (ENOSPC) pauses with OUT_OF_SPACE, the reason the
+     * user can act on. Returns null when the checkpoint held. The
+     * segment twin is [checkpointFailureSegment].
+     */
+    private suspend fun checkpointFailureAttempt(
+        coordinator: CheckpointCoordinator,
+        segmentId: Long?,
+        downloaded: Long,
+        now: Long,
+        flushNow: Boolean = false,
+    ): AttemptOutcome? {
+        return when (val outcome = coordinator.checkpointDetailed(segmentId, downloaded, now, flushNow)) {
+            CheckpointOutcome.Ok -> null
+            is CheckpointOutcome.Failed -> if (outcome.outOfSpace) {
+                AttemptOutcome.Paused("OUT_OF_SPACE")
+            } else {
+                AttemptOutcome.Retryable("CHECKPOINT_FAILED", null, null)
+            }
+        }
+    }
+
+    /** B-2: the segment twin of [checkpointFailureAttempt]. */
+    private suspend fun checkpointFailureSegment(
+        coordinator: CheckpointCoordinator,
+        segmentId: Long?,
+        downloaded: Long,
+        now: Long,
+        flushNow: Boolean = false,
+    ): SegmentAttemptOutcome? {
+        return when (val outcome = coordinator.checkpointDetailed(segmentId, downloaded, now, flushNow)) {
+            CheckpointOutcome.Ok -> null
+            is CheckpointOutcome.Failed -> if (outcome.outOfSpace) {
+                SegmentAttemptOutcome.Paused("OUT_OF_SPACE")
+            } else {
+                SegmentAttemptOutcome.Retryable("CHECKPOINT_FAILED", null, null)
+            }
+        }
     }
 
     /** fsync first, then the Room checkpoint commit — never the reverse (FR-035). */
@@ -8120,6 +8425,12 @@ class EngineImpl(
         data object Cancelled : AudioLegOutcome
         data object NetworkWait : AudioLegOutcome
         data class Failed(val reason: String) : AudioLegOutcome
+        /**
+         * B-5: a retryable transport failure — the caller retries the
+         * leg from its durable offset (like `ioFailure`'s Retryable),
+         * never pauses the download for it.
+         */
+        data class Retryable(val reason: String) : AudioLegOutcome
     }
 
     /** The pair-remux step for A/V splits (same preflight as the playlist remux). */
@@ -8185,20 +8496,38 @@ class EngineImpl(
         val audioFile = File(ResumeStore.audioLegPath(row.partPath))
         if (offset == 0L) runCatching { if (audioFile.exists()) audioFile.delete() }
         checkpointAudioLeg(id, offset, total, probe.rangeSupported)
-        val connection = try {
-            transportFor(row, audioUri).openRange(
-                audioUri,
-                TransportRange(offset, total?.minus(1)),
-                credentialFor(row),
-                TransportValidators(probe.etag, probe.lastModified),
-                headersFor(row),
-            )
-        } catch (e: IOException) {
-            return audioLegFailure(e, handle)
+        // B-5: the audio open is wired exactly like the video opens —
+        // the pre-open attempt is registered on handle.pendingCall so
+        // pause() can cancel a stalled open, the connection is
+        // registered on handle.currentCall once it exists, and the
+        // stall watchdog owns the read loop (readTimeout is 0).
+        handle.lastByteAtMs = nowMs()
+        var connection: TransportConnection? = null
+        val watchdog = StallWatchdog(stallWatchdogThresholdMs).watch(scope, lastByteAtMs = { maxOf(handle.lastByteAtMs, handle.throttleWaitAtMs) }) {
+            handle.stallDetected = true
+            handle.pendingCall.get()?.cancel()
+            connection?.cancel()
         }
         val buffer = pool.acquire()
         try {
-            connection.use { conn ->
+            val opened = try {
+                transportFor(row, audioUri).openRange(
+                    audioUri,
+                    TransportRange(offset, total?.minus(1)),
+                    credentialFor(row),
+                    TransportValidators(probe.etag, probe.lastModified),
+                    headersFor(row),
+                    onAttemptStarted = { handle.pendingCall.set(it) },
+                )
+            } catch (e: IOException) {
+                return audioLegFailure(e, handle)
+            }
+            connection = opened
+            handle.currentCall.set(opened)
+            // The attempt produced its connection — the connection
+            // owns the transfer now.
+            handle.pendingCall.set(null)
+            opened.use { conn ->
                 if (conn.status != 200 && conn.status != 206) {
                     return AudioLegOutcome.Failed(ErrorClassifier.reasonForStatus(conn.status))
                 }
@@ -8224,12 +8553,30 @@ class EngineImpl(
                             return AudioLegOutcome.NetworkWait
                         }
                         val read = try {
+                            // B-5: the same one-shot chaos faults as the
+                            // video leg (downloadAttempt) — a stalled
+                            // read waits for the watchdog to fire, then
+                            // surfaces as a retryable failure the leg
+                            // retries; a killed worker fails once, then
+                            // the leg re-runs from its durable offset.
+                            if (faultHooks?.stallReads == true && !handle.stallInjected) {
+                                handle.stallInjected = true
+                                while (!handle.stallDetected) {
+                                    delay(100)
+                                }
+                                throw IOException("injected: stalled read")
+                            }
+                            if (faultHooks?.killWorker == true && !handle.workerKilled) {
+                                handle.workerKilled = true
+                                throw IOException("injected: worker killed")
+                            }
                             source.read(buffer)
                         } catch (e: IOException) {
                             checkpointAudioLeg(id, downloaded, total, probe.rangeSupported)
                             return audioLegFailure(e, handle)
                         }
                         if (read == -1) break
+                        handle.lastByteAtMs = nowMs()
                         raf.write(buffer, 0, read)
                         downloaded += read
                         if (downloaded - lastCheckpointBytes >= 1024 * 1024 ||
@@ -8259,6 +8606,9 @@ class EngineImpl(
                 return AudioLegOutcome.Done
             }
         } finally {
+            watchdog.cancel()
+            handle.currentCall.set(null)
+            handle.pendingCall.set(null)
             pool.release(buffer)
         }
     }
@@ -8272,7 +8622,11 @@ class EngineImpl(
         if (ErrorClassifier.classifyException(e) == FailureClass.NEVER_RETRY) {
             return AudioLegOutcome.Failed(ErrorClassifier.reasonForException(e))
         }
-        return AudioLegOutcome.Paused(ErrorClassifier.reasonForException(e))
+        // B-5: a retryable transport failure retries the leg (the
+        // ioFailure mapping), never pauses it — a network blip during
+        // the audio leg must not pause a download whose video is
+        // already 100%.
+        return AudioLegOutcome.Retryable(ErrorClassifier.reasonForException(e))
     }
 
     /** Persists the audio leg's durable offset (re-reads the row fresh — never clobbers the video leg's progress). */
@@ -8296,26 +8650,59 @@ class EngineImpl(
      */
     private suspend fun finishAudioLeg(row: DownloadEntity, handle: WorkerHandle): Boolean {
         if (row.audioUri == null || row.hasNoAudio) return true
-        return when (val outcome = downloadAudioLeg(row, handle)) {
-            AudioLegOutcome.Done -> true
-            is AudioLegOutcome.Paused -> {
-                if (outcome.reason == "OUT_OF_SPACE" || outcome.reason == "CHECKPOINT_FAILED") {
-                    pauseWithReason(row.id, outcome.reason)
+        // B-5: a retryable leg failure retries the leg (bounded by the
+        // row's episode, like the video leg's single-stream loop) —
+        // a network blip during the audio leg re-runs the leg from
+        // its durable offset instead of pausing the download.
+        var attempt = 0
+        var current = row
+        while (true) {
+            when (val outcome = downloadAudioLeg(current, handle)) {
+                AudioLegOutcome.Done -> return true
+                is AudioLegOutcome.Retryable -> {
+                    attempt++
+                    val fresh = repository.get(current.id) ?: return false
+                    if (!waitForRetry(fresh, AttemptOutcome.Retryable(outcome.reason, null, null), attempt)) {
+                        if (handle.networkWaitRequested) {
+                            finalizeNetworkWait(fresh, handle)
+                            return false
+                        }
+                        if (handle.limitParkRequested) {
+                            finalizeLimitPark(fresh, handle)
+                            return false
+                        }
+                        if (handle.pauseRequested) {
+                            finalizePause(fresh, handle)
+                            return false
+                        }
+                        if (handle.cancelRequested) {
+                            finalizeCancel(fresh, handle)
+                            return false
+                        }
+                        handleEpisodeExhausted(fresh, outcome.reason)
+                        return false
+                    }
+                    current = repository.get(current.id) ?: return false
                 }
-                finalizePause(repository.get(row.id) ?: row, handle)
-                false
-            }
-            AudioLegOutcome.Cancelled -> {
-                finalizeCancel(repository.get(row.id) ?: row, handle)
-                false
-            }
-            AudioLegOutcome.NetworkWait -> {
-                finalizeNetworkWait(repository.get(row.id) ?: row, handle)
-                false
-            }
-            is AudioLegOutcome.Failed -> {
-                failRow(repository.get(row.id) ?: row, outcome.reason)
-                false
+                is AudioLegOutcome.Paused -> {
+                    if (outcome.reason == "OUT_OF_SPACE" || outcome.reason == "CHECKPOINT_FAILED") {
+                        pauseWithReason(row.id, outcome.reason, handle)
+                    }
+                    finalizePause(repository.get(row.id) ?: row, handle)
+                    return false
+                }
+                AudioLegOutcome.Cancelled -> {
+                    finalizeCancel(repository.get(row.id) ?: row, handle)
+                    return false
+                }
+                AudioLegOutcome.NetworkWait -> {
+                    finalizeNetworkWait(repository.get(row.id) ?: row, handle)
+                    return false
+                }
+                is AudioLegOutcome.Failed -> {
+                    failRow(repository.get(row.id) ?: row, outcome.reason)
+                    return false
+                }
             }
         }
     }
@@ -8345,7 +8732,32 @@ class EngineImpl(
         if (!finishAudioLeg(current, handle)) return
         current = repository.get(current.id) ?: return
         if (current.status != DownloadStatus.VERIFYING) {
-            current = transition(current, DownloadStatus.VERIFYING) ?: return
+            // B-10 (2026-12-08): the illegal transition — the row is
+            // PAUSED (or otherwise not RUNNING) with a finished `.part`.
+            // transition() already logged INVALID_TRANSITION to the
+            // HealLog; a silent return stranded the download at ~100%
+            // with no signal and no retry (CI-fix-33's strand). Fail
+            // loudly instead: the reason is written on the row, so the
+            // list shows it (Beta Bug 3 pattern) and the existing
+            // resume/retry affordance on a PAUSED row re-runs the
+            // publish from the intact `.part` — runSingleStream
+            // short-circuits a complete `.part` straight to
+            // publishStep, and runParallel republishes from its DONE
+            // segments. Nothing is deleted; the `.part` stays intact.
+            val verified = transition(current, DownloadStatus.VERIFYING)
+            if (verified == null) {
+                healLog.log("core-engine", "PUBLISH_BLOCKED", "REPORTED", "APP_ALIVE")
+                val latest = repository.get(row.id) ?: return
+                repository.update(
+                    latest.copy(
+                        errorReason = "PUBLISH_BLOCKED",
+                        updatedAt = nowMs(),
+                    ),
+                )
+                emit(row.id, DownloadEvent.StateChanged(latest.status, "PUBLISH_BLOCKED"))
+                return
+            }
+            current = verified
         }
         val partFile = File(current.partPath)
         // Spec 025 G2 (§26): both legs finished means the pair is
@@ -8375,7 +8787,7 @@ class EngineImpl(
                     current = repository.get(current.id) ?: return
                 }
                 RemuxResult.NeedsSpace -> {
-                    pauseWithReason(current.id, "OUT_OF_SPACE")
+                    pauseWithReason(current.id, "OUT_OF_SPACE", handle)
                     return finalizePause(current, handle)
                 }
             }
@@ -8405,6 +8817,31 @@ class EngineImpl(
             is ConflictResolver.Decision.PublishAs -> conflictDecision.fileName
             is ConflictResolver.Decision.Overwrite -> conflictDecision.fileName
             is ConflictResolver.Decision.Skip -> current.fileName // unreachable (returned above)
+        }
+        // B-7 (2026-12-08): the publish copy needs its own free space.
+        // The start reserve holds 2× totalBytes on the .part file;
+        // release the publish copy's share first — truncate a
+        // single-leg .part back to totalBytes (the publisher copies
+        // only the first totalBytes bytes, so the trailing sparse
+        // region is never published) — so the copy reuses exactly
+        // the held space. A remuxed A/V part is never truncated
+        // (the muxed file legitimately exceeds totalBytes). Then
+        // re-check: when another app ate the space mid-transfer,
+        // PAUSE with OUT_OF_SPACE (a resume retries the publish)
+        // instead of failing the download at 100%.
+        val totalForPublish = current.totalBytes
+        if (current.audioUri == null && totalForPublish != null &&
+            partFile.length() > totalForPublish
+        ) {
+            runCatching {
+                RandomAccessFile(partFile, "rw").use { it.setLength(totalForPublish) }
+            }
+        }
+        val publishBytesNeeded = totalForPublish ?: partFile.length()
+        if (spacePreflight.availableBytes(partDir) < publishBytesNeeded) {
+            healLog.log("core-engine", "PUBLISH_NO_SPACE", "PAUSED", "APP_ALIVE")
+            pauseWithReason(current.id, "OUT_OF_SPACE", handle)
+            return finalizePause(current, handle)
         }
         try {
             val result = publisher.publish(

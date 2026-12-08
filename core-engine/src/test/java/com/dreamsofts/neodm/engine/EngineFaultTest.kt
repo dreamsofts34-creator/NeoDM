@@ -167,6 +167,22 @@ class EngineFaultTest {
         }
     }
 
+    /**
+     * B-2 (2026-12-08): wait until the harness has served more transfer
+     * requests than [baseline] — proves a retry re-requested from the
+     * durable offset instead of pausing. Polled, because the new request
+     * lands just after the row flips back to RUNNING.
+     */
+    private suspend fun awaitTransferRequestGrowth(
+        count: () -> Int,
+        baseline: Int,
+        timeoutMs: Long = 60_000,
+    ) {
+        withTimeout(timeoutMs) {
+            while (count() <= baseline) delay(50)
+        }
+    }
+
     private fun parseRangeInterval(range: String?): Pair<Long, Long>? {
         if (range == null) return null
         val spec = range.removePrefix("bytes=")
@@ -662,36 +678,36 @@ class EngineFaultTest {
     )
 
     @Test
-    fun `force failure at a checkpoint stops cleanly with CHECKPOINT_FAILED single-stream`() = runBlocking {
+    fun `force failure at a checkpoint retries instead of pausing single-stream`() = runBlocking {
         val kit = EngineTestKit(server)
         try {
-            val writers = mutableListOf<FailingForceWriter>()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             // A 500 ms checkpoint interval (the 4 s slow download then
             // checkpoints ~8 times): the first force succeeds, the
             // second — at a periodic checkpoint, ~1 s in — throws.
+            // B-2 (2026-12-08): a transient checkpoint failure is
+            // retryable, not a pause — the attempt retries from the
+            // last good commit instead of pausing a healthy download.
             val engine = customEngine(
                 kit, scope,
-                writerFactory = { file ->
-                    FailingForceWriter(file, failAfterForces = 1).also { writers.add(it) }
-                },
+                writerFactory = { file -> FailingForceWriter(file, failAfterForces = 1) },
                 deviceProfile = DeviceProfile(DeviceTier.MID, 500),
             )
             try {
-                // Single-stream on purpose: the test pins "no new
-                // requests" after the pause, and in parallel mode a
-                // second worker can slip a ranged request out between
-                // the pause decision and the cancellation landing (a
-                // real race, not a retry loop — proven by a +1 ranged
-                // count on the live 64 MiB run). One connection takes
-                // the single-stream path in both modes; the download
-                // never needs to complete here, so `slow` stays fast.
+                // Single-stream on purpose: the retry path here is the
+                // single-stream waitForRetry ladder (RETRY_WAIT on the
+                // row); in parallel mode a segment retries in-loop and
+                // the row never enters RETRY_WAIT (see the parallel
+                // test below). One connection takes the single-stream
+                // path in both modes; the download never needs to
+                // complete here, so `slow` stays fast.
                 val id = engine.enqueue(
                     EnqueueRequest(server.url("slow"), requestedConnections = 1),
                 )
-                awaitStatus(kit, id, DownloadStatus.PAUSED)
+                awaitStatus(kit, id, DownloadStatus.RETRY_WAIT)
                 val row = kit.repository.get(id)!!
                 assertEquals("CHECKPOINT_FAILED", row.errorReason)
+                assertTrue("the retry must be recorded", row.retryCount >= 1)
                 assertTrue("the first checkpoint must have landed", row.downloadedBytes > 0)
                 assertTrue("the failed checkpoint must not have advanced the durable offset", row.downloadedBytes < server.fileSize())
                 val partLen = File(kit.partDir, "$id.part").length()
@@ -703,16 +719,18 @@ class EngineFaultTest {
                     "the segment durable must equal the row total",
                     row.downloadedBytes, kit.repository.getSegments(id).sumOf { it.downloadedBytes },
                 )
-                assertTrue("the writer must be closed", writers.single().closed.get())
-                // Never a retryable error, never a terminal failure,
-                // never a retry loop inside the same run: stays PAUSED
-                // with no new requests.
-                val rangedBefore = server.log().count { it.path.endsWith("/slow/file.bin") && it.range != null }
-                delay(2_000)
-                assertEquals(DownloadStatus.PAUSED, kit.repository.get(id)?.status)
-                assertEquals(
-                    rangedBefore,
-                    server.log().count { it.path.endsWith("/slow/file.bin") && it.range != null },
+                // The retry fires: the row returns to RUNNING and a
+                // new transfer request goes out from the durable
+                // offset — never a pause, never a terminal failure.
+                val requestsBefore = server.log().count { it.path.endsWith("/slow/file.bin") }
+                awaitStatus(kit, id, DownloadStatus.RUNNING)
+                awaitTransferRequestGrowth(
+                    count = { server.log().count { it.path.endsWith("/slow/file.bin") } },
+                    baseline = requestsBefore,
+                )
+                assertTrue(
+                    "the retry must not pause or fail the row",
+                    kit.repository.get(id)?.status in setOf(DownloadStatus.RUNNING, DownloadStatus.RETRY_WAIT),
                 )
             } finally {
                 scope.cancel()
@@ -723,22 +741,24 @@ class EngineFaultTest {
     }
 
     @Test
-    fun `force failure at a checkpoint stops cleanly with CHECKPOINT_FAILED parallel`() = runBlocking {
+    fun `force failure at a checkpoint retries the segment instead of pausing parallel`() = runBlocking {
         requireRealHarness()
         val kit = EngineTestKit(server)
         try {
-            val writers = mutableListOf<FailingForceWriter>()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             // The writer is shared across the 8 segment workers, so the
             // first three forces (across workers) succeed and the fourth
             // throws — mid-download, on the real 64 MiB file. A 500 ms
             // checkpoint interval puts the fourth force at ~1 s, well
             // before the download could complete.
+            // B-2 (2026-12-08): a transient checkpoint failure is
+            // retryable — the segment retries in-loop from its durable
+            // offset (the row never enters RETRY_WAIT in parallel mode;
+            // the retry is visible as retryCount via updateRetryCount).
+            // The row must never pause with CHECKPOINT_FAILED.
             val engine = customEngine(
                 kit, scope,
-                writerFactory = { file ->
-                    FailingForceWriter(file, failAfterForces = 3).also { writers.add(it) }
-                },
+                writerFactory = { file -> FailingForceWriter(file, failAfterForces = 3) },
                 deviceProfile = DeviceProfile(DeviceTier.MID, 500),
             )
             try {
@@ -746,9 +766,18 @@ class EngineFaultTest {
                 val id = engine.enqueue(
                     EnqueueRequest(server.url("range-ok") + "?t=$tag", requestedConnections = 8),
                 )
-                awaitStatus(kit, id, DownloadStatus.PAUSED)
+                // The faulted segment retries: the row's retryCount
+                // moves while the row stays RUNNING (the episode cap
+                // is 5 attempts with growing backoffs, so the row is
+                // still RUNNING when the first retry lands).
+                withTimeout(60_000) {
+                    while ((kit.repository.get(id)?.retryCount ?: 0) < 1) delay(50)
+                }
+                assertEquals(
+                    "the segment retry must not pause the row",
+                    DownloadStatus.RUNNING, kit.repository.get(id)?.status,
+                )
                 val row = kit.repository.get(id)!!
-                assertEquals("CHECKPOINT_FAILED", row.errorReason)
                 assertTrue("some checkpoints must have landed first", row.downloadedBytes > 0)
                 assertTrue(row.downloadedBytes < server.fileSize())
                 assertEquals(
@@ -759,7 +788,6 @@ class EngineFaultTest {
                     "live bytes must exist past the durable offset",
                     File(kit.partDir, "$id.part").length() > row.downloadedBytes,
                 )
-                assertTrue("the writer must be closed", writers.single().closed.get())
             } finally {
                 scope.cancel()
             }
@@ -769,7 +797,7 @@ class EngineFaultTest {
     }
 
     @Test
-    fun `room commit failure at a checkpoint stops cleanly with CHECKPOINT_FAILED`() = runBlocking {
+    fun `room commit failure at a checkpoint retries instead of pausing`() = runBlocking {
         val kit = EngineTestKit(server)
         try {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -778,24 +806,39 @@ class EngineFaultTest {
             // ~1.5 s in — throws. (With the default 2 s interval the
             // second commit might never fire before the 4 s download
             // completes, and the fault would never trigger.)
+            // B-2 (2026-12-08): a transient Room failure is retryable,
+            // not a pause — the attempt retries from the last good
+            // commit instead of pausing a healthy download.
+            // requestedConnections = 1 pins the single-stream path
+            // (the default is the policy 8 → parallel, whose segment
+            // retries never enter RETRY_WAIT — see the parallel test).
             val engine = customEngine(
                 kit, scope,
                 repository = FailingCheckpointRepository(kit.repository, failAfterCalls = 2),
                 deviceProfile = DeviceProfile(DeviceTier.MID, 500),
             )
             try {
-                val id = engine.enqueue(EnqueueRequest(server.url("slow")))
-                awaitStatus(kit, id, DownloadStatus.PAUSED)
+                val id = engine.enqueue(EnqueueRequest(server.url("slow"), requestedConnections = 1))
+                awaitStatus(kit, id, DownloadStatus.RETRY_WAIT)
                 val row = kit.repository.get(id)!!
                 assertEquals("CHECKPOINT_FAILED", row.errorReason)
+                assertTrue("the retry must be recorded", row.retryCount >= 1)
                 assertTrue("the first checkpoint must have landed", row.downloadedBytes > 0)
                 assertTrue("the failed commit must not have advanced the durable offset", row.downloadedBytes < server.fileSize())
                 assertEquals(
                     "the segment durable must equal the row total",
                     row.downloadedBytes, kit.repository.getSegments(id).sumOf { it.downloadedBytes },
                 )
-                delay(2_000)
-                assertEquals("no retry loop: stays PAUSED", DownloadStatus.PAUSED, kit.repository.get(id)?.status)
+                val requestsBefore = server.log().count { it.path.endsWith("/slow/file.bin") }
+                awaitStatus(kit, id, DownloadStatus.RUNNING)
+                awaitTransferRequestGrowth(
+                    count = { server.log().count { it.path.endsWith("/slow/file.bin") } },
+                    baseline = requestsBefore,
+                )
+                assertTrue(
+                    "the retry must not pause or fail the row",
+                    kit.repository.get(id)?.status in setOf(DownloadStatus.RUNNING, DownloadStatus.RETRY_WAIT),
+                )
             } finally {
                 scope.cancel()
             }

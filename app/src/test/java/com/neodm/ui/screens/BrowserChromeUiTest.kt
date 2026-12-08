@@ -5,14 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -21,12 +19,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeLeft
 import androidx.test.core.app.ApplicationProvider
 import com.dreamsofts.neodm.ComponentActivityRule
 import com.dreamsofts.neodm.neo.HistoryEntry
@@ -88,29 +84,38 @@ class BrowserChromeUiTest {
     }
 
     @Test
-    fun `NTP has one hero omnibox, the Incognito pill only, no Page grabber, no duplicated N`() {
+    fun `NTP has logo, one search bar and exactly four shortcuts, nothing else (round-1 simplification, F-04)`() {
         val state = ntpState()
         composeRule.setContent { BrowserScreen(state) }
 
-        // ONE omnibox: the hero placeholder, exactly once (the top
-        // row carries no omnibox on the NTP).
-        composeRule.onNodeWithText("Search Google or type URL").assertIsDisplayed()
-        composeRule.onAllNodesWithText("Search Google or type URL").assertCountEquals(1)
-        // The engine mark is "G" (omnibox) + the GitHub shortcut
-        // tile — and the old standalone "n" mark is gone entirely.
-        composeRule.onAllNodesWithText("G").assertCountEquals(2)
-        composeRule.onNodeWithText("n").assertDoesNotExist()
-        // The single "N" is the avatar in the top row.
+        // Logo: the orange "N" mark + "NeoDM" wordmark + tagline.
+        // The mark is the logo — the top row carries no avatar (F-14).
         composeRule.onNodeWithText("N").assertIsDisplayed()
-        // The Incognito pill only — the "AI Mode" pill went with the
-        // NIA strip (spec 025, owner decision) and must not come
-        // back; no "Page grabber" on the NTP either.
+        composeRule.onNodeWithText("NeoDM").assertIsDisplayed()
+        composeRule.onNodeWithText("Browser & download manager").assertIsDisplayed()
+        // ONE search bar: the "Search or enter URL" placeholder,
+        // exactly once (the top row carries no omnibox on the NTP).
+        composeRule.onNodeWithText("Search or enter URL").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Search or enter URL").assertCountEquals(1)
+        // Exactly 4 shortcuts in one static row — no scroll, no
+        // "Add" tile, no fifth tile hiding off-screen.
+        composeRule.onNodeWithText("YouTube").assertIsDisplayed()
+        composeRule.onNodeWithText("GitHub").assertIsDisplayed()
+        composeRule.onNodeWithText("Wikipedia").assertIsDisplayed()
+        composeRule.onNodeWithText("Downloads").assertIsDisplayed()
+        composeRule.onNodeWithText("Add").assertDoesNotExist()
+        composeRule.onNodeWithText("SourceForge").assertDoesNotExist()
+        // The Incognito pill is gone (F-20) — the "AI Mode" pill went
+        // with the NIA strip (spec 025, owner decision) and must not
+        // come back; no "Page grabber" on the NTP either.
         composeRule.onNodeWithText("AI Mode").assertDoesNotExist()
-        composeRule.onNodeWithText("Incognito").assertIsDisplayed()
+        composeRule.onNodeWithText("Incognito").assertDoesNotExist()
         composeRule.onNodeWithText("Page grabber").assertDoesNotExist()
-        // The Discover feed shows the real history (no fake feed) —
-        // it sits below the fold, so scroll it into view first.
-        composeRule.onNodeWithText("harryflix").performScrollTo().assertIsDisplayed()
+        // No Discover feed: the real history never renders on the
+        // NTP now — it lives in the History screen.
+        composeRule.onNodeWithText("harryflix").assertDoesNotExist()
+        // The old standalone "n" mark is gone entirely.
+        composeRule.onNodeWithText("n").assertDoesNotExist()
     }
 
     @Test
@@ -120,15 +125,18 @@ class BrowserChromeUiTest {
         clipboard.setPrimaryClip(
             ClipData.newPlainText("copied", "https://example.com/copied"),
         )
+        // The dropdown lives on the page toolbar's omnibox now — the
+        // NTP search bar is a plain field (round-1 simplification).
         val state = ntpState()
+        state.pageUrl = "https://example.com/series"
         composeRule.setContent { BrowserScreen(state) }
 
-        // Focus the omnibox (the clipboard is read on focus).
+        // Focus the omnibox (the clipboard is read on focus) and
+        // clear the loaded URL so the empty-query history shows.
         composeRule.onNode(hasSetTextAction()).performClick()
         composeRule.onNodeWithText("Text you copied").assertIsDisplayed()
+        composeRule.onNode(hasSetTextAction()).performTextClearance()
         // With an empty query the dropdown shows the recent pages.
-        // Two "harryflix" nodes exist (dropdown row + Discover feed
-        // row, below the fold) — the dropdown's is first in tree order.
         composeRule.onAllNodesWithText("harryflix")[0].assertIsDisplayed()
         // Typing filters to the match; the ↖ arrow fills the query.
         composeRule.onNode(hasSetTextAction()).performTextInput("harry")
@@ -487,92 +495,24 @@ class BrowserChromeUiTest {
     }
 
     @Test
-    fun `shortcuts row shows whole tiles at rest, never a half-visible fifth (spec 021 C-03)`() {
+    fun `shortcuts are exactly four in one static row, no scroll, no snap (round-1 simplification, F-04)`() {
         val state = ntpState()
         composeRule.setContent { BrowserScreen(state) }
-        // Four tiles fill the row: the first four built-ins are whole
-        // and the fifth (SourceForge) is fully hidden at rest.
-        composeRule.onNodeWithText("Wikipedia").assertIsDisplayed()
+        // Exactly the four approved shortcuts, all visible at once —
+        // the scrolling carousel, its snap-to-tile logic and the
+        // "Add" tile are gone, so there is nothing to scroll, no
+        // fifth tile, and no mid-tile rest to measure.
+        composeRule.onNodeWithText("YouTube").assertIsDisplayed()
         composeRule.onNodeWithText("GitHub").assertIsDisplayed()
-        // The fifth tile starts at or beyond the scroll row's
-        // right edge at rest — fully hidden, not half-visible.
-        val rowBounds = composeRule.onNodeWithTag("shortcutRow").fetchSemanticsNode().boundsInRoot
-        // CI-fix-31 (UI-7): the row is a LazyRow now, so an
-        // off-screen tile is not composed at all — onAllNodes returns
-        // an empty list instead of a node with empty bounds. Same
-        // assertion, lazy-aware: no composed fifth tile may start
-        // inside the row.
-        val fifthNodes = composeRule.onAllNodesWithText("SourceForge").fetchSemanticsNodes()
-        for (node in fifthNodes) {
-            val bounds = node.boundsInRoot
-            assertTrue(bounds.isEmpty || bounds.left >= rowBounds.right - 0.5f)
-        }
-        // Scrolling the row brings the fifth tile in whole. The row
-        // is a LazyRow, so the off-screen tile is not composed at
-        // all — scroll the lazy list to its index first, then the
-        // tile exists and must sit whole inside the row.
-        composeRule.onNodeWithTag("shortcutRow").performScrollToIndex(4)
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("SourceForge").assertIsDisplayed()
-        val fifthBounds = composeRule.onNodeWithText("SourceForge").fetchSemanticsNode().boundsInRoot
-        assertTrue(
-            "fifth tile must be whole after scrolling: $fifthBounds vs row $rowBounds",
-            fifthBounds.left >= rowBounds.left - 0.5f && fifthBounds.right <= rowBounds.right + 0.5f,
-        )
-    }
-
-    @Test
-    fun `shortcut row rests tile-aligned after a swipe (UI-7)`() {
-        // CI-fix-31 (UI-7): run 5, flow 07 — the LEFT swipe on
-        // F-Droid left the free-scrolling row ~7–13px off, so the
-        // SourceForge circle and label were clipped at the card's
-        // left edge. The row snaps to tile starts now: after a
-        // swipe, the leftmost visible tile is flush at the row's
-        // left edge, never mid-tile.
-        val state = ntpState()
-        composeRule.setContent { BrowserScreen(state) }
-        composeRule.waitForIdle()
-        val rowNode = composeRule.onNodeWithTag("shortcutRow")
-        rowNode.performTouchInput { swipeLeft() }
-        rowNode.performTouchInput { swipeLeft() }
-        composeRule.waitForIdle()
-        // The swipe moved the row: the fifth tile is visible now.
-        composeRule.onNodeWithText("SourceForge").assertIsDisplayed()
-        val rowBounds = rowNode.fetchSemanticsNode().boundsInRoot
-        val itemWidth = rowBounds.width / 4
-        val names = listOf(
-            "Wikipedia", "Archive", "GitHub", "F-Droid",
-            "SourceForge", "Mozilla", "Ubuntu", "Add",
-        )
-        // The leftmost visible label, and the left edge a
-        // tile-aligned row would put it at (its tile starts at the
-        // row's left edge, the label is centred in its tile).
-        fun leftmostLabel() = names.flatMap { name ->
-            composeRule.onAllNodesWithText(name).fetchSemanticsNodes()
-        }.map { it.boundsInRoot }
-            .filter { !it.isEmpty && it.right > rowBounds.left && it.left < rowBounds.right }
-            .minByOrNull { it.left }
-        fun isTileAligned(label: Rect) =
-            label.left >= rowBounds.left + (itemWidth - label.width) / 2 - 1f
-        // CI-fix-31: the snap fling settles asynchronously — the
-        // bounds read right after waitForIdle can catch the row
-        // mid-snap (3px off a tile boundary in the first run).
-        // Wait for the snap to land before measuring; if it never
-        // lands, the snap itself is broken and the wait times out.
-        composeRule.waitUntil(timeoutMillis = 5_000) {
-            val leftmost = leftmostLabel()
-            leftmost != null && isTileAligned(leftmost)
-        }
-        val leftmost = leftmostLabel()
-            ?: error("no shortcut label visible after the swipe")
-        // A tile-aligned row puts the leftmost label a centred
-        // half-tile in from the row's left edge; a mid-tile rest
-        // shifts it left by the offset (the run-5 clip).
-        val expectedLeft = rowBounds.left + (itemWidth - leftmost.width) / 2
-        assertTrue(
-            "leftmost tile must be flush, not mid-tile: label=$leftmost row=$rowBounds",
-            leftmost.left >= expectedLeft - 1f,
-        )
+        composeRule.onNodeWithText("Wikipedia").assertIsDisplayed()
+        composeRule.onNodeWithText("Downloads").assertIsDisplayed()
+        composeRule.onNodeWithText("Add").assertDoesNotExist()
+        composeRule.onNodeWithText("SourceForge").assertDoesNotExist()
+        composeRule.onNodeWithText("F-Droid").assertDoesNotExist()
+        composeRule.onNodeWithText("Archive").assertDoesNotExist()
+        composeRule.onNodeWithText("Mozilla").assertDoesNotExist()
+        composeRule.onNodeWithText("Ubuntu").assertDoesNotExist()
+        composeRule.onNodeWithTag("shortcutRow").assertDoesNotExist()
     }
 
     @Test

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import com.dreamsofts.neodm.browser.DownloadHandoff
+import com.dreamsofts.neodm.browser.MediaKind
 import com.dreamsofts.neodm.browser.adblock.AdBlockController
 import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.SourceType
@@ -25,7 +26,7 @@ import java.util.Locale
 import kotlin.random.Random
 
 enum class DlStatus { Running, Paused, Waiting, Done }
-enum class DlFilter { All, Active, Done }
+enum class DlFilter { All, Active, Paused, Done }
 /** Spec 025 Batch G1 (UX-13): the v2 list's sort (a presentation sort — the canonical branch sort lives in the VM's SQL ORDER BY; MANUAL = the engine's own order). */
 enum class DownloadListSort { DATE, NAME, SIZE, STATUS, MANUAL }
 enum class NavTab { Browser, Downloads, Settings }
@@ -99,9 +100,24 @@ data class DetectedMedia(
     /** Bytes where known; null at intercept time (the sniffer never sees a response length). */
     val sizeBytes: Long?,
     val isPlaylist: Boolean,
+    /**
+     * The sniffer's kind (F-13): the notification fires only for
+     * real downloadable media (VIDEO / AUDIO / PLAYLIST) — never
+     * for plain images. Defaults to VIDEO so older call sites
+     * (tests) keep their media behaviour.
+     */
+    val kind: MediaKind = MediaKind.VIDEO,
 ) {
     val fileName: String get() = fileNameOf(url)
     val extension: String get() = extensionOf(fileName)
+    /**
+     * True when this item may trigger the "Media found"
+     * notification (F-13): video, audio, or a playlist. Files
+     * (archives / documents) and images never trigger the pill —
+     * they stay in the Grabber list for users who want them.
+     */
+    val isNotifiable: Boolean
+        get() = kind == MediaKind.VIDEO || kind == MediaKind.AUDIO || kind == MediaKind.PLAYLIST
 }
 
 /** The feed card's content: real media from the last page that had any. Null = card hidden. */
@@ -663,6 +679,8 @@ interface NeoEngine {
      * outcome (a file-op result is shown, never a stack trace).
      */
     fun removeFinished() {}
+    /** Removes one row (files kept — FR-3.8-06); the list re-emits the real state either way. */
+    fun removeDownload(id: Long) {}
     fun removeLeftoverParts() {}
     fun swapPriority(a: Long, b: Long) {}
     fun forceStart(id: Long) {}
@@ -943,6 +961,16 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** A capture download held while the storage permission is requested. Null = none. */
     var pendingStorageCapture by mutableStateOf<EnqueueRequest?>(null)
         private set
+    /**
+     * An editor open held while the storage permission is
+     * requested (Flow 3): the permission is asked once, at first
+     * download, BEFORE the editor — never mid-flow. The held
+     * re-open runs on grant (see [onStoragePermissionResult]);
+     * an explicit abandon drops it (see
+     * [abandonHeldStorageStart]). A plain var (not state): the
+     * host's launcher only reads the counter.
+     */
+    private var pendingStorageEditor: (() -> Unit)? = null
     /** The storage rationale dialog is visible (denied once — explain, then re-ask). */
     var storageRationaleVisible by mutableStateOf(false)
         private set
@@ -2982,6 +3010,11 @@ class NeoState(private val engine: NeoEngine? = null) {
             pendingStorageCapture?.let { startCapture(it) }
             pendingStorageUrl = null
             pendingStorageCapture = null
+            // Flow 3: a held editor open resumes now — the
+            // permission was asked BEFORE the editor, so the
+            // re-open passes the gate and the editor appears.
+            pendingStorageEditor?.let { open -> open() }
+            pendingStorageEditor = null
             return
         }
         storageDenials++
@@ -3020,11 +3053,12 @@ class NeoState(private val engine: NeoEngine? = null) {
      * held storage start besides a grant consuming it.
      */
     fun abandonHeldStorageStart() {
-        val held = pendingStorageUrl != null || pendingStorageCapture != null
+        val held = pendingStorageUrl != null || pendingStorageCapture != null || pendingStorageEditor != null
         pendingStorageUrl = null
         pendingStorageCapture?.sessionCookie?.fill('\u0000')
         pendingStorageCapture?.swPrepared?.close()
         pendingStorageCapture = null
+        pendingStorageEditor = null
         storageRationaleVisible = false
         storageSettingsVisible = false
         if (held) toast("Download cancelled")
@@ -3197,6 +3231,15 @@ class NeoState(private val engine: NeoEngine? = null) {
      * local editor opens, as before.
      */
     fun openDownloadEditorForLink(url: String, mimeType: String? = null, sizeBytes: Long? = null) {
+        // Flow 3: storage permission is asked once, at first
+        // download, BEFORE the editor — never mid-flow. The open
+        // is held and resumes on grant (a second open replaces
+        // the held one, like the single-slot held starts).
+        if (needsStoragePermission()) {
+            pendingStorageEditor = { openDownloadEditorForLink(url, mimeType, sizeBytes) }
+            storageLaunchRequest++
+            return
+        }
         val bridge = browserBridge
         if (bridge != null) {
             bridge.openLinkDownloadEditor(url.trim(), mimeType, sizeBytes)
@@ -3224,6 +3267,13 @@ class NeoState(private val engine: NeoEngine? = null) {
         mimeType: String? = null,
         sizeBytes: Long? = null,
     ) {
+        // Flow 3: the storage gate runs before the editor (see
+        // openDownloadEditorForLink).
+        if (needsStoragePermission()) {
+            pendingStorageEditor = { openDownloadEditorForAv(videoUrl, audioUrl, fileName, mimeType, sizeBytes) }
+            storageLaunchRequest++
+            return
+        }
         downloadEditorTarget = DownloadEditorTarget(
             url = videoUrl.trim(),
             fileName = fileName ?: fileNameOf(videoUrl.trim()),
@@ -3257,6 +3307,13 @@ class NeoState(private val engine: NeoEngine? = null) {
 
     /** Opens the editor for a browser download request (the core's hand-off — spec 019). */
     fun openDownloadEditorForRequest(request: BrowserDownloadRequest) {
+        // Flow 3: the storage gate runs before the editor (see
+        // openDownloadEditorForLink).
+        if (needsStoragePermission()) {
+            pendingStorageEditor = { openDownloadEditorForRequest(request) }
+            storageLaunchRequest++
+            return
+        }
         downloadEditorBlobRequest = if (request.isBlob) request else null
         downloadEditorTarget = DownloadEditorTarget(
             url = request.url,
@@ -3299,6 +3356,12 @@ class NeoState(private val engine: NeoEngine? = null) {
         hidden: Boolean = false,
         /** Spec 025 Batch G1 (§9): the system-downloader checkbox — the row's `systemDownload`. */
         systemDownload: Boolean = false,
+        /** Round 1 slim editor, "More options": the speed-limit row — null = no limit. */
+        speedLimitBps: Long? = null,
+        /** Round 1 slim editor, "More options": the "Start" row — false = "Later" (row rests PAUSED). */
+        startNow: Boolean = true,
+        /** Round 1 slim editor, "More options": the "Wi-Fi only" row. */
+        wifiOnly: Boolean = false,
     ) {
         val target = downloadEditorTarget ?: return
         val blobRequest = downloadEditorBlobRequest
@@ -3324,6 +3387,9 @@ class NeoState(private val engine: NeoEngine? = null) {
             url = videoUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.url,
             fileNameOverride = cleanName,
             requestedConnections = parts,
+            // Round 1 slim editor, "More options": the per-download
+            // speed cap (null = no limit; the global cap still applies).
+            speedLimitBytesPerSec = speedLimitBps,
             destination = cleanFolder,
             // Spec 025 UX-23: the separate audio leg (null = a
             // single-leg download); the engine's A/V split (§26)
@@ -3361,6 +3427,11 @@ class NeoState(private val engine: NeoEngine? = null) {
             // system-downloader checkbox.
             hidden = hidden || target.hidden,
             systemDownload = systemDownload || target.systemDownload,
+            // Round 1 slim editor, "More options": the "Start" row
+            // (false = "Later", the row rests PAUSED) + the
+            // "Wi-Fi only" row (true = Wi-Fi only for this download).
+            startNow = startNow,
+            wifiOnly = wifiOnly,
         )
         // The confirmed SW Prepared's id, recorded BEFORE the editor
         // closes: the host's onDownloadEditorClosed must not close a
@@ -3606,21 +3677,40 @@ class NeoState(private val engine: NeoEngine? = null) {
 
     // ---- Capture notification (spec 016, §6 — the 1DM journey) ----
     /**
-     * The capture notification is visible: media was caught on the
-     * current page and the user has not dismissed it. One flow, not
-     * two — the home feed card is gone; this is the entry.
+     * The capture notification is visible: real downloadable media
+     * was caught on the current page and the user has not dismissed
+     * it (F-13: video / audio / playlists only — plain images never
+     * trigger the pill, though they stay in the Grabber list).
+     * One flow, not two — the home feed card is gone; this is the entry.
      */
     val captureNotificationVisible: Boolean
-        get() = pageUrl != null && detectedMedia.isNotEmpty() && !captureDismissed
+        get() = pageUrl != null && detectedMedia.any { it.isNotifiable } && !captureDismissed
 
     /** Dismisses the notification until new media is observed. */
     fun dismissCaptureNotification() {
         captureDismissed = true
     }
 
-    /** Taps the notification — picks the file (the media panel); the panel's Download opens the editor. */
+    /**
+     * Taps the notification (Flow 3, 2 taps): exactly one file goes
+     * straight to the slim editor — the media panel is skipped
+     * (P2-1). A single playlist opens the extractor instead (the
+     * editor cannot download a playlist directly); several files
+     * open the Grabber, the one media screen.
+     */
     fun openCaptureNotification() {
-        mediaPanelOpen = true
+        val media = detectedMedia.toList()
+        if (media.size == 1) {
+            val single = media.first()
+            if (single.isPlaylist) {
+                val open = onOpenExtractor
+                if (open != null) open(single.url) else toast("Extractor is not available")
+                return
+            }
+            openDownloadEditor(single)
+            return
+        }
+        openGrabber()
     }
 
     // ---- Page error (spec 016 addendum — a failed load says so) ----
@@ -3905,7 +3995,7 @@ class NeoState(private val engine: NeoEngine? = null) {
     /**
      * A download started (phone-failure UX audit, 2026-12-03): the
      * user STAYS where they are — 1DM starts the download in the
-     * browser and shows progress there (our ActiveDownloadProgressRow
+     * browser and shows progress there (our DownloadProgressRow
      * under the toolbar; tapping it opens Downloads). The old
      * behaviour yanked the user to Downloads on every start AND
      * cleared the page URL (go()), so returning to the browser
@@ -3985,6 +4075,22 @@ class NeoState(private val engine: NeoEngine? = null) {
         }
 
     fun removeFinished() { engine?.removeFinished() }
+
+    /**
+     * Round 1 slim Downloads (row menu "Remove"): removes one row,
+     * files kept (FR-3.8-06). With an engine the row is removed
+     * through the engine (the list re-emits the real state); in
+     * demo mode (no engine) the row leaves the local list.
+     */
+    fun removeDownload(id: Long) {
+        val current = engine
+        if (current != null) {
+            current.removeDownload(id)
+            return
+        }
+        downloads.removeAll { it.id == id }
+    }
+
     fun removeLeftoverParts() { engine?.removeLeftoverParts() }
     fun pauseAllDownloads() { engine?.pauseAll() }
     fun resumeAllDownloads() { engine?.resumeAll() }

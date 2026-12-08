@@ -34,6 +34,7 @@ import com.dreamsofts.neodm.runtime.InMemoryModuleRegistry
 import com.dreamsofts.neodm.runtime.JournalSnapshot
 import com.dreamsofts.neodm.runtime.ModuleDescriptor
 import com.dreamsofts.neodm.runtime.PresenceProvider
+import com.dreamsofts.neodm.runtime.QueueCapStore
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -123,6 +124,13 @@ class EngineTestKit(
      * mid-download.
      */
     var networkPolicy: NetworkPolicy? = null,
+    /**
+     * B-8 test seam: the queue data-cap store (Phase 3.5). Null = no
+     * cap support wired (the engine's default — no download ever
+     * parks for a limit). Tests pass a fake store to drive
+     * WAITING_LIMIT parks and cap rollovers.
+     */
+    var queueCapStore: QueueCapStore? = null,
     /**
      * Phase 2.6 test seam: the host-history store. The kit owns one
      * in-memory DAO per kit by default; a test passes its own DAO to
@@ -311,6 +319,8 @@ class EngineTestKit(
         deviceSignals = deviceSignals,
         // Phase 3.4: the per-queue concurrency cap (null = spec default 4).
         queueMaxConcurrent = queueMaxConcurrent,
+        // B-8: the queue data-cap store (null = no cap support wired).
+        queueCapStore = queueCapStore,
         // Phase 5.3 (T112/T113): the playlist segment DAO.
         playlistSegmentDao = playlistSegmentDao,
         // Spec 025 Batch F (UX-28): the HLS AES key store (null = no
@@ -358,6 +368,8 @@ class EngineTestKit(
         deviceSignals = deviceSignals,
         // Phase 3.4: the per-queue concurrency cap (null = spec default 4).
         queueMaxConcurrent = queueMaxConcurrent,
+        // B-8: the queue data-cap store (null = no cap support wired).
+        queueCapStore = queueCapStore,
         // Phase 5.3 (T112/T113): the playlist segment DAO.
         playlistSegmentDao = playlistSegmentDao,
         // Spec 025 Batch F (UX-28): the HLS AES key store (null = no

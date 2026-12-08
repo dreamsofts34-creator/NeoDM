@@ -74,12 +74,22 @@ private fun Skeleton(width: Float) {
     )
 }
 
+/**
+ * The overflow menu (round-1 simplification, F-02): exactly 8 items
+ * in 3 divider-separated groups — nothing else. Group 1 opens tabs,
+ * group 2 goes places, group 3 acts on the page / the app.
+ * Everything else left the menu (audit §5): Share / Copy / Bookmark
+ * / Print / Add to Home / External browser go to their one-tap-away
+ * homes, Grabber / Page resources to the single media screen, Clear
+ * browsing data to Settings → Privacy, Recently closed to the tab
+ * switcher. [onItemClick] is kept for the call site; the 8 rows
+ * route directly through [NeoState].
+ */
 @Composable
 fun BrowserMenu(state: NeoState, onItemClick: (String) -> Unit = {}) {
     val c = Neo.colors
     val shape = RoundedCornerShape(26.dp)
     fun close() { state.menuOpen = false }
-    fun pick(name: String) { close(); onItemClick(name) }
 
     Box(Modifier.fillMaxSize().plainClick { close() }.statusBarsPadding().navigationBarsPadding()) {
         Column(
@@ -88,89 +98,34 @@ fun BrowserMenu(state: NeoState, onItemClick: (String) -> Unit = {}) {
                 .border(1.dp, c.line, shape).plainClick {}.verticalScroll(rememberScrollState())
                 .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                RoundAction(NeoIcon.Back, "Back", enabled = state.canGoBack) {
-                    close(); state.goBack()
-                }
-                RoundAction(NeoIcon.Forward, "Forward", enabled = state.canGoForward) {
-                    close(); state.goForward()
-                }
-                RoundAction(NeoIcon.Refresh, "Reload") { pick("Reload") }
-            }
+            // Group 1 — open something.
             MenuItem(NeoIcon.NewTab, "New tab") { close(); state.addTab(announce = true) }
-            MenuItem(NeoIcon.Ghost, "New Incognito tab") { close(); state.openIncognitoTab() }
-            MenuItem(NeoIcon.Group, "Add tab to new group") { pick("Add tab to new group") }
+            MenuItem(NeoIcon.Ghost, "New incognito tab") { close(); state.openIncognitoTab() }
             MenuDivider()
+            // Group 2 — go somewhere. Downloads carries a mono tail
+            // with the live active-download count (real state, shown
+            // only while anything is running).
+            val activeCount = state.activeDownloadCount
+            MenuItem(
+                NeoIcon.Down, "Downloads",
+                tail = if (activeCount > 0) "$activeCount active" else null,
+            ) { state.go(NavTab.Downloads) }
             // Bookmarks + History (spec 013, A5): real screens over the
             // app's own persistent stores (BookmarkStore / HistoryStore).
             MenuItem(NeoIcon.Bookmark, "Bookmarks") { close(); state.bookmarksOpen = true }
             MenuItem(NeoIcon.History, "History") { close(); state.historyOpen = true }
             MenuDivider()
-            MenuItem(NeoIcon.Trash, "Clear browsing data") { pick("Clear browsing data") }
-            MenuDivider()
-            MenuItem(NeoIcon.Down, "Downloads") { state.go(NavTab.Downloads) }
-            MenuItem(NeoIcon.Grab, "Page grabber") { pick("Page grabber") }
-            // Spec 025 Batch F (§6): the Grabber (the full sniffer
-            // list with multi-select / sort / search / filters) and
-            // the PageResourceList (every intercepted request + byte
-            // preview). Both open directly from the state — no
-            // MainActivity routing needed.
-            MenuItem(NeoIcon.Grab, "Grabber") { close(); state.openGrabber() }
-            MenuItem(NeoIcon.List, "Page resources") { close(); state.openPageResources() }
-            // Spec 021 A-11: the row shows a check while desktop mode
-            // is on (Chrome's menu checkbox) — the state was there,
-            // the menu never read it.
-            MenuItem(NeoIcon.Monitor, "Desktop site", checked = state.desktopSite) { pick("Desktop site") }
+            // Group 3 — page actions. Desktop site is a toggle switch
+            // (spec 021 A-11), off by default; the row toggles the
+            // real desktop-site flag.
+            MenuItem(
+                NeoIcon.Monitor, "Desktop site",
+                switchChecked = state.desktopSite,
+            ) { close(); state.toggleDesktopSite() }
             // Find in page (spec 013, A5): opens the find bar on the current page.
             MenuItem(NeoIcon.Search, "Find in page") { close(); state.openFindBar() }
-            MenuDivider()
-            // Page actions (spec 015, §4 — Chrome's menu): share,
-            // copy link, open in the external browser, add to the home
-            // screen, print, site info, recently closed. Each is a
-            // real action on the current page (no dead items); the
-            // page actions no-op with a toast when there is no page.
-            // Bookmark this page (spec 020): the omnibox star moved
-            // here (Chrome's placement) — orange when the current
-            // page is already saved. Real persistence via
-            // BookmarkStore, same toggle as the old star.
-            val bookmarked = state.isBookmarked(state.pageUrl)
-            MenuItem(
-                NeoIcon.Star, "Bookmark this page",
-                tint = if (bookmarked) c.pri else c.ink,
-            ) {
-                close()
-                if (state.toggleBookmarkCurrent()) state.toast("Bookmarked")
-                else if (state.pageUrl?.isNotBlank() == true) state.toast("Bookmark removed")
-                else state.toast("No page to bookmark")
-            }
-            // Voice search (spec 020): the omnibox mic moved here —
-            // nothing about the address bar keeps a mic. Same
-            // recognizer flow as the old mic button.
-            MenuItem(NeoIcon.Mic, "Voice search") { close(); state.requestVoiceSearch() }
-            MenuItem(NeoIcon.Share, "Share") { close(); state.shareCurrentPage() }
-            MenuItem(NeoIcon.Copy, "Copy link") { close(); state.copyCurrentLink() }
-            MenuItem(NeoIcon.ExternalLink, "Open in external browser") { close(); state.openInExternalBrowser() }
-            MenuItem(NeoIcon.Home, "Add to Home screen") { close(); state.addToHomeScreen() }
-            MenuItem(NeoIcon.Print, "Print") { close(); state.printCurrentPage() }
-            MenuItem(NeoIcon.Lock, "Site info") { close(); state.openSiteInfo() }
-            MenuItem(NeoIcon.Clock, "Recently closed") { close(); state.tabsOpen = true }
-            MenuDivider()
             MenuItem(NeoIcon.Sliders, "Settings") { state.go(NavTab.Settings) }
         }
-    }
-}
-
-@Composable
-private fun RoundAction(icon: NeoIcon, label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Box(
-        Modifier.size(48.dp).clip(CircleShape).background(Neo.colors.bg)
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Ico(icon, tint = if (enabled) Neo.colors.ink else Neo.colors.mute.copy(alpha = .55f), description = label)
     }
 }
 
@@ -179,8 +134,10 @@ private fun MenuItem(
     icon: NeoIcon,
     text: String,
     tint: Color = Neo.colors.ink,
-    /** Null = no check (an action row); true/false = a toggle row showing its state. */
-    checked: Boolean? = null,
+    /** Mono right-aligned tail (e.g. the active-download count); null = none. */
+    tail: String? = null,
+    /** Non-null = a toggle row showing its state as a switch. */
+    switchChecked: Boolean? = null,
     onClick: () -> Unit,
 ) {
     Row(
@@ -190,9 +147,10 @@ private fun MenuItem(
     ) {
         Ico(icon, size = 21.dp, tint = tint)
         Text(text, fontWeight = FontWeight.Medium)
-        if (checked != null) {
+        if (tail != null || switchChecked != null) {
             Spacer(Modifier.weight(1f))
-            if (checked) Ico(NeoIcon.Check, size = 20.dp, tint = Neo.colors.pri, description = "On")
+            if (tail != null) Text(tail, style = mono(12f, Neo.colors.mute))
+            if (switchChecked != null) NeoSwitch(switchChecked, small = true)
         }
     }
 }

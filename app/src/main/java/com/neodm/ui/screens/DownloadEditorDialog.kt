@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,22 +32,28 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neodm.ui.components.Ico
+import com.neodm.ui.components.NeoIcon
 import com.neodm.ui.model.DownloadEditorTarget
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.theme.Neo
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 
 /**
- * The download editor dialog (spec 016, §6 — the 1DM editor): after
- * the capture notification's pick step, the user confirms the
- * download's name, folder, and part count, then Start enqueues it
- * (a row appears in Downloads). Name defaults to the media file's
- * name; the folder defaults by media type (video -> Video, audio ->
- * Music, image -> Pictures, else the category folder); parts default
- * to the engine policy (Auto).
+ * The download editor dialog (spec 016, §6 — the 1DM editor;
+ * round 1 slim editor, 2026-12-08): after the capture
+ * notification's pick step, the user confirms the download's name
+ * and folder, then Start enqueues it (a row appears in Downloads).
+ * Name defaults to the media file's name; the folder defaults by
+ * media type (video -> Video, audio -> Music, image -> Pictures,
+ * else the category folder); connections default to 8. The first
+ * paint shows only name + folder + Start; everything else waits
+ * behind the collapsed "More options".
  *
  * The editor is a pure dialog — the state owns the target
  * ([NeoState.downloadEditorTarget]) and the Start button calls
@@ -84,7 +91,15 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
     var name by remember(target) { mutableStateOf(target.fileName) }
     var nameEdited by remember(target) { mutableStateOf(false) }
     var folder by remember(target) { mutableStateOf<String?>(target.folder ?: defaultFolderFor(target.mimeType)) }
-    var parts by remember(target) { mutableStateOf<Int?>(null) }
+    // Round 1 slim editor, "More options": connections (4/8/16,
+    // 8 selected), speed limit (null = no limit), Start
+    // (true = "Now", false = "Later"), Wi-Fi only (the global
+    // Wi-Fi-only rule's current value).
+    var connections by remember(target) { mutableStateOf(8) }
+    var speedLimitBps by remember(target) { mutableStateOf<Long?>(null) }
+    var startNow by remember(target) { mutableStateOf(true) }
+    var wifiOnly by remember(target) { mutableStateOf(state.pauseOnMobile) }
+    var folderChoiceOpen by remember(target) { mutableStateOf(false) }
     // Spec 025 UX-23: the split A/V pair — the video leg and the
     // separate audio leg, both editable; Start enqueues them as one
     // download (the engine fetches + muxes both legs, §26).
@@ -125,14 +140,26 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
     AlertDialog(
         onDismissRequest = { state.closeDownloadEditor() },
         title = {
-            Text(
-                when {
-                    isMagnet -> "Torrent link"
-                    isRefresh -> "Refresh download"
-                    else -> "Download"
-                },
-                fontSize = 18.sp, fontWeight = FontWeight.Bold,
-            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    when {
+                        isMagnet -> "Torrent link"
+                        isRefresh -> "Refresh download"
+                        else -> "New download"
+                    },
+                    fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).clickable { state.closeDownloadEditor() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Ico(NeoIcon.Close, size = 18.dp, tint = c.mute, description = "Close")
+                }
+            }
         },
         text = {
             Column(
@@ -141,15 +168,35 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                     .focusRequester(editorFocus)
                     .focusable(),
             ) {
-                // The media (name + type + size, when known).
-                Text(
-                    buildString {
-                        append(target.fileName)
-                        target.mimeType?.let { append("  ·  $it") }
-                        target.sizeBytes?.let { append("  ·  ${formatBytesShort(it)}") }
-                    },
-                    color = c.mute, fontSize = 13.sp,
-                )
+                // The file row (round 1 slim editor): filename +
+                // size · host.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ExtBadge(
+                        target.fileName.substringAfterLast('.', "").uppercase()
+                            .takeIf { it.isNotBlank() } ?: "FILE",
+                        active = false,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            target.fileName,
+                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        val fileMeta = buildList {
+                            target.sizeBytes?.let { add(formatBytesShort(it)) }
+                            fileHost(target.url)?.let { add(it) }
+                        }.joinToString(" · ")
+                        if (fileMeta.isNotEmpty()) {
+                            Text(
+                                fileMeta, color = c.mute, fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
                 // Spec 025 Batch G1 (§9, magnet form): torrents are
                 // deferred (plan only) — the editor says so honestly
                 // instead of enqueueing nothing or faking a row.
@@ -181,43 +228,29 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                 // Folder + parts do not apply to blob downloads (the
                 // core saves the bytes via MediaStore) — hidden there.
                 if (!target.isBlob && !isMagnet) {
-                    // Folder: the two saved folders (a toggle — the
-                    // name recomputes when the user has not edited
-                    // it) + the recent history + the SAF picker.
+                    // Save to (round 1 slim editor): one row — the
+                    // current folder + Change. The folder choices
+                    // (standard folders, saved folders, history,
+                    // SAF picker) live in the choice dialog.
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Folder", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        Text("Save to", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(c.tone).padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            FolderChip("Auto", folder == null, onClick = { folder = null })
-                            FolderChip("Download", folder == "Download/", onClick = { folder = "Download/" })
-                            FolderChip("Video", folder == "Download/Video", onClick = { folder = "Download/Video" })
-                            FolderChip("Music", folder == "Download/Music", onClick = { folder = "Download/Music" })
-                            FolderChip("Documents", folder == "Download/Documents", onClick = { folder = "Download/Documents" })
-                            FolderChip("Pictures", folder == "Download/Pictures", onClick = { folder = "Download/Pictures" })
-                            // The two saved folders (Settings → the
-                            // download folder): tapping one selects
-                            // it and recomputes the name when the
-                            // user has not edited it.
-                            state.downloadFolderPrimary?.takeIf { it.isNotBlank() }?.let { primary ->
-                                FolderChip(primary, folder == primary, onClick = {
-                                    folder = primary
-                                    if (!nameEdited) name = target.fileName
-                                })
-                            }
-                            state.downloadFolderSecondary?.takeIf { it.isNotBlank() }?.let { secondary ->
-                                FolderChip(secondary, folder == secondary, onClick = {
-                                    folder = secondary
-                                    if (!nameEdited) name = target.fileName
-                                })
-                            }
-                            // The recent folders (the last 10 the
-                            // editor saved into).
-                            state.folderHistory.forEach { recent ->
-                                FolderChip(recent, folder == recent, onClick = { folder = recent })
-                            }
-                            FolderChip("Choose folder…", false, onClick = { safPicker.launch(null) })
+                            Text(
+                                folderDisplayName(folder),
+                                fontSize = 14.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "Change", color = c.pri, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                                    .clickable { folderChoiceOpen = true }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
                         }
                         state.safDownloadFolderUri?.takeIf { it.isNotBlank() }?.let { uri ->
                             Text(
@@ -226,31 +259,46 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                             )
                         }
                     }
-                    // The hidden toggle + the system-downloader
-                    // checkbox (eligible direct files only, OFF).
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Hidden", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Switch(checked = hidden, onCheckedChange = { hidden = it })
-                    }
-                    if (hidden) {
-                        Text(
-                            "Hidden downloads don't show in the list.",
-                            color = c.mute, fontSize = 12.sp,
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("System downloader", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Switch(checked = systemDownload, onCheckedChange = { systemDownload = it })
-                    }
-                    // The advanced section (parts, A/V links, referer).
+                }
+                // The Start button (round 1 slim editor): one
+                // full-width orange button — the only decision on
+                // the first paint. A refresh target says "Refresh";
+                // a magnet link says "Close". The title row's × is
+                // the Cancel.
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .background(c.pri)
+                        .clickable {
+                            if (isMagnet) {
+                                state.closeDownloadEditor()
+                            } else if (isRefresh) {
+                                scope.launch {
+                                    val ok = state.confirmRefreshDownloadEditor(name, folder, videoUrl)
+                                    if (!ok) state.toast("Could not refresh the download")
+                                }
+                            } else {
+                                state.confirmDownloadEditor(
+                                    name, connections, folder, videoUrl, audioUrl,
+                                    hidden, systemDownload, speedLimitBps, startNow, wifiOnly,
+                                )
+                            }
+                        }
+                        .padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (isMagnet) "Close" else if (isRefresh) "Refresh" else "Start download",
+                        color = androidx.compose.ui.graphics.Color.White,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
+                // "More options" (round 1 slim editor): the power
+                // settings, one tap behind the toggle — connections,
+                // speed limit, start, Wi-Fi only, hidden, system
+                // downloader, A/V links, referer, link actions.
+                // Folder / parts do not apply to blob downloads (the
+                // core saves the bytes via MediaStore) — hidden there.
+                if (!target.isBlob && !isMagnet) {
                     Row(
                         Modifier.fillMaxWidth().clickable { showAdvanced = !showAdvanced },
                         verticalAlignment = Alignment.CenterVertically,
@@ -260,18 +308,65 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                         Text(if (showAdvanced) "Hide" else "Show", color = c.pri, fontSize = 13.sp)
                     }
                     if (showAdvanced) {
-                        // Parts.
+                        // Connections (4/8/16, 8 selected).
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Parts", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                FolderChip("Auto", parts == null, onClick = { parts = null })
-                                listOf(1, 2, 4, 8, 16).forEach { count ->
-                                    FolderChip("$count", parts == count, onClick = { parts = count })
+                            Text("Connections", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(4, 8, 16).forEach { count ->
+                                    FolderChip("$count", connections == count, onClick = { connections = count })
                                 }
                             }
+                        }
+                        // Speed limit (tap cycles the cap).
+                        Row(
+                            Modifier.fillMaxWidth().clickable { speedLimitBps = nextSpeedLimit(speedLimitBps) },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Speed limit", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(speedLimitLabel(speedLimitBps), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        // Start (Now / Later).
+                        Row(
+                            Modifier.fillMaxWidth().clickable { startNow = !startNow },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Start", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (startNow) "Now" else "Later", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        // Wi-Fi only.
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Wi-Fi only", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
+                        }
+                        // The hidden toggle + the system-downloader
+                        // checkbox (eligible direct files only, OFF).
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Hidden", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Switch(checked = hidden, onCheckedChange = { hidden = it })
+                        }
+                        if (hidden) {
+                            Text(
+                                "Hidden downloads don't show in the list.",
+                                color = c.mute, fontSize = 12.sp,
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("System downloader", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Switch(checked = systemDownload, onCheckedChange = { systemDownload = it })
                         }
                         // Spec 025 UX-23: a split A/V pair shows both
                         // links (editable — the user can correct a leg
@@ -306,79 +401,135 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                                 color = c.mute, fontSize = 12.sp,
                             )
                         }
-                    }
-                    // The link actions: check the URL (a real probe),
-                    // paste a URL, open it in the browser, share /
-                    // copy the full link info.
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FolderChip("Check URL", false, onClick = {
-                            scope.launch {
-                                val ok = state.probeDownloadUrl(videoUrl)
-                                state.toast(if (ok) "Link is reachable" else "Link could not be reached")
-                            }
-                        })
-                        FolderChip("Paste", false, onClick = {
-                            val pasted = clipboard.getText()?.text
-                            if (!pasted.isNullOrBlank()) videoUrl = pasted.trim()
-                        })
-                        FolderChip("Open", false, onClick = {
-                            state.openUrl(videoUrl)
-                            state.closeDownloadEditor()
-                        })
-                        // Spec 025 §9 (gap fix 2026-12-03, Gap 18):
-                        // share / copy the full link info (filename +
-                        // URL + audio leg + referrer) — the same
-                        // context the row itself carries — instead of
-                        // the bare URL. Cookies / auth headers are
-                        // never shared (session secrets).
-                        FolderChip("Share", false, onClick = {
-                            state.shareEditorLink()
-                        })
-                        FolderChip("Copy link", false, onClick = {
-                            state.copyEditorLink()
-                            state.toast("Link copied")
-                        })
+                        // The link actions: check the URL (a real probe),
+                        // paste a URL, open it in the browser, share /
+                        // copy the full link info.
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FolderChip("Check URL", false, onClick = {
+                                scope.launch {
+                                    val ok = state.probeDownloadUrl(videoUrl)
+                                    state.toast(if (ok) "Link is reachable" else "Link could not be reached")
+                                }
+                            })
+                            FolderChip("Paste", false, onClick = {
+                                val pasted = clipboard.getText()?.text
+                                if (!pasted.isNullOrBlank()) videoUrl = pasted.trim()
+                            })
+                            FolderChip("Open", false, onClick = {
+                                state.openUrl(videoUrl)
+                                state.closeDownloadEditor()
+                            })
+                            // Spec 025 §9 (gap fix 2026-12-03, Gap 18):
+                            // share / copy the full link info (filename +
+                            // URL + audio leg + referrer) — the same
+                            // context the row itself carries — instead of
+                            // the bare URL. Cookies / auth headers are
+                            // never shared (session secrets).
+                            FolderChip("Share", false, onClick = {
+                                state.shareEditorLink()
+                            })
+                            FolderChip("Copy link", false, onClick = {
+                                state.copyEditorLink()
+                                state.toast("Link copied")
+                            })
+                        }
                     }
                 }
             }
         },
-        confirmButton = {
-            if (isMagnet) {
-                Text(
-                    "Close", color = c.pri, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
-                        state.closeDownloadEditor()
-                    }.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            } else {
-                Text(
-                    if (isRefresh) "Refresh" else "Start",
-                    color = c.pri, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
-                        if (isRefresh) {
-                            scope.launch {
-                                val ok = state.confirmRefreshDownloadEditor(name, folder, videoUrl)
-                                if (!ok) state.toast("Could not refresh the download")
-                            }
-                        } else {
-                            state.confirmDownloadEditor(name, parts, folder, videoUrl, audioUrl, hidden, systemDownload)
-                        }
-                    }.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
-        },
-        dismissButton = {
-            Text(
-                "Cancel", color = c.mute, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
-                    state.closeDownloadEditor()
-                }.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-        },
+        confirmButton = {},
+        dismissButton = {},
     )
+
+    // The Save-to folder choice (round 1 slim editor): the standard
+    // folders, the two saved folders, the recent history, and the
+    // SAF picker — the old 17-chip wall, one tap behind "Change".
+    if (folderChoiceOpen) {
+        AlertDialog(
+            onDismissRequest = { folderChoiceOpen = false },
+            title = { Text("Save to", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FolderChoiceRow("Downloads / NeoDM", folder == null, onClick = { folder = null; folderChoiceOpen = false })
+                    FolderChoiceRow("Download", folder == "Download/", onClick = { folder = "Download/"; folderChoiceOpen = false })
+                    FolderChoiceRow("Video", folder == "Download/Video", onClick = { folder = "Download/Video"; folderChoiceOpen = false })
+                    FolderChoiceRow("Music", folder == "Download/Music", onClick = { folder = "Download/Music"; folderChoiceOpen = false })
+                    FolderChoiceRow("Documents", folder == "Download/Documents", onClick = { folder = "Download/Documents"; folderChoiceOpen = false })
+                    FolderChoiceRow("Pictures", folder == "Download/Pictures", onClick = { folder = "Download/Pictures"; folderChoiceOpen = false })
+                    // The two saved folders (Settings → the download
+                    // folder): tapping one selects it and recomputes
+                    // the name when the user has not edited it.
+                    state.downloadFolderPrimary?.takeIf { it.isNotBlank() }?.let { primary ->
+                        FolderChoiceRow(primary, folder == primary, onClick = {
+                            folder = primary
+                            if (!nameEdited) name = target.fileName
+                            folderChoiceOpen = false
+                        })
+                    }
+                    state.downloadFolderSecondary?.takeIf { it.isNotBlank() }?.let { secondary ->
+                        FolderChoiceRow(secondary, folder == secondary, onClick = {
+                            folder = secondary
+                            if (!nameEdited) name = target.fileName
+                            folderChoiceOpen = false
+                        })
+                    }
+                    // The recent folders (the last 10 the editor saved into).
+                    state.folderHistory.forEach { recent ->
+                        FolderChoiceRow(recent, folder == recent, onClick = { folder = recent; folderChoiceOpen = false })
+                    }
+                    FolderChoiceRow("Choose folder…", false, onClick = { folderChoiceOpen = false; safPicker.launch(null) })
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { folderChoiceOpen = false }) { Text("Cancel", color = c.mute) }
+            },
+        )
+    }
+}
+
+/** One row in the Save-to folder choice: label + check when selected. */
+@Composable
+private fun FolderChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    val c = Neo.colors
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (selected) Ico(NeoIcon.Check, size = 18.dp, tint = c.pri, description = "Selected")
+    }
+}
+
+/** The Save-to row's label: the app default for Auto, else the folder path with " / " separators. */
+private fun folderDisplayName(folder: String?): String =
+    folder?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        ?.split('/')?.joinToString(" / ") ?: "Downloads / NeoDM"
+
+/** The host of a URL (`mirror.example.com`), or null when the URL has none. */
+private fun fileHost(url: String): String? =
+    runCatching { java.net.URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() }
+
+/** The speed-limit presets the editor's row cycles through (null = no limit). */
+private val SPEED_LIMIT_PRESETS: List<Long?> = listOf(null, 1_048_576L, 5_242_880L, 10_485_760L)
+
+/** The next preset after [current] (wraps back to no limit). */
+private fun nextSpeedLimit(current: Long?): Long? {
+    val i = SPEED_LIMIT_PRESETS.indexOf(current)
+    return SPEED_LIMIT_PRESETS[(i + 1) % SPEED_LIMIT_PRESETS.size]
+}
+
+/** The speed-limit row's label ("No limit" / "1 MB/s" / ...). */
+private fun speedLimitLabel(limitBps: Long?): String = when (limitBps) {
+    null -> "No limit"
+    1_048_576L -> "1 MB/s"
+    5_242_880L -> "5 MB/s"
+    10_485_760L -> "10 MB/s"
+    else -> "${limitBps / 1_048_576} MB/s"
 }
 
 /** One chip in the editor's folder / parts rows. */

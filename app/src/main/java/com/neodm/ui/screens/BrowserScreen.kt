@@ -5,20 +5,18 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.snapping.SnapPosition
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,31 +31,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.neodm.ui.components.*
 import com.neodm.ui.model.CloudflareIssueInfo
-import com.neodm.ui.model.Download
 import com.neodm.ui.model.HideElementConfirmInfo
 import com.neodm.ui.model.NavTab
 import com.neodm.ui.model.NeoState
-import com.neodm.ui.model.SubPage
-import com.neodm.ui.model.hostOf
+import com.neodm.ui.model.SearchEngines
 import com.neodm.ui.theme.Neo
-import kotlinx.coroutines.delay
 
 /**
  * THE browser screen (spec 016, §3 — one persistent screen, the 1DM
@@ -113,28 +113,40 @@ fun BrowserScreen(
     }
 
     Column(Modifier.fillMaxSize().background(if (incognitoNtp) c.panel else c.bg)) {
-        if (isPage) BrowserToolbar(state, isPage) else NtpTopRow(state, incognitoNtp)
+        // F-19: the find bar REPLACES the toolbar while it is open
+        // (Chrome's behaviour) instead of stacking under it — at
+        // most one slim progress strip + one row ever sit under the
+        // bar.
+        if (state.findBarOpen) FindBar(state)
+        else if (isPage) BrowserToolbar(state, isPage)
+        else NtpTopRow(state, incognitoNtp)
         if (state.pageProgress > 0f) {
             Box(Modifier.fillMaxWidth(state.pageProgress.coerceIn(0f, 1f)).height(3.dp).background(c.pri))
         }
-        // A blob download in progress (spec 021 A-17): a determinate
-        // row under the toolbar — phase + filename + percent + bar.
-        state.blobDownloadProgress?.let { progress ->
-            BlobDownloadProgressRow(progress)
-        }
-        // An engine download in progress (spec 021 B-11): the same
-        // slot shows the most recently started running download —
-        // name + percent + bar — and tapping it opens Downloads.
-        state.activeDownload?.let { download ->
-            ActiveDownloadProgressRow(
-                download = download,
-                activeCount = state.activeDownloadCount,
-                onOpen = { state.go(NavTab.Downloads) },
+        // F-19: ONE row under the toolbar, ever. The blob row and
+        // the engine row are the same component with a different
+        // label — a blob in progress wins the slot, otherwise the
+        // most recently started running engine download shows.
+        val blob = state.blobDownloadProgress
+        if (blob != null) {
+            DownloadProgressRow(
+                label = if (blob.filename.isBlank()) blob.phase else "${blob.phase} ${blob.filename}",
+                percent = blob.percent,
+                onOpen = null,
             )
+        } else {
+            state.activeDownload?.let { download ->
+                val activeCount = state.activeDownloadCount
+                DownloadProgressRow(
+                    label = buildString {
+                        append("Downloading ${download.name}")
+                        if (activeCount > 1) append(" · $activeCount downloading")
+                    },
+                    percent = download.progress.toInt(),
+                    onOpen = { state.go(NavTab.Downloads) },
+                )
+            }
         }
-        // Find in page: the Chrome-style find bar sits directly
-        // under the toolbar while it is open.
-        if (state.findBarOpen) FindBar(state)
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (isPage) {
                 pageContent(state.pageUrl ?: "")
@@ -232,9 +244,11 @@ fun BrowserScreen(
 
 /**
  * The NTP top row (spec 018 §1.1 — Chrome's new-tab top row, no
- * omnibox here): Home, the profile avatar ("N"), the tab count (a
- * rounded square with the number only), the overflow menu. On the
- * incognito NTP (spec 021 A-08) the row is dark with light icons.
+ * omnibox here): Home, the tab count (a rounded square with the
+ * number only), the overflow menu. The "N" avatar is gone (round-1
+ * simplification, F-14): it promised an account that does not exist.
+ * On the incognito NTP (spec 021 A-08) the row is dark with light
+ * icons.
  */
 @Composable
 private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
@@ -247,11 +261,6 @@ private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
     ) {
         IconBtn(NeoIcon.Home, "Home", onClick = { state.goHome() }, tint = iconTint)
         Spacer(Modifier.weight(1f))
-        Box(
-            Modifier.size(36.dp).background(Neo.colors.pri, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) { Text("N", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-        Spacer(Modifier.width(12.dp))
         TabCountButton(state)
         Spacer(Modifier.width(6.dp))
         IconBtn(NeoIcon.Dots, "Browser menu", onClick = { state.menuOpen = true }, tint = iconTint)
@@ -259,10 +268,15 @@ private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
 }
 
 /**
- * The one toolbar, page state only (spec 016, §3): Home + Back /
- * Forward (only when the current tab can move) + the omnibox + the
- * tab count + Menu. The "N" is NOT here — the toolbar is too narrow
- * for Home + Back + Forward + omnibox + N + Tabs + Menu at once.
+ * The one toolbar, page state only (spec 016, §3): Back (only when
+ * the current tab can go back) + the omnibox + the tab count + Menu.
+ * Round-1 simplification (F-01): Home and Forward are gone from the
+ * toolbar entirely — Home is reached via a new tab / the tab
+ * switcher / the NTP, Forward via Back long-press (the back/forward
+ * history menu). Four controls, nothing else, and the omnibox keeps
+ * a guaranteed minimum width so the field can never starve to ~0 px
+ * again (sim run 5 S07): at 320dp with Back showing it measures
+ * ≈168dp, at 360dp ≈208dp.
  */
 @Composable
 private fun BrowserToolbar(state: NeoState, isPage: Boolean) {
@@ -277,19 +291,10 @@ private fun BrowserToolbar(state: NeoState, isPage: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        // Sim run 5 S07: on narrow widths (< 360 dp) the page
-        // toolbar drops Home — Home + Back + TabCount + Menu left
-        // only 126 dp for the omnibox, and lock + shield inside the
-        // pill starved the field to 0 px. Home stays on >= 360 dp
-        // widths and on the NTP top row (which has no omnibox).
-        val narrow = LocalConfiguration.current.screenWidthDp < 360
-        if (!(isPage && narrow)) {
-            IconBtn(NeoIcon.Home, "Home", onClick = { state.goHome() })
-        }
-        // Back / Forward appear only when the current tab can move
-        // that way — on a fresh page there is nothing to go back to,
-        // and the omnibox keeps its room. Long-press opens the
-        // tab's back/forward history (Chrome's history menu).
+        // Back appears only when the current tab can go back — on a
+        // fresh page there is nothing to go back to, and the
+        // omnibox keeps its room. Long-press opens the tab's
+        // back/forward history (Chrome's history menu).
         if (isPage && state.canGoBack) {
             Box(
                 Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
@@ -300,17 +305,10 @@ private fun BrowserToolbar(state: NeoState, isPage: Boolean) {
                 contentAlignment = Alignment.Center,
             ) { Ico(NeoIcon.Back, description = "Back") }
         }
-        if (isPage && state.canGoForward) {
-            Box(
-                Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
-                    .combinedClickable(
-                        onClick = { state.goForward() },
-                        onLongClick = { state.openBackForwardMenu() },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) { Ico(NeoIcon.Forward, description = "Forward") }
-        }
-        OmniboxBar(state, showLock = isPage, modifier = Modifier.weight(1f))
+        // F-01: the omnibox is the one control that must never
+        // shrink to zero — weight(1f) for the share of the row, plus
+        // a hard 48dp floor so a future control can never starve it.
+        OmniboxBar(state, showLock = isPage, modifier = Modifier.weight(1f).widthIn(min = 48.dp))
         TabCountButton(state)
         IconBtn(NeoIcon.Dots, "Browser menu", onClick = { state.menuOpen = true })
     }
@@ -352,11 +350,10 @@ private fun TabCountButton(state: NeoState) {
 }
 
 /**
- * The home content (spec 018 §1 — Chrome's NTP in the NeoDM theme):
- * a modest logo, ONE hero omnibox, the "Incognito" pill, shortcuts
- * with real favicons, and the Discover feed (recent history). No
- * "Page grabber" pill — Chrome has none; the grabber stays in the
- * overflow menu and in the media-capture flow.
+ * The home content (round-1 simplification, F-04 — the NTP in the
+ * NeoDM theme): the logo, ONE 52dp search bar, and exactly 4
+ * shortcuts — nothing else. No Discover feed, no scrolling shortcut
+ * carousel, no Incognito pill. The incognito NTP below is unchanged.
  */
 @Composable
 private fun BrowserHomeContent(state: NeoState, incognito: Boolean = false) {
@@ -398,325 +395,218 @@ private fun BrowserHomeContent(state: NeoState, incognito: Boolean = false) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 30.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Modest, Chrome-proportioned wordmark — not the old
-            // 56sp giant with 64dp of top padding.
-            NeoLogo(
-                34.sp, (-1.2).sp,
-                Modifier.fillMaxWidth().padding(top = 48.dp, bottom = 24.dp),
-            )
-            // The hero omnibox (the same live OmniboxBar as the
-            // toolbar — typing here navigates the current tab in
-            // place, exactly like the toolbar's).
-            OmniboxBar(state)
-            Row(
-                Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Pill("Incognito", NeoIcon.Ghost, Modifier.weight(1f)) { state.openIncognitoTab() }
-            }
-            ShortcutRow(state)
-            DiscoverFeed(state)
-        }
-    }
-}
-
-@Composable
-fun NeoLogo(size: TextUnit, spacing: TextUnit, modifier: Modifier = Modifier) {
-    val pri = Neo.colors.pri
-    Text(
-        buildAnnotatedString {
-            append("neo")
-            withStyle(SpanStyle(color = pri)) { append("DM") }
-        },
-        modifier, fontSize = size, fontWeight = FontWeight.ExtraBold,
-        letterSpacing = spacing, textAlign = TextAlign.Center, maxLines = 1,
-    )
-}
-
-@Composable
-private fun Pill(text: String, icon: NeoIcon, modifier: Modifier, onClick: () -> Unit) {
-    Row(
-        modifier.height(56.dp).clip(CircleShape).background(Neo.colors.tone2).clickable(onClick = onClick),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Ico(icon)
-        Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
-    }
-}
-
-/**
- * Shortcut row (spec 013, Phase A; favicons per spec 018 §1.5): the
- * built-in shortcuts ([ShortcutUrls]) plus the user's custom
- * shortcuts ([NeoState.allShortcuts]), with a real "Add" tile that
- * opens the shortcut editor. Each tile shows the page's real favicon
- * (resolved lazily through the host — [NeoState.requestUrlFavicon]);
- * the first-letter circle is only the while-loading fallback, never
- * a substitute for a known favicon. Spec 023 (B-06): the fallback
- * is a deliberate ink tile with a cream letter — the old pale-peach
- * tone + orange letter read as washed-out and unfinished while the
- * favicons were still loading. Long-press a custom tile to
- * remove it (built-ins are never removable). The trailing spacer
- * inside the horizontal scroll is the cut-off fix — the last tile
- * used to be clipped at the right edge because the scrollable row
- * had no end padding.
- */
-@Composable
-private fun ShortcutRow(state: NeoState) {
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Neo.colors.card)
-            .padding(top = 18.dp, bottom = 14.dp),
-    ) {
-        // Four tiles exactly fill the row (spec 021 C-03): the row
-        // spans the card edge to edge — the scrollable Row takes the
-        // full maxWidth, the Box's side padding only offsets it — so
-        // four tiles at a quarter of maxWidth are whole and the
-        // fifth starts exactly at the row's right edge, fully hidden
-        // at rest instead of peeking in. The old 24% width left the
-        // fifth tile ("SourceForge", "S…") as a sliver at the right
-        // edge on the owner's phone (Beta.2). The tile's own circle
-        // is centred with ~5dp margins, so edge-to-edge tiles still
-        // read as padded.
-        // CI-fix-31 (UI-7): the row is a LazyRow with a snap-to-start
-        // fling — a free-scrolling Row can rest mid-tile after a
-        // swipe (run 5, flow 07: the LEFT swipe on F-Droid left the
-        // row ~7–13px off, so the SourceForge circle and its "S…"
-        // label were clipped at the card's left edge). Snapping to
-        // the tile start means the row always rests with a tile
-        // flush at the left edge, never half a tile. There is
-        // deliberately NO end spacer: with the old 6dp spacer the max
-        // scroll (286) missed the tile grid, so a swipe to the end
-        // could rest 3–6px off a tile start; without it the max
-        // scroll is exactly a tile start (280) and the last tile is
-        // still fully visible, flush at the row's right edge.
-        val itemWidth = maxWidth / 4
-        val shortcuts = state.allShortcuts()
-        val listState = rememberLazyListState()
-        // CI-fix-31 (UI-7): snap to a tile start whenever scrolling
-        // settles. The snap fling only snaps after a FLING, so a slow
-        // drag + release left the row mid-tile (run 6: 3px off after
-        // two swipes, no fling to trigger the snap). Key the effect on
-        // the scroll offset itself (a snapshotFlow + debounce never
-        // fired in tests — the offset changes were coalesced past);
-        // once the offset has been still for 100ms, snap to the
-        // nearest tile start. A snap the fling already landed needs
-        // nothing. The snap is instant (scrollToItem): the correction
-        // is at most half a tile, and an animation here can stall
-        // behind the fling's own snap in tests.
-        val firstOffset = listState.firstVisibleItemScrollOffset
-        val firstIndex = listState.firstVisibleItemIndex
-        LaunchedEffect(firstOffset, firstIndex) {
-            if (firstOffset != 0) {
-                delay(100)
-                // Re-read: the offset may have moved on while waiting.
-                val offset = listState.firstVisibleItemScrollOffset
-                val index = listState.firstVisibleItemIndex
-                val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-                if (offset != 0 && first != null) {
-                    val target = if (offset * 2 > first.size) index + 1 else index
-                    listState.scrollToItem(target.coerceIn(0, shortcuts.size))
-                }
-            }
-        }
-        LazyRow(
-            state = listState,
-            flingBehavior = rememberSnapFlingBehavior(listState, SnapPosition.Start),
-            modifier = Modifier.testTag("shortcutRow"),
-        ) {
-            items(shortcuts, key = { (_, url) -> url }) { (name, url) ->
-                val isCustom = state.customShortcuts.any { it.name == name }
-                LaunchedEffect(url) { state.requestUrlFavicon(url, name) }
-                val favicon = state.urlFavicons[url]
-                Column(
-                    Modifier.width(itemWidth).clip(RoundedCornerShape(16.dp))
-                        .combinedClickable(
-                            onClick = { state.openUrl(url) },
-                            onLongClick = {
-                                if (isCustom) state.removeCustomShortcut(name)
-                            },
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        Modifier.size(56.dp).clip(CircleShape).background(Neo.colors.panel),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (favicon != null) {
-                            Image(
-                                favicon, contentDescription = null,
-                                modifier = Modifier.size(56.dp).clip(CircleShape),
-                            )
-                        } else {
-                            Text(
-                                name.take(1), color = Neo.colors.onPanel, fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                    // CI-fix-32 (UI-8): long names step the label down
-                    // instead of ellipsizing — "SourceForge" (11 chars)
-                    // never showed in full at 12sp on a 320dp screen
-                    // (tile ≈70dp, the name needs ≈77dp), so it read
-                    // "SourceFor…". Over 9 chars the label drops to
-                    // 10.5sp, which fits 11 chars in the tile; the
-                    // ellipsis stays as the fallback for arbitrarily
-                    // long custom names. (Material 3: keep the label
-                    // legible — never below ~10sp for a tile label.)
-                    val labelSize = if (name.length > 9) 10.5.sp else 12.sp
-                    Text(name, fontSize = labelSize, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            // The real "Add" tile (opens the shortcut editor).
-            item(key = "add-shortcut") {
-                Column(
-                    Modifier.width(itemWidth).clip(RoundedCornerShape(16.dp))
-                        .clickable { state.shortcutEditorOpen = true },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        Modifier.size(56.dp).background(Neo.colors.tone, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("+", color = Neo.colors.pri, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Text("Add", fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                }
-            }
+            // Round-1 simplification (F-04): logo + one search bar +
+            // exactly 4 shortcuts, nothing else. No Discover feed, no
+            // scrolling shortcut carousel + snap logic, no Incognito
+            // pill — history lives in the History screen, incognito
+            // in the menu + tab switcher.
+            NtpLogo(Modifier.fillMaxWidth().padding(top = 48.dp))
+            NtpSearchBar(state, Modifier.fillMaxWidth().padding(top = 30.dp))
+            NtpShortcuts(state, Modifier.fillMaxWidth().padding(top = 30.dp))
         }
     }
 }
 
 /**
- * Discover feed (spec 018 §1.6 — the most recent history pages,
- * newest first). While the persisted history is still loading, the
- * card shows Chrome's loading spinner; with no history it shows an
- * honest empty state — never a fake/mocked feed. Tapping an item
- * opens it in the current tab.
+ * The NTP logo (round-1 simplification, F-04): the orange "N" mark +
+ * the "NeoDM" wordmark + the "Browser & download manager" tagline,
+ * centred. The mark is the logo — not an account avatar (F-14).
  */
 @Composable
-private fun DiscoverFeed(state: NeoState) {
+private fun NtpLogo(modifier: Modifier = Modifier) {
     val c = Neo.colors
-    Box(
-        Modifier.fillMaxWidth().padding(top = 20.dp)
-            .clip(RoundedCornerShape(28.dp)).background(c.card)
-            .padding(vertical = 8.dp),
-    ) {
-        if (!state.historyLoaded) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Box(
-                Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(c.pri),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(color = c.pri, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+                Text(
+                    "N", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold,
+                )
             }
-        } else if (state.history.isEmpty()) {
             Text(
-                "No recent pages yet", color = c.mute, fontSize = 14.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                buildAnnotatedString {
+                    append("Neo")
+                    withStyle(SpanStyle(color = c.pri)) { append("DM") }
+                },
+                fontSize = 27.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp,
+                maxLines = 1,
             )
-        } else {
-            Column {
-                state.history.take(8).forEach { entry ->
-                    key(entry.url) {
-                        LaunchedEffect(entry.url) { state.requestUrlFavicon(entry.url, entry.title) }
-                        val favicon = state.urlFavicons[entry.url]
-                        Row(
-                            Modifier.fillMaxWidth().clickable { state.openUrl(entry.url) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            if (favicon != null) {
-                                Image(
-                                    favicon, contentDescription = null,
-                                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
-                                )
-                            } else {
-                                Box(
-                                    Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
-                                        .background(c.tone),
-                                    contentAlignment = Alignment.Center,
-                                ) { Ico(NeoIcon.History, size = 20.dp, tint = c.mute) }
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    entry.title.ifBlank { entry.url }, color = c.ink, fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    hostOf(entry.url) ?: entry.url, color = c.mute, fontSize = 12.sp,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
+        }
+        Text(
+            "Browser & download manager", color = c.mute, fontSize = 13.sp,
+            modifier = Modifier.padding(top = 7.dp),
+        )
+    }
+}
+
+/**
+ * The NTP search bar (round-1 simplification, F-04): ONE 52dp bar —
+ * a search icon, the field ("Search or enter URL"), and the orange
+ * circular Go arrow. Typing here navigates the current tab in place,
+ * exactly like the toolbar's omnibox; Go (or the keyboard Go key)
+ * resolves the input with [SearchEngines.resolveInput] (a URL loads
+ * directly, other text searches with the configured engine). No
+ * suggestions dropdown here — the page toolbar's omnibox keeps the
+ * full suggestion experience.
+ */
+@Composable
+private fun NtpSearchBar(state: NeoState, modifier: Modifier = Modifier) {
+    val c = Neo.colors
+    var query by rememberSaveable { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    fun submit() {
+        val input = query.trim()
+        if (input.isEmpty()) return
+        focusManager.clearFocus()
+        state.openUrl(SearchEngines.resolveInput(state.searchEngineId, input))
+    }
+    Row(
+        modifier.height(52.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(c.card)
+            .border(1.dp, c.line, CircleShape)
+            .padding(start = 18.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Ico(NeoIcon.Search, size = 19.dp, tint = c.mute, description = null)
+        BasicTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            textStyle = TextStyle(color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium),
+            cursorBrush = SolidColor(c.pri),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Uri,
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Go,
+            ),
+            keyboardActions = KeyboardActions(onGo = { submit() }),
+            modifier = Modifier.weight(1f).testTag("ntpSearchBar"),
+            decorationBox = { inner ->
+                if (query.isBlank()) {
+                    Text(
+                        "Search or enter URL", color = c.mute, fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                inner()
+            },
+        )
+        Box(
+            Modifier.size(38.dp).clip(CircleShape).background(c.pri)
+                .clickable(onClick = { submit() }),
+            contentAlignment = Alignment.Center,
+        ) {
+            Ico(NeoIcon.Forward, size = 18.dp, tint = Color.White, description = "Go")
+        }
+    }
+}
+
+/**
+ * The NTP shortcuts (round-1 simplification, F-04): exactly 4, in
+ * one static row — no scroll, no snap-to-tile logic, no "Add" tile.
+ * YouTube, GitHub and Wikipedia show their real favicon (resolved
+ * lazily through the host — [NeoState.requestUrlFavicon]); the
+ * first-letter tile is only the while-loading fallback, never a
+ * substitute for a known favicon (spec 023 B-06: a deliberate ink
+ * tile with a cream letter). Downloads opens the Downloads tab.
+ */
+@Composable
+private fun NtpShortcuts(state: NeoState, modifier: Modifier = Modifier) {
+    Row(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        NtpShortcutTile(
+            name = "YouTube", url = "https://www.youtube.com", state = state,
+            modifier = Modifier.weight(1f),
+        )
+        NtpShortcutTile(
+            name = "GitHub", url = "https://github.com", state = state,
+            modifier = Modifier.weight(1f),
+        )
+        NtpShortcutTile(
+            name = "Wikipedia", url = "https://www.wikipedia.org", state = state,
+            modifier = Modifier.weight(1f),
+        )
+        Column(
+            Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                .clickable { state.go(NavTab.Downloads) }
+                .padding(vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier.size(50.dp).clip(RoundedCornerShape(17.dp)).background(Neo.colors.card)
+                    .border(1.dp, Neo.colors.line, RoundedCornerShape(17.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Ico(NeoIcon.Down, size = 22.dp, tint = Neo.colors.pri, description = null)
+            }
+            Text("Downloads", fontSize = 11.5.sp, color = Neo.colors.mute, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun NtpShortcutTile(name: String, url: String, state: NeoState, modifier: Modifier = Modifier) {
+    LaunchedEffect(url) { state.requestUrlFavicon(url, name) }
+    val favicon = state.urlFavicons[url]
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp))
+            .clickable { state.openUrl(url) }
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier.size(50.dp).clip(RoundedCornerShape(17.dp)).background(Neo.colors.card)
+                .border(1.dp, Neo.colors.line, RoundedCornerShape(17.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (favicon != null) {
+                Image(
+                    favicon, contentDescription = null,
+                    modifier = Modifier.size(50.dp).clip(RoundedCornerShape(17.dp)),
+                )
+            } else {
+                Box(
+                    Modifier.fillMaxSize().background(Neo.colors.panel),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        name.take(1), color = Neo.colors.onPanel, fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
         }
+        Text(name, fontSize = 11.5.sp, color = Neo.colors.mute, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
 /**
- * A blob download's determinate progress (spec 021 A-17): phase +
- * filename + percent over a thin bar, under the toolbar. The old
- * behaviour reported progress into the void — the user saw nothing
- * until the "Saved" toast (or an OOM).
+ * The one download-progress row under the toolbar (round-1
+ * simplification, F-19): the blob row (spec 021 A-17) and the engine
+ * row (spec 021 B-11) are the SAME component with a different label
+ * — phase + filename + percent over a thin bar. The caller picks
+ * which label fills the single slot. [onOpen] is null for a blob
+ * (not tappable); the engine row opens Downloads on tap (Chrome's
+ * download bubble, NeoDM's row shape).
  */
 @Composable
-private fun BlobDownloadProgressRow(progress: com.neodm.ui.model.BlobDownloadProgress) {
+private fun DownloadProgressRow(label: String, percent: Int, onOpen: (() -> Unit)?) {
     val c = Neo.colors
-    val label = if (progress.filename.isBlank()) progress.phase else "${progress.phase} ${progress.filename}"
     Column(
         Modifier.fillMaxWidth().background(c.tone)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                label, color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            )
-            Text(
-                "${progress.percent}%", color = c.mute, fontSize = 13.sp,
-                fontWeight = FontWeight.Medium, maxLines = 1,
-            )
-        }
-        Box(
-            Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
-                .background(c.line),
-        ) {
-            Box(
-                Modifier.fillMaxWidth((progress.percent / 100f).coerceIn(0f, 1f))
-                    .height(4.dp).background(c.pri),
-            )
-        }
-    }
-}
-
-/**
- * An engine download's determinate progress (spec 021 B-11): the
- * most recently started running download — name + percent over a
- * thin bar, under the toolbar, in the same slot as the blob row.
- * Tapping it opens Downloads (Chrome's download bubble, NeoDM's
- * row shape). When more than one download is running, the label
- * says how many — the row always shows the newest one.
- */
-@Composable
-private fun ActiveDownloadProgressRow(download: Download, activeCount: Int, onOpen: () -> Unit) {
-    val c = Neo.colors
-    val label = buildString {
-        append("Downloading ${download.name}")
-        if (activeCount > 1) append(" · $activeCount downloading")
-    }
-    Column(
-        Modifier.fillMaxWidth().background(c.tone)
-            .clickable(onClick = onOpen)
+            .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier)
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         Row(
@@ -730,7 +620,7 @@ private fun ActiveDownloadProgressRow(download: Download, activeCount: Int, onOp
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
             Text(
-                "${download.progress.toInt()}%", color = c.mute, fontSize = 13.sp,
+                "$percent%", color = c.mute, fontSize = 13.sp,
                 fontWeight = FontWeight.Medium, maxLines = 1,
             )
         }
@@ -739,7 +629,7 @@ private fun ActiveDownloadProgressRow(download: Download, activeCount: Int, onOp
                 .background(c.line),
         ) {
             Box(
-                Modifier.fillMaxWidth((download.progress / 100f).coerceIn(0f, 1f))
+                Modifier.fillMaxWidth((percent / 100f).coerceIn(0f, 1f))
                     .height(4.dp).background(c.pri),
             )
         }

@@ -485,7 +485,17 @@ class PlaylistDownloader(
                     null
                 }
                 val plain = decryptStream(conn, keyUri, keyIvHex, row)
-                    ?: return SegmentRunOutcome.Failed("DECRYPT_FAILED")
+                    ?: return when {
+                        // B-6: a key fetch cancelled by a pause (or a
+                        // cancel / network park) lands as that user
+                        // decision — the same precedence classifyOpenFailure
+                        // gives a cancelled segment open — never as a
+                        // DECRYPT_FAILED on a download the user paused.
+                        host.isCancelled(row.id) -> SegmentRunOutcome.Cancelled
+                        host.isPaused(row.id) -> SegmentRunOutcome.Paused()
+                        host.isNetworkWait(row.id) -> SegmentRunOutcome.NetworkWait
+                        else -> SegmentRunOutcome.Failed("DECRYPT_FAILED")
+                    }
                 // A Content-Length, when the server sends one, is the
                 // integrity check for a segment: a body that ends early
                 // is a truncated segment, retried — never silently
@@ -578,7 +588,15 @@ class PlaylistDownloader(
         row: DownloadEntity,
     ): java.io.InputStream? {
         if (keyUri == null) return conn.body
-        val key = source.fetchKey(keyUri, row) ?: return null
+        // B-6: the key fetch registers its pre-open attempt with the
+        // engine (the run-5 pendingCall wiring, like the segment open
+        // in fetchSegmentOnce) — a pause during a stalled key fetch
+        // cancels it immediately instead of waiting for the response.
+        val key = try {
+            source.fetchKey(keyUri, row, onAttemptStarted = { host.registerOpenAttempt(row.id, it) })
+        } finally {
+            host.registerOpenAttempt(row.id, null)
+        } ?: return null
         if (key.size != 16) return null
         // The manifest IV wins; when the manifest states none, the
         // stored IV from the HLS key list (UX-28) is the fallback —

@@ -1,8 +1,11 @@
 package com.neodm.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -16,7 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -54,22 +59,23 @@ import com.dreamsofts.neodm.neo.FulgurisBrowserHost
 import com.neodm.ui.components.IconBtn
 import com.neodm.ui.components.Ico
 import com.neodm.ui.components.NeoIcon
+import com.neodm.ui.components.mono
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.theme.Neo
 import kotlinx.coroutines.launch
 
 /**
- * The Grabber (spec 025 Batch F, §6 + UX-24/25/26/28/29/30).
+ * The Grabber (spec 025 Batch F, §6 + UX-24/25/26/28/29/30;
+ * round 1 slim: first paint is search + list + Download only).
  *
  * The media the sniffer found on the current page — video, audio,
- * playlists (HLS/DASH), and files — with multi-select, select-all,
- * sort, filename search, size/duration filters, "Refresh links",
- * export-selected, and a per-item Download. Multi-link (UX-24) and
- * multi-post (UX-25) download the selection through the editor's
- * Start path; the Facebook section (UX-26) lists this page's
- * Facebook videos; the HLS keys section (UX-28) manages the AES
- * keys the downloader uses for encrypted playlists; recursion
- * (UX-29) and the thread count (UX-30) size the refresh.
+ * playlists (HLS/DASH), and files — with multi-select, a filename
+ * search, and one full-width Download button at the bottom that
+ * downloads the selection through the multi-link path. Tapping a
+ * row toggles its selection; long-press also selects. Behind ONE
+ * "Advanced" button: size/duration filters, recursion + thread
+ * steppers, sort, HLS keys, MEGA/Facebook, refresh/export,
+ * select-all, and the multi-link / multi-post options dialogs.
  *
  * OUR design language (cream card, ink text, orange primary) —
  * the 1DM flow (list + select + download), not 1DM's layout.
@@ -89,7 +95,7 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(GrabberSort.NAME_ASC) }
     var filter by remember { mutableStateOf(GrabberFilterInfo()) }
-    var showFilters by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var showMultiLink by remember { mutableStateOf(false) }
@@ -131,8 +137,15 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
     } else {
         host.grabber.search(tabId, query).filter { filter.matches(it) }
     }
-    val selected = displayed.filter { it.selected }
-    val selectedSize = selected.sumOf { it.sizeBytes ?: 0L }
+    // The selection the Download button acts on: the repository's
+    // whole selection (not just the search-filtered rows), so the
+    // button's label and its action can never disagree.
+    val allSelected: List<RemoteFile> = if (tabId == null) {
+        emptyList()
+    } else {
+        host.grabber.getSelectedItems(tabId)
+    }
+    val allSelectedSize = allSelected.sumOf { it.sizeBytes ?: 0L }
     val filterError = filter.errorMessage()
 
     Column(
@@ -145,79 +158,60 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.foundation.layout.Box(
-                    Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(c.pri),
-                    contentAlignment = Alignment.Center,
-                ) { Ico(NeoIcon.Down, tint = Color.White, description = "Grabber") }
-                Column(Modifier.padding(start = 12.dp)) {
-                    Text(
-                        "Grabber",
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (pageUrl != null) {
-                        Text(
-                            pageUrl,
-                            fontSize = 12.sp,
-                            color = c.mute,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(
+                    "Grabbed from page",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${displayed.size} found",
+                    style = mono(12f, c.mute),
+                    maxLines = 1,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
             IconBtn(NeoIcon.Close, "Close Grabber", onClick = { state.closeGrabber() })
         }
         Spacer(Modifier.height(12.dp))
 
-        // Search + sort.
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
+        // Search: one 48 px field, live-filters the rows by filename.
+        Row(
+            Modifier.fillMaxWidth().height(48.dp)
+                .clip(RoundedCornerShape(14.dp)).background(c.card)
+                .border(1.dp, c.line, RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Ico(NeoIcon.Search, size = 18.dp, tint = c.mute, description = "Search")
+            BasicTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search by filename…", color = c.mute) },
                 singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.size(8.dp))
-            androidx.compose.foundation.layout.Box {
-                OutlinedButton(onClick = { sortMenuOpen = true }) {
-                    Text(sort.label, color = c.pri, fontSize = 13.sp)
-                }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                    GrabberSort.entries.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.label) },
-                            onClick = {
-                                sort = option
-                                if (tabId != null) host.grabber.sortList(tabId, option)
-                                sortMenuOpen = false
-                                tick++
-                            },
-                        )
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+                decorationBox = { innerTextField ->
+                    androidx.compose.foundation.layout.Box {
+                        if (query.isEmpty()) {
+                            Text("Filter files on this page", color = c.mute, fontSize = 14.sp)
+                        }
+                        innerTextField()
                     }
-                }
-            }
+                },
+            )
         }
         Spacer(Modifier.height(8.dp))
 
-        // Filters (UX-30's thread count + UX-29's recursion live here too).
+        // Advanced: the one door to everything else (filters,
+        // recursion + threads, sort, HLS keys, MEGA/Facebook,
+        // refresh/export, select-all, download options).
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { showFilters = !showFilters }) {
-                Text(if (showFilters) "Hide filters" else "Filters", color = c.pri)
-            }
-            // Sim run 2 (S10): the HLS-keys action lives here now, not
-            // in the Actions row — three OutlinedButtons do not fit
-            // 320 px, so the third wrapped into a 24 px-wide, 152 px-
-            // tall sliver and pushed the Select-all row + empty-state
-            // text under the keyboard. A TextButton here keeps it one
-            // tap away on any width, next to the other panel opener.
-            TextButton(onClick = { showHlsKeys = true }) {
-                Text("HLS keys", color = c.pri)
+            TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                Text(if (showAdvanced) "Hide advanced" else "Advanced", color = c.pri)
             }
             Text(
-                "${selected.size} selected" + if (selected.isNotEmpty()) " · ${formatBytes(selectedSize)}" else "",
+                "${allSelected.size} selected" + if (allSelected.isNotEmpty()) " · ${formatBytes(allSelectedSize)}" else "",
                 fontSize = 13.sp,
                 color = c.mute,
                 maxLines = 1,
@@ -226,7 +220,7 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
                 modifier = Modifier.weight(1f, fill = false),
             )
         }
-        if (showFilters) {
+        if (showAdvanced) {
             GrabberFilterFields(
                 filter = filter,
                 onFilterChange = { filter = it },
@@ -237,67 +231,108 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
                 onThreadCountChange = { host.grabber.threadCount = it },
             )
             Spacer(Modifier.height(8.dp))
-        }
-        if (filterError != null) {
-            Text(filterError, color = c.pri, fontSize = 13.sp)
-            Spacer(Modifier.height(4.dp))
-        }
-
-        // Actions. A FlowRow, not a Row: Refresh + Export (+ MEGA on
-        // a MEGA page) do not fit 320 px in one line — a Row squeezes
-        // the last button into a vertical sliver and inflates the row
-        // to 152 px, pushing the Select-all row and the empty-state
-        // text under the keyboard (sim run 2, S10). The FlowRow wraps
-        // the overflow onto a second line; on wider screens all the
-        // buttons stay on one line. HLS keys lives in the Filters row
-        // above (same reason) so the Actions row is one line at 320 px.
-        FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = {
-                    if (tabId == null) return@OutlinedButton
-                    refreshing = true
-                    host.refreshGrabberLinks { refreshing = false; tick++ }
-                },
-                enabled = !refreshing,
-            ) { Text(if (refreshing) "Refreshing…" else "Refresh links", color = c.pri, fontSize = 13.sp) }
-            OutlinedButton(
-                onClick = {
-                    if (tabId == null) return@OutlinedButton
-                    val exported = host.grabber.exportSelected(tabId)
-                    if (exported.isEmpty()) state.toast("Nothing selected to export")
-                    else host.copyText(exported)
-                },
-            ) { Text("Export", color = c.pri, fontSize = 13.sp) }
-            // Spec 025 Batch G1 (UX-27): the MEGA dialog — the token
-            // entry + this page's MEGA links (only on a MEGA page).
-            if (pageUrl != null && MegaSource.isMegaPage(pageUrl)) {
-                OutlinedButton(onClick = { showMega = true }) {
-                    Text("MEGA", color = c.pri, fontSize = 13.sp)
+            if (filterError != null) {
+                Text(filterError, color = c.pri, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+            }
+            // Sort.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Sort", fontSize = 13.sp, color = c.mute)
+                Spacer(Modifier.weight(1f))
+                androidx.compose.foundation.layout.Box {
+                    OutlinedButton(onClick = { sortMenuOpen = true }) {
+                        Text(sort.label, color = c.pri, fontSize = 13.sp)
+                    }
+                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                        GrabberSort.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    sort = option
+                                    if (tabId != null) host.grabber.sortList(tabId, option)
+                                    sortMenuOpen = false
+                                    tick++
+                                },
+                            )
+                        }
+                    }
                 }
             }
-        }
-        Spacer(Modifier.height(8.dp))
-
-        // Select-all.
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(
-                checked = displayed.isNotEmpty() && displayed.all { it.selected },
-                onCheckedChange = { checked ->
-                    if (tabId != null) {
-                        host.grabber.selectAll(tabId, checked)
-                        tick++
-                    }
-                },
-            )
-            Text("Select all (${displayed.size})", fontSize = 14.sp)
-            Spacer(Modifier.weight(1f))
-            if (pageUrl != null && FacebookSource.isFacebookPage(pageUrl)) {
-                Text("Facebook", fontSize = 12.sp, color = c.mute)
+            Spacer(Modifier.height(8.dp))
+            // HLS keys.
+            // Sim run 2 (S10): the HLS-keys action is a TextButton
+            // here, not a third OutlinedButton in a row — three
+            // OutlinedButtons do not fit 320 px, so the third
+            // wrapped into a 24 px-wide, 152 px-tall sliver.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showHlsKeys = true }) {
+                    Text("HLS keys", color = c.pri)
+                }
+                Spacer(Modifier.weight(1f))
+                if (pageUrl != null && FacebookSource.isFacebookPage(pageUrl)) {
+                    Text("Facebook", fontSize = 12.sp, color = c.mute)
+                }
             }
+            // Refresh / Export / MEGA. A FlowRow, not a Row: the
+            // buttons do not fit 320 px in one line — a Row squeezes
+            // the last button into a vertical sliver (sim run 2,
+            // S10). The FlowRow wraps the overflow onto a second
+            // line; on wider screens all the buttons stay on one
+            // line.
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (tabId == null) return@OutlinedButton
+                        refreshing = true
+                        host.refreshGrabberLinks { refreshing = false; tick++ }
+                    },
+                    enabled = !refreshing,
+                ) { Text(if (refreshing) "Refreshing…" else "Refresh links", color = c.pri, fontSize = 13.sp) }
+                OutlinedButton(
+                    onClick = {
+                        if (tabId == null) return@OutlinedButton
+                        val exported = host.grabber.exportSelected(tabId)
+                        if (exported.isEmpty()) state.toast("Nothing selected to export")
+                        else host.copyText(exported)
+                    },
+                ) { Text("Export", color = c.pri, fontSize = 13.sp) }
+                // Spec 025 Batch G1 (UX-27): the MEGA dialog — the
+                // token entry + this page's MEGA links (only on a
+                // MEGA page).
+                if (pageUrl != null && MegaSource.isMegaPage(pageUrl)) {
+                    OutlinedButton(onClick = { showMega = true }) {
+                        Text("MEGA", color = c.pri, fontSize = 13.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            // Select-all.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = displayed.isNotEmpty() && displayed.all { it.selected },
+                    onCheckedChange = { checked ->
+                        if (tabId != null) {
+                            host.grabber.selectAll(tabId, checked)
+                            tick++
+                        }
+                    },
+                )
+                Text("Select all (${displayed.size})", fontSize = 14.sp)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { showMultiLink = true }) {
+                    Text("Download options…", color = c.pri)
+                }
+                if (pageUrl != null && FacebookSource.isFacebookPage(pageUrl)) {
+                    TextButton(onClick = { showMultiPost = true }) {
+                        Text("Download as post", color = c.pri)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
         }
 
         // The list.
@@ -305,7 +340,7 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
             Spacer(Modifier.height(24.dp))
             Text(
                 if (query.isNotBlank() || filterError != null) "Nothing matches these filters."
-                else "No media found on this page yet. Tap \"Refresh links\" to re-scan the page.",
+                else "No media found on this page yet. Open Advanced to refresh the links.",
                 color = c.mute,
                 fontSize = 14.sp,
             )
@@ -323,34 +358,54 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
                                 tick++
                             }
                         },
-                        onDownload = {
-                            downloadGrabberFile(state, host, file)
-                        },
                     )
                 }
             }
         }
 
-        // Multi-link / multi-post (UX-24/25) — the selection's download.
-        if (selected.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { showMultiLink = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = c.pri),
-                    modifier = Modifier.weight(1f),
-                ) { Text("Download ${selected.size} links", color = Color.White) }
-                OutlinedButton(
-                    onClick = { showMultiPost = true },
-                    modifier = Modifier.weight(1f),
-                ) { Text("Download as post", color = c.pri) }
-            }
+        // The Download button (round 1): one full-width orange
+        // button, always visible, that downloads the whole
+        // selection through the multi-link path with the standard
+        // defaults (parts 8, no speed limit, segmented, page title
+        // as the filename). The label re-counts live from the
+        // repository's selection; nothing selected → dimmed.
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = {
+                if (tabId == null) return@Button
+                val requests = host.grabber.multiLinkRequests(
+                    tabId = tabId,
+                    pageUrl = pageUrl ?: "",
+                    pageTitle = pageTitle,
+                    parts = 8,
+                    speedLimitBps = null,
+                    advanceMethod = AdvanceMethod.NORMAL,
+                    usePageTitle = true,
+                    referrer = pageUrl,
+                    userAgent = null,
+                    incognito = host.currentTab()?.isIncognito == true,
+                )
+                state.closeGrabber()
+                host.startGrabberDownloads(requests)
+            },
+            enabled = allSelected.isNotEmpty(),
+            colors = ButtonDefaults.buttonColors(containerColor = c.pri),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) {
+            Text(
+                if (allSelected.isEmpty()) "Select files to download"
+                else "Download ${allSelected.size} file${if (allSelected.size == 1) "" else "s"} · ${formatBytes(allSelectedSize)}",
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
+        Spacer(Modifier.height(8.dp))
     }
 
     if (showMultiLink && tabId != null) {
         GrabberMultiDialog(
-            title = "Download ${selected.size} links",
+            title = "Download ${allSelected.size} links",
             pageTitle = pageTitle,
             showWifiOnly = false,
             onDismiss = { showMultiLink = false },
@@ -459,45 +514,89 @@ fun formatDuration(durationMs: Long?): String {
     else "${seconds}s"
 }
 
-/** One Grabber row: checkbox + filename + kind/size/duration + Download. */
+/** One Grabber row (round 1): a circular tick + filename + mono
+ * size/quality meta + a mono format badge. A tap toggles the
+ * selection; long-press selects too (batch). The row's only
+ * action is the bottom Download button. */
 @Composable
 private fun GrabberRow(
     file: RemoteFile,
     onToggleSelected: () -> Unit,
-    onDownload: () -> Unit,
 ) {
     val c = Neo.colors
+    val selected = file.selected
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.card)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) Color(0xFFFFF9F4) else c.card)
+            .border(
+                1.5.dp,
+                if (selected) c.pri else c.line,
+                RoundedCornerShape(16.dp),
+            )
+            .combinedClickable(onClick = onToggleSelected, onLongClick = onToggleSelected)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = file.selected, onCheckedChange = { onToggleSelected() })
-        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+        Box(
+            Modifier.size(23.dp)
+                .background(if (selected) c.pri else Color.Transparent, CircleShape)
+                .border(2.dp, if (selected) c.pri else Color(0xFFCFC3AC), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) Ico(NeoIcon.Check, size = 13.dp, tint = Color.White, description = "Selected")
+        }
+        Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Text(
                 file.filename,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 buildString {
-                    append(file.type.name.lowercase())
-                    if (file.resolution != null) append(" · ${file.resolution}")
-                    if (file.language != null) append(" · ${file.language}")
-                    append(" · ${formatBytes(file.sizeBytes)}")
+                    append(formatBytes(file.sizeBytes))
+                    val quality = file.resolution ?: typeWord(file)
+                    append(" · $quality")
                     if (file.durationMs != null) append(" · ${formatDuration(file.durationMs)}")
                 },
-                fontSize = 12.sp,
-                color = c.mute,
+                style = mono(11.5f, c.mute),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        OutlinedButton(onClick = onDownload) {
-            Text("Download", color = c.pri, fontSize = 13.sp)
+        Box(
+            Modifier
+                .background(c.bg, RoundedCornerShape(7.dp))
+                .border(1.dp, c.line, RoundedCornerShape(7.dp))
+                .padding(horizontal = 7.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                file.filename.substringAfterLast('.', "").uppercase()
+                    .ifBlank { file.type.name },
+                style = mono(10.5f, c.ink, FontWeight.Bold),
+                maxLines = 1,
+            )
         }
+    }
+}
+
+/** The Grabber meta's type word: video / audio / playlist, or for
+ * a plain file the extension's family (document / archive /
+ * installer / file). */
+private fun typeWord(file: RemoteFile): String = when (file.type) {
+    com.dreamsofts.neodm.browser.MediaKind.VIDEO -> "video"
+    com.dreamsofts.neodm.browser.MediaKind.AUDIO -> "audio"
+    com.dreamsofts.neodm.browser.MediaKind.PLAYLIST -> "playlist"
+    com.dreamsofts.neodm.browser.MediaKind.FILE -> when (
+        file.filename.substringAfterLast('.', "").lowercase()
+    ) {
+        "pdf", "doc", "docx", "txt", "epub", "xls", "xlsx", "ppt", "pptx" -> "document"
+        "zip", "rar", "7z", "tar", "gz", "bz2" -> "archive"
+        "apk", "exe", "dmg", "msi" -> "installer"
+        else -> "file"
     }
 }
 
@@ -760,28 +859,6 @@ private fun HlsKeysDialog(
             TextButton(onClick = onDismiss) { Text("Done", color = c.pri) }
         },
     )
-}
-
-/**
- * Downloads one Grabber file: a playlist opens the extractor, like
- * the media sheet; anything else opens the download editor, whose
- * Start button starts the download. Spec 025 §4 (SW trigger fix
- * 2026-12-03, R-1): the old flag-gated prepare is gone — the flag
- * `servedByServiceWorker` could never be true on a first-seen link
- * (nothing set it before the first prepare), so the worker-served
- * download never prepared. The editor-open path prepares first now
- * (the host checks the tab's bridge when the editor opens), so the
- * Grabber just opens the editor with the capture's MIME/size.
- */
-private fun downloadGrabberFile(state: NeoState, host: FulgurisBrowserHost, file: RemoteFile) {
-    val link = host.currentCapturedLinks().firstOrNull { it.url == file.url }
-    state.closeGrabber()
-    if (file.type == com.dreamsofts.neodm.browser.MediaKind.PLAYLIST) {
-        val open = state.onOpenExtractor
-        if (open != null) open(file.url) else state.toast("Extractor is not available")
-    } else {
-        state.openDownloadEditorForLink(file.url, link?.mimeType, link?.sizeBytes)
-    }
 }
 
 /**

@@ -32,6 +32,16 @@ import com.dreamsofts.neodm.data.DownloadStatus.WAITING_NETWORK
  * `dormantStates` set was removed — every member is entered now, so the
  * set described nothing.)
  *
+ * B-3 (2026-12-08): the network gate runs BEFORE the RUNNING
+ * transition, so a start the network forbids parks pre-RUNNING instead
+ * of flashing RUNNING first — QUEUED / PAUSED / RETRY_WAIT →
+ * WAITING_NETWORK are the legal pre-RUNNING park edges (the row keeps
+ * the wait reason and the policy loop re-drives it when the network
+ * allows again). PROBING has no such edge: a second start on a
+ * PROBING row is impossible (`startWorker`'s `putIfAbsent` + the
+ * `resume()`/`forceStart()` early returns), so no worker ever gates
+ * from PROBING.
+ *
  * There is deliberately no PROBING → PAUSED row (pausing a download that
  * is not RUNNING is a no-op) and no FAILED → QUEUED row (FAILED is
  * terminal for that row; a manual retry is a fresh `enqueue`).
@@ -46,16 +56,16 @@ object DownloadStateMachine {
 
     /** Allowed `from → to` transitions. Anything else is rejected. */
     val allowed: Map<DownloadStatus, Set<DownloadStatus>> = mapOf(
-        QUEUED to setOf(PROBING, PAUSED, CANCELLED, FAILED),
+        QUEUED to setOf(PROBING, PAUSED, WAITING_NETWORK, CANCELLED, FAILED),
         PROBING to setOf(RUNNING, FAILED, CANCELLED),
         RUNNING to setOf(
             PAUSED, ERROR, VERIFYING,
             WAITING_NETWORK, WAITING_LIMIT, REFRESHING_LINK,
             FAILED, CANCELLED,
         ),
-        PAUSED to setOf(RUNNING, CANCELLED, FAILED),
+        PAUSED to setOf(RUNNING, WAITING_NETWORK, CANCELLED, FAILED),
         ERROR to setOf(RETRY_WAIT, FAILED),
-        RETRY_WAIT to setOf(RUNNING, PAUSED, CANCELLED, FAILED),
+        RETRY_WAIT to setOf(RUNNING, WAITING_NETWORK, PAUSED, CANCELLED, FAILED),
         VERIFYING to setOf(PUBLISHING, FAILED, CANCELLED),
         PUBLISHING to setOf(COMPLETED, FAILED, CANCELLED),
         WAITING_NETWORK to setOf(RUNNING, PAUSED, CANCELLED, FAILED),

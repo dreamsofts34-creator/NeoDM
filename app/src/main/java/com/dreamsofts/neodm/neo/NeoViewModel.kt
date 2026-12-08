@@ -23,6 +23,7 @@ import com.neodm.ui.model.Download
 import com.neodm.ui.model.NeoEngine
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.model.extensionOf
+import com.neodm.ui.model.waitReasonText
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -218,6 +219,19 @@ class NeoViewModel(
 
     override fun resume(id: Long) {
         viewModelScope.launch {
+            // B-3 (2026-12-08): a tap on a network-waiting row names
+            // the wait instead of silently re-driving a worker that
+            // instantly re-parks — the toast reads the row the list
+            // already shows (fresh read, same state the user tapped),
+            // and the engine call below still runs: the engine's own
+            // WAITING_NETWORK gate is authoritative, so a network
+            // that recovered in the meantime still starts the worker.
+            runCatching { downloadCommands.list().first().firstOrNull { it.id == id } }
+                .getOrNull()?.let { summary ->
+                    if (summary.status == DownloadStatus.WAITING_NETWORK) {
+                        ui.toast(waitReasonText(summary.errorReason))
+                    }
+                }
             // Phone-verdict-3 fix (B-7): same swallow as pause() —
             // log the failure so a resume that dies inside the engine
             // is visible in the debug log instead of silent.
@@ -251,6 +265,14 @@ class NeoViewModel(
         viewModelScope.launch {
             runCatching { downloadCommands.removeFinished() }
                 .onFailure { ui.toast("Could not remove finished downloads") }
+        }
+    }
+
+    /** Round 1 slim Downloads (row menu "Remove"): one row, files kept (FR-3.8-06). */
+    override fun removeDownload(id: Long) {
+        viewModelScope.launch {
+            runCatching { downloadCommands.remove(id) }
+                .onFailure { ui.toast("Could not remove download") }
         }
     }
 

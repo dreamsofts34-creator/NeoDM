@@ -3,6 +3,7 @@ package com.neodm.ui.screens
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -269,41 +270,28 @@ fun OmniboxBar(
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(if (showLock) 8.dp else 12.dp),
         ) {
             if (showLock) {
-                // The lock (spec 015, §4 — Chrome's site info): tapping
-                // it opens the site-info sheet (connection + site
-                // settings + site permissions). The icon is a button,
-                // not a static decoration.
-                // Spec 022 (V-04): the icon follows the scheme — a lock
-                // only on HTTPS; HTTP shows Chrome's "Not secure"
-                // warning triangle instead of the identical lock.
-                // Spec 025 H (§14): an invalid certificate shows the
-                // same warning even on HTTPS (the user proceeded past
-                // an SSL error — the connection is not private).
-                // Sim run 5 S07: 32 dp, not 44 dp — at 44 dp the lock
-                // + shield starved the field to 0 px on 320 dp widths.
-                // Tradeoff: a 32 dp hit target (below the 44 dp
-                // guideline); the glyph stays 22 dp and both icons
-                // open the same low-risk site-info sheet.
+                // Round-1 simplification (F-01): the shield left the
+                // pill — it is a small dot on the lock icon now (the
+                // count lives in the site-info sheet, which both the
+                // lock and the dot open). Two 32dp icons in the pill
+                // starved the field to 0 px on 320dp widths (sim run
+                // 5 S07); the pill is lock + URL only.
                 val isSecure = state.pageUrl?.startsWith("https://", ignoreCase = true) == true &&
                     !state.pageSslInvalid
-                if (isSecure) {
-                    IconBtn(NeoIcon.Lock, "Site info", onClick = { state.openSiteInfo() }, tint = c.mute, size = 32.dp)
-                } else {
-                    IconBtn(NeoIcon.AlertTriangle, "Not secure", onClick = { state.openSiteInfo() }, tint = c.mute, size = 32.dp)
-                }
-                // Spec 025 Batch C (§7.5): the shield — the ad-blocker
-                // blocked something on this page. The count lives in
-                // the site-info sheet; the shield is the at-a-glance
-                // state (tapping it opens the same sheet).
-                // Sim run 5 S07: 32 dp, same as the lock (see above).
-                if (state.currentPageBlockedCount > 0) {
-                    IconBtn(
-                        NeoIcon.Shield,
-                        "${state.currentPageBlockedCount} blocked on this page",
-                        onClick = { state.openSiteInfo() },
-                        tint = c.ok,
-                        size = 32.dp,
-                    )
+                val blocked = state.currentPageBlockedCount
+                Box(contentAlignment = Alignment.TopEnd) {
+                    if (isSecure) {
+                        IconBtn(NeoIcon.Lock, "Site info", onClick = { state.openSiteInfo() }, tint = c.mute, size = 32.dp)
+                    } else {
+                        IconBtn(NeoIcon.AlertTriangle, "Not secure", onClick = { state.openSiteInfo() }, tint = c.mute, size = 32.dp)
+                    }
+                    if (blocked > 0) {
+                        Box(
+                            Modifier.size(8.dp)
+                                .background(c.ok, CircleShape)
+                                .border(1.dp, c.card, CircleShape),
+                        )
+                    }
                 }
             } else if (isGoogle) {
                 // Chrome's "G" mark (the engine picker decides the

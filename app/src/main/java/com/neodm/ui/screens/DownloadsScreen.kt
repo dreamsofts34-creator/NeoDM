@@ -1,9 +1,7 @@
 package com.neodm.ui.screens
 
-import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.PowerManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -23,7 +21,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,7 +42,6 @@ import com.dreamsofts.neodm.downloads.DownloadLinkImporter
 import com.dreamsofts.neodm.downloads.OemBatteryGuide
 import com.dreamsofts.neodm.downloads.PatternExpander
 import com.dreamsofts.neodm.downloads.ui.ScheduleDialog
-import com.dreamsofts.neodm.execution.ExactAlarmGuide
 import com.neodm.ui.components.*
 import com.neodm.ui.model.*
 import com.neodm.ui.theme.Neo
@@ -58,50 +54,74 @@ fun DownloadsScreen(
     /** Opens the Storage screen (the overflow menu's "Storage"). */
     onStorage: () -> Unit = {},
 ) {
-    val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<Download?>(null) }
     var importOpen by remember { mutableStateOf(false) }
-    var batchOpen by remember { mutableStateOf(false) }
     var renameFor by remember { mutableStateOf<Download?>(null) }
-    var moveFor by remember { mutableStateOf<Download?>(null) }
-    var batteryPromptOpen by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     val visible = state.sortedDownloads.filter {
-        when (state.filter) {
+        val matchesQuery = searchQuery.isBlank() ||
+            it.name.contains(searchQuery, ignoreCase = true)
+        matchesQuery && when (state.filter) {
             DlFilter.All -> true
-            DlFilter.Active -> it.status != DlStatus.Done
+            DlFilter.Active -> it.status == DlStatus.Running || it.status == DlStatus.Waiting
+            DlFilter.Paused -> it.status == DlStatus.Paused
             DlFilter.Done -> it.status == DlStatus.Done
         }
     }
     val running = state.downloads.filter { it.status == DlStatus.Running }
-    // Spec 025 Batch G1 (UX-21): the battery-optimization prompt —
-    // once per session, when downloads are running and the system
-    // may kill the app in the background (not whitelisted) and the
-    // user has not dismissed it. The OEM steps match the device
-    // (the owner's Poco M3 is Xiaomi — the guide has its steps).
-    LaunchedEffect(running.isNotEmpty(), state.batteryPromptDismissed) {
-        if (running.isEmpty() || state.batteryPromptDismissed) return@LaunchedEffect
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val whitelisted = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
-        if (!whitelisted) batteryPromptOpen = true
-    }
+    // Round 1 slim Downloads: the battery-optimization prompt NEVER
+    // fires mid-download (it used to pop while downloads were
+    // running). It is first-run / Settings → Help only — the
+    // dialog itself ([BatteryPromptDialog]) stays in this file for
+    // that trigger to reuse.
     Box(modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 30.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
                 Header(
+                    count = state.downloads.size,
+                    onSearch = { searchOpen = !searchOpen },
                     onAdd = { state.openAddSheet() },
                     onMenu = { menuExpanded = true },
                 )
             }
-            item { SpeedPanel(state) }
+            if (searchOpen) {
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().height(48.dp)
+                            .clip(RoundedCornerShape(14.dp)).background(Neo.colors.tone)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Ico(NeoIcon.Search, size = 18.dp, tint = Neo.colors.mute, description = "Search")
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp),
+                            decorationBox = { innerTextField ->
+                                Box {
+                                    if (searchQuery.isEmpty()) {
+                                        Text("Search downloads", color = Neo.colors.mute, fontSize = 14.sp)
+                                    }
+                                    innerTextField()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
             item { FilterTabs(state.filter) { state.filter = it } }
             if (visible.isEmpty()) {
                 item {
                     Text(
-                        "Nothing here yet.\nTap + to add a link.",
+                        if (searchQuery.isNotBlank()) "Nothing matches that search."
+                        else "Nothing here yet.\nTap + to add a link.",
                         color = Neo.colors.mute, fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center, lineHeight = 23.sp,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 44.dp),
@@ -120,7 +140,7 @@ fun DownloadsScreen(
                 }
             }
         }
-        // The overflow menu (sort + direction + bulk actions).
+        // The overflow menu (round 1: 5 items only).
         Box(Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 20.dp)) {
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                 DropdownMenuItem(
@@ -129,17 +149,9 @@ fun DownloadsScreen(
                         state.downloadSortOrder = nextSort(state.downloadSortOrder)
                     },
                 )
-                DropdownMenuItem(
-                    text = { Text(if (state.downloadSortReversed) "Direction: reversed" else "Direction: default") },
-                    onClick = { state.downloadSortReversed = !state.downloadSortReversed },
-                )
                 DropdownMenuItem(text = { Text("Start all") }, onClick = { menuExpanded = false; state.resumeAllDownloads() })
                 DropdownMenuItem(text = { Text("Pause all") }, onClick = { menuExpanded = false; state.pauseAllDownloads() })
-                DropdownMenuItem(text = { Text("Remove finished") }, onClick = { menuExpanded = false; state.removeFinished() })
-                DropdownMenuItem(text = { Text("Remove leftover .part files") }, onClick = { menuExpanded = false; state.removeLeftoverParts() })
                 DropdownMenuItem(text = { Text("Import links") }, onClick = { menuExpanded = false; importOpen = true })
-                DropdownMenuItem(text = { Text("Export links") }, onClick = { menuExpanded = false; state.exportLinks(state.downloads.map { it.id }) })
-                DropdownMenuItem(text = { Text("Batch download") }, onClick = { menuExpanded = false; batchOpen = true })
                 DropdownMenuItem(text = { Text("Storage") }, onClick = { menuExpanded = false; onStorage() })
             }
         }
@@ -169,24 +181,18 @@ fun DownloadsScreen(
             }
         }
     }
-    // The row menu (UX-14).
+    // The row menu (round 1: 5 actions only — Remove, Rename,
+    // Details, Redownload, Refresh link; row tap itself is
+    // Pause/Resume, the circular action is Pause/Resume/Open).
     menuFor?.let { d ->
         RowMenuDialog(
             d = d,
             onDismiss = { menuFor = null },
-            onForceStart = { state.forceStartDownload(d.id) },
-            onRecheck = { state.recheckDownload(d.id) },
-            onCopyFile = { state.copyDownload(d.id) },
-            onMove = { moveFor = d },
+            onRemove = { state.removeDownload(d.id) },
             onRename = { renameFor = d },
-            onExport = { state.exportLinks(listOf(d.id)) },
             onProperties = { onDownloadClick(d.id) },
             onRedownload = { state.redownload(d.id) },
-            onRedownloadOptions = { state.openAddSheet(d.url) },
-            onSchedule = { state.openScheduleDialog(d) },
             onRefreshLink = { state.refreshLinkManually(d.id) },
-            onMoveUp = { state.moveDownloadUp(d.id) },
-            onMoveDown = { state.moveDownloadDown(d.id) },
         )
     }
     // The per-download schedule dialog (UX-15, R-4): the row menu's
@@ -212,43 +218,11 @@ fun DownloadsScreen(
             },
         )
     }
-    // The move dialog (UX-14): a destination folder.
-    moveFor?.let { d ->
-        TextInputDialog(
-            title = "Move to folder",
-            initial = "Download/",
-            onDismiss = { moveFor = null },
-            onConfirm = { folder ->
-                moveFor = null
-                state.moveDownload(d.id, folder)
-            },
-        )
-    }
     // The import dialog (UX-17).
     if (importOpen) ImportLinksDialog(state = state, onDismiss = { importOpen = false })
-    // The batch download dialog (UX-19).
-    if (batchOpen) BatchDownloadDialog(state = state, onDismiss = { batchOpen = false })
     // The export dialog (UX-18): the exported text + copy / share.
     state.exportText?.let { text ->
         ExportLinksDialog(text = text, onDismiss = { state.clearExportText() })
-    }
-    // The battery-optimization prompt (UX-21).
-    if (batteryPromptOpen) {
-        BatteryPromptDialog(
-            onDismiss = { batteryPromptOpen = false },
-            onDontShowAgain = {
-                batteryPromptOpen = false
-                state.batteryPromptDismissed = true
-            },
-            onOpenSettings = {
-                batteryPromptOpen = false
-                // Phase 2.8 (FR-808): the exemption is never requested
-                // directly — guide the user to the system
-                // battery-optimization list (ExactAlarmGuide), where
-                // they pick NeoDM themselves.
-                runCatching { context.startActivity(ExactAlarmGuide.batterySettingsIntent()) }
-            },
-        )
     }
 }
 
@@ -269,20 +243,32 @@ private fun nextSort(sort: DownloadListSort): DownloadListSort = when (sort) {
 }
 
 @Composable
-private fun Header(onAdd: () -> Unit, onMenu: () -> Unit) {
+private fun Header(count: Int, onSearch: () -> Unit, onAdd: () -> Unit, onMenu: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ScreenTitle("Downloads", Modifier.weight(1f))
+        Text(
+            "$count file${if (count == 1) "" else "s"}",
+            style = mono(12f, Neo.colors.mute),
+            maxLines = 1,
+            modifier = Modifier.padding(end = 10.dp),
+        )
         Box(
-            Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(Neo.colors.tone)
+            Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(Neo.colors.tone)
+                .clickable(onClick = onSearch),
+            contentAlignment = Alignment.Center,
+        ) { Ico(NeoIcon.Search, size = 20.dp, tint = Neo.colors.ink, description = "Search downloads") }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(Neo.colors.tone)
                 .clickable(onClick = onMenu),
             contentAlignment = Alignment.Center,
         ) { Ico(NeoIcon.Dots, tint = Neo.colors.ink, description = "More") }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Box(
-            Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(Neo.colors.pri)
+            Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(Neo.colors.pri)
                 .clickable(onClick = onAdd),
             contentAlignment = Alignment.Center,
         ) { Ico(NeoIcon.Plus, tint = Color.White, description = "Add link") }
@@ -291,56 +277,10 @@ private fun Header(onAdd: () -> Unit, onMenu: () -> Unit) {
 
 @Composable
 fun ScreenTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.2).sp)
-}
-
-@Composable
-private fun SpeedPanel(state: NeoState) {
-    val c = Neo.colors
-    val wifi = state.wifiSpeed
-    val mobile = state.mobileSpeed
-    // Bug 2 Phase A (spec 016 §7): the lines follow the ACTIVE
-    // transport. Only the lane in use is lit and animated; the other
-    // line reads "off".
-    val (wifiActive, mobileActive) = activeLanes(state.activeTransport)
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(c.panel)
-            .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "DOWNLOAD SPEED", style = mono(11f, c.onPanel.copy(alpha = .9f), FontWeight.SemiBold),
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.Bottom) {
-            Row(Modifier.weight(1f)) {
-                Text(
-                    formatSpeed(wifi + mobile),
-                    style = mono(46f, c.onPanel, FontWeight.Bold).copy(letterSpacing = (-3).sp),
-                    modifier = Modifier.alignByBaseline(),
-                )
-                Text(
-                    "MB/s", style = mono(14f, c.onPanel.copy(alpha = .65f)),
-                    modifier = Modifier.alignByBaseline().padding(start = 6.dp),
-                )
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Legend("Wi‑Fi", if (wifiActive) formatSpeed(wifi) else "off", c.onPanel, if (wifiActive) 1f else .22f)
-                Legend("Mobile", if (mobileActive) formatSpeed(mobile) else "off", c.pri, if (mobileActive) 1f else .22f)
-            }
-        }
-    }
-}
-
-@Composable
-private fun Legend(name: String, value: String, dot: Color, alpha: Float) {
-    val color = Neo.colors.onPanel.copy(alpha = alpha)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(7.dp).background(dot.copy(alpha = alpha), CircleShape))
-        Text("  $name", style = mono(11.5f, color))
-        Text("  $value", style = mono(11.5f, color, FontWeight.Bold))
-    }
+    Text(
+        text, modifier, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.2).sp,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
@@ -397,23 +337,30 @@ private fun DownloadRow(
         done -> "Done"
         else -> ""
     }
-    Column {
-        // Sim run 3 (S01/S03): the Pause action was a clickable nested
-        // inside the row's combinedClickable — the one place two gesture
-        // detectors compete for the same down/up, and the run-3 tap on
-        // it did nothing (no pause, no detail, no menu). The action now
-        // sits BESIDE the clickable row instead of inside it, so its
-        // clickable is the only clickable at that point. Row tap
-        // (detail) and long-press (menu) still live on the content row;
-        // the layout is unchanged (same gaps, same centering).
+    // Round 1 slim Downloads: the row is a card; a tap IS
+    // Pause/Resume (Open on a completed row) — the detail screen
+    // moved into the row menu ("Details"); long-press is the menu.
+    // The circular action beside the row does the same primary
+    // action (Pause on active, Resume on paused, Open on done).
+    // Sim run 3 (S01/S03): the action sits BESIDE the clickable
+    // row instead of inside it, so its clickable is the only
+    // clickable at that point.
+    val doPrimary: () -> Unit = { if (done) onDownloadClick() else onAction() }
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(c.card)
+            .border(1.dp, c.line, RoundedCornerShape(18.dp))
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+    ) {
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 15.dp),
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
                 Modifier.weight(1f)
-                    .combinedClickable(onClick = onDownloadClick, onLongClick = onLongPress),
+                    .combinedClickable(onClick = doPrimary, onLongClick = onLongPress),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -425,7 +372,7 @@ private fun DownloadRow(
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                         )
                     }
-                    if (!done) Segments(d)
+                    Segments(d)
                     WrapBetween(Modifier.fillMaxWidth().padding(top = 7.dp)) {
                         Text(
                             if (done) formatSize(d.sizeMb)
@@ -450,22 +397,22 @@ private fun DownloadRow(
             }
             val actionIcon = when (d.status) {
                 DlStatus.Running -> NeoIcon.Pause
-                DlStatus.Done -> NeoIcon.Check
+                DlStatus.Done -> NeoIcon.ExternalLink
                 else -> NeoIcon.Play
             }
             Box(
-                Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
-                    .border(1.5.dp, if (done) Color.Transparent else c.line, RoundedCornerShape(12.dp))
-                    .clickable(onClick = onAction),
+                Modifier.size(36.dp).clip(CircleShape)
+                    .background(c.bg)
+                    .border(1.dp, c.line, CircleShape)
+                    .clickable(onClick = doPrimary),
                 contentAlignment = Alignment.Center,
             ) {
                 Ico(
-                    actionIcon, tint = if (done) c.ok else c.ink,
-                    description = if (running) "Pause" else if (done) "Done" else "Resume",
+                    actionIcon, size = 18.dp, tint = c.ink,
+                    description = if (running) "Pause" else if (done) "Open" else "Resume",
                 )
             }
         }
-        Divider1()
     }
 }
 
@@ -473,10 +420,15 @@ private fun DownloadRow(
 fun ExtBadge(ext: String, active: Boolean) {
     val c = Neo.colors
     Box(
-        Modifier.size(46.dp).border(1.5.dp, if (active) c.ink else c.line, RoundedCornerShape(13.dp)),
+        Modifier.size(38.dp)
+            .background(c.tone, RoundedCornerShape(12.dp))
+            .border(1.5.dp, if (active) c.ink else c.line, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center,
     ) { Text(ext, style = mono(11f, if (active) c.ink else c.mute, FontWeight.Bold)) }
 }
+
+/** The paused-segment gold (round 1 slim Downloads): orange active, gold paused, green done. */
+private val PausedGold = Color(0xFFC9A227)
 
 /** 8 segments = 8 connections. */
 @Composable
@@ -486,9 +438,11 @@ private fun Segments(d: Download) {
     Row(Modifier.fillMaxWidth().padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         repeat(8) { k ->
             val fill = (progress / 12.5f - k).coerceIn(0f, 1f)
-            val color = when {
-                d.status != DlStatus.Running -> c.mute
-                else -> c.ink
+            val color = when (d.status) {
+                DlStatus.Running -> c.pri
+                DlStatus.Paused -> PausedGold
+                DlStatus.Done -> c.ok
+                DlStatus.Waiting -> c.mute
             }
             Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(2.dp)).background(c.line)) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(fill).background(color))
@@ -514,47 +468,28 @@ private fun WrapBetween(modifier: Modifier = Modifier, content: @Composable () -
     }
 }
 
-/** The row menu (UX-14): every row action in one dialog. */
+/** The row menu (round 1: 5 actions only). */
 @Composable
 private fun RowMenuDialog(
     d: Download,
     onDismiss: () -> Unit,
-    onForceStart: () -> Unit,
-    onRecheck: () -> Unit,
-    onCopyFile: () -> Unit,
-    onMove: () -> Unit,
+    onRemove: () -> Unit,
     onRename: () -> Unit,
-    onExport: () -> Unit,
     onProperties: () -> Unit,
     onRedownload: () -> Unit,
-    onRedownloadOptions: () -> Unit,
-    onSchedule: () -> Unit,
     onRefreshLink: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
 ) {
     val c = Neo.colors
-    val linkExpired = d.isFailed && d.errorReason == "LINK_EXPIRED"
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(d.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                RowMenuButton("Force start") { onDismiss(); onForceStart() }
-                RowMenuButton("Force recheck") { onDismiss(); onRecheck() }
-                RowMenuButton("Copy file") { onDismiss(); onCopyFile() }
-                RowMenuButton("Move file") { onDismiss(); onMove() }
-                RowMenuButton("Rename file") { onDismiss(); onRename() }
-                RowMenuButton("Export link") { onDismiss(); onExport() }
-                RowMenuButton("Properties") { onDismiss(); onProperties() }
+                RowMenuButton("Remove") { onDismiss(); onRemove() }
+                RowMenuButton("Rename") { onDismiss(); onRename() }
+                RowMenuButton("Details") { onDismiss(); onProperties() }
                 RowMenuButton("Redownload") { onDismiss(); onRedownload() }
-                RowMenuButton("Redownload with options") { onDismiss(); onRedownloadOptions() }
-                RowMenuButton("Schedule") { onDismiss(); onSchedule() }
-                if (linkExpired) {
-                    RowMenuButton("Refresh link") { onDismiss(); onRefreshLink() }
-                }
-                RowMenuButton("Move up") { onDismiss(); onMoveUp() }
-                RowMenuButton("Move down") { onDismiss(); onMoveDown() }
+                RowMenuButton("Refresh link") { onDismiss(); onRefreshLink() }
             }
         },
         confirmButton = {},

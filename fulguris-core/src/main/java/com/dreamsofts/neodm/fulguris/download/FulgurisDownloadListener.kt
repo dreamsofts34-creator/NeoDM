@@ -247,7 +247,7 @@ class FulgurisDownloadListener(
      * the defence in depth for any path that bypasses it).
      */
     private fun saveBlobDataUrl(dataUrl: String, filename: String) {
-        Thread {
+        val saver = Thread {
             var uri: android.net.Uri? = null
             try {
                 val mimeType = dataUrl.substringAfter("data:", "").substringBefore(";", "application/octet-stream")
@@ -267,19 +267,20 @@ class FulgurisDownloadListener(
                 out.use { stream ->
                     when (val result = writeBlobDataUrl(dataUrl, stream) { percent ->
                         Handler(Looper.getMainLooper()).post {
-                            host.onBlobDownloadProgress(percent, "Saving")
+                            // B-9: never throw into the main-thread
+                            // dispatch from a host callback.
+                            try {
+                                host.onBlobDownloadProgress(percent, "Saving")
+                            } catch (t: Throwable) {
+                                FulgurisLog.e(t, "Blob save progress notification failed")
+                            }
                         }
                     }) {
                         is BlobSaveResult.TooLarge -> {
                             // The guard tripped: drop the pending entry
                             // and tell the user why, instead of OOMing.
                             resolver.delete(uri, null, null)
-                            Handler(Looper.getMainLooper()).post {
-                                host.onBlobDownloadFailed()
-                                host.showMessage(
-                                    context.getString(R.string.blob_too_large),
-                                )
-                            }
+                            notifyBlobSaveFailed(R.string.blob_too_large)
                             return@Thread
                         }
                         is BlobSaveResult.Saved -> {
@@ -291,16 +292,54 @@ class FulgurisDownloadListener(
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
 
-                Handler(Looper.getMainLooper()).post { host.onBlobDownloadSaved(filename, uri) }
-            } catch (e: Exception) {
-                FulgurisLog.e(e, "Failed to save blob download as %s", filename)
-                uri?.let { context.contentResolver.delete(it, null, null) }
                 Handler(Looper.getMainLooper()).post {
-                    host.onBlobDownloadFailed()
-                    host.showMessage(context.getString(R.string.problem_download))
+                    // B-9: never throw into the main-thread dispatch
+                    // from a host callback.
+                    try {
+                        host.onBlobDownloadSaved(filename, uri)
+                    } catch (t: Throwable) {
+                        FulgurisLog.e(t, "Blob save completion notification failed for %s", filename)
+                    }
                 }
+            } catch (t: Throwable) {
+                // B-9: Throwable, not Exception — an Error mid-save
+                // (e.g. OOM while decoding) must still clean up and
+                // fail visibly instead of dying silently.
+                FulgurisLog.e(t, "Failed to save blob download as %s", filename)
+                runCatching { uri?.let { context.contentResolver.delete(it, null, null) } }
+                notifyBlobSaveFailed()
             }
-        }.start()
+        }
+        // B-9: starting the saver thread itself can fail (e.g. OOM
+        // under memory pressure) — that throw lands on the caller's
+        // (main) thread, so it must surface as a failed download,
+        // never a crash.
+        try {
+            saver.start()
+        } catch (t: Throwable) {
+            FulgurisLog.e(t, "Could not start blob save thread for %s", filename)
+            notifyBlobSaveFailed()
+        }
+    }
+
+    /**
+     * B-9: report a failed blob save to the host on the main thread.
+     * Never throws — a throwing host callback must not take the
+     * caller down with it. The blob path has no engine download row
+     * (it saves straight to MediaStore), so
+     * [FulgurisHost.onBlobDownloadFailed] + the reason message IS the
+     * failed-download surface. [messageRes] is resolved inside the
+     * guard: a resource lookup must not throw out of the caller either.
+     */
+    private fun notifyBlobSaveFailed(messageRes: Int = R.string.problem_download) {
+        Handler(Looper.getMainLooper()).post {
+            try {
+                host.onBlobDownloadFailed()
+                host.showMessage(context.getString(messageRes))
+            } catch (t: Throwable) {
+                FulgurisLog.e(t, "Blob save failure notification failed")
+            }
+        }
     }
 
 }
@@ -313,6 +352,27 @@ class FulgurisDownloadListener(
  * user-visible message (the JS side refuses them before reading).
  */
 internal const val MAX_BLOB_BYTES: Long = 100L * 1024 * 1024
+
+/**
+ * The longest data-URL string the blob path will accept (B-9): the
+ * base64 payload expands 3 bytes to 4 chars, plus the
+ * "data:<mime>;base64," header (≤ 1 KiB of slack). A longer string
+ * decodes to more than [MAX_BLOB_BYTES] — the bridge refuses it
+ * before the saver ever sees it (defence in depth for the JS-side
+ * guard in `JsScripts.blobDownload`); [writeBlobDataUrl]'s own
+ * TooLarge check is the second layer.
+ */
+internal const val MAX_BLOB_DATA_URL_LENGTH: Long = MAX_BLOB_BYTES * 4 / 3 + 1024
+
+/**
+ * Native-side size guard (B-9): true when [dataUrl] is too long to
+ * ever fit under [MAX_BLOB_BYTES]. Pure length check, so it runs
+ * before any decode allocates.
+ */
+internal fun isBlobDataUrlOversize(
+    dataUrl: String,
+    maxDataUrlLength: Long = MAX_BLOB_DATA_URL_LENGTH,
+): Boolean = dataUrl.length.toLong() > maxDataUrlLength
 
 /** The outcome of [writeBlobDataUrl]. */
 sealed interface BlobSaveResult {

@@ -4,14 +4,13 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import com.dreamsofts.neodm.ComponentActivityRule
 import com.neodm.ui.model.BrowserTab
+import com.neodm.ui.model.DlStatus
+import com.neodm.ui.model.Download
 import com.neodm.ui.model.NeoState
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -21,10 +20,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Overflow-menu tests (spec 020, T02 — the omnibox star, mic and
- * reload moved here, Chrome's placement): the menu carries a
- * state-aware "Bookmark this page" row and a "Voice search" row,
- * and the reload control stays in the menu.
+ * Overflow-menu tests (round-1 simplification, F-02): the menu is
+ * exactly 8 items in 3 divider-separated groups — New tab, New
+ * incognito tab / Downloads, Bookmarks, History / Desktop site,
+ * Find in page, Settings. The old 24-item wall (Bookmark this page,
+ * Voice search, the Reload row, Share, …) is gone.
  */
 @RunWith(RobolectricTestRunner::class)
 class BrowserMenuTest {
@@ -45,57 +45,54 @@ class BrowserMenuTest {
     }
 
     @Test
-    fun `menu has Bookmark this page, Voice search and Reload rows`() {
+    fun `menu has exactly the eight approved items and none of the removed ones`() {
         val state = pageState("https://example.com/series")
         composeRule.setContent { BrowserMenu(state) }
-        // The menu scrolls (its content is taller than the window) —
-        // rows below the fold must be scrolled into view first.
-        composeRule.onNodeWithText("Bookmark this page").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Voice search").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Reload").performScrollTo().assertExists()
+        // All eight rows — group 1 opens tabs, group 2 goes places,
+        // group 3 acts on the page / the app.
+        listOf(
+            "New tab", "New incognito tab",
+            "Downloads", "Bookmarks", "History",
+            "Desktop site", "Find in page", "Settings",
+        ).forEach { composeRule.onNodeWithText(it).assertIsDisplayed() }
+        // The old wall is gone: no share row, no bookmark-this-page,
+        // no voice search, no reload row, no grabber, no clear-data.
+        listOf(
+            "Bookmark this page", "Voice search", "Reload",
+            "Share", "Copy link", "Page grabber", "Grabber",
+            "Page resources", "Clear browsing data",
+            "Add tab to new group", "Recently closed", "Site info",
+            "Add to Home screen", "Print", "Open in external browser",
+        ).forEach { composeRule.onNodeWithText(it).assertDoesNotExist() }
     }
 
     @Test
-    fun `Bookmark this page row toggles the bookmark`() {
-        val url = "https://example.com/series"
-        val state = pageState(url)
+    fun `Downloads row shows the active count while downloads run, and hides it otherwise`() {
+        // One setContent per test (the rule forbids a second one):
+        // mutate the same state's snapshot list and the menu
+        // recomposes — running shows the tail, idle hides it.
+        val state = pageState("https://example.com/series")
+        state.downloads.clear()
+        state.downloads.add(
+            Download(9, "file.zip", "ZIP", 120f, 42f, DlStatus.Running, 4.2f),
+        )
         composeRule.setContent { BrowserMenu(state) }
-        assertFalse(state.isBookmarked(url))
-        composeRule.onNodeWithText("Bookmark this page").performScrollTo().performClick()
-        assertTrue(state.isBookmarked(url))
-        assertEquals("Bookmarked", state.toastMessage)
-        composeRule.onNodeWithText("Bookmark this page").performScrollTo().performClick()
-        assertFalse(state.isBookmarked(url))
-        assertEquals("Bookmark removed", state.toastMessage)
+        composeRule.onNodeWithText("1 active").assertIsDisplayed()
+        state.downloads.clear()
+        composeRule.onNodeWithText("1 active").assertDoesNotExist()
     }
 
+    // Spec 021 A-11 — Desktop site is a toggle switch now (round-1
+    // simplification, F-02): tapping the row flips the real flag.
     @Test
-    fun `Voice search row runs the recognizer flow`() {
+    fun `Desktop site row toggles the flag`() {
         val state = pageState("https://example.com/series")
-        var called = false
-        state.onVoiceSearchRequest = { called = true }
+        assertFalse(state.desktopSite)
         composeRule.setContent { BrowserMenu(state) }
-        composeRule.onNodeWithText("Voice search").performScrollTo().performClick()
-        assertTrue(called)
-    }
-
-    // Spec 022 (R2-2 sweep): spec 021 A-11 — the Desktop site row
-    // shows a check while desktop mode is on (Chrome's menu
-    // checkbox); A-12 — the menu has exactly one Downloads row.
-    @Test
-    fun `Desktop site row shows a check while desktop mode is on`() {
-        val state = pageState("https://example.com/series")
-        state.desktopSite = true
-        composeRule.setContent { BrowserMenu(state) }
-        composeRule.onNodeWithContentDescription("On").performScrollTo().assertIsDisplayed()
-    }
-
-    @Test
-    fun `Desktop site row shows no check while desktop mode is off`() {
-        val state = pageState("https://example.com/series")
-        state.desktopSite = false
-        composeRule.setContent { BrowserMenu(state) }
-        composeRule.onNodeWithContentDescription("On").assertDoesNotExist()
+        composeRule.onNodeWithText("Desktop site").performClick()
+        assertTrue(state.desktopSite)
+        composeRule.onNodeWithText("Desktop site").performClick()
+        assertFalse(state.desktopSite)
     }
 
     @Test

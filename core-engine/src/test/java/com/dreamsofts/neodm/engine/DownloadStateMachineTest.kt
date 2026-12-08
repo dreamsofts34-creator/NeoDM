@@ -21,6 +21,8 @@ class DownloadStateMachineTest {
         val expected = mapOf(
             DownloadStatus.QUEUED to setOf(
                 DownloadStatus.PROBING, DownloadStatus.PAUSED,
+                // B-3 (2026-12-08): the pre-RUNNING network-gate park.
+                DownloadStatus.WAITING_NETWORK,
                 DownloadStatus.CANCELLED, DownloadStatus.FAILED,
             ),
             DownloadStatus.PROBING to setOf(
@@ -33,13 +35,18 @@ class DownloadStateMachineTest {
                 DownloadStatus.CANCELLED,
             ),
             DownloadStatus.PAUSED to setOf(
-                DownloadStatus.RUNNING, DownloadStatus.CANCELLED, DownloadStatus.FAILED,
+                // B-3 (2026-12-08): the pre-RUNNING network-gate park
+                // of a manually resumed row.
+                DownloadStatus.RUNNING, DownloadStatus.WAITING_NETWORK,
+                DownloadStatus.CANCELLED, DownloadStatus.FAILED,
             ),
             DownloadStatus.ERROR to setOf(
                 DownloadStatus.RETRY_WAIT, DownloadStatus.FAILED,
             ),
             DownloadStatus.RETRY_WAIT to setOf(
-                DownloadStatus.RUNNING, DownloadStatus.PAUSED,
+                // B-3 (2026-12-08): the pre-RUNNING network-gate park.
+                DownloadStatus.RUNNING, DownloadStatus.WAITING_NETWORK,
+                DownloadStatus.PAUSED,
                 DownloadStatus.CANCELLED, DownloadStatus.FAILED,
             ),
             DownloadStatus.VERIFYING to setOf(

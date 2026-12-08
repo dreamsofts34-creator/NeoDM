@@ -93,21 +93,23 @@ class OmniboxLayoutTest {
     }
 
     @Test
-    fun `ntp omnibox shows the search-engine placeholder on a fresh state (sim run 4)`() {
+    fun `ntp search bar shows its placeholder on a fresh state (sim run 4)`() {
         // Sim run 4 regression: the placeholder lived as a sibling
         // behind the field, and Compose's accessibility layer pruned
         // it (fully covered by the transparent field), so Maestro /
-        // UiAutomator could not find "Search Google or type URL" on
-        // the NTP even though it rendered. A fresh NeoState() (no
-        // tabs, pageUrl == null) is the NTP state: isPage=false, so
-        // the hero OmniboxBar renders with showLock=false and the
-        // engine placeholder. This test would have caught it: the
-        // four existing tests are all page-variant.
+        // UiAutomator could not find the placeholder on the NTP even
+        // though it rendered. A fresh NeoState() (no tabs, pageUrl
+        // == null) is the NTP state: isPage=false, so the hero is the
+        // dedicated 52dp search bar ("Search or enter URL", round-1
+        // simplification) — its placeholder lives in the field's
+        // decorationBox, the same framework-blessed pattern, so this
+        // test still guards the regression. This test would have
+        // caught it: the other tests here are all page-variant.
         val state = NeoState()
         composeRule.setContent {
             Box(Modifier.width(360.dp).fillMaxHeight()) { BrowserScreen(state) }
         }
-        composeRule.onNodeWithText("Search Google or type URL").assertIsDisplayed()
+        composeRule.onNodeWithText("Search or enter URL").assertIsDisplayed()
     }
 
     @Test
@@ -120,20 +122,20 @@ class OmniboxLayoutTest {
         // Rendered with the Back button (canGoBack) showing, so the
         // pill is squeezed to the run-3 width; the recorded visits
         // keep the dropdown open on the blank query, as in the run.
-        // Sim run 5 S07 (FIXED): this test now ALSO runs at the
-        // collapse configuration — canGoBack = true AND
-        // currentPageBlockedCount > 0 (shield showing), the exact
-        // state that failed in run 5. Before the fix the pill
-        // measured 126 dp while lock + shield + gaps + padding took
-        // 134 dp, so the field measured 0 px and the placeholder had
-        // nowhere to render (proven by probe: field bounds 0,0,0,0).
-        // The fix (BrowserScreen: Home dropped from the page toolbar
-        // below 360 dp; OmniboxBar: lock/shield 44 dp -> 32 dp, pill
-        // gaps 12 dp -> 8 dp on the page variant) leaves the field
-        // 72 dp wide at 320 dp, so the placeholder must be displayed
-        // after the double erase. The harness viewport is 320 px
-        // effective (Robolectric's 320x470 display clips the 360 dp
-        // box), which is exactly the collapsing width.
+        // Sim run 5 S07 (FIXED, round-1 simplification): this test
+        // now ALSO runs at the collapse configuration — canGoBack =
+        // true AND currentPageBlockedCount > 0 (blocked content),
+        // the exact state that failed in run 5. Before the fix the
+        // pill measured 126 dp while lock + shield + gaps + padding
+        // took 134 dp, so the field measured 0 px and the placeholder
+        // had nowhere to render (proven by probe: field bounds
+        // 0,0,0,0). The fix (Home and Forward gone from the page
+        // toolbar entirely; the shield out of the pill — a dot on the
+        // lock now; omnibox weight 1f + a 48 dp floor) leaves the
+        // field ~112 dp wide at 320 dp, so the placeholder must be
+        // displayed after the double erase. The harness viewport is
+        // 320 px effective (Robolectric's 320x470 display clips the
+        // 360 dp box), which is exactly the collapsing width.
         val url = "https://example.com/"
         val state = pageState(url)
         state.canGoBack = true

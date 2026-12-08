@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -30,8 +31,10 @@ import com.neodm.ui.model.NeoState
 import com.neodm.ui.theme.Neo
 
 /**
- * Find in page (spec 013, A5): the Chrome-style find bar, shown below
- * the page toolbar while `state.findBarOpen`. Typing searches the
+ * Find in page (spec 013, A5): the Chrome-style find bar, shown
+ * INSTEAD of the page toolbar while `state.findBarOpen` (round-1
+ * simplification, F-19 — it replaces the toolbar, never stacks under
+ * it). Typing searches the
  * current page live (each keystroke re-runs the find); Enter / the
  * down chevron goes to the next match, the up chevron to the previous
  * one; the count shows "3/12" (or "No results" when nothing matches);
@@ -46,7 +49,7 @@ fun FindBar(state: NeoState) {
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
     Row(
-        Modifier.fillMaxWidth().background(c.tone)
+        Modifier.fillMaxWidth().background(c.tone).statusBarsPadding()
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

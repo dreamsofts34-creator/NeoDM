@@ -40,6 +40,36 @@ data class CheckpointTuning(
 }
 
 /**
+ * What one checkpoint call returned (B-2, 2026-12-08): the old Boolean
+ * flattened every failure to "the checkpoint failed", so callers could
+ * only pause with CHECKPOINT_FAILED — including a full disk. A failed
+ * checkpoint now names its kind: a transient failure (Room lock, WAL
+ * contention, transient IO) is retryable — the caller retries the
+ * segment/attempt from the last good commit (FR-010) — while a full
+ * disk (ENOSPC) is a pause with OUT_OF_SPACE.
+ */
+sealed interface CheckpointOutcome {
+    data object Ok : CheckpointOutcome
+
+    /** The force or the commit threw. [outOfSpace] is true for a full disk (ENOSPC / SQLite SQLITE_FULL). */
+    data class Failed(val outOfSpace: Boolean) : CheckpointOutcome
+}
+
+/**
+ * True when [e]'s message names a full disk: the fsync ENOSPC (or its
+ * "No space left on device" wording) or SQLite's SQLITE_FULL
+ * ("database or disk is full"). Shared by the coordinator and the
+ * engine's completion catches, so the two never disagree on what a
+ * full disk looks like.
+ */
+internal fun isCheckpointOutOfSpace(e: Exception): Boolean {
+    val message = e.message ?: ""
+    return message.contains("ENOSPC", ignoreCase = true) ||
+        message.contains("No space left on device", ignoreCase = true) ||
+        message.contains("database or disk is full", ignoreCase = true)
+}
+
+/**
  * Per-download checkpoint coordinator (Phase 8.1, FR-804–FR-806).
  *
  * One coordinator per download (per `.part` file). Segment workers report
@@ -113,9 +143,18 @@ class CheckpointCoordinator(
      * truncated-body paths: the bytes that landed must be durable before
      * the worker stops — the tick's deferral does not apply there).
      */
-    suspend fun checkpoint(segmentId: Long?, downloaded: Long, now: Long, flushNow: Boolean = false): Boolean {
+    suspend fun checkpoint(segmentId: Long?, downloaded: Long, now: Long, flushNow: Boolean = false): Boolean =
+        checkpointDetailed(segmentId, downloaded, now, flushNow) is CheckpointOutcome.Ok
+
+    /**
+     * The classifying form of [checkpoint]: same record/flush behaviour,
+     * but a failure names its kind ([CheckpointOutcome.Failed]) instead
+     * of collapsing to false, so the caller can retry a transient
+     * failure and pause only on a full disk (B-2).
+     */
+    suspend fun checkpointDetailed(segmentId: Long?, downloaded: Long, now: Long, flushNow: Boolean = false): CheckpointOutcome {
         return mutex.withLock {
-            if (isNoOp(segmentId, downloaded) && !flushNow) return@withLock true
+            if (isNoOp(segmentId, downloaded) && !flushNow) return@withLock CheckpointOutcome.Ok
             // Candidate (b) off: force per segment, at record time —
             // before the eventual commit, so bytes → force → commit
             // still holds for this segment's bytes.
@@ -124,8 +163,8 @@ class CheckpointCoordinator(
                     force()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    return@withLock false
+                } catch (e: Exception) {
+                    return@withLock CheckpointOutcome.Failed(isCheckpointOutOfSpace(e))
                 }
             }
             record(segmentId, downloaded)
@@ -133,7 +172,7 @@ class CheckpointCoordinator(
             if (!tuning.batchCommits) {
                 return@withLock flushLocked(now)
             }
-            if (!flushNow && !isFlushDue(now)) return@withLock true
+            if (!flushNow && !isFlushDue(now)) return@withLock CheckpointOutcome.Ok
             flushLocked(now)
         }
     }
@@ -210,11 +249,12 @@ class CheckpointCoordinator(
 
     /**
      * One force() (candidate (b) on) then one commit carrying every
-     * pending offset. Caller holds [mutex]. Returns false when the commit
-     * failed (the pending offsets stay pending for the next flush; the
-     * durable offsets stay at their previous committed values).
+     * pending offset. Caller holds [mutex]. Returns [CheckpointOutcome.Failed]
+     * when the force or the commit failed (the pending offsets stay
+     * pending for the next flush; the durable offsets stay at their
+     * previous committed values).
      */
-    private suspend fun flushLocked(now: Long): Boolean {
+    private suspend fun flushLocked(now: Long): CheckpointOutcome {
         return try {
             // Candidate (b) on: one force() per file per flush, before
             // the commit. (When (b) is off, the force already happened
@@ -234,11 +274,11 @@ class CheckpointCoordinator(
             pendingRowBytes = null
             lastFlushMs = now
             afterCommit?.invoke()
-            true
+            CheckpointOutcome.Ok
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            false
+        } catch (e: Exception) {
+            CheckpointOutcome.Failed(isCheckpointOutOfSpace(e))
         }
     }
 }

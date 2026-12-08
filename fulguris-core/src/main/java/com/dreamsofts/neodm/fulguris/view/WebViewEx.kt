@@ -58,6 +58,7 @@ import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import android.widget.ProgressBar
 import com.dreamsofts.neodm.fulguris.R
+import com.dreamsofts.neodm.fulguris.download.isBlobDataUrlOversize
 import com.dreamsofts.neodm.fulguris.extensions.ihs
 import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
 
@@ -144,7 +145,30 @@ class WebViewEx : WebView {
         fun onData(dataUrl: String, filename: String) {
             val cb = onBlobDownload ?: return
             onBlobDownload = null
-            Handler(Looper.getMainLooper()).post { cb(dataUrl, filename) }
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    // B-9: native-side size guard (defence in depth for
+                    // the JS-side 100 MB guard) — a data URL over the
+                    // limit is refused with a logged failure, never
+                    // handed to the saver.
+                    if (isBlobDataUrlOversize(dataUrl)) {
+                        FulgurisLog.w(
+                            "Blob download refused: data URL too large (%d chars)",
+                            dataUrl.length,
+                        )
+                        notifyBlobDownloadFailed(R.string.blob_too_large)
+                        return@post
+                    }
+                    cb(dataUrl, filename)
+                } catch (t: Throwable) {
+                    // B-9: never throw into the WebView main-thread
+                    // dispatch — an uncaught throw here kills the app
+                    // (same class as the ArrayBuffer crash, 2026-12-05).
+                    // Log and fail visibly instead.
+                    FulgurisLog.e(t, "Blob download callback failed")
+                    notifyBlobDownloadFailed(R.string.problem_download)
+                }
+            }
         }
 
         @JavascriptInterface
@@ -162,12 +186,28 @@ class WebViewEx : WebView {
         fun onTooLarge() {
             onBlobDownload = null
             Handler(Looper.getMainLooper()).post {
+                // B-9: same never-throw guard as onData — the host
+                // calls below run on the main thread with no other
+                // catch above them.
+                notifyBlobDownloadFailed(R.string.blob_too_large)
+            }
+        }
+
+        /**
+         * B-9: report a failed blob download to the host. Never throws
+         * — a throwing host callback must not take the main thread
+         * down with it. Only runs when the tab proxy is attached.
+         * [messageRes] is resolved inside the guard: a resource
+         * lookup must not throw out of the caller either.
+         */
+        private fun notifyBlobDownloadFailed(messageRes: Int) {
+            try {
                 if (::proxy.isInitialized) {
                     proxy.host.onBlobDownloadFailed()
-                    proxy.host.showMessage(
-                        "This file is too large to save from the browser (over 100 MB)",
-                    )
+                    proxy.host.showMessage(context.getString(messageRes))
                 }
+            } catch (t: Throwable) {
+                FulgurisLog.e(t, "Blob download failure notification failed")
             }
         }
 
@@ -197,8 +237,14 @@ class WebViewEx : WebView {
         fun onProgress(loaded: Long, total: Long) {
             val percent = if (total > 0) (loaded * 100 / total).toInt().coerceIn(0, 100) else 0
             Handler(Looper.getMainLooper()).post {
-                if (::proxy.isInitialized) {
-                    proxy.host.onBlobDownloadProgress(percent)
+                // B-9: same never-throw guard as onData — a throwing
+                // host progress callback must not kill the main thread.
+                try {
+                    if (::proxy.isInitialized) {
+                        proxy.host.onBlobDownloadProgress(percent)
+                    }
+                } catch (t: Throwable) {
+                    FulgurisLog.e(t, "Blob download progress notification failed")
                 }
             }
         }
