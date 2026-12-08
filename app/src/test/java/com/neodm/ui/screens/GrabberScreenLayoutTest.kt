@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -35,8 +36,11 @@ import java.util.concurrent.TimeUnit
  * filters." empty-state text under the open keyboard — the flow
  * asserted the text and never saw it, although the filter itself
  * worked. These tests render the real [GrabberScreen] in a 320 dp-
- * wide box — the sim viewport — and assert all three actions are
- * displayed and the no-match empty state sits above the keyboard.
+ * wide box — the sim viewport — and assert the first paint
+ * (search + list + Download, power actions behind "Advanced" per
+ * the round-1 contract, audit F-06) plus the no-match empty state
+ * above the keyboard. Opening Advanced must show all three power
+ * actions displayed at 320dp — the S10 squeeze must not come back.
  *
  * The host is the real [FulgurisBrowserHost] with no tab open (the
  * Grabber is empty, so the empty-state branch renders); its async
@@ -72,11 +76,33 @@ class GrabberScreenLayoutTest {
         return state to host
     }
 
+    /**
+     * Round-1 contract change (browser-simplicity audit F-06,
+     * proof-batch-s §2): the Grabber's first paint is search +
+     * list + Download only — the power controls (Refresh links /
+     * Export / HLS keys) moved behind the "Advanced" toggle. The
+     * old assertion (all three actions visible on first paint)
+     * pinned the pre-round-1 layout. The 320dp coverage stays:
+     * once Advanced is open the three actions must all fit and
+     * be displayed at 320dp — the sim-run-2 S10 squeeze (a Row
+     * crushing "HLS keys" to 24 px wide) must not come back, which
+     * is why Refresh/Export still live in a FlowRow and HLS keys
+     * is a TextButton, not a third OutlinedButton.
+     */
     @Test
-    fun `all three grabber actions are displayed at 320dp width`() {
+    fun `first paint hides power actions behind Advanced at 320dp width`() {
         grabberScreen()
-        // The run-2 regression: "HLS keys" was squeezed to 24 px wide
-        // with its label clipped to zero width, so no such node existed.
+        // First paint: search + list + Download only.
+        composeRule.onNodeWithText("Grabbed from page").assertIsDisplayed()
+        composeRule.onNodeWithText("Filter files on this page").assertIsDisplayed()
+        composeRule.onNodeWithText("No media found on this page yet. Open Advanced to refresh the links.")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Select files to download").assertIsDisplayed()
+        composeRule.onNodeWithText("Refresh links").assertDoesNotExist()
+        composeRule.onNodeWithText("Export").assertDoesNotExist()
+        composeRule.onNodeWithText("HLS keys").assertDoesNotExist()
+        // Open Advanced: all three power actions appear, at 320dp.
+        composeRule.onNodeWithText("Advanced").performClick()
         composeRule.onNodeWithText("Refresh links").assertIsDisplayed()
         composeRule.onNodeWithText("Export").assertIsDisplayed()
         composeRule.onNodeWithText("HLS keys").assertIsDisplayed()

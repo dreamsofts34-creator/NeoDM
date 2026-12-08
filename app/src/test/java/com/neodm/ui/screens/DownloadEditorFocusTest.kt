@@ -2,7 +2,9 @@ package com.neodm.ui.screens
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import com.dreamsofts.neodm.ComponentActivityRule
 import com.neodm.ui.model.DownloadEditorTarget
@@ -39,13 +41,19 @@ class DownloadEditorFocusTest {
         composeRule.setContent {
             DownloadEditorDialog(NeoState(), target())
         }
-        // The dialog itself is up (its Cancel/Start actions are
-        // displayed — "Download" alone is ambiguous: the title and
-        // the default folder chip both contain it)...
+        // The dialog itself is up: its Start action is displayed
+        // (the round-1 slim editor's full-width orange button is
+        // labelled "Start", per the approved preview) and the
+        // title row's × Close — the slim editor's Cancel (the old
+        // text Cancel button was removed with the Start/Cancel
+        // row; proof-batch-s §2) — is displayed too.
         composeRule.onNodeWithText("Start").assertIsDisplayed()
-        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Close").assertIsDisplayed()
         // ...but the Name field never took focus, so no keyboard
-        // pops over the Cancel/Start row.
-        composeRule.onNodeWithText("1MB.zip").assertIsNotFocused()
+        // pops over the Start row. The lookup is the editable
+        // field itself (hasSetTextAction): the slim editor's file
+        // row shows the same filename as a plain label, so a bare
+        // text lookup is ambiguous now.
+        composeRule.onNode(hasSetTextAction()).assertIsNotFocused()
     }
 }

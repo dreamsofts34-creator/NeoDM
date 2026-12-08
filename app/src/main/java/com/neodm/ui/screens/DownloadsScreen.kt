@@ -181,9 +181,15 @@ fun DownloadsScreen(
             }
         }
     }
-    // The row menu (round 1: 5 actions only — Remove, Rename,
-    // Details, Redownload, Refresh link; row tap itself is
-    // Pause/Resume, the circular action is Pause/Resume/Open).
+    // The row menu (round 1: 6 actions — Remove, Rename,
+    // Details, Redownload, Refresh link, Schedule; row tap itself
+    // is Pause/Resume, the circular action is Pause/Resume/Open).
+    // "Schedule" is the per-download scheduling entry point
+    // (UX-15, R-4): Batch S cut the menu to 5 and left the
+    // schedule dialog block with no entry point, which broke the
+    // pinned DownloadsScreenScheduleTest — the dialog, the state
+    // seam (NeoState.openScheduleDialog) and the engine seam were
+    // all still there, only the menu entry was gone.
     menuFor?.let { d ->
         RowMenuDialog(
             d = d,
@@ -193,6 +199,7 @@ fun DownloadsScreen(
             onProperties = { onDownloadClick(d.id) },
             onRedownload = { state.redownload(d.id) },
             onRefreshLink = { state.refreshLinkManually(d.id) },
+            onSchedule = { state.openScheduleDialog(d) },
         )
     }
     // The per-download schedule dialog (UX-15, R-4): the row menu's
@@ -468,7 +475,7 @@ private fun WrapBetween(modifier: Modifier = Modifier, content: @Composable () -
     }
 }
 
-/** The row menu (round 1: 5 actions only). */
+/** The row menu (round 1: 6 actions, in order). */
 @Composable
 private fun RowMenuDialog(
     d: Download,
@@ -478,6 +485,7 @@ private fun RowMenuDialog(
     onProperties: () -> Unit,
     onRedownload: () -> Unit,
     onRefreshLink: () -> Unit,
+    onSchedule: () -> Unit,
 ) {
     val c = Neo.colors
     AlertDialog(
@@ -490,6 +498,7 @@ private fun RowMenuDialog(
                 RowMenuButton("Details") { onDismiss(); onProperties() }
                 RowMenuButton("Redownload") { onDismiss(); onRedownload() }
                 RowMenuButton("Refresh link") { onDismiss(); onRefreshLink() }
+                RowMenuButton("Schedule") { onDismiss(); onSchedule() }
             }
         },
         confirmButton = {},

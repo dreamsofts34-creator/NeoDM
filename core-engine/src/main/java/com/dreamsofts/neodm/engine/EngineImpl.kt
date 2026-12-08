@@ -3874,10 +3874,35 @@ class EngineImpl(
             // on disk, so a truncated `.part` never takes this path.
             // (Local capture: totalBytes is a cross-module public
             // property, so the compiler cannot smart-cast it.)
+            //
+            // CI-fix-41 (2026-12-08): the gate above fired for EVERY
+            // row at 100%, including plain PAUSED rows the engine
+            // never proved stranded — and those rows carry a
+            // long-standing contract: the resume re-probes, requests
+            // bytes=size-, observes the 416, and restarts cleanly
+            // (ResumeTest / ResumeHarnessTest / EngineHarnessTest
+            // 416 legs; CI run 47984243647). The same over-broad
+            // gate skipped the transfer bookkeeping, so a segment
+            // left RUNNING at its last checkpoint was never marked
+            // DONE (kill-at-segment-completion leg). The
+            // short-circuit now applies only to a PROVEN stranded
+            // publish — either publishStep itself recorded the strand
+            // (errorReason == "PUBLISH_BLOCKED"), or the segment
+            // table records the transfer finished (every planned
+            // segment DONE, e.g. a crash between the completion
+            // commit and the publish). Anything else takes the normal
+            // resume path below: re-probe → ranged request → 416 →
+            // restart from zero → complete with a verified hash.
             val total = currentRow.totalBytes
             if (total != null && total > 0 && offset >= total) {
-                publishStep(currentRow, handle)
-                return
+                val strandedByMarker = currentRow.errorReason == "PUBLISH_BLOCKED"
+                val segments = if (strandedByMarker) emptyList() else repository.getSegments(id)
+                val strandedByTable = segments.isNotEmpty() &&
+                    segments.all { it.state == SegmentState.DONE }
+                if (strandedByMarker || strandedByTable) {
+                    publishStep(currentRow, handle)
+                    return
+                }
             }
             var restartReason: String? = null
             // Engine-power (2026-12-05): resume-by-skip — set below

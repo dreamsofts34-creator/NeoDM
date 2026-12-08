@@ -221,49 +221,16 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
             )
         }
         if (showAdvanced) {
-            GrabberFilterFields(
-                filter = filter,
-                onFilterChange = { filter = it },
-                error = filterError,
-                recursionLevel = host.grabber.recursionLevel,
-                onRecursionLevelChange = { host.grabber.recursionLevel = it },
-                threadCount = host.grabber.threadCount,
-                onThreadCountChange = { host.grabber.threadCount = it },
-            )
-            Spacer(Modifier.height(8.dp))
-            if (filterError != null) {
-                Text(filterError, color = c.pri, fontSize = 13.sp)
-                Spacer(Modifier.height(4.dp))
-            }
-            // Sort.
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Sort", fontSize = 13.sp, color = c.mute)
-                Spacer(Modifier.weight(1f))
-                androidx.compose.foundation.layout.Box {
-                    OutlinedButton(onClick = { sortMenuOpen = true }) {
-                        Text(sort.label, color = c.pri, fontSize = 13.sp)
-                    }
-                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                        GrabberSort.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label) },
-                                onClick = {
-                                    sort = option
-                                    if (tabId != null) host.grabber.sortList(tabId, option)
-                                    sortMenuOpen = false
-                                    tick++
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            // HLS keys.
-            // Sim run 2 (S10): the HLS-keys action is a TextButton
-            // here, not a third OutlinedButton in a row — three
-            // OutlinedButtons do not fit 320 px, so the third
-            // wrapped into a 24 px-wide, 152 px-tall sliver.
+            // Actions first: Refresh / Export / HLS keys sit directly
+            // under the toggle so they are visible on any screen
+            // height — the filter fields below are tall, and on a
+            // short window (320x470 in tests) they would otherwise
+            // push the actions out of the fixed Column (zero-size
+            // measure, never displayed). Sim run 2 (S10) still holds:
+            // the HLS-keys action is a TextButton here, not a third
+            // OutlinedButton in a row — three OutlinedButtons do not
+            // fit 320 px, so the third wrapped into a 24 px-wide,
+            // 152 px-tall sliver.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showHlsKeys = true }) {
                     Text("HLS keys", color = c.pri)
@@ -306,6 +273,44 @@ fun GrabberScreen(state: NeoState, host: FulgurisBrowserHost) {
                 if (pageUrl != null && MegaSource.isMegaPage(pageUrl)) {
                     OutlinedButton(onClick = { showMega = true }) {
                         Text("MEGA", color = c.pri, fontSize = 13.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            GrabberFilterFields(
+                filter = filter,
+                onFilterChange = { filter = it },
+                error = filterError,
+                recursionLevel = host.grabber.recursionLevel,
+                onRecursionLevelChange = { host.grabber.recursionLevel = it },
+                threadCount = host.grabber.threadCount,
+                onThreadCountChange = { host.grabber.threadCount = it },
+            )
+            Spacer(Modifier.height(8.dp))
+            if (filterError != null) {
+                Text(filterError, color = c.pri, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+            }
+            // Sort.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Sort", fontSize = 13.sp, color = c.mute)
+                Spacer(Modifier.weight(1f))
+                androidx.compose.foundation.layout.Box {
+                    OutlinedButton(onClick = { sortMenuOpen = true }) {
+                        Text(sort.label, color = c.pri, fontSize = 13.sp)
+                    }
+                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                        GrabberSort.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    sort = option
+                                    if (tabId != null) host.grabber.sortList(tabId, option)
+                                    sortMenuOpen = false
+                                    tick++
+                                },
+                            )
+                        }
                     }
                 }
             }

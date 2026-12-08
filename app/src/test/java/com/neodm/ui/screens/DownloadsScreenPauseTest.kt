@@ -3,8 +3,10 @@ package com.neodm.ui.screens
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import com.dreamsofts.neodm.ComponentActivityRule
 import com.neodm.ui.model.DlStatus
@@ -92,8 +94,16 @@ class DownloadsScreenPauseTest {
         assertEquals(listOf(7L), engine.resumeCalls)
     }
 
+    /**
+     * Round-1 contract change (proof-batch-s §2): the row tap is
+     * Pause/Resume now (via `doPrimary`; Open on a Done row) — it
+     * no longer opens the detail screen. The detail moved into
+     * the row menu ("Details"). So a real tap on the row name of
+     * a Running row pauses it (and never opens the detail), and
+     * the detail still opens from the row menu's "Details".
+     */
     @Test
-    fun `row tap still opens the detail and never pauses`() {
+    fun `row tap pauses and never opens the detail`() {
         val engine = RecordingEngine()
         val detailClicks = mutableListOf<Long>()
         composeRule.setContent {
@@ -104,11 +114,18 @@ class DownloadsScreenPauseTest {
         }
 
         // Real touch on the row name (inside the content row, clear of
-        // the hoisted action button): the row tap must still fire.
+        // the hoisted action button): the row tap must pause.
         composeRule.onNodeWithText("100Mb.dat", useUnmergedTree = true)
             .performTouchInput { click() }
 
+        assertEquals(listOf(7L), engine.pauseCalls)
+        assertEquals(emptyList<Long>(), detailClicks)
+
+        // ...and the detail still opens from the row menu.
+        composeRule.onNodeWithText("100Mb.dat").performTouchInput { longClick() }
+        composeRule.onNodeWithText("Details").assertIsDisplayed()
+        composeRule.onNodeWithText("Details").performClick()
+
         assertEquals(listOf(7L), detailClicks)
-        assertEquals(emptyList<Long>(), engine.pauseCalls)
     }
 }

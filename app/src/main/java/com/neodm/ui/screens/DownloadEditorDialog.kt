@@ -287,7 +287,7 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (isMagnet) "Close" else if (isRefresh) "Refresh" else "Start download",
+                        if (isMagnet) "Close" else if (isRefresh) "Refresh" else "Start",
                         color = androidx.compose.ui.graphics.Color.White,
                         fontSize = 15.sp, fontWeight = FontWeight.Bold,
                     )

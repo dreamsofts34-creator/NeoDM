@@ -1,5 +1,6 @@
 package com.neodm.ui.screens
 
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -33,6 +34,7 @@ class BlockedPopupNoticeTest {
     @get:Rule
     val ruleChain: RuleChain = RuleChain.outerRule(ComponentActivityRule()).around(composeRule)
 
+    @OptIn(ExperimentalTestApi::class)
     @Test
     fun `blocked pop-up notice does not auto-dismiss after 8 seconds`() {
         val state = NeoState()
@@ -48,10 +50,16 @@ class BlockedPopupNoticeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Pop-up blocked · example.com").assertIsDisplayed()
         // ... and the user can still act on it afterwards.
+        // Un-freeze the clock for the interaction half: with the
+        // clock frozen the Dismiss removal frame is only pumped
+        // when the main looper happens to run it (a manual frame
+        // advance + waitForIdle proved flaky in this test, and
+        // waitUntil on the node leaving never fires at all — both
+        // verified by a scratch diag test 2026-12-08). With
+        // auto-advance on, frames pump continuously and the node
+        // leaves deterministically after the click.
+        composeRule.mainClock.autoAdvance = true
         composeRule.onNodeWithText("Dismiss").performClick()
-        // The click clears the state; pump the frozen frame clock
-        // so the removal recomposes before asserting on the tree.
-        composeRule.mainClock.advanceTimeBy(100L)
         composeRule.waitForIdle()
         org.junit.Assert.assertNull(
             "Dismiss must clear the notice state",
