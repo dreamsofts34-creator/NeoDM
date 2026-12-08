@@ -35,4 +35,13 @@ not in this release; it comes after Alpha.
 
 ## Unreleased
 
-- (Next entry written at the next release gate.)
+## 1.0.0-beta.6 (build 9) — 2026-12-08
+
+A stability + simplicity release: the browser is simpler and the download engine is steadier.
+
+- **Simpler browser.** The new-tab page is just the logo, a search box, and four shortcuts. The toolbar is back, address bar, tab count, and menu — nothing else. The menu has eight items instead of twenty-four. Starting a download takes two taps: name, folder, Start.
+- **Downloads screen, cleaned up.** No big header — just filters, search, and your downloads. The row menu has Remove, Rename, Details, Redownload, Refresh link, and Schedule.
+- **Media grabber, calmer first paint.** It opens with search, the file list, and one Download button. Filters, refresh, export, and HLS keys wait behind one Advanced button.
+- **Downloads no longer strand near 100%.** Pauses, restarts, and publishes that used to leave a download stuck at the end now complete, including after the app is killed mid-publish.
+- **Resume works on more servers.** Out-of-range resumes restart cleanly instead of looping, and audio legs retry like video legs do.
+- **Full-phone downloads fail gracefully.** If the phone runs out of space at publish time, the download pauses with a clear reason instead of failing.
