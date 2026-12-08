@@ -35,6 +35,13 @@ not in this release; it comes after Alpha.
 
 ## Unreleased
 
+## 1.0.0-beta.6 (build 10) — 2026-12-08
+
+A pause/resume fix for the bug found on the owner's phone in build 9.
+
+- **Pause now always lands.** Tapping Pause on a multi-connection download now reliably shows Paused. Before, the pause could silently fail and the download would stay stuck on Running.
+- **Pause works again after a stuck pause.** If a pause ever failed before, the next tap now pauses the download instead of doing nothing, and the download can be resumed from where it stopped.
+
 ## 1.0.0-beta.6 (build 9) — 2026-12-08
 
 A stability + simplicity release: the browser is simpler and the download engine is steadier.

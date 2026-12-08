@@ -2654,8 +2654,54 @@ class EngineImpl(
             noteStateChange()
             return
         }
-        val handle = workers[id] ?: return // Not running → no-op.
-        if (row.status != DownloadStatus.RUNNING && row.status != DownloadStatus.RETRY_WAIT) return
+        val handle = workers[id]
+        if (handle == null) {
+            // Phone verdict 2026-12-08 (Beta.6 build 9): a parallel pause
+            // whose worker finalization was dropped left the row RUNNING
+            // with no worker registered — every later tap vanished in the
+            // old silent return here, and resume was unreachable because
+            // the UI only ever saw Running. 1DM cold_cancel parity: with
+            // no live worker, persist the user decision directly when the
+            // row is in a live state, instead of dropping it. The
+            // WAITING_NETWORK row above already takes this direct path
+            // (with its resume-job cleanup); RUNNING / RETRY_WAIT /
+            // WAITING_LIMIT join it here.
+            if (row.status == DownloadStatus.RUNNING ||
+                row.status == DownloadStatus.RETRY_WAIT ||
+                row.status == DownloadStatus.WAITING_LIMIT
+            ) {
+                resumeJobs[id]?.cancel()
+                resumeAttempts.remove(id)
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Pause persisted without worker id=$id status=${row.status}",
+                )
+                repository.update(
+                    row.copy(
+                        status = DownloadStatus.PAUSED,
+                        retryCount = 0,
+                        nextRetryAt = null,
+                        updatedAt = nowMs(),
+                    ),
+                )
+                emit(id, DownloadEvent.StateChanged(DownloadStatus.PAUSED))
+                runCatching { snapshotResumeRecord(id, nowMs()) }
+                noteStateChange()
+            } else {
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Pause ignored id=$id no worker status=${row.status}",
+                )
+            }
+            return
+        }
+        if (row.status != DownloadStatus.RUNNING && row.status != DownloadStatus.RETRY_WAIT) {
+            healLog.logDiagnostic(
+                "NeoDM/download",
+                "Pause ignored id=$id status=${row.status}",
+            )
+            return
+        }
         val segments = runCatching { repository.getSegments(id) }.getOrNull().orEmpty()
         // CI-fix-38 (A1): the pause request, with the durable state a
         // resume must trust — ids + byte counts, host-only, no URLs.
@@ -3514,15 +3560,29 @@ class EngineImpl(
             // Phase 2.11 (T063): a network park wakes it the same way
             // (requestNetworkPark cancels the job) — cancel wins, then
             // pause, then the network wait.
-            val row = runCatching { repository.get(id) }.getOrNull()
-            if (row != null) {
-                if (handle.cancelRequested) finalizeCancel(row, handle)
-                else if (handle.pauseRequested) finalizePause(row, handle)
-                else if (handle.networkWaitRequested) finalizeNetworkWait(row, handle)
-                else if (handle.limitParkRequested) finalizeLimitPark(row, handle)
+            //
+            // Phone verdict 2026-12-08 (Beta.6 build 9): this whole body
+            // MUST run under NonCancellable. The row read below is a Room
+            // suspend DAO call, and Room 2.8.5 runs it through
+            // `withContext`, which throws CancellationException at once in
+            // an already-cancelled coroutine — before the query runs. The
+            // old `runCatching` swallowed that, the row read null, and
+            // `finalizePause` never ran: a parallel pause stranded the row
+            // in RUNNING with no worker and no log. Under NonCancellable
+            // the read completes and the finalizer writes PAUSED as
+            // designed. `runCatching` stays for genuine DB failures (row
+            // genuinely missing → skip, as before).
+            withContext(NonCancellable) {
+                val row = runCatching { repository.get(id) }.getOrNull()
+                if (row != null) {
+                    if (handle.cancelRequested) finalizeCancel(row, handle)
+                    else if (handle.pauseRequested) finalizePause(row, handle)
+                    else if (handle.networkWaitRequested) finalizeNetworkWait(row, handle)
+                    else if (handle.limitParkRequested) finalizeLimitPark(row, handle)
+                }
+                workers.remove(id, handle)
+                maybeStopHost()
             }
-            workers.remove(id, handle)
-            maybeStopHost()
         } catch (e: Exception) {
             reportHealth(Health.FAILED, "WORKER_FAILED")
             // E2E run 3 (F09-P0): the worker failure logged a fixed
@@ -3543,14 +3603,23 @@ class EngineImpl(
                 "NeoDM/worker",
                 "reason=WORKER_FAILED exception=${e::class.simpleName}: ${e.message}".take(200),
             )
-            val row = runCatching { repository.get(id) }.getOrNull()
-            if (row != null && !DownloadStateMachine.isTerminal(row.status)) {
-                val reason = if (e is IOException && e.message?.contains("injected: db open") == true) {
-                    "DB_OPEN_FAILED"
-                } else {
-                    "WORKER_FAILED"
+            // Phone verdict 2026-12-08: the same NonCancellable hole as
+            // the CancellationException catch above — a worker failure
+            // raised while the coroutine is already cancelled makes this
+            // Room read throw CancellationException, which `runCatching`
+            // would swallow, so `failRow` never runs and the row strands
+            // in RUNNING. The failure is recorded above; the row write
+            // below must still land.
+            withContext(NonCancellable) {
+                val row = runCatching { repository.get(id) }.getOrNull()
+                if (row != null && !DownloadStateMachine.isTerminal(row.status)) {
+                    val reason = if (e is IOException && e.message?.contains("injected: db open") == true) {
+                        "DB_OPEN_FAILED"
+                    } else {
+                        "WORKER_FAILED"
+                    }
+                    failRow(row, reason)
                 }
-                failRow(row, reason)
             }
         } finally {
             // Phase 2.5 (T019): the download leaves RUNNING here — terminal,
