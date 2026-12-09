@@ -30,12 +30,6 @@ data class JsBridgeDeps(
     val xhrConsumedTracker: XhrConsumedTracker,
     /** The ad-block seam (the AJAX / WebSocket allow checks). */
     val networkAdBlock: NetworkAdBlock,
-    /** Where media-capture decisions go (Batch F wires the sniffer). */
-    val mediaCaptureSink: MediaCaptureSink = MediaCaptureSink.NO_OP,
-    /** Per-site media capture enabled (1DM's `m9076`, default true). Batch F wires the real per-site setting. */
-    val mediaCaptureEnabled: (pageUrl: String) -> Boolean = { true },
-    /** 1DM's "temp disable capture for non-GET": when true, only GET requests are captured. */
-    val tempDisableNonGetCapture: Boolean = false,
     /** The user-script generation (Batch K2 wires it; -1 until then — the hints script stays dormant). */
     val documentGenerationProvider: () -> Long = { -1L },
     /** Whether WebRTC is enabled globally (the host's `webRtcEnabled` pref; hardcoded true today). */
@@ -48,14 +42,6 @@ data class JsBridgeDeps(
     val onPopupCleared: (token: String) -> Unit = {},
     /** A long-press element was reported (the tab stores it with a timestamp). */
     val onLongPressElement: (href: String, src: String, text: String) -> Unit = { _, _, _ -> },
-    /** The Grabber's link capture (Batch F wires it; default false = nothing captured). */
-    val grabDownloadLinkProvider: (urls: List<String>, flags: List<Int>) -> Boolean = { _, _ -> false },
-    /** The generic-video-link lookup (Batch F wires it; default null). */
-    val genericVideoLinkProvider: (url: String) -> String? = { null },
-    /** Whether a URL is already captured (Batch F wires it; default false). */
-    val isUrlCapturedProvider: (url: String) -> Boolean = { false },
-    /** A banner was clicked (Batch F wires it; default no-op). */
-    val onBannerClick: (bannerJson: String) -> Unit = {},
     /** The resource-hint consumer (Batch K2 wires the engine; default false = not consumed). */
     val resourceHintSink: (topDocUrl: String, generation: Long, urls: List<String>, isCss: Boolean) -> Boolean =
         { _, _, _, _ -> false },
@@ -81,12 +67,6 @@ data class JsBridgeDeps(
  *   at `shouldInterceptRequest`.
  * - [isAjaxConnectionAllowed] / [isWebSocketConnectionAllowed]:
  *   the ad-block allow checks (via [NetworkAdBlock]).
- * - [handleM3u8Url]: the §6.1 decision tree — playlist test,
- *   `.ts`/`.m4s` fragments never listed, small-JSON URL scan —
- *   forwarded to the [MediaCaptureSink], WITH the page's captured
- *   request headers (gap fix 2026-12-03, Gap 6) and a MIME-aware
- *   step-7 gate (gap fix 2026-12-03, Gap 7: an extension-less
- *   media URL with a media MIME is no longer dropped).
  * - [isWebRtcLeakProtectionEnabled]: the §15/§16.3 WebRTC leak
  *   gate (gap fix 2026-12-03, A3/L-5) — the guard script's
  *   per-site check.
@@ -102,8 +82,6 @@ data class JsBridgeDeps(
  *   challenge detection (UX-34).
  * - [reportResourceUrls]: the hints batch (JSON string in, the
  *   sink consumes it).
- * - [grabDownloadLink], [getGenericVideoLink], [isUrlCaptured]:
- *   Batch F seams (default no-op / null / false).
  * - [closeBlobStream]: closes a registered blob stream (Batch G1
  *   registers them; the registry is empty until then).
  * - [getAdditionalHeadersMapFromJavascriptJsonHeaders]: parses
@@ -116,23 +94,13 @@ data class JsBridgeDeps(
  *   from Kotlin callers and runs it on a single-thread executor.
  *
  * Start-page bridge methods are NOT included (§25 decision — the
- * row is "not built"). `handleBannerClick` is NOT in any parity
- * row — it is skipped.
+ * row is "not built").
  *
  * Every method is defensive: a bad argument never throws into
  * the page (JS-to-native calls that throw break the page's
  * script). The bridge never touches the network or the disk.
  */
 class JsBridge(private val deps: JsBridgeDeps) {
-
-    /**
-     * The media-capture sink (live-swappable): defaults to
-     * [JsBridgeDeps.mediaCaptureSink] (NO_OP until Batch F), the
-     * tab swaps it via `setMediaCaptureSink` when the sniffer is
-     * wired — no re-install needed.
-     */
-    @Volatile
-    var mediaCaptureSink: MediaCaptureSink = deps.mediaCaptureSink
 
     /**
      * The document-generation tracker (gap fix 2026-12-03, B2):
@@ -276,128 +244,6 @@ class JsBridge(private val deps: JsBridgeDeps) {
     @JavascriptInterface
     fun isDDOSCheckQueryParam(pageUrl: String, url: String): Boolean =
         DdosCheckUrls.isDdosCheckQueryParam(pageUrl, url)
-
-    /**
-     * The core media-detection entry point (§6.1). Called from the
-     * AJAX override for every XHR/fetch response, with `source` =
-     * `"XMLHttpRequest"` or `"fetch"`. The decision tree:
-     * 1. Gate: `responseURL` non-empty AND per-site media capture
-     *    enabled AND NOT a DDOS-check query param.
-     * 2. Non-GET: when "temp disable capture for non-GET" is on,
-     *    only GET proceeds.
-     * 3. Content-type gate: a `text/html`, `text/plain`, or
-     *    `application/json` body that is small JSON (and not a
-     *    translate-API host) is scanned for URLs instead, and the
-     *    direct path is skipped.
-     * 4. Resolve the URL to absolute, lowercase it, strip the
-     *    query for extension checks.
-     * 5. Playlist decision: a null body, a body ≤ 10 chars, a
-     *    `.m3u8`/`.mpd` URL, a playlist MIME, or a body starting
-     *    with `#EXTM3U` → the playlist path.
-     * 6. Otherwise an Extract task (the body is parsed for links),
-     *    then — for GET/empty-method downloadable/media URLs — a
-     *    Connect task, unless the filename is a `.ts`/`.m4s`
-     *    fragment (fragments are NEVER listed individually; they
-     *    are muxed later from the playlist).
-     * Content-length is parsed from the header, falling back to
-     * the last segment of `Content-Range`.
-     */
-    @JavascriptInterface
-    fun handleM3u8Url(
-        method: String,
-        requestUrl: String,
-        responseURL: String,
-        responseBody: String?,
-        contentType: String?,
-        contentDisposition: String?,
-        contentLength: String?,
-        contentRange: String?,
-        topDocUrl: String,
-        requestHeadersJson: String?,
-        source: String,
-    ) {
-        try {
-            handleM3u8UrlInternal(
-                method, requestUrl, responseURL, responseBody, contentType,
-                contentDisposition, contentLength, contentRange, topDocUrl,
-                requestHeadersJson,
-            )
-        } catch (_: Exception) {
-            // Never throw into the page.
-        }
-    }
-
-    internal fun handleM3u8UrlInternal(
-        method: String,
-        requestUrl: String,
-        responseURL: String,
-        responseBody: String?,
-        contentType: String?,
-        contentDisposition: String?,
-        contentLength: String?,
-        contentRange: String?,
-        topDocUrl: String,
-        requestHeadersJson: String? = null,
-    ) {
-        // 1. Gate.
-        if (responseURL.isBlank()) return
-        if (!deps.mediaCaptureEnabled(topDocUrl)) return
-        if (DdosCheckUrls.isDdosCheckQueryParam(topDocUrl, responseURL)) return
-        // 2. Non-GET gate.
-        if (deps.tempDisableNonGetCapture && method.isNotBlank() && !method.equals("GET", ignoreCase = true)) return
-        val mime = contentType?.substringBefore(';')?.trim().orEmpty()
-        val body = responseBody
-        // The page's captured request headers (gap fix 2026-12-03,
-        // Gap 6): the old code dropped `requestHeadersJson` — the
-        // parameter never even reached this function — so the
-        // Connect probe re-fetched without the headers the page
-        // sent (auth-gated media 403'd on probe). Parsed once here
-        // and carried to every sink call below.
-        val requestHeaders = parseRequestHeadersJson(requestHeadersJson)
-        // 3. Small-JSON scan (skips the direct path).
-        val lowerMime = mime.lowercase()
-        if ((lowerMime == "text/html" || lowerMime == "text/plain" || lowerMime == "application/json") &&
-            MediaUrlClassifier.isSmallJson(body) &&
-            !MediaUrlClassifier.isTranslateApiHost(responseURL)
-        ) {
-            val urls = MediaUrlClassifier.scanJsonForUrls(body!!)
-            if (urls.isNotEmpty()) mediaCaptureSink.onUrlsFoundInJson(topDocUrl, urls)
-            return
-        }
-        // 4. Resolve + normalise.
-        val resolved = MediaUrlClassifier.resolveUrl(responseURL, topDocUrl)
-        val lowerUrl = resolved.lowercase()
-        // 5. Playlist decision.
-        val isPlaylist = body == null ||
-            body.length <= 10 ||
-            MediaUrlClassifier.isPlaylistUrl(lowerUrl) ||
-            MediaUrlClassifier.isPlaylistMime(mime) ||
-            body.startsWith("#EXTM3U")
-        if (isPlaylist) {
-            mediaCaptureSink.onPlaylistFound(resolved, body, mime, topDocUrl, requestHeaders)
-            return
-        }
-        // 6. Extract task (the non-playlist body is parsed for links).
-        mediaCaptureSink.onExtractBody(resolved, body, topDocUrl)
-        // 7. Connect task for GET/empty-method downloadable/media URLs.
-        if (method.isNotBlank() && !method.equals("GET", ignoreCase = true)) return
-        // Audit Gap 7 (2026-12-03): the old gate was the extension
-        // table ONLY (`isDownloadableOrMediaUrl`) and ran BEFORE
-        // any MIME check — an extension-less media URL (a video
-        // served from `/watch/12345` with a `video/mp4` MIME) was
-        // dropped here and never reached the MIME-aware
-        // `isDownloadableFile` below. The filename is derived
-        // first now, and the gate is extension OR MIME-aware file
-        // (`m7092`/`m9179`): a known media/downloadable MIME
-        // passes even with no extension.
-        val filename = MediaUrlClassifier.deriveFilename(resolved, contentDisposition, mime)
-        if (!MediaUrlClassifier.isDownloadableOrMediaUrl(lowerUrl) &&
-            !MediaUrlClassifier.isDownloadableFile(filename, mime)
-        ) return
-        if (MediaUrlClassifier.isFragment(filename)) return
-        val length = MediaUrlClassifier.parseContentLength(contentLength, contentRange)
-        mediaCaptureSink.onMediaLinkFound(resolved, filename, mime, length, topDocUrl, requestHeaders)
-    }
 
     /**
      * Parse the AJAX script's captured request headers (a JSON
@@ -591,50 +437,6 @@ class JsBridge(private val deps: JsBridgeDeps) {
         }
     }
 
-    // ---- Batch F seams (Grabber / sniffer) ----
-
-    /**
-     * The Grabber's link capture entry point (Batch F wires it).
-     * Both arguments are JSON arrays (a JS array cannot cross
-     * `@JavascriptInterface`). Default: false (nothing captured).
-     */
-    @JavascriptInterface
-    fun grabDownloadLink(urlsJson: String, flagsJson: String): Boolean {
-        return try {
-            val urlArray = JSONArray(urlsJson)
-            val urls = ArrayList<String>(urlArray.length())
-            for (i in 0 until urlArray.length()) {
-                val url = urlArray.optString(i, "")
-                if (url.isNotBlank()) urls.add(url)
-            }
-            val flagArray = JSONArray(flagsJson)
-            val flags = ArrayList<Int>(flagArray.length())
-            for (i in 0 until flagArray.length()) flags.add(flagArray.optInt(i, 0))
-            if (urls.isEmpty()) return false
-            deps.grabDownloadLinkProvider(urls, flags)
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    /** The generic-video-link lookup (Batch F wires it; default null). */
-    @JavascriptInterface
-    fun getGenericVideoLink(url: String): String? =
-        try {
-            deps.genericVideoLinkProvider(url)
-        } catch (_: Exception) {
-            null
-        }
-
-    /** Whether a URL is already captured (Batch F wires it; default false). */
-    @JavascriptInterface
-    fun isUrlCaptured(url: String): Boolean =
-        try {
-            deps.isUrlCapturedProvider(url)
-        } catch (_: Exception) {
-            false
-        }
-
     // ---- Blob streams (Batch G1) ----
 
     /**
@@ -674,22 +476,6 @@ class JsBridge(private val deps: JsBridgeDeps) {
     }
 
     // ---- Long-press (§19) ----
-
-    /**
-     * A banner's click (spec 025 Batch F, §5 —
-     * `handleBannerClick(bannerJson)`): the banner JSON (its `url` /
-     * `href` / `link` field). The exact 1DM banner shape is
-     * undecoded — the sniffer parses the observable fields and
-     * opens the URL when one is found. Never throws into the page.
-     */
-    @JavascriptInterface
-    fun handleBannerClick(bannerJson: String) {
-        try {
-            deps.onBannerClick(bannerJson)
-        } catch (_: Exception) {
-            // Never throw into the page.
-        }
-    }
 
     /** The long-press script's report (the tab stores it with a timestamp). */
     @JavascriptInterface

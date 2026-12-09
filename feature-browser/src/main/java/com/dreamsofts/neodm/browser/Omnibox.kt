@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.net.URLEncoder
 
-// Design tokens (design-tokens.md). Restated here; see MediaPanel.kt.
+// Design tokens (design-tokens.md). Restated here.
 private val TokenCard = Color(0xFFFFFDF8)
 private val TokenInk = Color(0xFF15110F)
 private val TokenMute = Color(0xFF7C7468)

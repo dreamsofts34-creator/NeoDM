@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.dreamsofts.neodm.runtime.DeviceProfile
 import com.dreamsofts.neodm.runtime.DeviceTier
 
-// Design tokens (design-tokens.md). Restated here; see MediaPanel.kt.
+// Design tokens (design-tokens.md). Restated here.
 private val TokenBg = Color(0xFFF5F1EA)
 private val TokenCard = Color(0xFFFFFDF8)
 private val TokenInk = Color(0xFF15110F)

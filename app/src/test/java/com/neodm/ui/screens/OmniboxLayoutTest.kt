@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -71,7 +72,11 @@ class OmniboxLayoutTest {
         composeRule.setContent {
             Box(Modifier.width(360.dp).fillMaxHeight()) { BrowserScreen(state) }
         }
-        val field = composeRule.onNodeWithText(url)
+        // Scope to the editable field: after the tap the attached
+        // card opens and the URL also appears in the page row (title
+        // + URL) and the search row, so a bare text lookup matches
+        // three nodes and the focus assertion fails on ambiguity.
+        val field = composeRule.onNode(hasSetTextAction() and hasText(url))
         field.assertIsDisplayed()
         field.assertHasClickAction()
         field.performClick()
@@ -151,16 +156,16 @@ class OmniboxLayoutTest {
         }
         val field = composeRule.onNode(hasSetTextAction())
         composeRule.onNodeWithText(url).assertIsDisplayed()
-        // Centre tap: focus + select-all, like Maestro's tap.
+        // Centre tap: focus + cursor to the end, like Maestro's tap.
         field.performClick()
         field.assertIsFocused()
-        // Let the 150 ms select-all re-apply fire before the first
+        // Let the 150 ms end-cursor re-apply fire before the first
         // erase, as in the run (the tap settled ~1.8 s before it).
         composeRule.mainClock.advanceTimeBy(500)
         // Double erase, 64 key presses each — the run-3 beat-2
         // sequence (eraseText: 64 twice). A press is a down + up pair
-        // of hardware DEL keys, like Maestro sends. The first press
-        // clears the selection; the rest are no-ops on the empty field.
+        // of hardware DEL keys, like Maestro sends. The presses
+        // delete from the end; the rest are no-ops on the empty field.
         fun backspace() {
             field.performKeyPress(KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DEL)))
             field.performKeyPress(KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DEL)))

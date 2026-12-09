@@ -86,8 +86,8 @@ interface DomainSettings {
      * NeoDM's AJAX script — the old KDoc's "2 = block" was never
      * implemented (neutering is driven by the
      * `isAjaxConnectionAllowed` allow check, not by the mode).
-     * Default 1 — capture-only, because the media sniffer needs
-     * capture ON to see anything.
+     * Default 1 — capture-only (the AJAX script logs requests;
+     * bit 1 = capture/log).
      *
      * Backing (relay activation, 2026-12-03): implementations
      * backed by the per-site store read the stored
@@ -151,10 +151,9 @@ interface DomainSettings {
      * Spec 025 Batch D (§3): whether the WebSocket override is
      * enabled for this domain (1DM's `getWebSocketOverrideMode()`
      * != 0 — a boolean read; the mode itself is off/on only):
-     * when true, the script records every WebSocket connection
-     * (URL, protocol, origin) in the tab's resource list. Default
-     * false — WebSocket capture is opt-in (Batch F wires it into
-     * the sniffer).
+     * when true, the script wraps `window.WebSocket` and blocks
+     * connections the allow check rejects. Default false — the
+     * override is opt-in.
      */
     fun isWebSocketOverrideEnabled(domain: String): Boolean = false
 
@@ -194,41 +193,6 @@ interface DomainSettings {
      * `WebViewSettingsApplier.USER_AGENT_MODE_*`).
      */
     fun userAgentMode(domain: String): Int
-
-    /**
-     * Spec 025 Batch F (§5 rows 22–24): the media sniffer's per-site
-     * settings. The host backs these with NeoDM's per-site store
-     * (the `SiteSettings` fields); the defaults are 1DM's.
-     * `captureResources` defaults TRUE — 1DM's `m9076(pageUrl, true,
-     * null)` (DECOMPILE.md:258) — so the Grabber is never
-     * permanently empty for a site with no override.
-     */
-    fun getCaptureResources(domain: String): Boolean = true
-
-    /** Spec 025 Batch F (§5): iframe/subdocument resources are cached for the Grabber. */
-    fun getCacheIFrameUrlsEnabled(domain: String): Boolean = true
-
-    /** Spec 025 Batch F (§5): additional content types the sniffer treats as downloadable. */
-    fun getAdditionalContentTypesInSniffer(domain: String): Set<String> = emptySet()
-
-    /** Spec 025 Batch F (§5): additional file extensions the sniffer treats as downloadable. */
-    fun getAdditionalFileExtensionsInSniffer(domain: String): Set<String> = emptySet()
-
-    /**
-     * Spec 025 Batch F (§5): the combined file-type-and-content-type
-     * string for this site (the stored `additionalFileTypeAndContentType`
-     * field, as-is).
-     */
-    fun getAdditionalFileTypeAndContentTypeInSnifferStr(domain: String): String = ""
-
-    /** Spec 025 Batch F (§5): additional resource sniffing for this site. */
-    fun getAdditionalResourceSniffing(domain: String): Boolean = false
-
-    /** Spec 025 Batch F (§5): additional resource content types for this site. */
-    fun getAdditionalResourceContentTypes(domain: String): Set<String> = emptySet()
-
-    /** Spec 025 Batch F (§5): additional resource extensions for this site. */
-    fun getAdditionalResourceExtensions(domain: String): Set<String> = emptySet()
 
     /** Record a per-domain override. `null` values clear the override
      *  (the domain falls back to the global default). */

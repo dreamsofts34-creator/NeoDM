@@ -269,12 +269,6 @@ fun TabSwitcherScreen(state: NeoState, modifier: Modifier = Modifier) {
                         }
                     }
                 }
-                // Recently closed (the drawer's section, spec 019 §4).
-                if (state.recentlyClosedTabs.isNotEmpty()) {
-                    item(key = "recently-closed") {
-                        RecentlyClosedSection(state)
-                    }
-                }
             }
         } else {
             LazyVerticalGrid(
@@ -323,14 +317,6 @@ fun TabSwitcherScreen(state: NeoState, modifier: Modifier = Modifier) {
                         items(inactiveTabs, key = { it.id }) { tab ->
                             TabCard(state, tab)
                         }
-                    }
-                }
-                // Recently closed (the drawer's section, spec 019 §4):
-                // the menu's "Recently closed" row opens this
-                // switcher, so the list must live here now.
-                if (state.recentlyClosedTabs.isNotEmpty()) {
-                    item(span = { GridItemSpan(2) }, key = "recently-closed") {
-                        RecentlyClosedSection(state)
                     }
                 }
             }
@@ -515,54 +501,5 @@ private fun TabRow(state: NeoState, tab: BrowserTab) {    val c = Neo.colors
             )
         }
         IconBtn(NeoIcon.Close, "Close tab", onClick = { state.closeTab(tab.id) }, tint = c.mute)
-    }
-}
-
-/**
- * Recently closed (spec 019 §4 — the drawer's section, moved here
- * when the drawer was deleted): the most recent closed tabs, most
- * recent first. Tapping one restores it and closes the switcher so
- * the restored page shows. The host caps the list at 25; the
- * switcher shows the 5 most recent.
- */
-/**
- * Recently closed (spec 021 B-03): the FULL list — all entries the
- * host kept (up to 25), not just the 5 most recent. Tapping an entry
- * restores it and closes the switcher.
- */
-@Composable
-private fun RecentlyClosedSection(state: NeoState) {
-    val c = Neo.colors
-    val entries = state.recentlyClosedTabs
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.card)
-            .padding(vertical = 8.dp),
-    ) {
-        Text(
-            "Recently closed (${entries.size})", color = c.mute, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
-        )
-        for (tab in entries) {
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    state.restoreClosedTab(tab.engineTabId)
-                    state.tabsOpen = false
-                }.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Ico(NeoIcon.History, size = 20.dp, tint = c.mute)
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        tab.title.ifBlank { "New tab" }, color = c.ink, fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        tab.url.orEmpty().ifBlank { "New tab" }, color = c.mute, fontSize = 12.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
     }
 }

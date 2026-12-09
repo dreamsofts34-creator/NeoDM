@@ -25,8 +25,5 @@ val HeroPanelShape = RoundedCornerShape(26.dp)
 /** Browser search pill: 31dp. */
 val SearchPillShape = RoundedCornerShape(31.dp)
 
-/** Action pills (Page grabber / Incognito): 28dp. */
-val ActionPillShape = RoundedCornerShape(28.dp)
-
 /** Bottom sheet: 28dp top corners only. */
 val BottomSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)

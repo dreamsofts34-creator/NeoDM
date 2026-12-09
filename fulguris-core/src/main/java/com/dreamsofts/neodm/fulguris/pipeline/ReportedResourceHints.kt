@@ -13,7 +13,7 @@ package com.dreamsofts.neodm.fulguris.pipeline
  * step 11 consults it ([hintFor]) before the engine's own hint,
  * so a later intercept of the same URL is classified SCRIPT or
  * STYLESHEET instead of OTHER — the extension hint alone would
- * have said OTHER, and the Grabber/sniffer would have missed a
+ * have said OTHER, and the pipeline would have misclassified a
  * script the page actually loaded.
  *
  * One instance per tab (owned by the tab's

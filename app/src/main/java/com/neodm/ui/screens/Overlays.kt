@@ -80,10 +80,9 @@ private fun Skeleton(width: Float) {
  * group 2 goes places, group 3 acts on the page / the app.
  * Everything else left the menu (audit §5): Share / Copy / Bookmark
  * / Print / Add to Home / External browser go to their one-tap-away
- * homes, Grabber / Page resources to the single media screen, Clear
- * browsing data to Settings → Privacy, Recently closed to the tab
- * switcher. [onItemClick] is kept for the call site; the 8 rows
- * route directly through [NeoState].
+ * homes, Clear browsing data to Settings → Privacy, Recently closed
+ * to the tab switcher. [onItemClick] is kept for the call site; the
+ * 8 rows route directly through [NeoState].
  */
 @Composable
 fun BrowserMenu(state: NeoState, onItemClick: (String) -> Unit = {}) {

@@ -10,7 +10,6 @@ import android.view.View
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import org.robolectric.RuntimeEnvironment
 import com.dreamsofts.neodm.fulguris.AppLaunchOption
 import com.dreamsofts.neodm.fulguris.DomainSettings
@@ -228,7 +227,6 @@ class FulgurisDownloadListenerTest {
         override fun onBlobDownloadProgress(percent: Int, phase: String) = Unit
         override fun onBlobDownloadFailed() = Unit
         override fun onSpecialUrl(url: String): Boolean = false
-        override fun onPageResource(request: WebResourceRequest, pageUrl: String): WebResourceResponse? = null
         override fun showMessage(message: String) { messages += message }
         override fun showBlockedLocalFileDialog(onPositiveClick: () -> Unit, onNegativeClick: (() -> Unit)?) = Unit
         override fun showHttpAuthDialog(host: String, realm: String, onResult: (String?, String?) -> Unit) = Unit

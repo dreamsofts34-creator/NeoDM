@@ -33,9 +33,6 @@ interface BrowserEngine {
      */
     fun cookiesFor(url: String): String?
 
-    /** Media the sniffer observed on this tab (4.3); empty when none. */
-    fun sniffedMedia(tabId: String): List<SniffedMedia>
-
     /**
      * Phase 7.6 (T084, GO decision): the hyperlinks on the tab's
      * page, harvested by JS evaluation (`<a href>` + link text).
@@ -92,21 +89,6 @@ data class PageLink(
     val url: String,
     val text: String,
 )
-
-/** One media resource the sniffer observed on a page (4.3). */
-data class SniffedMedia(
-    val url: String,
-    val mimeType: String?,
-    val contentLength: Long?,
-    /** Where the entry came from: direct file, playlist, or unknown. */
-    val source: SniffedMediaSource,
-)
-
-enum class SniffedMediaSource {
-    DIRECT,
-    PLAYLIST,
-    UNKNOWN,
-}
 
 /**
  * The browser's download-capture callback (4.2, contracts §2.1): mirrors

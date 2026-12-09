@@ -1,7 +1,5 @@
 package com.neodm.ui.screens
 
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,8 +35,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dreamsofts.neodm.browser.Suggestion
 import com.dreamsofts.neodm.browser.SuggestionKind
+import com.dreamsofts.neodm.browser.looksLikeUrl
 import com.neodm.ui.components.IconBtn
 import com.neodm.ui.components.Ico
 import com.neodm.ui.components.NeoIcon
@@ -63,7 +62,6 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -148,6 +146,17 @@ object GoogleSuggest {
 }
 
 /**
+ * Chrome-style omnibox colours (approved preview
+ * neodm-omnibox-chrome-style-preview): the suggestion URL's
+ * red-brown, the card divider, and the caret red. The bar and
+ * card themselves reuse the theme card colour (near-white,
+ * matching the preview's white on the cream background).
+ */
+private val TokenUrlRed = Color(0xFFA63A2E)
+private val TokenDivider = Color(0xFFF3E3DB)
+private val TokenCaret = Color(0xFFB3261E)
+
+/**
  * The real omnibox (spec 013, Phase A; Chrome shape per spec 018 §2
  * / spec 019 §4) — one editable address bar for the browser home AND
  * the page view (same component, Chrome-like).
@@ -167,13 +176,23 @@ object GoogleSuggest {
  * starved the field to zero width on phone widths, so no URL and no
  * placeholder showed and the field never focused).
  *
- * The dropdown (Chrome's, screenshot 315748) appears under the bar
- * while focused: the clipboard row first ("Text you copied", only
- * when the clipboard holds text — tapping it fills the field), then
- * history/shortcut rows (clock/star icon, ↖ arrow fills the query,
- * row tap navigates), then Google Suggest completions (Google engine
- * only, debounced). With an empty query the history section shows
- * the most recent pages instead of nothing.
+ * The dropdown (Chrome-style, per the approved omnibox preview)
+ * is ONE continuous card attached directly under the bar while
+ * focused — never a floating pill. With text typed it holds the
+ * page suggestion first (globe, bold title, URL below in red,
+ * Share / Copy / Edit actions), a thin divider, then the typed
+ * query as a search row (magnifier, full text wrapping over two
+ * lines); further history matches and engine completions follow
+ * in the same card. With an empty query it shows the most recent
+ * pages instead of nothing. There is no "Text you copied" row:
+ * pasting is the keyboard's job, and the clipboard is never read.
+ *
+ * Edit mode (focused): the bar is globe + text + X only — no
+ * lock, no engine mark, no mic/scan inside the bar (those live
+ * outside it, in the toolbar). Tapping the bar puts the cursor at
+ * the end with the text scrolled to the end; the text is never
+ * select-all, so no selection handle appears. The X clears the
+ * field so a fresh query can be typed.
  */
 @Composable
 fun OmniboxBar(
@@ -183,8 +202,7 @@ fun OmniboxBar(
     onScan: () -> Unit = { state.qrScannerOpen = true },
 ) {
     val c = Neo.colors
-    val context = LocalContext.current
-    val shape = RoundedCornerShape(31.dp)
+    val shape = RoundedCornerShape(22.dp)
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -202,7 +220,6 @@ fun OmniboxBar(
     // this, the effect below resets the restored typed query to the URL.
     var lastSyncedUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var suggestions by remember { mutableStateOf(state.omniboxSuggestions("")) }
-    var clipboardText by remember { mutableStateOf<String?>(null) }
     var networkSuggestions by remember { mutableStateOf(emptyList<String>()) }
     val isGoogle = state.searchEngineId.equals("google", ignoreCase = true)
 
@@ -254,12 +271,17 @@ fun OmniboxBar(
     } else {
         suggestions
     }
+    val query = field.text.trim()
+    // The attached card shows while focused when there is anything
+    // to show: with typed text the page + search rows always render
+    // (even with no history match), with an empty query only when
+    // recent pages or completions exist.
     val dropdownOpen = focused &&
-        (clipboardText != null || historyRows.isNotEmpty() || networkSuggestions.isNotEmpty())
+        (query.isNotEmpty() || historyRows.isNotEmpty() || networkSuggestions.isNotEmpty())
 
     Column(modifier = modifier) {
         Row(
-            Modifier.fillMaxWidth().height(62.dp).shadow(2.dp, shape).clip(shape)
+            Modifier.fillMaxWidth().height(58.dp).shadow(2.dp, shape).clip(shape)
                 .background(c.card)
                 .padding(start = 14.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -269,7 +291,12 @@ fun OmniboxBar(
             // keeps 12 dp (G + mic + scan have room there).
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(if (showLock) 8.dp else 12.dp),
         ) {
-            if (showLock) {
+            if (focused) {
+                // Chrome-style edit mode (approved preview): the bar
+                // is globe + text + X only — lock, engine mark, mic
+                // and scan all stay out of the bar while editing.
+                Ico(NeoIcon.Globe, size = 26.dp, tint = c.ink, description = "Address")
+            } else if (showLock) {
                 // Round-1 simplification (F-01): the shield left the
                 // pill — it is a small dot on the lock icon now (the
                 // count lives in the site-info sheet, which both the
@@ -345,7 +372,7 @@ fun OmniboxBar(
                 },
                 singleLine = true,
                 textStyle = TextStyle(color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                cursorBrush = SolidColor(c.pri),
+                cursorBrush = SolidColor(TokenCaret),
                 // E2E run 3 (F08b): a URL field must never let the IME
                 // mutate what was typed — autocapitalize turned
                 // "pdf.pdf" into "PDF.pdf" and the case-sensitive host
@@ -364,49 +391,32 @@ fun OmniboxBar(
                     .onFocusChanged { focusState ->
                         focused = focusState.isFocused
                         if (focusState.isFocused) {
-                            // The clipboard is read when the omnibox
-                            // gains focus (Chrome's "Text you copied").
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                as? ClipboardManager
-                            clipboardText = clipboard?.primaryClip?.getItemAt(0)
-                                ?.coerceToText(context)?.toString()?.trim()
-                                ?.takeIf { it.isNotEmpty() }
-                            // Select all on focus (Chrome-like: one tap replaces the URL).
-                            field = field.copy(selection = TextRange(0, field.text.length))
-                            // CI-fix-31 (S-11): the tap that gains focus
-                            // ALSO places the cursor where it lands (on
-                            // tap-up, after onFocusChanged runs) — run 5
-                            // proved the immediate select-all above is
+                            // Chrome-style edit mode (approved
+                            // preview): the cursor goes to the END
+                            // and the field scrolls to the end — the
+                            // text is never select-all, so no
+                            // selection handle appears under the bar.
+                            field = field.copy(selection = TextRange(field.text.length))
+                            // CI-fix-31 (S-11), kept in cursor form:
+                            // the tap that gains focus ALSO places the
+                            // cursor where it lands (on tap-up, after
+                            // onFocusChanged runs) — run 5 proved the
+                            // immediate cursor move above is
                             // overwritten: a centre tap left the cursor
                             // after "https://" and inputText inserted
                             // mid-string ("https://https//www.wikipedia
-                            // .orgexample.com/"). Re-apply the full
-                            // selection once the tap has settled. The
-                            // text-unchanged guard keeps a fast typist's
-                            // keystrokes intact: typing replaces the
-                            // selection, so the guard only skips when
-                            // the user already started typing. A second
-                            // tap after this still places the cursor
-                            // (Chrome's behaviour — only the focus-gain
-                            // tap selects all).
+                            // .orgexample.com/"). Re-apply the end
+                            // cursor once the tap has settled. The
+                            // text-unchanged guard keeps a fast
+                            // typist's keystrokes intact: typing
+                            // appends at the end, so the guard only
+                            // skips when the user already started
+                            // typing or erasing.
                             val textAtFocus = field.text
                             scope.launch {
                                 delay(150)
-                                // Sim run 3 S07: erase-aware — the
-                                // text-unchanged guard already skips a
-                                // fire that lands after the user started
-                                // erasing or typing, and the non-blank
-                                // guard keeps the re-apply from writing
-                                // a (no-op) selection onto an emptied
-                                // field. The re-apply only ever rewrites
-                                // the selection, never the text: the
-                                // run-3 log timing exonerates it as the
-                                // placeholder racer (it fired ~1.8 s
-                                // before the first erase), so the
-                                // placeholder fix below does not depend
-                                // on it.
                                 if (focused && field.text.isNotEmpty() && field.text == textAtFocus) {
-                                    field = field.copy(selection = TextRange(0, field.text.length))
+                                    field = field.copy(selection = TextRange(field.text.length))
                                 }
                             }
                             if (field.text.isNotBlank()) {
@@ -415,7 +425,6 @@ fun OmniboxBar(
                         } else {
                             suggestions = emptyList()
                             networkSuggestions = emptyList()
-                            clipboardText = null
                         }
                     },
                 decorationBox = { inner ->
@@ -430,7 +439,24 @@ fun OmniboxBar(
                     inner()
                 },
             )
-            if (!showLock) {
+            if (focused) {
+                // Edit mode: the X clears the field (and the
+                // suggestions) and keeps focus, so a fresh query
+                // can be typed — Chrome's clear button. Hidden
+                // while the field is empty: nothing to clear.
+                if (field.text.isNotEmpty()) {
+                    IconBtn(
+                        NeoIcon.Close, "Clear address bar",
+                        onClick = {
+                            field = TextFieldValue("")
+                            suggestions = emptyList()
+                            networkSuggestions = emptyList()
+                            focusRequester.requestFocus()
+                        },
+                        tint = c.ink, size = 42.dp,
+                    )
+                }
+            } else if (!showLock) {
                 // The mic (spec 015, §4 — Chrome's voice search):
                 // the system voice recognizer, its result submitted
                 // as a search / URL.
@@ -444,32 +470,104 @@ fun OmniboxBar(
             // placement); the pill is lock + URL only.
         }
         if (dropdownOpen) {
-            Spacer(Modifier.height(8.dp))
+            // ONE continuous card attached under the bar (9dp gap,
+            // 22dp radius — the approved preview): the page row, one
+            // divider, then the search row. No floating pill, no
+            // clipboard row — the clipboard is never read.
+            Spacer(Modifier.height(9.dp))
             Column(
-                Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(20.dp))
-                    .clip(RoundedCornerShape(20.dp)).background(c.card)
-                    .padding(vertical = 6.dp),
+                Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(22.dp)).background(c.card)
+                    .padding(vertical = 6.dp)
+                    .testTag("omnibox-suggestions-card"),
             ) {
-                // 1. The clipboard row — only when it holds text.
-                clipboardText?.let { copied ->
+                if (query.isNotEmpty()) {
+                    // 1. The page suggestion — the top history /
+                    // bookmark match, or the typed text itself when
+                    // nothing matches (title and URL mirror the bar,
+                    // as in the preview). Row tap navigates; the
+                    // Share / Copy / Edit actions never trigger it.
+                    val pageSuggestion = historyRows.firstOrNull()
+                    val pageTitle = pageSuggestion?.title?.ifBlank { pageSuggestion.url } ?: query
+                    val pageUrl = pageSuggestion?.url ?: query
                     Row(
-                        Modifier.fillMaxWidth().clickable { fill(copied) }
+                        Modifier.fillMaxWidth().testTag("omnibox-page-row").clickable {
+                            focusManager.clearFocus()
+                            suggestions = emptyList()
+                            networkSuggestions = emptyList()
+                            if (pageSuggestion != null) state.openUrl(pageUrl) else submit(query)
+                        }.padding(start = 14.dp, end = 10.dp, top = 15.dp, bottom = 15.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+                    ) {
+                        Ico(NeoIcon.Globe, size = 28.dp, tint = c.mute)
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                pageTitle, color = c.ink, fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                pageUrl, color = TokenUrlRed, fontSize = 15.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 3.dp),
+                            )
+                        }
+                        // Actions only for a real URL (never for a
+                        // search phrase): Share, Copy, Edit, in that
+                        // order, 42dp targets, no gaps between them
+                        // so the title keeps its room.
+                        if (looksLikeUrl(pageUrl)) {
+                            Row {
+                                IconBtn(
+                                    NeoIcon.Share, "Share link",
+                                    onClick = { state.sharePageLink(pageUrl, pageTitle) },
+                                    tint = c.ink, size = 42.dp,
+                                )
+                                IconBtn(
+                                    NeoIcon.Copy, "Copy link",
+                                    onClick = { state.copyPageLink(pageUrl) },
+                                    tint = c.ink, size = 42.dp,
+                                )
+                                IconBtn(
+                                    NeoIcon.Edit, "Edit address",
+                                    onClick = {
+                                        focusRequester.requestFocus()
+                                        field = field.copy(selection = TextRange(field.text.length))
+                                    },
+                                    tint = c.ink, size = 42.dp,
+                                )
+                            }
+                        }
+                    }
+                    // The card's only divider — inset from the text
+                    // column (preview spec: 60dp).
+                    Box(
+                        Modifier.fillMaxWidth().height(1.dp)
+                            .padding(start = 60.dp).background(TokenDivider),
+                    )
+                    // 2. The typed query as a search row — magnifier,
+                    // full text wrapping over two lines, no ellipsis.
+                    Row(
+                        Modifier.fillMaxWidth().testTag("omnibox-search-row").clickable { submit(query) }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
                     ) {
-                        Ico(NeoIcon.Search, size = 18.dp, tint = c.mute)
+                        Ico(NeoIcon.Search, size = 24.dp, tint = c.mute)
                         Text(
-                            "Text you copied", color = c.ink, fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            query, color = c.ink, fontSize = 16.5.sp,
+                            fontWeight = FontWeight.Medium, lineHeight = 23.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        Ico(NeoIcon.Eye, size = 20.dp, tint = c.mute, description = "Copied text")
                     }
                 }
-                // 2. History / shortcut rows — row tap navigates, the
-                // ↖ arrow fills the query into the omnibox.
-                for (suggestion in historyRows) {
+                // 3. History rows — row tap navigates, the ↖ arrow
+                // fills the query into the omnibox. While typing,
+                // the top match already showed as the page row, so
+                // it is skipped here; with an empty query all recent
+                // pages show.
+                val plainRows = if (query.isNotEmpty()) historyRows.drop(1) else historyRows
+                for (suggestion in plainRows) {
                     Row(
                         Modifier.fillMaxWidth().clickable {
                             focusManager.clearFocus()
@@ -500,7 +598,7 @@ fun OmniboxBar(
                         )
                     }
                 }
-                // 3. Google Suggest completions — tapping one searches for it.
+                // 4. Engine completions — tapping one searches for it.
                 for (completion in networkSuggestions) {
                     Row(
                         Modifier.fillMaxWidth().clickable { submit(completion) }

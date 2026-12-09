@@ -55,10 +55,6 @@ class SiteSettingsDefaultsTest {
         // AJAX-override mode defaults to 1 (capture-only, today's
         // behaviour) — bit 4 (relay) is opt-in per site.
         assertEquals(1, defaults.ajaxOverrideMode)
-        // Spec 025 Batch F (§5 rows 22–24): capture on by default
-        // (1DM's m9076 default true — DECOMPILE.md:258). Batch A's
-        // false would leave the Grabber permanently empty.
-        assertEquals(true, defaults.captureResources)
         assertEquals(false, defaults.skipDownloadEditor)
         assertEquals(0, defaults.useragent)
         assertEquals(false, defaults.darkMode)
@@ -68,18 +64,6 @@ class SiteSettingsDefaultsTest {
         assertEquals(false, defaults.blockWebRTCLeak)
         assertEquals(false, defaults.ignoreSSLErrors)
         assertEquals(false, defaults.httpsEverywhere)
-    }
-
-    @Test
-    fun `spec 025 sniffer model defaults (Batch F, §5 rows 22-24)`() {
-        val defaults = SiteSettings()
-        assertEquals(true, defaults.cacheIFrameUrls)
-        assertTrue(defaults.additionalContentTypes.isEmpty())
-        assertTrue(defaults.additionalFileExtensions.isEmpty())
-        assertEquals("", defaults.additionalFileTypeAndContentType)
-        assertEquals(false, defaults.additionalResourceSniffing)
-        assertTrue(defaults.additionalResourceContentTypes.isEmpty())
-        assertTrue(defaults.additionalResourceExtensions.isEmpty())
     }
 
     @Test

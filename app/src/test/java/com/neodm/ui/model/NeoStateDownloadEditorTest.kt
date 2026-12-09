@@ -163,13 +163,14 @@ class NeoStateDownloadEditorTest {
         return state to engine
     }
 
-    private fun media(url: String = "https://cdn.example.com/clip.mp4") =
-        DetectedMedia(url = url, mimeType = "video/mp4", sizeBytes = 12_000_000L, isPlaylist = false)
+    // The plain-link editor open for a media URL (the grabber's
+    // DetectedMedia overload is gone; the editor flow is the same).
+    private fun media(url: String = "https://cdn.example.com/clip.mp4") = url
 
     @Test
     fun `editor confirm builds the capture request with the session`() {
         val (state, engine) = stateWithEngine()
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         assertNotNull(state.downloadEditorTarget)
         state.confirmDownloadEditor("clip.mp4", 4, "Download/Video")
         assertNull(state.downloadEditorTarget)
@@ -207,7 +208,7 @@ class NeoStateDownloadEditorTest {
     @Test
     fun `editor confirm without an audio leg enqueues a single-leg download (spec 025 UX-23)`() {
         val (state, engine) = stateWithEngine()
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         state.confirmDownloadEditor("clip.mp4", 4, "Download/Video")
         assertEquals(1, engine.captures.size)
         assertNull(engine.captures[0].audioUri)
@@ -232,7 +233,7 @@ class NeoStateDownloadEditorTest {
     @Test
     fun `editor confirm with a blank name falls back to the media file name`() {
         val (state, engine) = stateWithEngine()
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         state.confirmDownloadEditor("   ", null, null)
         assertEquals("clip.mp4", engine.captures[0].fileNameOverride)
         assertNull(engine.captures[0].requestedConnections)
@@ -244,7 +245,7 @@ class NeoStateDownloadEditorTest {
         val (state, engine) = stateWithEngine()
         state.stopOnRoaming = true
         state.isRoaming = true
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         state.confirmDownloadEditor("clip.mp4", null, null)
         assertTrue(engine.captures.isEmpty())
         assertTrue(state.toastMessage?.contains("Roaming") == true)
@@ -255,7 +256,7 @@ class NeoStateDownloadEditorTest {
         val (state, engine) = stateWithEngine()
         state.dailyCapBytes = 100L
         state.dailyCapUsedBytes = 100L
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         state.confirmDownloadEditor("clip.mp4", null, null)
         assertTrue(engine.captures.isEmpty())
         assertTrue(state.toastMessage?.contains("cap") == true)
@@ -266,7 +267,7 @@ class NeoStateDownloadEditorTest {
         val (state, engine) = stateWithEngine()
         state.warnBeforeData = true
         state.activeIsWifi = false
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         state.confirmDownloadEditor("clip.mp4", null, null)
         assertTrue(engine.captures.isEmpty())
         assertNotNull(state.pendingWarnCapture)
@@ -282,7 +283,7 @@ class NeoStateDownloadEditorTest {
         // row while the user had been told it started. The row
         // appearing is the feedback now; no success is claimed here.
         val (state, engine) = stateWithEngine()
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         state.confirmDownloadEditor("clip.mp4", null, null)
         assertEquals(1, engine.captures.size)
         assertNull(state.toastMessage)
@@ -294,7 +295,7 @@ class NeoStateDownloadEditorTest {
         val (state, engine) = stateWithEngine()
         state.warnBeforeData = true
         state.activeIsWifi = false
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         state.confirmDownloadEditor("clip.mp4", null, null)
         // The capture is held AND the dialog trigger covers it: before
         // the fix only the Add-sheet URL had a dialog, so this hold
@@ -390,7 +391,7 @@ class NeoStateDownloadEditorTest {
         val (state, engine) = stateWithEngine()
         state.warnBeforeData = true
         state.activeIsWifi = false
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         state.confirmDownloadEditor("clip.mp4", null, null)
         assertTrue(state.warnDialogPending)
         state.cancelWarnDownload()
@@ -465,39 +466,11 @@ class NeoStateDownloadEditorTest {
         val (state, engine) = stateWithEngine()
         state.warnBeforeData = true
         state.activeIsWifi = false
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         state.confirmDownloadEditor("clip.mp4", null, null)
         state.cancelWarnDownload()
         assertNull(state.pendingWarnCapture)
         assertTrue(engine.captures.isEmpty())
-    }
-
-    @Test
-    fun `capture notification shows on new media, hides on dismiss, re-shows on newer media`() {
-        val (state, _) = stateWithEngine()
-        assertFalse(state.captureNotificationVisible)
-        state.updateDetectedMedia(listOf(media()), null)
-        assertTrue(state.captureNotificationVisible)
-        state.dismissCaptureNotification()
-        assertFalse(state.captureNotificationVisible)
-        // The same list again does NOT re-show it (nothing new).
-        state.updateDetectedMedia(listOf(media()), null)
-        assertFalse(state.captureNotificationVisible)
-        // New media does.
-        state.updateDetectedMedia(
-            listOf(media(), media("https://cdn.example.com/other.mp4")),
-            null,
-        )
-        assertTrue(state.captureNotificationVisible)
-    }
-
-    @Test
-    fun `capture notification hides when there is no page`() {
-        val (state, _) = stateWithEngine()
-        state.updateDetectedMedia(listOf(media()), null)
-        assertTrue(state.captureNotificationVisible)
-        state.pageUrl = null
-        assertFalse(state.captureNotificationVisible)
     }
 
     @Test
@@ -554,11 +527,11 @@ class NeoStateDownloadEditorTest {
     }
 
     @Test
-    fun `media editor with a bridge delegates with the capture mime and size (spec 025 SW trigger)`() {
+    fun `link editor with a bridge delegates with the mime and size (spec 025 SW trigger)`() {
         val (state, _) = stateWithEngine()
         val bridge = FakeBridge()
         state.browserBridge = bridge
-        state.openDownloadEditor(media())
+        state.openDownloadEditorForLink(media(), "video/mp4", 12_000_000L)
         assertEquals(
             Triple("https://cdn.example.com/clip.mp4", "video/mp4", 12_000_000L),
             bridge.lastLinkEditor,

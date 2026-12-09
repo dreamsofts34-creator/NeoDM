@@ -67,7 +67,6 @@ import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.EngineSettings
 import com.dreamsofts.neodm.data.HealLogDao
 import com.dreamsofts.neodm.data.HlsAesKeyStore
-import com.dreamsofts.neodm.network.ProbeClient
 import com.dreamsofts.neodm.data.QueueRepository
 import com.dreamsofts.neodm.debug.DebugDownloadScreen
 import com.dreamsofts.neodm.debug.HealthScreen
@@ -106,7 +105,6 @@ import com.dreamsofts.neodm.neo.BookmarkStore
 import com.dreamsofts.neodm.neo.HistoryStore
 import com.dreamsofts.neodm.neo.FulgurisBrowserHost
 import com.dreamsofts.neodm.neo.FulgurisBrowserPage
-import com.dreamsofts.neodm.neo.NeoMediaSheet
 import com.dreamsofts.neodm.neo.NeoSettingsSyncState
 import com.dreamsofts.neodm.neo.NetworkAvailabilitySource
 import com.dreamsofts.neodm.neo.NeoViewModel
@@ -116,7 +114,6 @@ import com.dreamsofts.neodm.neo.ShortcutStore
 import com.dreamsofts.neodm.neo.collectNeoSettingsSync
 import com.neodm.ui.NeoDmApp
 import com.neodm.ui.RemoveDownloadDialog
-import com.neodm.ui.model.FeedMedia
 import com.neodm.ui.model.FileChooserSource
 import com.neodm.ui.model.NavTab
 import com.neodm.ui.model.NeoState
@@ -189,17 +186,11 @@ class MainActivity : FragmentActivity() {
     lateinit var engineSettings: EngineSettings
 
     /**
-     * Spec 025 Batch F (§5): the Connect prober the sniffer uses
-     * for MIME/size resolution (provided by
-     * [com.dreamsofts.neodm.network.NetworkModule]), and the HLS
-     * AES key store (provided by
-     * [com.dreamsofts.neodm.data.DataModule]). Both are passed to
-     * the browser host; both are optional on the host (null when a
-     * test host is built without them).
+     * The HLS AES key store (provided by
+     * [com.dreamsofts.neodm.data.DataModule]), passed to the
+     * browser host (optional on the host — null when a test host
+     * is built without it).
      */
-    @Inject
-    lateinit var probeClient: ProbeClient
-
     @Inject
     lateinit var hlsAesKeyStore: HlsAesKeyStore
 
@@ -767,9 +758,6 @@ class MainActivity : FragmentActivity() {
                     neoState.onOpenExtractor = { url ->
                         navController.navigate(NeoDMDestination.Extractor.createRoute(url))
                     }
-                    neoState.onShareFeedMedia = { media ->
-                        shareFeedMedia(this@MainActivity, media)
-                    }
                     // Beta: the remove confirmation — the UI asks first
                     // (askBeforeRemove); this hook does the actual removal
                     // once the user confirms. Assumes the Detail context
@@ -784,11 +772,10 @@ class MainActivity : FragmentActivity() {
                 }
                 // UI v2: the real browser host — the forked Fulguris
                 // core (TabsManager + WebPageTab + WebViewEx) with the
-                // app's ad blocker and media sniffer (see
-                // FulgurisBrowserHost). Spec 019: the old System
-                // WebView engine is gone. Spec 025 Batch F: the
-                // host also gets the Connect prober (the sniffer's
-                // MIME/size resolution) and the HLS AES key store.
+                // app's ad blocker (see FulgurisBrowserHost). Spec
+                // 019: the old System WebView engine is gone. Spec
+                // 025 Batch F: the host also gets the HLS AES key
+                // store.
                 val browserHost = remember {
                     // Spec 025 Batch G1 (UX-27): the MEGA token store
                     // — the EngineSettings `megaToken` key (a
@@ -804,7 +791,6 @@ class MainActivity : FragmentActivity() {
                     FulgurisBrowserHost(
                         this@MainActivity,
                         neoState,
-                        probeClient = probeClient,
                         hlsAesKeyStore = hlsAesKeyStore,
                         refreshCoordinator = refreshCoordinator,
                         megaTokenStore = megaTokenStore,
@@ -1170,7 +1156,6 @@ class MainActivity : FragmentActivity() {
                                     Box(modifier = Modifier.weight(1f)) {
                                         NeoDmApp(
                                             state = neoState,
-                                            browserHost = browserHost,
                                             onItemClick = { name ->
                                                 handleNeoItemClick(name, navController, neoState)
                                             },
@@ -1207,9 +1192,6 @@ class MainActivity : FragmentActivity() {
                                                 navController.navigate(NeoDMDestination.Storage.route)
                                             },
                                         )
-                                        if (neoState.mediaPanelOpen) {
-                                            NeoMediaSheet(neoState)
-                                        }
                                     }
                                 }
                             }
@@ -1645,7 +1627,6 @@ private fun handleNeoItemClick(
         "Reload" -> state.reloadPage()
         "Add tab to new group" -> state.groupCurrentTab()
         "Clear browsing data" -> state.requestClearBrowsingData()
-        "Page grabber" -> state.openMediaPanel()
         "Desktop site" -> state.toggleDesktopSite()
     }
 }
@@ -1669,17 +1650,6 @@ private class QueueViewModelFactory(
     }
 }
 
-/**
- * UI v2 (2026-11-30): shares the feed card's real media link — the
- * system share sheet for the URL the sniffer actually observed.
- */
-private fun shareFeedMedia(context: Context, media: FeedMedia) {
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, media.url)
-    }
-    context.startActivity(Intent.createChooser(intent, "Share link"))
-}
 
 /**
  * Debug-only row (T005): the three debug destinations, reachable only

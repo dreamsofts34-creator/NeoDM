@@ -14,10 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.dreamsofts.neodm.browser.BrowserPullToRefresh
-import com.dreamsofts.neodm.browser.MediaKind
-import com.dreamsofts.neodm.browser.MediaObservation
-import com.dreamsofts.neodm.browser.MediaPanel
-import com.dreamsofts.neodm.browser.MediaSource
 import com.dreamsofts.neodm.fulguris.view.WebViewEx
 import com.neodm.ui.model.NeoState
 
@@ -40,8 +36,7 @@ import com.neodm.ui.model.NeoState
  * URL — [NeoState.openPage] only ever sets full https URLs), reports
  * real load progress into [NeoState.pageProgress] through the host,
  * keeps [NeoState.canGoBack]/[NeoState.canGoForward] live from the
- * WebView history, and feeds the sniffer so the media FAB and the
- * feed card show real detected media.
+ * WebView history.
  *
  * Tab-switch fix (spec 013): the AndroidView is keyed by the tab id
  * AND the view generation, so switching tabs creates a fresh view
@@ -161,68 +156,4 @@ fun FulgurisBrowserPage(
             )
         }
     }
-}
-
-/**
- * The real media sheet for the current page, wrapping the
- * feature-browser [MediaPanel]. Shown by the coordinator when
- * [NeoState.mediaPanelOpen] is true. Direct files open the download
- * editor (spec 016, §6 — name / folder / parts, then Start);
- * playlists open the real extractor route via
- * [NeoState.onOpenExtractor] (coordinator navigates to
- * `NeoDMDestination.Extractor.createRoute(url)`).
- *
- * Moved verbatim from NeoBrowser.kt (spec 019) — the sheet only uses
- * [NeoState.detectedMedia] + [MediaPanel], so it is host-independent.
- */
-@Composable
-fun NeoMediaSheet(state: NeoState, modifier: Modifier = Modifier) {
-    if (!state.mediaPanelOpen) return
-    val observations = state.detectedMedia.map { media ->
-        MediaObservation(
-            url = media.url,
-            kind = when {
-                media.isPlaylist -> MediaKind.PLAYLIST
-                media.mimeType?.startsWith("audio/") == true -> MediaKind.AUDIO
-                else -> MediaKind.VIDEO
-            },
-            source = if (media.isPlaylist) MediaSource.PLAYLIST else MediaSource.DIRECT,
-            mimeType = media.mimeType,
-            sizeBytes = media.sizeBytes,
-        )
-    }
-    MediaPanel(
-        observations = observations,
-        // The sniffer cannot observe blob/MSE players; the panel states that limit itself.
-        pageHasOnlyBlobOrMse = false,
-        onPlaylistSelected = { playlistUrl ->
-            state.mediaPanelOpen = false
-            val open = state.onOpenExtractor
-            if (open != null) open(playlistUrl)
-            else state.toast("Extractor is not available")
-        },
-        onDownload = { mediaUrl ->
-            state.mediaPanelOpen = false
-            // The editor (spec 016, §6) — the download starts from
-            // its Start button, never straight from the panel.
-            val media = state.detectedMedia.firstOrNull { it.url == mediaUrl }
-            if (media != null) state.openDownloadEditor(media)
-            else state.openDownloadEditorForLink(mediaUrl)
-        },
-        onOpenExtractor = {
-            state.mediaPanelOpen = false
-            val page = state.pageUrl
-            val open = state.onOpenExtractor
-            if (page != null && open != null) open(page)
-            else state.toast("Extractor is not available")
-        },
-        onDismiss = { state.mediaPanelOpen = false },
-        // Spec 025 Batch F (§5): the Grabber (the full list with
-        // multi-select / sort / search / filters / export).
-        onOpenGrabber = {
-            state.mediaPanelOpen = false
-            state.openGrabber()
-        },
-        modifier = modifier,
-    )
 }

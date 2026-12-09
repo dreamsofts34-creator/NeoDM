@@ -7,7 +7,6 @@ import com.dreamsofts.neodm.fulguris.adblock.NetworkDecision
 import com.dreamsofts.neodm.fulguris.pipeline.InMemoryRequestContextStore
 import com.dreamsofts.neodm.fulguris.pipeline.RequestPipeline
 import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
-import com.dreamsofts.neodm.fulguris.pipeline.TabResourceList
 import java.io.ByteArrayInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -66,7 +65,6 @@ class ServiceWorkerPipelineStepTest {
         swProbe: (WebResourceRequest) -> WebResourceResponse? = { null },
     ): RequestPipeline = RequestPipeline(
         tabId = "tab-1",
-        resourceList = TabResourceList(),
         requestContext = InMemoryRequestContextStore(),
         networkAdBlock = engine,
         blockWebsiteForPage = { false },

@@ -47,9 +47,7 @@ object DdosCheckUrls {
  * the observable behaviour is the same: fragments (`.ts`/`.m4s`)
  * are never listed individually, playlists become playlist
  * captures, and standalone media/downloadable files become
- * captured links. Batch F (the sniffer) owns the final
- * media-classification table and refines the stream/fragment
- * distinction when it has the playlist context.
+ * captured links.
  */
 object MediaUrlClassifier {
 

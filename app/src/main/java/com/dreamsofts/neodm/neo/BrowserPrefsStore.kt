@@ -126,22 +126,6 @@ class BrowserPrefsStore(
                     // (capture-only, today's behaviour) when an old
                     // row lacks the key.
                     ajaxOverrideMode = row.optInt("ajaxOverrideMode", 1),
-                    // Spec 025 Batch F (§5 rows 22–24): capture on by
-                    // default (1DM's m9076 default true); the new
-                    // sniffer lists read as their defaults when an
-                    // old row lacks them.
-                    captureResources = row.optBoolean("captureResources", true),
-                    cacheIFrameUrls = row.optBoolean("cacheIFrameUrls", true),
-                    additionalContentTypes = row.optString("additionalContentTypes", "")
-                        .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-                    additionalFileExtensions = row.optString("additionalFileExtensions", "")
-                        .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-                    additionalFileTypeAndContentType = row.optString("additionalFileTypeAndContentType", ""),
-                    additionalResourceSniffing = row.optBoolean("additionalResourceSniffing", false),
-                    additionalResourceContentTypes = row.optString("additionalResourceContentTypes", "")
-                        .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-                    additionalResourceExtensions = row.optString("additionalResourceExtensions", "")
-                        .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
                     skipDownloadEditor = row.optBoolean("skipDownloadEditor", false),
                     useragent = row.optInt("useragent", 0),
                     darkMode = row.optBoolean("darkMode", false),
@@ -175,14 +159,6 @@ class BrowserPrefsStore(
             row.put("blockImages", settings.blockImages)
             row.put("popupHandling", settings.popupHandling)
             row.put("ajaxOverrideMode", settings.ajaxOverrideMode)
-            row.put("captureResources", settings.captureResources)
-            row.put("cacheIFrameUrls", settings.cacheIFrameUrls)
-            row.put("additionalContentTypes", settings.additionalContentTypes.joinToString(","))
-            row.put("additionalFileExtensions", settings.additionalFileExtensions.joinToString(","))
-            row.put("additionalFileTypeAndContentType", settings.additionalFileTypeAndContentType)
-            row.put("additionalResourceSniffing", settings.additionalResourceSniffing)
-            row.put("additionalResourceContentTypes", settings.additionalResourceContentTypes.joinToString(","))
-            row.put("additionalResourceExtensions", settings.additionalResourceExtensions.joinToString(","))
             row.put("skipDownloadEditor", settings.skipDownloadEditor)
             row.put("useragent", settings.useragent)
             row.put("darkMode", settings.darkMode)

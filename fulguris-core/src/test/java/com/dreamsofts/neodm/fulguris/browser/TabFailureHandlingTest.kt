@@ -12,7 +12,6 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import com.dreamsofts.neodm.fulguris.AppLaunchOption
 import com.dreamsofts.neodm.fulguris.DomainSettings
 import com.dreamsofts.neodm.fulguris.FulgurisCorePreferences
@@ -170,7 +169,6 @@ internal class TabFailureFixture {
         override fun onBlobDownloadProgress(percent: Int, phase: String) = Unit
         override fun onBlobDownloadFailed() = Unit
         override fun onSpecialUrl(url: String): Boolean = false
-        override fun onPageResource(request: WebResourceRequest, pageUrl: String): WebResourceResponse? = null
         override fun showMessage(message: String) { messages += message }
         override fun showBlockedLocalFileDialog(onPositiveClick: () -> Unit, onNegativeClick: (() -> Unit)?) = Unit
         override fun showHttpAuthDialog(host: String, realm: String, onResult: (String?, String?) -> Unit) = Unit

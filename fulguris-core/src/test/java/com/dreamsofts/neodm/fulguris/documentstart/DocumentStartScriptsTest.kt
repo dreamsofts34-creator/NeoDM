@@ -127,10 +127,8 @@ class DocumentStartScriptsTest {
         assertTrue(script.contains("logXHR"))
         assertTrue(script.contains("isAjaxConnectionAllowed"))
         assertTrue(script.contains("isDDOSCheckQueryParam"))
-        assertTrue(script.contains("handleM3u8Url"))
         assertTrue(script.contains("checkDDOSPage"))
         assertTrue(script.contains("_cf_chl_opt"))
-        assertTrue(script.contains("2097152"))
         assertTrue(script.contains("Failed to fetch"))
         assertTrue(script.contains("XMLHttpRequest"))
         assertTrue(script.contains("createObjectURL"))
@@ -139,16 +137,16 @@ class DocumentStartScriptsTest {
         assertTrue(script.contains("sec-"))
         assertTrue(script.contains("proxy-"))
         // Gap fix 2026-12-03 (A6/A12/A13/D1/D2/D3): the prototype
-        // patch (no factory constructor), the overrideMimeType
-        // wrap, the byte-accurate cap, the per-send epoch, and the
-        // original-URL reporting.
-        assertTrue(script.contains("overrideMimeType"))
+        // patch (no factory constructor) and the original-URL
+        // reporting. The overrideMimeType wrap, the byte-accurate
+        // cap (TextEncoder/TextDecoder) and the per-send epoch
+        // (reportedEpoch) were removed with the grabber (Lane D,
+        // 2026-12-08): they served only the removed fetch-reporting
+        // path — nothing surviving consumes them (send() logs once
+        // per send directly; the pipeline keys on the original URL).
         assertTrue(script.contains("prototype"))
         assertTrue(script.contains("__ndm_xhr_state"))
         assertTrue(script.contains("originalUrl"))
-        assertTrue(script.contains("reportedEpoch"))
-        assertTrue(script.contains("TextEncoder"))
-        assertTrue(script.contains("TextDecoder"))
         assertTrue(script.contains("Promise.reject"))
         assertFalse(script.contains("PatchedXHR"))
     }

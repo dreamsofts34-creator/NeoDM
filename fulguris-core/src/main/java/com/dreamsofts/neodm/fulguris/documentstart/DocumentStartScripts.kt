@@ -244,32 +244,21 @@ object DocumentStartScripts {
      * bit 4 alone installs the script with capture off (the relay
      * still runs — the relay, not the capture, decides). The
      * override patches `XMLHttpRequest.prototype` (`open`/`send`/
-     * `abort`/`setRequestHeader`/`overrideMimeType` — audit
-     * A6/A13, 2026-12-03: the prototype patch, not a factory
+     * `abort`/`setRequestHeader` — audit
+     * A13, 2026-12-03: the prototype patch, not a factory
      * constructor, so no call path can bypass it and `instanceof`
      * / the static constants stay the platform's); request headers
      * are tracked except the forbidden list; `logXHR` marks every
      * request with its ORIGINAL URL (audit D1: a blocked XHR's
-     * neutered blob URL is never logged or reported); `load`/
-     * `loadend` listeners are attached once per instance with a
-     * per-send epoch (audit D2: a re-sent XHR reports exactly
-     * once); `fetch` reads the method and headers from a `Request`
-     * object as well as from `init` (audit A12) and never throws
-     * synchronously (audit D3: a sync throw becomes a rejected
-     * promise); text bodies are capped at 2,097,152 UTF-8 BYTES
-     * (audit A12, not UTF-16 chars). A blocked XHR has its
+     * neutered blob URL is never logged). `fetch` reads the method
+     * and headers from a `Request` object as well as from `init`
+     * (audit A12) and never throws synchronously (audit D3: a sync
+     * throw becomes a rejected promise). A blocked XHR has its
      * `open()` rewritten to a cached blob `about:blank` URL — the
      * request is neutered, not merely blocked. DDOS-check URLs
      * bypass the allow check.
      * `checkIDMDDOSEarly` (top window only) reads
-     * `window._cf_chl_opt` → `checkDDOSPage`. fetch is wrapped in
-     * a Promise: responses are observed via wrapped
-     * `text()`/`json()`/`arrayBuffer()`/`clone()`; metadata is
-     * reported immediately (setTimeout 0) if the body is never
-     * read; a read body is reported once (`bodySent` flag). Text
-     * responses (content-type text wildcard, `json`, `xml`,
-     * `javascript`, `mpegurl`) are decoded up to 2,097,152 bytes
-     * and reported; otherwise only metadata. A disallowed fetch is
+     * `window._cf_chl_opt` → `checkDDOSPage`. A disallowed fetch is
      * rejected with `TypeError("Failed to fetch")`.
      *
      * The relay transport (gap fix 2026-12-03, F-RELAY — 1DM's
@@ -311,7 +300,6 @@ object DocumentStartScripts {
   try { mode = bridge.getAjaxOverrideMode(bridge.getTopDocumentUrl(location.href, window === window.top)); } catch (e) { mode = 0; }
   if ((mode & 1) === 0 && (mode & 4) === 0) return;
   window.__ndm_ajax_installed = true;
-  var MAX_BODY = 2097152;
   var FORBIDDEN = ['accept-charset','accept-encoding','access-control-request-headers','access-control-request-method','connection','content-length','cookie','cookie2','date','dnt','expect','host','keep-alive','origin','referer','set-cookie','te','trailer','transfer-encoding','upgrade','via'];
   var FORBIDDEN_PREFIXES = ['access-control-request-','proxy-','sec-'];
   function isForbiddenHeader(name){
@@ -366,40 +354,6 @@ object DocumentStartScripts {
   function headersJson(headers){
     try { return JSON.stringify(headers || {}); } catch (e) { return '{}'; }
   }
-  function report(method, requestUrl, responseURL, body, contentType, contentDisposition, contentLength, contentRange, headers, source){
-    try {
-      bridge.handleM3u8Url(String(method), String(requestUrl), String(responseURL || ''), body == null ? null : String(body), contentType || '', contentDisposition || '', contentLength || '', contentRange || '', pageUrl(), headersJson(headers), String(source));
-    } catch (e) {}
-  }
-  function bodyText(xhr){
-    try {
-      if (xhr.responseType === '' || xhr.responseType === 'text') return xhr.responseText || '';
-      if (xhr.responseType === 'json') { try { return JSON.stringify(xhr.response); } catch (e) { return ''; } }
-    } catch (e) {}
-    return '';
-  }
-  function trunc(text){
-    // Audit A12 (2026-12-03): the 2 MiB cap is BYTES, not UTF-16
-    // code units — a 2 MB cap measured in `String.length` lets a
-    // multi-byte body through at up to 4x the intended size. Encode
-    // to UTF-8, slice the bytes, decode back (the decoder replaces
-    // a split multi-byte sequence at the cut with U+FFFD instead of
-    // corrupting the tail). Falls back to the old char slice when
-    // TextEncoder/TextDecoder are unavailable.
-    if (!text) return '';
-    if (typeof TextEncoder !== 'undefined' && typeof TextDecoder !== 'undefined') {
-      try {
-        var bytes = new TextEncoder().encode(text);
-        if (bytes.length <= MAX_BODY) return text;
-        return new TextDecoder().decode(bytes.subarray(0, MAX_BODY));
-      } catch (e) {}
-    }
-    return text.length > MAX_BODY ? text.substring(0, MAX_BODY) : text;
-  }
-  function isTextContentType(ct){
-    var c = String(ct || '').toLowerCase();
-    return c.indexOf('text/') === 0 || c.indexOf('json') !== -1 || c.indexOf('xml') !== -1 || c.indexOf('javascript') !== -1 || c.indexOf('mpegurl') !== -1;
-  }
   // Audit A13 (2026-12-03): the override patches
   // `XMLHttpRequest.prototype` — NOT a factory constructor that
   // replaces `window.XMLHttpRequest`. The old factory returned a
@@ -417,7 +371,7 @@ object DocumentStartScripts {
   var OrigXHR = window.XMLHttpRequest;
   var proto = OrigXHR.prototype;
   var origOpen = proto.open, origSend = proto.send, origAbort = proto.abort;
-  var origSetHeader = proto.setRequestHeader, origOverrideMime = proto.overrideMimeType;
+  var origSetHeader = proto.setRequestHeader;
   function stateFor(xhr){
     var s = xhr.__ndm_xhr_state;
     if (!s) {
@@ -427,7 +381,7 @@ object DocumentStartScripts {
       // of the state saved/restored across open() re-entry (the
       // other half is headers + originalUrl, the URL logged at
       // send). Defaults describe "no relay": not eligible, no URL.
-      s = { method: 'GET', url: '', originalUrl: '', headers: {}, overriddenMime: '', epoch: 0, reportedEpoch: -1, listenersAttached: false, relayMethod: 'GET', relayRequestUrl: '', relayAsync: true, relayUser: '', relayPassword: '', relayEligible: false };
+      s = { method: 'GET', url: '', originalUrl: '', headers: {}, relayMethod: 'GET', relayRequestUrl: '', relayAsync: true, relayUser: '', relayPassword: '', relayEligible: false };
       try { xhr.__ndm_xhr_state = s; } catch (e) {}
     }
     return s;
@@ -547,10 +501,10 @@ object DocumentStartScripts {
   // Save this XHR's relay/capture state before open() mutates
   // it: detach the previous request's relay transport (its
   // handle comes back on the saved state) and lift the eight
-  // fields off the state object. The per-instance load/loadend
-  // listeners are NOT removed — they are epoch-gated (D2), so a
-  // re-opened XHR reports exactly once per send without the
-  // remove/re-add 1DM needs for its per-open listeners.
+  // fields off the state object. There are no per-instance
+  // load/loadend listeners to re-add (the old epoch-gated
+  // listeners went with the grabber's fetch-reporting, Lane D
+  // 2026-12-08); send() logs once per send directly.
   function takeNdmXhrRequestState(xhr){
     var s = stateFor(xhr);
     var saved = { fields: {}, relay: null };
@@ -610,10 +564,9 @@ object DocumentStartScripts {
     var saved = takeNdmXhrRequestState(this);
     s.method = method;
     // Audit D1 (2026-12-03): the ORIGINAL URL is what gets logged
-    // and reported — the old code overwrote `url` with the neutered
-    // blob URL, so a blocked XHR was reported to the sniffer as a
-    // `blob:` URL (and `logXHR` marked the blob URL consumed, which
-    // the pipeline then never matched). Only the URL handed to the
+    // — the old code overwrote `url` with the neutered
+    // blob URL, so `logXHR` marked the blob URL consumed, which
+    // the pipeline then never matched. Only the URL handed to the
     // platform `open` is neutered.
     s.originalUrl = rawUrl;
     s.url = blocked ? neuterUrl() : rawUrl;
@@ -624,7 +577,6 @@ object DocumentStartScripts {
     s.relayUser = userName;
     s.relayPassword = userPassword;
     s.relayEligible = relayEligible;
-    s.epoch++;
     var result;
     try {
       result = origOpen.apply(this, openArgs);
@@ -653,51 +605,9 @@ object DocumentStartScripts {
     if (!isForbiddenHeader(name)) { s.headers[String(name)] = String(value); }
     return origSetHeader.call(this, name, value);
   };
-  // Audit A6 (2026-12-03): `overrideMimeType` is wrapped — the
-  // old script left it unpatched, so a page could force the
-  // response MIME without the override being recorded. The
-  // override is stored on the instance and used as the
-  // content-type fallback in the report below (the platform
-  // `getResponseHeader('content-type')` is empty when the MIME
-  // was overridden client-side).
-  proto.overrideMimeType = function(mime){
-    var s = stateFor(this);
-    s.overriddenMime = String(mime || '');
-    if (origOverrideMime) return origOverrideMime.call(this, mime);
-  };
   proto.send = function(body){
     var s = stateFor(this);
     try { bridge.logXHR(pageUrl(), s.originalUrl, s.method); } catch (e) {}
-    s.epoch++;
-    var self = this;
-    // Audit D2 (2026-12-03): the `load`/`loadend` listeners are
-    // attached ONCE per instance, not once per `send()` — the old
-    // code added a fresh pair on every re-send, so a re-sent XHR
-    // reported its response twice (once per listener pair). The
-    // per-send epoch makes the single pair report exactly once
-    // per send: `reportedEpoch` records the epoch already
-    // reported, and a new send bumps the epoch.
-    function onDone(){
-      if (s.reportedEpoch === s.epoch) return;
-      s.reportedEpoch = s.epoch;
-      var status = 0;
-      try { status = self.status; } catch (e) {}
-      if (status === 0) return;
-      var ct = '', cd = '', cl = '', cr = '';
-      try { ct = self.getResponseHeader('content-type') || ''; } catch (e) {}
-      try { cd = self.getResponseHeader('content-disposition') || ''; } catch (e) {}
-      try { cl = self.getResponseHeader('content-length') || ''; } catch (e) {}
-      try { cr = self.getResponseHeader('content-range') || ''; } catch (e) {}
-      if (!ct) ct = s.overriddenMime;
-      var respUrl = '';
-      try { respUrl = self.responseURL || s.originalUrl; } catch (e) { respUrl = s.originalUrl; }
-      report(s.method, s.originalUrl, respUrl, trunc(bodyText(self)), ct, cd, cl, cr, s.headers, 'XMLHttpRequest');
-    }
-    if (!s.listenersAttached) {
-      s.listenersAttached = true;
-      this.addEventListener('load', onDone);
-      this.addEventListener('loadend', onDone);
-    }
     // F-RELAY (2026-12-03): register the job with the native
     // relay when this request is relay-eligible. A `false` return
     // means the relay declined (a non-string body, no relay
@@ -767,8 +677,7 @@ object DocumentStartScripts {
       // object carries its own method and headers, and
       // `init.headers` (Headers / array / record) is the page's
       // request headers — both are collected (forbidden names
-      // excluded, same list as XHR) and reported with the
-      // response, so the Connect probe sends what the page sent.
+      // excluded, same list as XHR) for the relay registration.
       var url = '', method = '', headers = {};
       if (typeof input === 'string') { url = input; }
       else if (input) {
@@ -814,43 +723,7 @@ object DocumentStartScripts {
           relay.fetch(absFetch, method, headers, fetchBody, fetchSendCookies, fetchRedirect);
         }
       }
-      return origFetch.apply(window, arguments).then(function(resp){
-        var bodySent = false;
-        function reportResponse(r, body){
-          if (bodySent) return; bodySent = true;
-          var ct = r.headers.get('content-type') || '';
-          var cd = r.headers.get('content-disposition') || '';
-          var cl = r.headers.get('content-length') || '';
-          var cr = r.headers.get('content-range') || '';
-          report(method, url, r.url || url, body, ct, cd, cl, cr, headers, 'fetch');
-        }
-        function wrapResponse(r){
-          var origText = r.text, origJson = r.json, origBuf = r.arrayBuffer, origClone = r.clone;
-          r.text = function(){
-            return origText.call(r).then(function(t){
-              var ct = r.headers.get('content-type') || '';
-              reportResponse(r, isTextContentType(ct) ? trunc(t) : '');
-              return t;
-            });
-          };
-          r.json = function(){
-            return origJson.call(r).then(function(j){
-              var t = '';
-              try { t = JSON.stringify(j); } catch (e) {}
-              reportResponse(r, trunc(t));
-              return j;
-            });
-          };
-          r.arrayBuffer = function(){
-            return origBuf.call(r).then(function(b){ reportResponse(r, ''); return b; });
-          };
-          r.clone = function(){ return wrapResponse(origClone.call(r)); };
-          return r;
-        }
-        var wrapped = wrapResponse(resp);
-        setTimeout(function(){ if (!bodySent) reportResponse(wrapped, ''); }, 0);
-        return wrapped;
-      });
+      return origFetch.apply(window, arguments);
     }
   }
   if (window === window.top) {

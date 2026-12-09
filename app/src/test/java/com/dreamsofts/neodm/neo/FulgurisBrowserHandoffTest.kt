@@ -11,7 +11,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.core.app.ApplicationProvider
 import androidx.webkit.ScriptHandler
-import com.dreamsofts.neodm.browser.CaptureOrigin
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.SourceType
@@ -346,16 +345,18 @@ class FulgurisBrowserHandoffTest {
 
     // ---- Spec 025 §4 (SW trigger fix 2026-12-03, R-1) ----
     //
-    // The deadlock: the ONLY production caller of
-    // `prepareServiceWorkerDownload` was gated on
-    // `link.servedByServiceWorker`, whose ONLY producers fired
-    // AFTER a prepare succeeded — so no first download ever
-    // prepared and every worker-served download fetched over plain
-    // HTTP. These tests drive the trigger with a fake installed +
-    // controlled bridge on the real tab and prove a FIRST download
-    // of a worker-served URL prepares through the worker and the
-    // engine consumes the Prepared — with no captured link, no
-    // prior prepare, and the flag never involved.
+    // The deadlock (fixed in R-1): the prepare trigger was gated
+    // on a capture-time `servedByServiceWorker` flag whose only
+    // producers fired AFTER a prepare succeeded — so no first
+    // download ever prepared and every worker-served download
+    // fetched over plain HTTP. The trigger now checks
+    // `isWorkerServableUrl` directly at prepare time
+    // (`prepareSwForDownload`), with no captured link and no flag
+    // involved. These tests drive the trigger with a fake
+    // installed + controlled bridge on the real tab and prove a
+    // FIRST download of a worker-served URL prepares through the
+    // worker and the engine consumes the Prepared — with no prior
+    // prepare.
 
     /** A fake engine that records the capture requests it is given. */
     private class FakeEngine : NeoEngine {
@@ -535,9 +536,7 @@ class FulgurisBrowserHandoffTest {
         val parentId = host.currentTabId!!
         val (bridge, platform) = installSwBridge(host, parentId)
         val url = "https://example.com/clip.mp4"
-        // No captured link, no prior prepare, the flag does not
-        // exist for this URL — the trigger must fire on first sight.
-        assertTrue(host.currentCapturedLinks().none { it.url == url })
+        // No prior prepare — the trigger must fire on first sight.
         assertNull(host.peekPendingSwPrepared())
         host.onDownloadRequested(downloadRequest(url))
         // The prepare runs BEFORE the editor opens: the command is
@@ -732,8 +731,8 @@ class FulgurisBrowserHandoffTest {
         val parentId = host.currentTabId!!
         val (bridge, platform) = installSwBridge(host, parentId)
         val url = "https://example.com/clip.mp4"
-        // The Grabber / media-sheet / long-press path: no listener
-        // request, no prior prepare — the editor-open prepares.
+        // The long-press path: no listener request, no prior
+        // prepare — the editor-open prepares.
         state.openDownloadEditorForLink(url, "video/mp4", 1024L)
         pump(300)
         assertTrue(platform.evaluateScripts.any { it.contains("\"prepare\"") })
@@ -748,107 +747,6 @@ class FulgurisBrowserHandoffTest {
         assertEquals(1, engine.captures.size)
         assertEquals(preparedId, engine.captures[0].swPrepared?.id)
         assertEquals(SourceType.SERVICE_WORKER, engine.captures[0].sourceType)
-    }
-
-    @Test
-    fun `capture on a worker-controlled tab marks the link sw-servable at capture time`() {
-        val (_, host, _) = hostWithParentTab()
-        val parentId = host.currentTabId!!
-        installSwBridge(host, parentId)
-        val url = "https://example.com/clip.mp4"
-        assertTrue(host.grabDownloadLink(listOf(url), listOf(0)))
-        val link = host.currentCapturedLinks().firstOrNull { it.url == url }
-        assertNotNull(link)
-        assertTrue(link!!.servedByServiceWorker)
-        assertEquals(CaptureOrigin.SERVICE_WORKER, link.origin)
-    }
-
-    // ---- Spec 025 §4 (SW multi-select fix 2026-12-03, R-1 residual) ----
-    //
-    // The Grabber multi-select direct start (`startGrabberDownloads`)
-    // bypassed both the hand-off and the editor, so a worker-served
-    // URL in a multi-select batch fetched over plain HTTP. These
-    // tests drive the per-link prepare at enqueue time: a
-    // worker-servable link drains through the worker, a
-    // non-servable link starts over plain HTTP with no prepare
-    // attempted, and a failed prepare falls back to HTTP.
-
-    /** A multi-select request for [url], as the repository builds it. */
-    private fun multiRequest(url: String, name: String) = EnqueueRequest(
-        url = url,
-        fileNameOverride = name,
-        sourceType = SourceType.BROWSER,
-    )
-
-    @Test
-    fun `multi-select direct start of a worker-servable url drains through the worker`() {
-        val (_, host, engine) = hostWithEngineTab()
-        val parentId = host.currentTabId!!
-        val (bridge, platform) = installSwBridge(host, parentId)
-        val url = "https://example.com/clip.mp4"
-        val other = "https://cdn.example.com/other.mp4"
-        // The servable link is captured first, so it carries the
-        // capture-time SW-servable mark; the cross-origin link is
-        // not servable (its origin differs from the document's).
-        assertTrue(host.grabDownloadLink(listOf(url), listOf(0)))
-        assertTrue(host.currentCapturedLinks().first { it.url == url }.servedByServiceWorker)
-        host.startGrabberDownloads(listOf(multiRequest(url, "clip.mp4"), multiRequest(other, "other.mp4")))
-        pump(300)
-        assertTrue(platform.evaluateScripts.any { it.contains("\"prepare\"") })
-        val preparedId = prepareIdFrom(platform)
-        bridge.receiveText(readyJson(preparedId, url))
-        pump(1000)
-        assertEquals(2, engine.captures.size)
-        // The worker-served link drained (the Prepared was consumed
-        // by the engine, not fetched over HTTP); the cross-origin
-        // link went over plain HTTP, unchanged.
-        val served = engine.captures[0]
-        assertEquals(url, served.url)
-        assertEquals(preparedId, served.swPrepared?.id)
-        assertEquals(SourceType.SERVICE_WORKER, served.sourceType)
-        assertNull(host.peekPendingSwPrepared())
-        val plain = engine.captures[1]
-        assertEquals(other, plain.url)
-        assertNull(plain.swPrepared)
-        assertEquals(SourceType.BROWSER, plain.sourceType)
-    }
-
-    @Test
-    fun `multi-select non-servable link starts over plain http with no prepare attempted`() {
-        val (_, host, engine) = hostWithEngineTab()
-        val parentId = host.currentTabId!!
-        val (_, platform) = installSwBridge(host, parentId)
-        val url = "https://cdn.example.com/other.mp4"
-        host.startGrabberDownloads(listOf(multiRequest(url, "other.mp4")))
-        pump(1000)
-        // Cross-origin: the worker cannot serve it, so no prepare
-        // is attempted at all — the behaviour is unchanged.
-        assertTrue(platform.evaluateScripts.none { it.contains("\"prepare\"") })
-        assertEquals(1, engine.captures.size)
-        assertEquals(url, engine.captures[0].url)
-        assertNull(engine.captures[0].swPrepared)
-        assertEquals(SourceType.BROWSER, engine.captures[0].sourceType)
-    }
-
-    @Test
-    fun `multi-select prepare failure falls back to http`() {
-        val (_, host, engine) = hostWithEngineTab()
-        val parentId = host.currentTabId!!
-        val (bridge, platform) = installSwBridge(host, parentId)
-        val url = "https://example.com/clip.mp4"
-        val startedAt = System.currentTimeMillis()
-        host.startGrabberDownloads(listOf(multiRequest(url, "clip.mp4")))
-        pump(300)
-        val preparedId = prepareIdFrom(platform)
-        bridge.receiveText(fallbackJson(preparedId))
-        pump(1000)
-        // The failed prepare fails fast — the download still
-        // enqueues over plain HTTP, well inside the 8 s deadline.
-        assertEquals(1, engine.captures.size)
-        assertEquals(url, engine.captures[0].url)
-        assertNull(engine.captures[0].swPrepared)
-        assertEquals(SourceType.BROWSER, engine.captures[0].sourceType)
-        assertTrue(System.currentTimeMillis() - startedAt < 5000L)
     }
 
     // ---- Spec 025 §10 (final re-audit F-1, 2026-12-03) ----

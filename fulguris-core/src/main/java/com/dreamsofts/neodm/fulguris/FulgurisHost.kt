@@ -179,17 +179,6 @@ interface FulgurisHost {
      */
     fun onSpecialUrl(url: String): Boolean
 
-    // -- Resource interception (media sniff) --------------------------------
-
-    /**
-     * A page resource is about to load. The host runs NeoDM's media
-     * sniffer over it (video/audio detection for the capture panel).
-     * Returning a [WebResourceResponse] short-circuits the load (used
-     * by the host for nothing today — the core's AdBlocker already
-     * answered first); returning null loads normally.
-     */
-    fun onPageResource(request: WebResourceRequest, pageUrl: String): WebResourceResponse?
-
     // -- Prompts the core cannot show itself --------------------------------
 
     /** Show a short message (snackbar / toast). */
@@ -402,18 +391,15 @@ interface FulgurisHost {
      * download's file. Default no-op; Batch G1 implements it in
      * the app host (the `DownloadInfo` whose source is the bridge
      * stream, `SourceType.SERVICE_WORKER`). The bridge never calls
-     * this itself — Batch F's sniffer calls `prepare` with a
-     * callback that routes here.
+     * this itself — the plain download hand-off calls `prepare`
+     * with a callback that routes here.
      */
     fun onServiceWorkerDownloadReady(prepared: ServiceWorkerDownloadBridge.Prepared) = Unit
 
     /**
      * A tab's WebView was created (spec 025 Batch F, §5): the
      * document-start scripts and the service-worker bridge are
-     * installed, and the JsBridge exists. Default no-op; the app
-     * host overrides it to set the tab's media-capture sink
-     * (`tab.mediaCaptureSink = sniffer.captureSink(tabId)`) so the
-     * bridge's `handleM3u8Url` decisions reach the sniffer.
+     * installed, and the JsBridge exists. Default no-op.
      */
     fun onTabWebViewCreated(tab: WebPageTab) = Unit
 
@@ -463,38 +449,6 @@ interface FulgurisHost {
      * a throwing host can never break the bridge.
      */
     fun onSwBridgeMessage(tab: WebPageTab, detail: String) = Unit
-
-    /**
-     * A banner was clicked (spec 025 Batch F, §5 —
-     * `handleBannerClick`): the banner JSON (its `url` / `href` /
-     * `link` field). Default no-op; the app host overrides it to
-     * route the URL through the sniffer's `handleBannerClick` (and
-     * open the tab when one is found).
-     */
-    fun onBannerClick(bannerJson: String) = Unit
-
-    /**
-     * The Grabber's link capture (spec 025 Batch F, §5 —
-     * `grabDownloadLink(urls, ints, ...)`): capture each URL into
-     * the sniffer's store. Default false (nothing captured); the
-     * app host overrides it to delegate to the sniffer.
-     */
-    fun grabDownloadLink(urls: List<String>, flags: List<Int>): Boolean = false
-
-    /**
-     * The generic-video-link lookup (spec 025 Batch F, §5 —
-     * `getGenericVideoLink(url, ...)`): the tab's captured video
-     * link for a page URL. Default null; the app host overrides it
-     * to delegate to the sniffer.
-     */
-    fun getGenericVideoLink(url: String): String? = null
-
-    /**
-     * Whether a URL is already captured (spec 025 Batch F, §5 —
-     * `isUrlCaptured(url)`). Default false; the app host overrides
-     * it to delegate to the sniffer.
-     */
-    fun isUrlCaptured(url: String): Boolean = false
 
     // -- Downloads ------------------------------------------------------------
 

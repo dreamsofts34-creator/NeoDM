@@ -184,22 +184,6 @@ fun BrowserScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                // The capture notification (spec 016, §6): the
-                // 1DM journey's entry, top-right of the browser
-                // screen — not a floating button over the page,
-                // not a feed card.
-                if (state.captureNotificationVisible) {
-                    CaptureNotification(
-                        label = state.detectedMedia.firstOrNull()
-                            ?.let { com.neodm.ui.model.fileNameOf(it.url) }
-                            ?: "Media found",
-                        count = state.detectedMedia.size,
-                        onClick = { state.openCaptureNotification() },
-                        onDismiss = { state.dismissCaptureNotification() },
-                        modifier = Modifier.align(Alignment.TopEnd)
-                            .padding(top = 10.dp, end = 10.dp),
-                    )
-                }
                 // The hide-element picker (spec 025 Batch D, §19):
                 // a banner over the page while the user taps an
                 // element to hide it — Cancel stops the picker.
@@ -212,6 +196,12 @@ fun BrowserScreen(
                 }
             } else {
                 BrowserHomeContent(state, incognitoNtp)
+            }
+            // Lane F (VS Engine): the floating Videos chip — visible
+            // only while the current tab has detected videos; opens
+            // the picker sheet. Page tabs only (the NTP has no videos).
+            if (isPage) {
+                VsVideosChip(state, modifier = Modifier.align(Alignment.BottomEnd))
             }
         }
     }

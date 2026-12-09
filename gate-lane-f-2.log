@@ -1,0 +1,37 @@
+===== :vs-engine:testDebugUnitTest =====
+
+BUILD SUCCESSFUL in 1s
+16 actionable tasks: 16 up-to-date
+Configuration cache entry reused.
+EXIT:0
+===== :core-engine:testDebugUnitTest --tests com.dreamsofts.neodm.engine.RetryHarnessTest =====
+
+BUILD SUCCESSFUL in 2s
+84 actionable tasks: 84 up-to-date
+Configuration cache entry reused.
+EXIT:0
+===== :fulguris-core:testDebugUnitTest --tests *RequestPipelineTest* --tests *JsBridgeTest* --tests *DocumentStartScriptsTest* --tests *ServiceWorkerPipelineStepTest* --tests *TabFailureHandlingTest* --tests *FulgurisDownloadListenerTest* =====
+
+BUILD SUCCESSFUL in 1s
+16 actionable tasks: 16 up-to-date
+Configuration cache entry reused.
+EXIT:0
+===== :feature-browser:testDebugUnitTest --tests *BrowserPrefsSiteSettingsTest* --tests *SiteSettingsDefaultsTest* --tests *SiteSettingsMigrationTest* =====
+
+BUILD SUCCESSFUL in 2s
+82 actionable tasks: 82 up-to-date
+Configuration cache entry reused.
+EXIT:0
+===== :app:testDebugUnitTest --tests *VsDownloadMappingTest* --tests *VsPickerStateTest* --tests *BrowserChromeUiTest* --tests *OmniboxLayoutTest* --tests *OmniboxLockSweepTest* --tests *OmniboxSuggestGateTest* --tests *FulgurisBrowserHandoffTest* --tests *NeoStateDownloadEditorTest* --tests *NeoStateBrowserTest* --tests *AdBlockerTest* =====
+
+BUILD FAILED in 34s
+204 actionable tasks: 2 executed, 202 up-to-date
+Configuration cache entry reused.
+EXIT:0
+===== :app:assembleDebug =====
+
+BUILD FAILED in 16s
+260 actionable tasks: 2 executed, 258 up-to-date
+Configuration cache entry reused.
+EXIT:0
+===== GATE DONE =====

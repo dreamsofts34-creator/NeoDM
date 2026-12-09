@@ -35,6 +35,13 @@ not in this release; it comes after Alpha.
 
 ## Unreleased
 
+## 1.0.0-beta.6 (build 11) — 2026-12-09
+
+Videos in the browser can now be downloaded with NeoDM.
+
+- **Download videos from any page.** When a page has a video, a Videos button appears — tap it, pick a quality, and the video downloads through NeoDM like any other download, with pause and resume.
+- **Steadier downloads.** A stall in one connection no longer restarts the whole download, and the address bar works like Chrome's.
+
 ## 1.0.0-beta.6 (build 10) — 2026-12-08
 
 A pause/resume fix for the bug found on the owner's phone in build 9.

@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
  * The browser UI host (Phase 4.1, T025, FR-402). Runs in the
  * `:browser` process (manifest `android:process=":browser"`).
  *
- * PLACEHOLDER: the full browser UI (tabs, omnibox, sniffer panel)
+ * PLACEHOLDER: the full browser UI (tabs, omnibox)
  * lands in 4.6–4.10. This shell exists now so the `:browser` process
  * manifest entry (T025) points at a real activity and the
  * `browser` navigation destination (T024) has somewhere to open.

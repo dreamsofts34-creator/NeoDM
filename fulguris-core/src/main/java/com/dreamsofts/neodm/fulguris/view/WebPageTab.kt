@@ -113,7 +113,6 @@ import com.dreamsofts.neodm.fulguris.documentstart.HideElementPickerBridge
 import com.dreamsofts.neodm.fulguris.documentstart.HideElementPickerScript
 import com.dreamsofts.neodm.fulguris.documentstart.JsBridge
 import com.dreamsofts.neodm.fulguris.documentstart.JsBridgeDeps
-import com.dreamsofts.neodm.fulguris.documentstart.MediaCaptureSink
 import com.dreamsofts.neodm.fulguris.constant.Hosts
 import com.dreamsofts.neodm.fulguris.constant.Schemes
 import com.dreamsofts.neodm.fulguris.constant.Uris
@@ -127,7 +126,6 @@ import com.dreamsofts.neodm.fulguris.favicon.FaviconModel
 import com.dreamsofts.neodm.fulguris.isSupported
 import com.dreamsofts.neodm.fulguris.pipeline.InMemoryRequestContextStore
 import com.dreamsofts.neodm.fulguris.pipeline.RequestContextStore
-import com.dreamsofts.neodm.fulguris.pipeline.TabResourceList
 import com.dreamsofts.neodm.fulguris.ssl.SslState
 import com.dreamsofts.neodm.fulguris.utils.FileUtils
 import com.dreamsofts.neodm.fulguris.utils.FulgurisLog
@@ -301,19 +299,6 @@ class WebPageTab(
      */
     var serviceWorkerBridge: ServiceWorkerDownloadBridge? = null
         private set
-
-    /**
-     * The media-capture sink the bridge forwards `handleM3u8Url`
-     * decisions to. NO_OP until Batch F wires the real sniffer.
-     * Setting it swaps the bridge's sink live (no re-install
-     * needed) — Batch F calls `tab.mediaCaptureSink = sink`.
-     */
-    @Volatile
-    var mediaCaptureSink: MediaCaptureSink = MediaCaptureSink.NO_OP
-        set(value) {
-            field = value
-            jsBridge?.mediaCaptureSink = value
-        }
 
     /**
      * The last element the long-press script reported (§19), with
@@ -646,15 +631,6 @@ class WebPageTab(
     internal val requestHeaders = ArrayMap<String, String>()
 
     /**
-     * The per-tab intercepted-resource list (spec 025 Batch B, §2
-     * step 14 — 1DM's `LightningView.resourceList`): every
-     * non-localhost response the pipeline sees is recorded here.
-     * Batch F's sniffer/Grabber reads this list; its shape is
-     * stable ([InterceptedResource]).
-     */
-    val resourceList = TabResourceList()
-
-    /**
      * The per-tab referer + GET-header cache (spec 025 Batch B, §2
      * steps 16–17 — 1DM's `LightningView.referers` /
      * `urlHeadersCache`): the §9 download hand-off reuses the page's
@@ -934,12 +910,8 @@ class WebPageTab(
         installServiceWorkerBridge()
         reportCreateStage("sw-bridge-installed")
 
-        // Spec 025 Batch F (§5): the WebView is ready — the host
-        // wires the tab's media-capture sink (the sniffer) now, so
-        // the bridge's `handleM3u8Url` decisions reach it from the
-        // first navigation. The tab's sink setter propagates to a
-        // live JsBridge, so this is safe even though the bridge was
-        // constructed above with the (still NO_OP) field value.
+        // The WebView is ready — the host is notified so it can
+        // wire its per-tab state for the first navigation.
         host.onTabWebViewCreated(this)
         reportCreateStage("created")
 
@@ -987,20 +959,6 @@ class WebPageTab(
                 topUrlProvider = { url },
                 xhrConsumedTracker = webPageClient.pipeline.xhrConsumed,
                 networkAdBlock = networkAdBlock,
-                mediaCaptureSink = mediaCaptureSink,
-                // Spec 025 Batch F (§5): the per-site capture gate
-                // (1DM's m9076, default true) and the Grabber's
-                // providers, all routed through the host (the app
-                // host delegates them to the sniffer).
-                mediaCaptureEnabled = { pageUrl ->
-                    val pageHost = runCatching { Uri.parse(pageUrl).host }.getOrNull()
-                        ?: pageUrl
-                    domainSettings.getCaptureResources(pageHost)
-                },
-                grabDownloadLinkProvider = { urls, flags -> host.grabDownloadLink(urls, flags) },
-                genericVideoLinkProvider = { url -> host.getGenericVideoLink(url) },
-                isUrlCapturedProvider = { url -> host.isUrlCaptured(url) },
-                onBannerClick = { bannerJson -> host.onBannerClick(bannerJson) },
                 onCloudflareChallenge = { challengeUrl, title ->
                     host.onCloudflareChallengeDetected(challengeUrl, title)
                 },

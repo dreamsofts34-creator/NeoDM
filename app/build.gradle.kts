@@ -108,6 +108,10 @@ dependencies {
     implementation(project(":feature-browser"))
     implementation(project(":fulguris-core"))
     implementation(project(":feature-extractor"))
+    // Lane F (VS Engine wiring, 2026-12-09): the browser feeds page
+    // requests to the standalone video-sniffer module and opens its
+    // detected videos through the normal download flow.
+    implementation(project(":vs-engine"))
     implementation(project(":feature-torrent"))
     implementation(project(":automation"))
     // Phase 6.3 (T030, Lane 6): AppModule.provideDuplicateCheck takes

@@ -52,7 +52,6 @@ class BrowserPrefsSiteSettingsTest {
             blockWebsite = true,
             blockImages = true,
             popupHandling = 2,
-            captureResources = true,
             skipDownloadEditor = true,
             useragent = 2,
             darkMode = true,

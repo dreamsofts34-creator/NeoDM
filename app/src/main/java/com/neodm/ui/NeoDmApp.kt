@@ -75,11 +75,6 @@ fun NeoDmApp(
     onItemClick: (String) -> Unit = {},
     pageContent: @Composable (url: String) -> Unit = { SamplePage() },
     onDownloadClick: (Long) -> Unit = {},
-    // Spec 025 Batch F (§6): the real browser host, for the Grabber
-    // and PageResourceList screens (they read the host's sniffer +
-    // Grabber repository). Null in demo/preview hosts — the screens
-    // simply do not open there.
-    browserHost: FulgurisBrowserHost? = null,
     // Real settings values (from NeoSettingsSync) — null / false until
     // the sync loads, so the screens show honest unknowns, never defaults.
     connectionsPerFile: Int? = null,
@@ -176,8 +171,7 @@ fun NeoDmApp(
         val c = Neo.colors
         SystemBarIcons(darkBackground = c.isDark)
         BackHandler(
-            enabled = state.grabberOpen || state.pageResourcesOpen ||
-                state.fullscreenActive || state.sheetOpen || state.menuOpen || state.tabsOpen ||
+            enabled = state.fullscreenActive || state.sheetOpen || state.menuOpen || state.tabsOpen ||
                 state.subPage != null || (state.navTab == NavTab.Browser && state.pageUrl != null) ||
                 state.navTab != NavTab.Downloads,
         ) {
@@ -258,11 +252,6 @@ fun NeoDmApp(
             if (state.bookmarksOpen) BookmarksScreen(state)
             if (state.historyOpen) HistoryScreen(state)
             if (state.sitePermissionsOpen) SitePermissionsScreen(state)
-            // Spec 025 Batch F (§6): the Grabber and the
-            // PageResourceList (both need the real host — they read
-            // its sniffer + Grabber repository).
-            if (state.grabberOpen && browserHost != null) GrabberScreen(state, browserHost)
-            if (state.pageResourcesOpen && browserHost != null) PageResourceListScreen(state, browserHost)
             if (state.groupPickerOpen) {
                 AnimatedVisibility(
                     state.groupPickerOpen,
@@ -298,6 +287,18 @@ fun NeoDmApp(
             // flow's confirm step) and the long-press link menu.
             state.downloadEditorTarget?.let { target ->
                 DownloadEditorDialog(state, target)
+            }
+            // Lane F (VS Engine): the detected-videos picker sheet
+            // (bottom sheet from the floating Videos chip).
+            if (state.vsPickerOpen) {
+                AnimatedVisibility(
+                    state.vsPickerOpen,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = slideInVertically { it },
+                    exit = slideOutVertically { it },
+                ) {
+                    VsPickerSheet(state)
+                }
             }
             AnimatedVisibility(
                 state.linkMenuUrl != null,

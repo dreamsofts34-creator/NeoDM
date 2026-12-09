@@ -119,7 +119,9 @@ class BrowserChromeUiTest {
     }
 
     @Test
-    fun `omnibox dropdown shows the clipboard row and history rows, and the arrow fills the query`() {
+    fun `omnibox edit mode shows one attached suggestions card, no clipboard pill, and the clear button empties the field`() {
+        // The clipboard holds text — the pill must still not appear:
+        // the Chrome-style card never reads the clipboard.
         val context = ApplicationProvider.getApplicationContext<Context>()
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(
@@ -131,16 +133,45 @@ class BrowserChromeUiTest {
         state.pageUrl = "https://example.com/series"
         composeRule.setContent { BrowserScreen(state) }
 
-        // Focus the omnibox (the clipboard is read on focus) and
-        // clear the loaded URL so the empty-query history shows.
+        // Focus the omnibox: one attached card, no floating pill.
         composeRule.onNode(hasSetTextAction()).performClick()
-        composeRule.onNodeWithText("Text you copied").assertIsDisplayed()
+        composeRule.onNodeWithText("Text you copied").assertDoesNotExist()
+        composeRule.onNodeWithTag("omnibox-suggestions-card").assertIsDisplayed()
+        // Clear the loaded URL so the empty-query history shows.
         composeRule.onNode(hasSetTextAction()).performTextClearance()
-        // With an empty query the dropdown shows the recent pages.
+        // With an empty query the card shows the recent pages.
         composeRule.onAllNodesWithText("harryflix")[0].assertIsDisplayed()
-        // Typing filters to the match; the ↖ arrow fills the query.
+        // Typing filters to the match: the page row shows the match
+        // (title + URL) and the search row shows the typed query.
         composeRule.onNode(hasSetTextAction()).performTextInput("harry")
+        composeRule.onNodeWithTag("omnibox-page-row").assertIsDisplayed()
         composeRule.onAllNodesWithText("harryflix")[0].assertIsDisplayed()
+        composeRule.onNodeWithTag("omnibox-search-row").assertIsDisplayed()
+        composeRule.onNode(hasSetTextAction()).assertTextEquals("harry")
+        // The clear button empties the field (and the card falls back
+        // to the recent pages). assertTextEquals("") cannot prove an
+        // empty field here: the placeholder lives inside the field's
+        // decorationBox, so it merges into the field's semantics
+        // Text and the assertion sees "Search or type a URL". The
+        // placeholder showing IS the empty state — assert that.
+        composeRule.onNodeWithContentDescription("Clear address bar").performClick()
+        composeRule.onNodeWithText("Search or type a URL").assertIsDisplayed()
+        composeRule.onAllNodesWithText("harryflix")[0].assertIsDisplayed()
+    }
+
+    @Test
+    fun `omnibox history rows fill the query with the arrow`() {
+        val state = ntpState()
+        state.pageUrl = "https://example.com/series"
+        composeRule.setContent { BrowserScreen(state) }
+
+        // Focus the omnibox and clear the loaded URL, then type a
+        // query matching both recent pages: the top match becomes
+        // the page row, the other keeps its ↖ arrow.
+        composeRule.onNode(hasSetTextAction()).performClick()
+        composeRule.onNode(hasSetTextAction()).performTextClearance()
+        composeRule.onNode(hasSetTextAction()).performTextInput("example")
+        composeRule.onNodeWithText("Second page").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Fill query").performClick()
         composeRule.onNode(hasSetTextAction()).assertTextEquals("harryflix")
     }
@@ -170,7 +201,7 @@ class BrowserChromeUiTest {
     }
 
     @Test
-    fun `switcher shows Recently closed and restores from it`() {
+    fun `switcher has no Recently closed section even when the host kept entries`() {
         val state = ntpState()
         state.setRecentlyClosed(
             listOf(
@@ -180,34 +211,31 @@ class BrowserChromeUiTest {
         state.tabsOpen = true
         composeRule.setContent { BrowserScreen(state) }
 
-        // The drawer's Recently closed section lives in the switcher
-        // now (the menu's row opens this screen). It is the last
-        // grid item, so scroll the grid to it first — a lazy grid
-        // does not compose off-screen items (items: 0 = New tab,
-        // 1 = inactive row, 2 = Recently closed).
-        composeRule.onNodeWithTag("tab-switcher-grid").performScrollToIndex(2)
-        composeRule.onNodeWithText("Recently closed (1)").assertIsDisplayed()
-        composeRule.onNodeWithText("Closed page").assertIsDisplayed()
+        // Recents live in History now, not in the tab screen: the
+        // section is gone even though the host still keeps the list
+        // (the Undo snackbar restores from it).
+        composeRule.onNodeWithText("Recently closed (1)").assertDoesNotExist()
+        composeRule.onNodeWithText("Closed page").assertDoesNotExist()
+        // The switcher itself is untouched: tabs and the inactive
+        // group still render.
+        composeRule.onNodeWithText("New tab").assertIsDisplayed()
+        composeRule.onNodeWithText("(1) inactive items").assertIsDisplayed()
     }
 
     @Test
-    fun `switcher shows the full Recently closed list, not just five (spec 021 B-03)`() {
-        val state = ntpState()
-        state.setRecentlyClosed(
-            (1..7).map { i ->
-                BrowserTab(id = 10L + i, title = "Closed $i", engineTabId = "2$i", url = "https://example.com/$i")
-            },
+    fun `closed tab page still appears in History`() {
+        val state = NeoState()
+        val now = System.currentTimeMillis()
+        state.setHistory(
+            listOf(
+                HistoryEntry("https://example.com/closed", "Closed page", now),
+                HistoryEntry("https://example.com/other", "Other page", now - 1000),
+            ),
         )
-        state.tabsOpen = true
-        composeRule.setContent { BrowserScreen(state) }
+        composeRule.setContent { HistoryScreen(state) }
 
-        composeRule.onNodeWithTag("tab-switcher-grid").performScrollToIndex(2)
-        composeRule.onNodeWithText("Recently closed (7)").assertIsDisplayed()
-        // Entries 6 and 7 were hidden by the old take(5) cap — they
-        // exist in the tree now (assertExists: the section is taller
-        // than the viewport, so the last rows need not be on screen).
-        composeRule.onNodeWithText("Closed 6").assertExists()
-        composeRule.onNodeWithText("Closed 7").assertExists()
+        composeRule.onNodeWithText("Closed page").assertIsDisplayed()
+        composeRule.onNodeWithText("Other page").assertIsDisplayed()
     }
 
     @Test
@@ -516,12 +544,14 @@ class BrowserChromeUiTest {
     }
 
     @Test
-    fun `omnibox tap then typing replaces the URL (S-11)`() {
-        // CI-fix-31 (S-11): run 5, flow 06 — the centre tap placed
-        // the cursor after "https://" (the tap's cursor placement
-        // overwrote the focus-gain select-all) and inputText
-        // inserted mid-string. Typing after a tap must replace the
-        // whole URL, exactly as Chrome does.
+    fun `omnibox tap puts the cursor at the end and typing appends, the X clears for a fresh query (Chrome-style)`() {
+        // The old select-all behaviour (CI-fix-31, S-11) was replaced
+        // with the Chrome-style one: tapping the bar puts the cursor
+        // at the END and scrolls to the end, so no selection handle
+        // appears. Typing appends at the end, never mid-string — and
+        // a fresh query starts from the X, which clears the field.
+        // The 150 ms end-cursor re-apply (the tap-up cursor placement
+        // overwrites the focus-gain move) is kept in cursor form.
         val state = ntpState()
         state.pageUrl = "https://example.com/"
         composeRule.setContent { BrowserScreen(state) }
@@ -529,10 +559,21 @@ class BrowserChromeUiTest {
         val field = composeRule.onNode(hasSetTextAction())
         field.assertTextEquals("https://example.com/")
         field.performClick()
-        // The delayed re-select (150 ms) must land before typing:
+        // The delayed end-cursor re-apply must land before typing:
         // the test clock does not advance suspended delays on its own.
         composeRule.mainClock.advanceTimeBy(200L)
         composeRule.waitForIdle()
+        field.performTextInput("wikipedia.org")
+        composeRule.waitForIdle()
+        field.assertTextEquals("https://example.com/wikipedia.org")
+        // The X clears the field so a fresh query can be typed.
+        // (assertTextEquals("") cannot prove this: the placeholder
+        // merges into the field's semantics Text, so the assertion
+        // would see "Search or type a URL" — the placeholder showing
+        // IS the empty state.)
+        composeRule.onNodeWithContentDescription("Clear address bar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Search or type a URL").assertIsDisplayed()
         field.performTextInput("https://www.wikipedia.org")
         composeRule.waitForIdle()
         field.assertTextEquals("https://www.wikipedia.org")

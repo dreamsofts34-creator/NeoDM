@@ -40,9 +40,7 @@
  *   host (`currentDomain`), not from a `DomainPreferences` object.
  *   "Don't ask again" choices are recorded with `setDomainOverride`.
  * - `pageRequests` tracking and console-message collection are
- *   dropped (Fulguris dev-console UI; NeoDM has none). The media
- *   sniffer is the host's `onPageResource` hook, called AFTER the
- *   ad-blocker so blocked requests never reach it.
+ *   dropped (Fulguris dev-console UI; NeoDM has none).
  * - The SSL / HTTP-auth / form-resubmission / app-launch dialogs are
  *   host calls with the same semantics (including the "don't ask
  *   again" persistence for SSL and app-launch).
@@ -88,7 +86,6 @@ import com.dreamsofts.neodm.fulguris.R
 import com.dreamsofts.neodm.fulguris.adblock.NetworkAdBlock
 import com.dreamsofts.neodm.fulguris.adblock.SurrogateResponses
 import com.dreamsofts.neodm.fulguris.adblock.hostOf
-import com.dreamsofts.neodm.fulguris.documentstart.MediaUrlClassifier
 import com.dreamsofts.neodm.fulguris.documentstart.WebResourceRelay
 import com.dreamsofts.neodm.fulguris.extensions.ihs
 import com.dreamsofts.neodm.fulguris.js.JsScripts
@@ -258,6 +255,16 @@ class WebPageClient(
     val pipeline: RequestPipeline
 
     /**
+     * Lane F (VS Engine wiring, 2026-12-09): passive observation of
+     * every intercepted request — the app host sets this to feed the
+     * tab's video registry (`VsRegistry.onRequest`). A tap, not a
+     * decision: it runs after the pipeline returns, never changes
+     * the response, and the invocation is guarded so a throwing
+     * observer can never break the load. Null = no observation.
+     */
+    var onRequestObserved: ((request: WebResourceRequest, pageUrl: String) -> Unit)? = null
+
+    /**
      * The §3.1 relay transport for this tab (gap fix 2026-12-03,
      * F-RELAY): the native relay object the AJAX script's
      * `window.__ndmWebResourceRelay` talks to through the
@@ -330,7 +337,6 @@ class WebPageClient(
         // change.
         pipeline = RequestPipeline(
             tabId = webPageTab.id.toString(),
-            resourceList = webPageTab.resourceList,
             requestContext = webPageTab.requestContext,
             networkAdBlock = networkAdBlock,
             blockWebsiteForPage = { pageUrl ->
@@ -465,51 +471,33 @@ class WebPageClient(
      * Spec 025 Batch B (§2): the request is decided by the single
      * 18-step pipeline — SW probe, page-start callback, static
      * check, localhost, main-frame clear + block-website, XHR
-     * marker, ad-block engine call, loadurl/skip, resource
-     * recording, blocked handling, cosmetics, referer + header
-     * caching, relay. The pipeline returns null to pass through;
-     * only then does the host's media sniffer get a look (a blocked
-     * request never reaches it, as before).
+     * marker, ad-block engine call, loadurl/skip, blocked
+     * handling, cosmetics, referer + header caching, relay. The
+     * pipeline returns null to pass through.
      */
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         FulgurisLog.v("$ihs : shouldInterceptRequest - ${if (request.isForMainFrame) "Main frame" else "Resource"} - ${request.url}")
 
         // Fail-open (crash fix, spec 025 §13): this runs on the
         // WebView's network threads, where an uncaught throw kills
-        // the whole app process — a throwing pipeline step or a
-        // throwing sniffer hook must never do that (a search page
-        // fires dozens of intercepts, so one bad throw is a crash
-        // on the first load and a crash loop on every restore).
+        // the whole app process — a throwing pipeline step must
+        // never do that (a search page fires dozens of intercepts,
+        // so one bad throw is a crash on the first load and a crash
+        // loop on every restore).
         // Any throw is logged and answered with null: the WebView
         // loads the request normally. The pipeline guards itself
-        // the same way; this guard also covers the host's sniffer.
+        // the same way.
         return try {
-            // The pipeline decides (and records the resource for the
-            // sniffer/Grabber). The tab's target URL is the view's URL
-            // as the client knows it — set by loadUrl and by the
-            // pipeline's step 6 callback.
-            //
-            // E2E run 2 (F10): trace media URLs through the sniffer
-            // chain — one line per link, no per-byte spam. The URL is
-            // logged without query/fragment.
-            val traceUrl = request.url.toString().substringBefore('?').substringBefore('#')
-            val traceMedia =
-                MediaUrlClassifier.extensionOf(traceUrl) in MediaUrlClassifier.DOWNLOADABLE_EXTENSIONS
+            // The pipeline decides. The tab's target URL is the
+            // view's URL as the client knows it — set by loadUrl
+            // and by the pipeline's step 6 callback.
             val pipelineResponse = pipeline.intercept(request, webPageTab.targetUrl.toString())
-            if (traceMedia) {
-                FulgurisLog.i(
-                    "$ihs : sniffer: pipeline ${if (pipelineResponse == null) "passed through" else "answered"} $traceUrl",
-                )
-            }
+            // Lane F (VS Engine): passive observation — feed the
+            // request to the tab's video registry. Fire-and-forget
+            // (the observer only launches a coroutine); it never
+            // blocks the load and never changes the response.
+            runCatching { onRequestObserved?.invoke(request, webPageTab.targetUrl.toString()) }
             pipelineResponse?.let { return it }
-
-            // The pipeline passed the request through: give the host's
-            // media sniffer a look (it may answer the request itself;
-            // usually null).
-            if (traceMedia) {
-                FulgurisLog.i("$ihs : sniffer: reaching host.onPageResource $traceUrl")
-            }
-            host.onPageResource(request, currentUrl)?.let { return it }
 
             // Let WebView handle the request normally
             null

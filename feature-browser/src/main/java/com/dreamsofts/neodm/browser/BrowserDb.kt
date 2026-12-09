@@ -45,12 +45,15 @@ val MIGRATION_1_2: Migration = object : Migration(1, 2) {
 }
 
 /**
- * 2 → 3 (spec 025 Batch F, §5 rows 22–24): the sniffer's per-site
- * columns, plus the `captureResources` default correction.
+ * 2 → 3 (spec 025 Batch F, §5 rows 22–24): per-site media
+ * columns (legacy — unread since the sniffer that read them was
+ * removed 2026-12-08; the columns stay so the schema stays at v3
+ * with no new migration), plus the `captureResources` default
+ * correction.
  *
  * 1DM's `m9076(pageUrl, true, null)` captures by default
- * (DECOMPILE.md:258) — Batch A's `false` would leave the Grabber
- * permanently empty for every site with no override (no UI ever
+ * (DECOMPILE.md:258) — Batch A's `false` would leave media
+ * capture empty for every site with no override (no UI ever
  * sets the flag). The `UPDATE` flips every existing row to 1 (no
  * UI ever set it false, so no user choice is lost); new rows take
  * the entity's `defaultValue = "1"`. The seven new columns are
@@ -214,8 +217,9 @@ data class SiteSettingEntity(
     val ignoreSSLErrors: Boolean = false,
     @ColumnInfo(defaultValue = "0")
     val httpsEverywhere: Boolean = false,
-    // Spec 025 Batch F (§5 rows 22–24): the sniffer's per-site
-    // lists. The sets are comma-separated TEXT (a site's extra
+    // Spec 025 Batch F (§5 rows 22–24): per-site media lists
+    // (legacy — unread since the sniffer was removed 2026-12-08).
+    // The sets are comma-separated TEXT (a site's extra
     // content types / extensions); the combined
     // file-type-and-content-type string is stored as-is.
     @ColumnInfo(defaultValue = "1")

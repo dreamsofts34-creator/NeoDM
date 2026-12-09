@@ -120,7 +120,6 @@ class RequestPipelineTest {
 
     private fun pipeline(
         engine: FakeEngine = FakeEngine(),
-        resourceList: TabResourceList = TabResourceList(),
         requestContext: RequestContextStore = InMemoryRequestContextStore(),
         blockWebsiteForPage: (String) -> Boolean = { false },
         swProbe: (WebResourceRequest) -> WebResourceResponse? = { null },
@@ -135,7 +134,6 @@ class RequestPipelineTest {
         onBlocked: (String, String, Boolean) -> Unit = { _, _, _ -> },
     ): RequestPipeline = RequestPipeline(
         tabId = "tab-1",
-        resourceList = resourceList,
         requestContext = requestContext,
         networkAdBlock = engine,
         blockWebsiteForPage = blockWebsiteForPage,
@@ -160,10 +158,8 @@ class RequestPipelineTest {
     fun `step 1 sw probe response wins over everything`() {
         val engine = FakeEngine(blockUrls = setOf("https://example.com/"))
         val probe = emptyResponse()
-        val list = TabResourceList()
         val p = RequestPipeline(
             tabId = "tab-1",
-            resourceList = list,
             requestContext = InMemoryRequestContextStore(),
             networkAdBlock = engine,
             blockWebsiteForPage = { false },
@@ -175,7 +171,6 @@ class RequestPipelineTest {
         )
         assertTrue(result === probe)
         assertTrue(engine.networkCalls.isEmpty())
-        assertTrue(list.resources.isEmpty())
     }
 
     // -- Step 2 ------------------------------------------------------------
@@ -217,10 +212,8 @@ class RequestPipelineTest {
     @Test
     fun `step 3 surrogate factory answers a known tracker filename before the engine`() {
         val engine = FakeEngine()
-        val list = TabResourceList()
         val p = pipeline(
             engine,
-            resourceList = list,
             staticUrlResponse = SurrogateResponses::responseFor,
         )
         val result = p.intercept(
@@ -230,26 +223,21 @@ class RequestPipelineTest {
         assertNotNull(result)
         assertEquals("application/javascript", result!!.mimeType)
         assertTrue(body(result).contains("window.ga"))
-        // Step 3 answered it: the engine was never consulted and
-        // nothing was recorded in the resource list.
+        // Step 3 answered it: the engine was never consulted.
         assertTrue(engine.networkCalls.isEmpty())
-        assertTrue(list.resources.isEmpty())
     }
 
     @Test
     fun `step 3 a normal url passes through the surrogate factory untouched`() {
         val engine = FakeEngine()
-        val list = TabResourceList()
         val p = pipeline(
             engine,
-            resourceList = list,
             staticUrlResponse = SurrogateResponses::responseFor,
         )
         assertNull(
             p.intercept(request("https://example.com/app.js"), "https://example.com/")
         )
         assertEquals(1, engine.networkCalls.size)
-        assertEquals(1, list.resources.size)
     }
 
     // -- Step 4 ------------------------------------------------------------
@@ -257,17 +245,15 @@ class RequestPipelineTest {
     @Test
     fun `step 4 blank page url returns null without processing`() {
         val engine = FakeEngine()
-        val list = TabResourceList()
-        val p = pipeline(engine, resourceList = list)
+        val p = pipeline(engine)
         assertNull(p.intercept(request("https://example.com/a.js"), ""))
         assertTrue(engine.networkCalls.isEmpty())
-        assertTrue(list.resources.isEmpty())
     }
 
     // -- Step 5 ------------------------------------------------------------
 
     @Test
-    fun `step 5 localhost remap runs the static check again and skips recording`() {
+    fun `step 5 localhost remap runs the static check again`() {
         val static = emptyResponse()
         val localhost = object : LocalhostProcessor {
             override fun process(url: String): LocalhostResult =
@@ -277,56 +263,45 @@ class RequestPipelineTest {
                     LocalhostResult(url, false)
                 }
         }
-        val list = TabResourceList()
         val p = pipeline(
-            resourceList = list,
             localhostProcessor = localhost,
             staticUrlResponse = { url -> if (url == "http://127.0.0.1/start") static else null },
         )
         val result = p.intercept(request("http://localhost/start"), "https://example.com/")
         assertTrue(result === static)
-        assertTrue(list.resources.isEmpty())
     }
 
     @Test
-    fun `step 5 localhost-processed request is not recorded but still reaches the engine`() {
+    fun `step 5 localhost-processed request still reaches the engine`() {
         val engine = FakeEngine()
-        val list = TabResourceList()
         val localhost = object : LocalhostProcessor {
             override fun process(url: String): LocalhostResult = LocalhostResult(url, true)
         }
-        val p = pipeline(engine, resourceList = list, localhostProcessor = localhost)
+        val p = pipeline(engine, localhostProcessor = localhost)
         assertNull(
             p.intercept(request("https://example.com/a.js"), "https://example.com/")
         )
         assertEquals(1, engine.networkCalls.size)
-        assertTrue(list.resources.isEmpty())
         assertTrue(engine.networkCalls.single().xhrConsumed)
     }
 
     // -- Step 6 ------------------------------------------------------------
 
     @Test
-    fun `step 6 new main-frame navigation clears the list with a snapshot`() {
-        val list = TabResourceList()
+    fun `step 6 new main-frame navigation fires the navigation callback`() {
         val navigations = mutableListOf<String>()
-        val p = pipeline(resourceList = list, onMainFrameNavigation = { navigations.add(it) })
+        val p = pipeline(onMainFrameNavigation = { navigations.add(it) })
         p.intercept(request("https://example.com/a.js"), "https://example.com/")
-        assertEquals(1, list.resources.size)
         p.intercept(
             request("https://other.com/", mainFrame = true),
             "https://example.com/",
         )
-        assertEquals(listOf("https://other.com/"), list.resources.map { it.url })
-        assertEquals(listOf("https://example.com/a.js"), list.lastResources.map { it.url })
         assertEquals(listOf("https://other.com/"), navigations)
     }
 
     @Test
     fun `step 6 blockWebsite answers the block page`() {
-        val list = TabResourceList()
         val p = pipeline(
-            resourceList = list,
             blockWebsiteForPage = { pageUrl -> pageUrl.contains("blocked.example.com") },
         )
         val result = p.intercept(
@@ -337,45 +312,6 @@ class RequestPipelineTest {
         val text = body(result!!)
         assertTrue(text.contains("block-website"))
         assertTrue(text.contains("https://blocked.example.com/"))
-        assertTrue(list.resources.isEmpty())
-    }
-
-    @Test
-    fun `step 6 fragment-only navigation does not clear the list`() {
-        val list = TabResourceList()
-        val p = pipeline(resourceList = list)
-        p.intercept(request("https://example.com/page#a", mainFrame = true), "https://example.com/")
-        p.intercept(
-            request("https://example.com/page#b", mainFrame = true),
-            "https://example.com/page#a",
-        )
-        assertEquals(2, list.resources.size)
-        assertTrue(list.lastResources.isEmpty())
-    }
-
-    @Test
-    fun `step 6 reload clears the list`() {
-        val list = TabResourceList()
-        val p = pipeline(resourceList = list)
-        p.intercept(request("https://example.com/", mainFrame = true), "https://example.com/")
-        p.intercept(request("https://example.com/a.js"), "https://example.com/")
-        assertEquals(2, list.resources.size)
-        p.intercept(request("https://example.com/", mainFrame = true), "https://example.com/")
-        assertEquals(listOf("https://example.com/"), list.resources.map { it.url })
-        assertEquals(2, list.lastResources.size)
-    }
-
-    @Test
-    fun `step 6 redirect leg does not clear the list`() {
-        val list = TabResourceList()
-        val p = pipeline(resourceList = list)
-        p.intercept(request("https://example.com/a.js"), "https://example.com/")
-        p.intercept(
-            request("https://example.com/", mainFrame = true, redirect = true),
-            "https://example.com/",
-        )
-        assertEquals(2, list.resources.size)
-        assertTrue(list.lastResources.isEmpty())
     }
 
     // Gap fix 2026-12-03 (B2): the httpsEverywhere upgrade — a
@@ -766,20 +702,6 @@ class RequestPipelineTest {
     // -- Step 14 -----------------------------------------------------------
 
     @Test
-    fun `step 14 allowed request is recorded`() {
-        val list = TabResourceList()
-        val p = pipeline(resourceList = list)
-        assertNull(p.intercept(request("https://example.com/app.js"), "https://example.com/"))
-        val record = list.resources.single()
-        assertEquals("https://example.com/app.js", record.url)
-        assertEquals("GET", record.method)
-        assertEquals("https://example.com/", record.pageUrl)
-        assertEquals(ResourceTypeHint.SCRIPT, record.typeHint)
-        assertFalse(record.blocked)
-        assertNull(record.rule)
-    }
-
-    @Test
     fun `step 14 blocked subresource with own response is returned as-is`() {
         val engine = FakeEngine(blockUrls = setOf("https://ads.example.com/x.js"))
         val own = emptyResponse()
@@ -819,10 +741,8 @@ class RequestPipelineTest {
                 return NetworkDecision(blocked = true, response = own, rule = "test-rule")
             }
         }
-        val list = TabResourceList()
         val p = RequestPipeline(
             tabId = "tab-1",
-            resourceList = list,
             requestContext = InMemoryRequestContextStore(),
             networkAdBlock = blockingEngine,
             blockWebsiteForPage = { false },
@@ -832,9 +752,6 @@ class RequestPipelineTest {
             "https://example.com/",
         )
         assertTrue(result === own)
-        val record = list.resources.single()
-        assertTrue(record.blocked)
-        assertEquals("test-rule", record.rule)
     }
 
     @Test
@@ -843,8 +760,7 @@ class RequestPipelineTest {
             blockUrls = setOf("https://ads.example.com/"),
             blockWithoutResponse = true,
         )
-        val list = TabResourceList()
-        val p = pipeline(engine, resourceList = list)
+        val p = pipeline(engine)
         val result = p.intercept(
             request("https://ads.example.com/", mainFrame = true),
             "https://example.com/",
@@ -853,7 +769,6 @@ class RequestPipelineTest {
         val text = body(result!!)
         assertTrue(text.contains("test-rule"))
         assertTrue(text.contains("https://ads.example.com/"))
-        assertTrue(list.resources.single().blocked)
     }
 
     @Test
@@ -998,7 +913,6 @@ class RequestPipelineTest {
             cookieSink = { _, _ -> },
         )
         val engine = FakeEngine()
-        val list = TabResourceList()
         assertTrue(
             relay.register(
                 com.dreamsofts.neodm.fulguris.documentstart.RelayJob(
@@ -1006,14 +920,12 @@ class RequestPipelineTest {
                 ),
             ),
         )
-        val p = pipeline(engine, resourceList = list, relay = { request -> relay.serve(request) })
+        val p = pipeline(engine, relay = { request -> relay.serve(request) })
         val result = p.intercept(request("https://api.example.com/data"), "https://example.com/")
         assertNotNull(result)
         assertEquals("{\"relayed\":true}", result!!.data.readBytes().toString(Charsets.UTF_8))
-        // The relay is the LAST step: the engine decide ran and
-        // the resource was recorded before it.
+        // The relay is the LAST step: the engine decide ran before it.
         assertEquals(1, engine.networkCalls.size)
-        assertEquals("https://api.example.com/data", list.resources.single().url)
         assertEquals(0, relay.pendingCount())
     }
 
@@ -1063,13 +975,11 @@ class RequestPipelineTest {
     }
 
     @Test
-    fun `order blocked resource is recorded but never reaches the relay`() {
+    fun `order blocked resource never reaches the relay`() {
         val engine = FakeEngine(blockUrls = setOf("https://ads.example.com/x.js"))
-        val list = TabResourceList()
         var relayCalled = false
-        val p = pipeline(engine, resourceList = list, relay = { relayCalled = true; null })
+        val p = pipeline(engine, relay = { relayCalled = true; null })
         p.intercept(request("https://ads.example.com/x.js"), "https://example.com/")
-        assertTrue(list.resources.single().blocked)
         assertFalse(relayCalled)
     }
 
@@ -1104,7 +1014,6 @@ class RequestPipelineTest {
     fun `fail-open a throwing engine decision returns null`() {
         val p = RequestPipeline(
             tabId = "tab-1",
-            resourceList = TabResourceList(),
             requestContext = InMemoryRequestContextStore(),
             networkAdBlock = ThrowingEngine(),
             blockWebsiteForPage = { false },
@@ -1125,7 +1034,6 @@ class RequestPipelineTest {
         }
         val p = RequestPipeline(
             tabId = "tab-1",
-            resourceList = TabResourceList(),
             requestContext = InMemoryRequestContextStore(),
             networkAdBlock = engine,
             blockWebsiteForPage = { false },

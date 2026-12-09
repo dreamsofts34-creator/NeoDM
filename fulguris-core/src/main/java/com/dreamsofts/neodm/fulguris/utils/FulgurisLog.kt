@@ -19,9 +19,9 @@ object FulgurisLog {
     /**
      * Logging must never throw: under plain-JVM unit tests
      * `android.util.Log` is a stub that throws `RuntimeException`
-     * (E2E run 2, F10 — the capture log in `MediaSniffer` broke 13
-     * pure-JVM `MediaSnifferTest` cases). On a device the calls
-     * never throw; the guard only bites under test stubs.
+     * (E2E run 2, F10 — an unguarded log call broke 13 pure-JVM
+     * test cases). On a device the calls never throw; the guard
+     * only bites under test stubs.
      */
     private inline fun safeLog(crossinline block: () -> Int) {
         runCatching { block() }

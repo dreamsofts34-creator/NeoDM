@@ -7,8 +7,8 @@ import java.util.concurrent.atomic.AtomicLong
  * One request, as the engine sees it (spec 025 Batch C, §7).
  * [type] is the resource type the pipeline resolved (step 11 hint);
  * [xhrConsumed] is Batch B's XHR marker (a request the document-start
- * engine already captured — it is still decided here, the marker only
- * feeds the sniffer).
+ * engine already captured — it is still decided here; the marker only
+ * records that the request was XHR-consumed).
  */
 data class FilterRequest(
     val url: String,

@@ -139,9 +139,6 @@ class HarnessCommand : CliktCommand(name = "neodm-harness") {
                 config,
                 extraScenarios = listOf(
                     MediaScenarios.cookieGatedPage(),
-                    MediaScenarios.directMp4Page(),
-                    MediaScenarios.hlsPage(),
-                    MediaScenarios.mseBlobPage(),
                     ManifestScenarios.hlsManifests(),
                     ManifestScenarios.dashManifests(),
                     SignedPlaylistScenarios.signedPlaylist(),

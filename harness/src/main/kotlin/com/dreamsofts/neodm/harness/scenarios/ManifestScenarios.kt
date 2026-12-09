@@ -23,8 +23,8 @@ import com.dreamsofts.neodm.harness.serveRanged
  * - `dash-manifests`: SegmentTemplate MPD + SegmentTimeline/CMAF MPD.
  *
  * Segment bodies are small placeholders (188-byte TS with the sync
- * byte, like `MediaScenarios.hlsSegmentResult`; short zeroed bytes
- * for init / fMP4). The gate checks parsing, download, and segment
+ * byte; short zeroed bytes for init / fMP4). The gate checks parsing,
+ * download, and segment
  * accounting — NOT segment decoding. Real-media proof (remux → plays)
  * is Chunk 2's T113 question: if the gate needs valid media bytes,
  * a committed minimal media fixture replaces the placeholders (see

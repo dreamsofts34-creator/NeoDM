@@ -8,18 +8,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import com.dreamsofts.neodm.browser.DownloadHandoff
-import com.dreamsofts.neodm.browser.MediaKind
 import com.dreamsofts.neodm.browser.adblock.AdBlockController
 import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.SourceType
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModel
 import com.dreamsofts.neodm.engine.EnqueueRequest
+import com.dreamsofts.neodm.engine.PlaylistSegmentInput
 import com.dreamsofts.neodm.engine.SwPreparedDrain
 import com.dreamsofts.neodm.fulguris.AppLaunchOption
 import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
 import com.dreamsofts.neodm.logging.LogTags
 import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.neo.StoragePermissionGate
+import com.dreamsofts.neodm.neo.VsDownloadMapping
+import com.dreamsofts.neodm.vsengine.VsResolvedDownload
+import com.dreamsofts.neodm.vsengine.VsStream
+import com.dreamsofts.neodm.vsengine.VsVideo
 import com.neodm.ui.theme.ThemeMode
 import java.net.URLEncoder
 import java.util.Locale
@@ -93,44 +98,6 @@ data class BrowserTab(
     val lastUsedAt: Long = 0L,
 )
 
-/** One media resource the sniffer observed on the current page. */
-data class DetectedMedia(
-    val url: String,
-    val mimeType: String?,
-    /** Bytes where known; null at intercept time (the sniffer never sees a response length). */
-    val sizeBytes: Long?,
-    val isPlaylist: Boolean,
-    /**
-     * The sniffer's kind (F-13): the notification fires only for
-     * real downloadable media (VIDEO / AUDIO / PLAYLIST) — never
-     * for plain images. Defaults to VIDEO so older call sites
-     * (tests) keep their media behaviour.
-     */
-    val kind: MediaKind = MediaKind.VIDEO,
-) {
-    val fileName: String get() = fileNameOf(url)
-    val extension: String get() = extensionOf(fileName)
-    /**
-     * True when this item may trigger the "Media found"
-     * notification (F-13): video, audio, or a playlist. Files
-     * (archives / documents) and images never trigger the pill —
-     * they stay in the Grabber list for users who want them.
-     */
-    val isNotifiable: Boolean
-        get() = kind == MediaKind.VIDEO || kind == MediaKind.AUDIO || kind == MediaKind.PLAYLIST
-}
-
-/** The feed card's content: real media from the last page that had any. Null = card hidden. */
-data class FeedMedia(
-    val url: String,
-    val host: String,
-    val fileName: String,
-    /** Human size ("24 MB") or "Size unknown" — never invented. */
-    val sizeLabel: String,
-    val mimeType: String?,
-    val isVideo: Boolean,
-)
-
 /** One failed main-frame load (spec 016 addendum): the browser shows this instead of a blank white page. */
 data class PageErrorInfo(
     val url: String,
@@ -174,9 +141,9 @@ fun pageErrorFor(url: String, errorCode: Int, description: String?): PageErrorIn
 
 /**
  * The download editor's target (spec 016, §6 — the 1DM editor):
- * a media link (or any link) the user is about to download, with the
- * name / size / type the sniffer already knows. The folder and parts
- * are picked in the dialog itself.
+ * a link the user is about to download, with the name / size /
+ * type known for it. The folder and parts are picked in the
+ * dialog itself.
  */
 data class DownloadEditorTarget(
     val url: String,
@@ -231,6 +198,22 @@ data class DownloadEditorTarget(
      * Null unless [isServiceWorker].
      */
     val swPrepared: SwPreparedDrain? = null,
+    /**
+     * Lane F (VS Engine): the resolved playlist segments (video legs
+     * first, then the companion audio legs), when this target is an
+     * HLS/DASH video the VS Engine resolved. Non-null = a playlist
+     * target: the confirm enqueues `transferKind = PLAYLIST` with
+     * these segments (the engine fetches them itself — the manifest
+     * URL is not the file). Null = a normal direct download.
+     */
+    val playlistSegments: List<PlaylistSegmentInput>? = null,
+    /**
+     * Lane F (VS Engine): the resolver's estimated total bytes for a
+     * playlist target (variant bandwidth × duration) — for the
+     * engine's space preflight ONLY, never shown as a total (the
+     * editor's `sizeBytes` stays null for playlists). Null = unknown.
+     */
+    val estimatedTotalBytes: Long? = null,
     /**
      * Spec 025 Batch G1 (§10): the download row being refreshed —
      * the confirm replaces this row's URL instead of enqueuing.
@@ -438,7 +421,7 @@ interface BrowserHostBridge {
     fun setDesktopSite(enabled: Boolean)
 
     // ---- Recently closed / tab management (spec 015, §4) ----
-    /** The recently closed tabs (most recent first) — the tab drawer's Recently closed section. */
+    /** The recently closed tabs (most recent first) — kept by the host for the Undo snackbar restore; no screen lists them (closed pages live in History). */
     fun recentlyClosedTabs(): List<BrowserTab>
 
     /** Restores a closed tab (null = the most recent); returns the restored tab, or null when none. */
@@ -462,8 +445,8 @@ interface BrowserHostBridge {
 
     /**
      * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): opens the
-     * download editor for a link the user picked (Grabber / media
-     * sheet / long-press menu). The host prepares the SW drain
+     * download editor for a link the user picked (long-press
+     * menu). The host prepares the SW drain
      * FIRST when the tab's worker can serve the URL (installed +
      * controlling + same-origin, bounded by the bridge's 8 s
      * prepare deadline) and the editor opens with the drain
@@ -1096,12 +1079,6 @@ class NeoState(private val engine: NeoEngine? = null) {
         get() = downloads.firstOrNull { it.status == DlStatus.Running }
     val activeDownloadCount: Int
         get() = downloads.count { it.status == DlStatus.Running }
-    /** Media the sniffer observed on the current page; empty = none detected. */
-    val detectedMedia = mutableStateListOf<DetectedMedia>()
-    /** Feed card content: real media from the last page that had any; null = card hidden. */
-    var feedMedia by mutableStateOf<FeedMedia?>(null)
-    var mediaPanelOpen by mutableStateOf(false)
-
     // ---- Browser state (spec 016 — single screen, tab drawer, capture flow) ----
     /** The engine tab id of the current tab (set by the host on every sync — the drawer highlights it). */
     var currentTabEngineId by mutableStateOf<String?>(null)
@@ -1119,9 +1096,67 @@ class NeoState(private val engine: NeoEngine? = null) {
     var downloadEditorTarget by mutableStateOf<DownloadEditorTarget?>(null)
         private set
 
-    /** The capture notification was dismissed (reset when new media is observed). */
-    var captureDismissed by mutableStateOf(false)
+    // ---- VS Engine picker state (Lane F, 2026-12-09) ----
+    // Backing field is private so the public getter + setVsVideos()
+    // do not clash on the JVM: a `var vsVideos` with `private set`
+    // plus an explicit `fun setVsVideos` both generate
+    // setVsVideos(Ljava/util/List;)V. The getter reads the State
+    // delegate, so Compose still recomposes on change.
+    private var _vsVideos by mutableStateOf<List<VsVideo>>(emptyList())
+
+    /** The current tab's detected videos (written by the host, which
+     * collects the tab's `VsRegistry.videos`). Empty = no videos on
+     * this page (the floating Videos chip hides then). */
+    val vsVideos: List<VsVideo>
+        get() = _vsVideos
+
+    /** Sets the current tab's detected videos (host only). */
+    fun setVsVideos(videos: List<VsVideo>) {
+        _vsVideos = videos
+    }
+
+    /** The videos picker sheet is open. */
+    var vsPickerOpen by mutableStateOf(false)
         private set
+
+    /** The video whose quality variants the picker is showing (null = the list). */
+    var vsSelectedVideo by mutableStateOf<VsVideo?>(null)
+        private set
+
+    /** The variant currently resolving (null = none resolving). */
+    var vsResolvingStream by mutableStateOf<VsStream?>(null)
+        private set
+
+    /** Resolve a picked variant into a download (set by the host — runs in hostScope). */
+    var onVsVariantPicked: ((VsStream) -> Unit)? = null
+
+    /** Opens the videos picker on the list (the variant list resets). */
+    fun openVsPicker() {
+        vsSelectedVideo = null
+        vsPickerOpen = true
+    }
+
+    /** Closes the videos picker (and its variant list). */
+    fun closeVsPicker() {
+        vsPickerOpen = false
+        vsSelectedVideo = null
+    }
+
+    /** Shows one video's quality variants (null = back to the list). */
+    fun selectVsVideo(video: VsVideo?) {
+        vsSelectedVideo = video
+    }
+
+    /** The user tapped a variant — hand it to the host for resolve → editor. */
+    fun pickVsVariant(stream: VsStream) {
+        vsResolvingStream = stream
+        onVsVariantPicked?.invoke(stream)
+    }
+
+    /** The resolve finished (editor open or failed) — clear the resolving state. */
+    fun clearVsResolving() {
+        vsResolvingStream = null
+    }
 
     /** A main-frame load failed (null = no error showing) — shown instead of a blank page. */
     var pageError by mutableStateOf<PageErrorInfo?>(null)
@@ -1177,9 +1212,6 @@ class NeoState(private val engine: NeoEngine? = null) {
     // ---- Coordinator hooks (real backends; null = honest fallback, never a fake value) ----
     /** Open the extractor quality picker for a playlist/page URL (Extractor route). */
     var onOpenExtractor: ((String) -> Unit)? = null
-    /** Share the feed media (ACTION_SEND); null = sharing unavailable. */
-    var onShareFeedMedia: ((FeedMedia) -> Unit)? = null
-
     /** Choosable search engine id from EngineSettings.searchEngine (default "google"). Set by the coordinator. */
     var searchEngineId by mutableStateOf("google")
 
@@ -1479,37 +1511,6 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** True while the History screen overlay is open. */
     var historyOpen by mutableStateOf(false)
 
-    /**
-     * Spec 025 Batch F (§6): true while the Grabber screen overlay
-     * is open (the media the sniffer found on the current page,
-     * with multi-select / sort / search / filters / export /
-     * per-item Download).
-     */
-    var grabberOpen by mutableStateOf(false)
-
-    /** Spec 025 Batch F (§6): true while the PageResourceList overlay is open (all captured resources). */
-    var pageResourcesOpen by mutableStateOf(false)
-
-    /** Opens the Grabber for the current page (the host refreshes its snapshot first). */
-    fun openGrabber() {
-        grabberOpen = true
-    }
-
-    /** Closes the Grabber. */
-    fun closeGrabber() {
-        grabberOpen = false
-    }
-
-    /** Opens the PageResourceList for the current page. */
-    fun openPageResources() {
-        pageResourcesOpen = true
-    }
-
-    /** Closes the PageResourceList. */
-    fun closePageResources() {
-        pageResourcesOpen = false
-    }
-
     /** Persists the history list through the coordinator hook (no-op when unset). */
     var onHistoryChange: ((List<com.dreamsofts.neodm.neo.HistoryEntry>) -> Unit)? = null
 
@@ -1645,6 +1646,26 @@ class NeoState(private val engine: NeoEngine? = null) {
             return
         }
         bridge.shareUrl(entry.url, entry.title)
+    }
+
+    /** Shares an arbitrary link (omnibox page row, Chrome-style preview). */
+    fun sharePageLink(url: String, title: String?) {
+        val bridge = browserBridge
+        if (bridge == null) {
+            toast("Could not share the link")
+            return
+        }
+        bridge.shareUrl(url, title)
+    }
+
+    /** Copies an arbitrary link (omnibox page row, Chrome-style preview). */
+    fun copyPageLink(url: String) {
+        val bridge = browserBridge
+        if (bridge == null) {
+            toast("Could not copy the link")
+            return
+        }
+        bridge.copyLink(url)
     }
 
     // ---- Tab groups (spec 013, A5) ----
@@ -1801,7 +1822,7 @@ class NeoState(private val engine: NeoEngine? = null) {
     }
 
     // ---- Recently closed tabs (spec 015, §4) ----
-    /** The recently closed tabs (most recent first) — the tab drawer's Recently closed section. */
+    /** The recently closed tabs (most recent first) — kept by the host for the Undo snackbar restore; no screen lists them (closed pages live in History). */
     val recentlyClosedTabs = mutableStateListOf<BrowserTab>()
 
     /** Refreshes [recentlyClosedTabs] from the engine (called by the host after every close/restore). */
@@ -2837,16 +2858,9 @@ class NeoState(private val engine: NeoEngine? = null) {
      * the page URL is now preserved across bottom-tab switches, so
      * Back on Downloads must never drive the hidden WebView's
      * history — it just returns to Downloads (a no-op there).
-     * Sim run 1 (S10): the Grabber and the Page resources list are
-     * full-screen overlays too — Back closes the topmost one
-     * first (Grabber, then Page resources) instead of falling
-     * through to WebView history back, which used to drop the page
-     * to the NTP while the overlay stayed open.
      */
     fun handleBack() {
         when {
-            grabberOpen -> grabberOpen = false
-            pageResourcesOpen -> pageResourcesOpen = false
             fullscreenActive -> hideFullscreen()
             sheetOpen -> sheetOpen = false
             menuOpen -> menuOpen = false
@@ -2905,31 +2919,6 @@ class NeoState(private val engine: NeoEngine? = null) {
     fun toggleDesktopSite() {
         desktopSite = !desktopSite
         browserBridge?.setDesktopSite(desktopSite)
-    }
-
-    /** Opens the real media panel for the current page (sniffer observations). */
-    fun openMediaPanel() {
-        if (pageUrl == null) {
-            toast("Open a page first to grab media")
-            return
-        }
-        mediaPanelOpen = true
-    }
-
-    fun shareFeedMedia() {
-        val media = feedMedia ?: return
-        val share = onShareFeedMedia
-        if (share != null) share(media) else toast("Sharing is not available")
-    }
-
-    /** Refreshes the current page's detected media (from the host sniffer) and the feed card. */
-    fun updateDetectedMedia(media: List<DetectedMedia>, feedCandidate: FeedMedia?) {
-        // New media re-shows the capture notification (spec 016, §6)
-        // even after the user dismissed the previous one.
-        if (media.isNotEmpty() && media != detectedMedia.toList()) captureDismissed = false
-        detectedMedia.clear()
-        detectedMedia.addAll(media)
-        if (feedCandidate != null) feedMedia = feedCandidate
     }
 
     /**
@@ -3215,12 +3204,6 @@ class NeoState(private val engine: NeoEngine? = null) {
     }
 
     // ---- Download editor (spec 016, §6 — the 1DM editor dialog) ----
-    /** Opens the editor for a detected media item (the capture flow's pick step). */
-    fun openDownloadEditor(media: DetectedMedia) {
-        openDownloadEditorForLink(media.url, media.mimeType, media.sizeBytes)
-        mediaPanelOpen = false
-    }
-
     /**
      * Opens the editor for an arbitrary link (the long-press menu's Download).
      * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): when a browser
@@ -3255,8 +3238,7 @@ class NeoState(private val engine: NeoEngine? = null) {
 
     /**
      * Spec 025 UX-23: opens the editor for a split A/V media pair
-     * (the Grabber's media sheet, Batch F — video + audio as
-     * separate links). [url] is the video leg; the editor shows both
+     * (video + audio as separate links). [url] is the video leg; the editor shows both
      * links and the confirm enqueues them as one download with the
      * audio leg attached, so the engine can fetch + mux both.
      */
@@ -3281,6 +3263,23 @@ class NeoState(private val engine: NeoEngine? = null) {
             sizeBytes = sizeBytes,
             audioUrl = audioUrl?.trim()?.takeIf { it.isNotBlank() },
         )
+    }
+
+    /**
+     * Lane F (VS Engine): opens the editor for a resolved PLAYLIST
+     * (HLS/DASH video). The target is set directly — a manifest URL
+     * must never go through the SW prepare (same as
+     * [openDownloadEditorForAv]): the manifest is not the file, the
+     * engine fetches the segments itself. The storage gate runs
+     * before the editor, like every other open path.
+     */
+    fun openDownloadEditorForPlaylist(resolved: VsResolvedDownload) {
+        if (needsStoragePermission()) {
+            pendingStorageEditor = { openDownloadEditorForPlaylist(resolved) }
+            storageLaunchRequest++
+            return
+        }
+        downloadEditorTarget = VsDownloadMapping.toPlaylistEditorTarget(resolved)
     }
 
     /** Closes the editor without starting anything. */
@@ -3383,18 +3382,32 @@ class NeoState(private val engine: NeoEngine? = null) {
         }
         val cleanFolder = folder?.trim()?.takeIf { it.isNotBlank() }
         if (cleanFolder != null) recordFolderUsed(cleanFolder)
+        // Lane F (VS Engine): a playlist target enqueues as PLAYLIST
+        // (the `MediaFlow.buildPlaylistRequest` pattern) — the
+        // manifest URL is not the file, so the byte-range planner and
+        // the HTTP probe are skipped and the segment list is the
+        // download. Parts do not apply (the engine uses its playlist
+        // parallelism), the audio rides inside the segment list
+        // (never a separate `audioUri` leg), and there is no SW drain
+        // (the manifest never went through the prepare).
+        val isPlaylist = target.playlistSegments != null
         val request = EnqueueRequest(
             url = videoUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.url,
             fileNameOverride = cleanName,
-            requestedConnections = parts,
+            requestedConnections = if (isPlaylist) null else parts,
+            transferKind = if (isPlaylist) TransferKind.PLAYLIST else TransferKind.RANGE,
+            segments = target.playlistSegments,
+            estimatedTotalBytes = target.estimatedTotalBytes,
             // Round 1 slim editor, "More options": the per-download
             // speed cap (null = no limit; the global cap still applies).
             speedLimitBytesPerSec = speedLimitBps,
             destination = cleanFolder,
             // Spec 025 UX-23: the separate audio leg (null = a
             // single-leg download); the engine's A/V split (§26)
-            // fetches it as the second leg and muxes both.
-            audioUri = audioUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.audioUrl,
+            // fetches it as the second leg and muxes both. A
+            // playlist target carries its audio inside the segment
+            // list instead — never a separate leg.
+            audioUri = if (isPlaylist) null else audioUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.audioUrl,
             referrer = target.referer?.takeIf { it.isNotBlank() }
                 ?: pageUrl?.takeIf { it.isNotBlank() && it != "about:blank" },
             // Gap 17 (2026-12-03): the CAPTURED user-agent wins —
@@ -3417,8 +3430,9 @@ class NeoState(private val engine: NeoEngine? = null) {
             contentDisposition = target.contentDisposition,
             // Gap 1 (2026-12-03): the SW drain travels too — the
             // engine drains the worker's stream instead of fetching
-            // the URL over plain HTTP.
-            swPrepared = target.swPrepared,
+            // the URL over plain HTTP. A playlist target never has
+            // one (the manifest never went through the prepare).
+            swPrepared = if (isPlaylist) null else target.swPrepared,
             sourceType = if (target.isServiceWorker) SourceType.SERVICE_WORKER else SourceType.BROWSER,
             // Spec 022 (S-4 / A-02): a download started from an
             // incognito tab is tagged so it never enters history.
@@ -3673,44 +3687,6 @@ class NeoState(private val engine: NeoEngine? = null) {
             current.startCapture(request)
             announceDownloadStarted()
         }
-    }
-
-    // ---- Capture notification (spec 016, §6 — the 1DM journey) ----
-    /**
-     * The capture notification is visible: real downloadable media
-     * was caught on the current page and the user has not dismissed
-     * it (F-13: video / audio / playlists only — plain images never
-     * trigger the pill, though they stay in the Grabber list).
-     * One flow, not two — the home feed card is gone; this is the entry.
-     */
-    val captureNotificationVisible: Boolean
-        get() = pageUrl != null && detectedMedia.any { it.isNotifiable } && !captureDismissed
-
-    /** Dismisses the notification until new media is observed. */
-    fun dismissCaptureNotification() {
-        captureDismissed = true
-    }
-
-    /**
-     * Taps the notification (Flow 3, 2 taps): exactly one file goes
-     * straight to the slim editor — the media panel is skipped
-     * (P2-1). A single playlist opens the extractor instead (the
-     * editor cannot download a playlist directly); several files
-     * open the Grabber, the one media screen.
-     */
-    fun openCaptureNotification() {
-        val media = detectedMedia.toList()
-        if (media.size == 1) {
-            val single = media.first()
-            if (single.isPlaylist) {
-                val open = onOpenExtractor
-                if (open != null) open(single.url) else toast("Extractor is not available")
-                return
-            }
-            openDownloadEditor(single)
-            return
-        }
-        openGrabber()
     }
 
     // ---- Page error (spec 016 addendum — a failed load says so) ----

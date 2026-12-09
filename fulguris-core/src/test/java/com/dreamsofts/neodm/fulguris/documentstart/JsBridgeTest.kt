@@ -22,10 +22,8 @@ import org.robolectric.RobolectricTestRunner
 
 /**
  * Delta tests for the JS-to-native bridge (spec 025 Batch D, §3/§6):
- * the mode providers, the XHR mark, the allow checks, the
- * `handleM3u8Url` decision tree (playlist test, fragments never
- * listed, small-JSON URL scan), the popup token flow, the DDOS
- * debounce, the hints batch, and the Batch F / G1 seams.
+ * the mode providers, the XHR mark, the allow checks, the popup
+ * token flow, the DDOS debounce, the hints batch, and the G1 seams.
  *
  * Robolectric: the bridge parses JSON through `org.json` (an
  * Android-framework class, stubbed in plain JVM tests), so these
@@ -95,48 +93,18 @@ class JsBridgeTest {
         override fun isWebSocketAllowed(tabId: String, pageUrl: String, url: String): Boolean = webSocketAllowed
     }
 
-    private class RecordingSink : MediaCaptureSink {
-        val playlists = mutableListOf<Triple<String, String?, String>>()
-        val mediaLinks = mutableListOf<String>()
-        val mediaHeaders = mutableListOf<Map<String, String>>()
-        val playlistHeaders = mutableListOf<Map<String, String>>()
-        val jsonUrls = mutableListOf<List<String>>()
-        val extracts = mutableListOf<String>()
-        override fun onPlaylistFound(url: String, body: String?, mime: String, topDocUrl: String, requestHeaders: Map<String, String>) {
-            playlists.add(Triple(url, body, mime))
-            playlistHeaders.add(requestHeaders)
-        }
-        override fun onMediaLinkFound(url: String, filename: String, mime: String, contentLength: Long?, topDocUrl: String, requestHeaders: Map<String, String>) {
-            mediaLinks.add(url)
-            mediaHeaders.add(requestHeaders)
-        }
-        override fun onUrlsFoundInJson(pageUrl: String, urls: List<String>) {
-            jsonUrls.add(urls)
-        }
-        override fun onExtractBody(url: String, body: String, topDocUrl: String) {
-            extracts.add(url)
-        }
-    }
-
     private fun bridge(
         domainSettings: FakeDomainSettings = FakeDomainSettings(),
         networkAdBlock: FakeNetworkAdBlock = FakeNetworkAdBlock(),
         tracker: XhrConsumedTracker = XhrConsumedTracker(),
-        sink: RecordingSink = RecordingSink(),
         topUrl: String = "https://news.example.com/article",
-        captureEnabled: (String) -> Boolean = { true },
-        tempDisableNonGet: Boolean = false,
         generation: Long = -1L,
         webRtcEnabled: Boolean = true,
         onCloudflare: (String, String) -> Unit = { _, _ -> },
         onPopupPrepared: (PopupInfo) -> Unit = {},
         onPopupCleared: (String) -> Unit = {},
         onLongPress: (String, String, String) -> Unit = { _, _, _ -> },
-        grabProvider: (List<String>, List<Int>) -> Boolean = { _, _ -> false },
-        genericVideoProvider: (String) -> String? = { null },
-        isCapturedProvider: (String) -> Boolean = { false },
         hintSink: (String, Long, List<String>, Boolean) -> Boolean = { _, _, _, _ -> false },
-        onBannerClick: (String) -> Unit = {},
     ): JsBridge = JsBridge(
         JsBridgeDeps(
             domainSettings = domainSettings,
@@ -144,37 +112,14 @@ class JsBridgeTest {
             topUrlProvider = { topUrl },
             xhrConsumedTracker = tracker,
             networkAdBlock = networkAdBlock,
-            mediaCaptureSink = sink,
-            mediaCaptureEnabled = captureEnabled,
-            tempDisableNonGetCapture = tempDisableNonGet,
             documentGenerationProvider = { generation },
             webRtcEnabledProvider = { webRtcEnabled },
             onCloudflareChallenge = onCloudflare,
             onPopupPrepared = onPopupPrepared,
             onPopupCleared = onPopupCleared,
             onLongPressElement = onLongPress,
-            grabDownloadLinkProvider = grabProvider,
-            genericVideoLinkProvider = genericVideoProvider,
-            isUrlCapturedProvider = isCapturedProvider,
             resourceHintSink = hintSink,
-            onBannerClick = onBannerClick,
         ),
-    )
-
-    private fun handle(
-        b: JsBridge,
-        method: String = "GET",
-        requestUrl: String = "https://cdn.example.com/v.mp4",
-        responseURL: String = "https://cdn.example.com/v.mp4",
-        body: String? = "binary-body-content",
-        mime: String? = "video/mp4",
-        disposition: String? = null,
-        length: String? = "12345",
-        range: String? = null,
-        topDocUrl: String = "https://news.example.com/article",
-        headersJson: String? = "{}",
-    ) = b.handleM3u8Url(
-        method, requestUrl, responseURL, body, mime, disposition, length, range, topDocUrl, headersJson, "XMLHttpRequest",
     )
 
     @Test
@@ -239,35 +184,6 @@ class JsBridgeTest {
         assertFalse(off.isWebRtcLeakProtectionEnabled("https://example.com/"))
     }
 
-    // ---- Gap fix 2026-12-03 (Gap 6): captured request headers ----
-
-    @Test
-    fun `handleM3u8Url forwards the captured request headers to the sink`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            headersJson = """{"Authorization": "Bearer abc", "X-Custom": "1"}""",
-        )
-        assertEquals(listOf("https://cdn.example.com/v.mp4"), sink.mediaLinks)
-        assertEquals(1, sink.mediaHeaders.size)
-        assertEquals("Bearer abc", sink.mediaHeaders[0]["Authorization"])
-        assertEquals("1", sink.mediaHeaders[0]["X-Custom"])
-    }
-
-    @Test
-    fun `handleM3u8Url forwards headers on the playlist path too`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            responseURL = "https://cdn.example.com/stream.m3u8",
-            mime = "application/x-mpegurl",
-            body = "#EXTM3U\n#EXT-X-VERSION:3",
-            headersJson = """{"Referer": "https://example.com/"}""",
-        )
-        assertEquals(1, sink.playlists.size)
-        assertEquals("https://example.com/", sink.playlistHeaders[0]["Referer"])
-    }
-
     @Test
     fun `parseRequestHeadersJson returns an empty map for invalid input`() {
         val b = bridge()
@@ -275,33 +191,6 @@ class JsBridgeTest {
         assertTrue(b.parseRequestHeadersJson("").isEmpty())
         assertTrue(b.parseRequestHeadersJson("not json").isEmpty())
         assertEquals("1", b.parseRequestHeadersJson("""{"X-A": "1"}""")["X-A"])
-    }
-
-    // ---- Gap fix 2026-12-03 (Gap 7): extension-less media URLs ----
-
-    @Test
-    fun `an extension-less URL with a video MIME becomes a media link`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            requestUrl = "https://cdn.example.com/watch/12345",
-            responseURL = "https://cdn.example.com/watch/12345",
-            mime = "video/mp4",
-        )
-        assertEquals(listOf("https://cdn.example.com/watch/12345"), sink.mediaLinks)
-    }
-
-    @Test
-    fun `an extension-less URL with a non-media MIME is still dropped`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            requestUrl = "https://example.com/api/data",
-            responseURL = "https://example.com/api/data",
-            mime = "application/octet-stream",
-            body = "binary-body-content",
-        )
-        assertTrue(sink.mediaLinks.isEmpty())
     }
 
     // ---- Gap fix 2026-12-03 (B2): the live-swappable hint sink ----
@@ -351,150 +240,6 @@ class JsBridgeTest {
         assertTrue(b.isDDOSCheckQueryParam("https://example.com/", "https://example.com/cdn-cgi/l/chk_123?__cf_chl_tk=abc"))
         assertFalse(b.isDDOSCheckQueryParam("https://example.com/", "https://example.com/page"))
         assertFalse(b.isDDOSCheckQueryParam("https://example.com/", "https://cdn.example.com/video.mp4"))
-    }
-
-    @Test
-    fun `handleM3u8Url ignores an empty response URL`() {
-        val sink = RecordingSink()
-        handle(bridge(sink = sink), responseURL = "")
-        assertTrue(sink.playlists.isEmpty())
-        assertTrue(sink.mediaLinks.isEmpty())
-        assertTrue(sink.extracts.isEmpty())
-    }
-
-    @Test
-    fun `handleM3u8Url ignores a page with capture disabled`() {
-        val sink = RecordingSink()
-        handle(bridge(sink = sink, captureEnabled = { false }))
-        assertTrue(sink.playlists.isEmpty())
-        assertTrue(sink.mediaLinks.isEmpty())
-    }
-
-    @Test
-    fun `handleM3u8Url ignores a DDOS-check URL`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            responseURL = "https://example.com/cdn-cgi/l/chk_123",
-        )
-        assertTrue(sink.playlists.isEmpty())
-        assertTrue(sink.mediaLinks.isEmpty())
-    }
-
-    @Test
-    fun `handleM3u8Url skips non-GET when temp-disable-non-GET is on`() {
-        val sink = RecordingSink()
-        handle(bridge(sink = sink, tempDisableNonGet = true), method = "POST")
-        assertTrue(sink.playlists.isEmpty())
-        assertTrue(sink.mediaLinks.isEmpty())
-        assertTrue(sink.extracts.isEmpty())
-    }
-
-    @Test
-    fun `a small JSON body is scanned for URLs and the direct path is skipped`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            mime = "application/json",
-            body = """{"video":"https://cdn.example.com/clip.mp4","poster":"https://cdn.example.com/p.jpg"}""",
-        )
-        assertEquals(1, sink.jsonUrls.size)
-        assertEquals(
-            listOf("https://cdn.example.com/clip.mp4", "https://cdn.example.com/p.jpg"),
-            sink.jsonUrls[0],
-        )
-        assertTrue(sink.playlists.isEmpty())
-        assertTrue(sink.mediaLinks.isEmpty())
-        assertTrue(sink.extracts.isEmpty())
-    }
-
-    @Test
-    fun `a small JSON body on a translate host is not scanned`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            responseURL = "https://translate.googleapis.com/translate_a/single",
-            mime = "application/json",
-            body = """{"u":"https://cdn.example.com/clip.mp4"}""",
-        )
-        assertTrue(sink.jsonUrls.isEmpty())
-    }
-
-    @Test
-    fun `a playlist URL becomes a playlist capture`() {
-        val sink = RecordingSink()
-        handle(bridge(sink = sink), responseURL = "https://cdn.example.com/stream.m3u8", mime = "application/x-mpegurl", body = "#EXTM3U\n#EXT-X-VERSION:3")
-        assertEquals(1, sink.playlists.size)
-        assertEquals("https://cdn.example.com/stream.m3u8", sink.playlists[0].first)
-        assertTrue(sink.mediaLinks.isEmpty())
-    }
-
-    @Test
-    fun `a null body becomes a playlist capture`() {
-        val sink = RecordingSink()
-        handle(bridge(sink = sink), body = null)
-        assertEquals(1, sink.playlists.size)
-    }
-
-    @Test
-    fun `a body of ten chars or fewer becomes a playlist capture`() {
-        val sink = RecordingSink()
-        handle(bridge(sink = sink), body = "1234567890")
-        assertEquals(1, sink.playlists.size)
-    }
-
-    @Test
-    fun `a body starting with EXT-M3U becomes a playlist capture`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            responseURL = "https://cdn.example.com/stream",
-            mime = "application/octet-stream",
-            body = "#EXTM3U\n#EXTINF:10,seg.ts",
-        )
-        assertEquals(1, sink.playlists.size)
-    }
-
-    @Test
-    fun `a standalone media file becomes a media link and an extract`() {
-        val sink = RecordingSink()
-        handle(bridge(sink = sink))
-        assertEquals(listOf("https://cdn.example.com/v.mp4"), sink.mediaLinks)
-        assertEquals(listOf("https://cdn.example.com/v.mp4"), sink.extracts)
-    }
-
-    @Test
-    fun `a ts fragment is never listed as a media link`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            requestUrl = "https://cdn.example.com/seg0.ts",
-            responseURL = "https://cdn.example.com/seg0.ts",
-            mime = "video/mp2t",
-        )
-        assertTrue(sink.mediaLinks.isEmpty())
-        // The body is still extracted (the playlist muxes it later).
-        assertEquals(listOf("https://cdn.example.com/seg0.ts"), sink.extracts)
-    }
-
-    @Test
-    fun `a m4s fragment is never listed as a media link`() {
-        val sink = RecordingSink()
-        handle(
-            bridge(sink = sink),
-            requestUrl = "https://cdn.example.com/seg0.m4s",
-            responseURL = "https://cdn.example.com/seg0.m4s",
-            mime = "video/iso.segment",
-        )
-        assertTrue(sink.mediaLinks.isEmpty())
-    }
-
-    @Test
-    fun `a POST media URL is extracted but not listed as a media link`() {
-        val sink = RecordingSink()
-        handle(bridge(sink = sink), method = "POST")
-        assertTrue(sink.mediaLinks.isEmpty())
-        assertEquals(listOf("https://cdn.example.com/v.mp4"), sink.extracts)
     }
 
     @Test
@@ -557,29 +302,6 @@ class JsBridgeTest {
     }
 
     @Test
-    fun `grabDownloadLink defaults to false and forwards when wired`() {
-        assertFalse(bridge().grabDownloadLink("""["https://cdn.example.com/v.mp4"]""", "[0]"))
-        var seen: Pair<List<String>, List<Int>>? = null
-        val b = bridge(grabProvider = { urls, flags -> seen = urls to flags; true })
-        assertTrue(b.grabDownloadLink("""["https://cdn.example.com/v.mp4"]""", "[3]"))
-        assertEquals(listOf("https://cdn.example.com/v.mp4") to listOf(3), seen)
-        assertFalse(b.grabDownloadLink("not json", "[0]"))
-        assertFalse(b.grabDownloadLink("[]", "[0]"))
-    }
-
-    @Test
-    fun `getGenericVideoLink and isUrlCaptured default to null and false`() {
-        assertNull(bridge().getGenericVideoLink("https://example.com/v"))
-        assertFalse(bridge().isUrlCaptured("https://example.com/v"))
-        val b = bridge(
-            genericVideoProvider = { "https://cdn.example.com/g.mp4" },
-            isCapturedProvider = { true },
-        )
-        assertEquals("https://cdn.example.com/g.mp4", b.getGenericVideoLink("https://example.com/v"))
-        assertTrue(b.isUrlCaptured("https://example.com/v"))
-    }
-
-    @Test
     fun `getAdditionalHeadersMapFromJavascriptJsonHeaders normalises JSON and returns empty braces when invalid`() {
         val b = bridge()
         assertEquals("{}", b.getAdditionalHeadersMapFromJavascriptJsonHeaders("not json"))
@@ -616,28 +338,6 @@ class JsBridgeTest {
         val b = bridge()
         assertEquals("example.com", b.hostOf("https://Example.COM:8080/path?q=1"))
         assertEquals("not a url", b.hostOf("not a url"))
-    }
-
-    // ---- Spec 025 Batch F (§5 row 21): handleBannerClick ----
-
-    @Test
-    fun `handleBannerClick forwards the banner JSON to the dep`() {
-        val seen = mutableListOf<String>()
-        val b = bridge(onBannerClick = { seen.add(it) })
-        b.handleBannerClick("""{"url":"https://example.com/offer"}""")
-        assertEquals(listOf("""{"url":"https://example.com/offer"}"""), seen)
-    }
-
-    @Test
-    fun `handleBannerClick forwards even a blank or malformed JSON, never throws`() {
-        // The bridge forwards the raw JSON verbatim — the SNIFFER
-        // (the dep) parses it and ignores a blank/malformed one.
-        // The bridge's contract is only: forward + never throw.
-        val seen = mutableListOf<String>()
-        val b = bridge(onBannerClick = { seen.add(it) })
-        b.handleBannerClick("")
-        b.handleBannerClick("{not json")
-        assertEquals(listOf("", "{not json"), seen)
     }
 
     @Test

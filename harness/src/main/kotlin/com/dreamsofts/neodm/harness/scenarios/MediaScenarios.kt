@@ -10,9 +10,8 @@ import com.dreamsofts.neodm.harness.serveDeterministic
 /**
  * Phase 4.2 (T035): the cookie-gated page for SC-4.3.
  *
- * Shared file (created by lane 4A, T035): lane 4B's T038 (SC-4.5
- * media pages) and T095 (500-image gallery) append their scenarios
- * here — do not create a second media file.
+ * Shared file (created by lane 4A, T035): later lanes append their
+ * scenarios here — do not create a second media file.
  *
  * The scenario is an EXTRA (registered via `extraScenarios` in
  * `Main.kt`), never in `ScenarioRegistry.FIRST_LIST` — `EXPECTED_COUNT`
@@ -46,15 +45,6 @@ object MediaScenarios {
     const val PAGE_PATH: String = "/cookie-gated-page/page"
     const val FILE_PATH: String = "/cookie-gated-page/file.bin"
 
-    /** Media pages (Phase 4.3, T038, SC-4.5). */
-    const val DIRECT_MP4_PAGE_PATH: String = "/media-pages/direct"
-    const val DIRECT_MP4_PATH: String = "/media-pages/clip.mp4"
-    const val HLS_PAGE_PATH: String = "/media-pages/hls"
-    const val HLS_PLAYLIST_PATH: String = "/media-pages/stream.m3u8"
-    const val HLS_SEGMENT_0_PATH: String = "/media-pages/seg-0.ts"
-    const val HLS_SEGMENT_1_PATH: String = "/media-pages/seg-1.ts"
-    const val MSE_PAGE_PATH: String = "/media-pages/mse"
-
     fun cookieGatedPage(): Scenario = Scenario(
         name = "cookie-gated-page",
         handler = { ctx, req -> handle(ctx, req) },
@@ -74,12 +64,6 @@ object MediaScenarios {
         return when (req.path) {
             PAGE_PATH -> pageResult()
             FILE_PATH -> fileResult(ctx, req)
-            DIRECT_MP4_PAGE_PATH -> directMp4PageResult()
-            DIRECT_MP4_PATH -> serveDeterministic(ctx, req, "media-direct-mp4")
-            HLS_PAGE_PATH -> hlsPageResult()
-            HLS_PLAYLIST_PATH -> hlsPlaylistResult()
-            HLS_SEGMENT_0_PATH, HLS_SEGMENT_1_PATH -> hlsSegmentResult(req)
-            MSE_PAGE_PATH -> msePageResult()
             else -> jsonError(
                 status = 404,
                 code = "not_found",
@@ -87,148 +71,6 @@ object MediaScenarios {
                 scenario = "cookie-gated-page",
             )
         }
-    }
-
-    /**
-     * Direct-MP4 page (T038, SC-4.5): a page with a direct `.mp4` file.
-     * The sniffer must observe the `.mp4` URL (VIDEO, direct file) and
-     * the panel must offer it for download.
-     */
-    fun directMp4Page(): Scenario = Scenario(
-        name = "media-direct-mp4",
-        handler = { ctx, req -> handle(ctx, req) },
-        serverBehavior = "GET $DIRECT_MP4_PAGE_PATH answers 200 HTML with a " +
-            "<video> + link to $DIRECT_MP4_PATH. GET $DIRECT_MP4_PATH serves " +
-            "deterministic bytes (range-capable).",
-        expectedEngineBehavior = "The sniffer observes the .mp4 URL as VIDEO " +
-            "(direct file); the panel lists it with type + size where known.",
-        usedByPhase = "Phase 4.3 media sniffer (SC-4.5)",
-    )
-
-    /**
-     * HLS page (T038, SC-4.5): a page whose media is a `.m3u8` playlist.
-     * The sniffer must observe the playlist URL (PLAYLIST) and the panel
-     * must route it to the extractor — never to the direct add-flow.
-     * Segments (`.ts`) are player fragments, not panel entries.
-     */
-    fun hlsPage(): Scenario = Scenario(
-        name = "media-hls",
-        handler = { ctx, req -> handle(ctx, req) },
-        serverBehavior = "GET $HLS_PAGE_PATH answers 200 HTML linking " +
-            "$HLS_PLAYLIST_PATH. GET $HLS_PLAYLIST_PATH answers a small " +
-            "EXTM3U playlist (two segments). Segments serve small raw bodies.",
-        expectedEngineBehavior = "The sniffer observes the .m3u8 URL as " +
-            "PLAYLIST; the panel routes it to the extractor.",
-        usedByPhase = "Phase 4.3 media sniffer (SC-4.5)",
-    )
-
-    /**
-     * MSE/blob page (T038, SC-4.5): a page that streams with an in-page
-     * player (`MediaSource` + `blob:` URL). No direct media URL exists
-     * anywhere on the page — the sniffer must observe nothing, and the
-     * panel must state "nothing observable" with the reason + the
-     * extractor suggestion (FR-419).
-     */
-    fun mseBlobPage(): Scenario = Scenario(
-        name = "media-mse-blob",
-        handler = { ctx, req -> handle(ctx, req) },
-        serverBehavior = "GET $MSE_PAGE_PATH answers 200 HTML whose script " +
-            "creates a MediaSource and a blob: URL. No fetchable media URL exists.",
-        expectedEngineBehavior = "The sniffer observes nothing; the panel " +
-            "states nothing-observable with the reason and suggests the extractor.",
-        usedByPhase = "Phase 4.3 media sniffer (SC-4.5)",
-    )
-
-    private fun directMp4PageResult(): ServeResult {
-        val html = """
-            <!doctype html>
-            <html><head><meta charset="utf-8"><title>Direct MP4</title></head>
-            <body>
-            <p>A page with a direct media file.</p>
-            <video src="$DIRECT_MP4_PATH" controls></video>
-            <a href="$DIRECT_MP4_PATH">Download clip.mp4</a>
-            </body></html>
-        """.trimIndent()
-        return ServeResult(
-            status = 200,
-            headers = linkedMapOf("Content-Type" to "text/html; charset=utf-8"),
-            body = Body.Raw(html.toByteArray(Charsets.UTF_8)),
-            scenario = "media-direct-mp4",
-        )
-    }
-
-    private fun hlsPageResult(): ServeResult {
-        val html = """
-            <!doctype html>
-            <html><head><meta charset="utf-8"><title>HLS stream</title></head>
-            <body>
-            <p>A page whose media is an HLS playlist.</p>
-            <video src="$HLS_PLAYLIST_PATH" controls></video>
-            <a href="$HLS_PLAYLIST_PATH">Open the playlist</a>
-            </body></html>
-        """.trimIndent()
-        return ServeResult(
-            status = 200,
-            headers = linkedMapOf("Content-Type" to "text/html; charset=utf-8"),
-            body = Body.Raw(html.toByteArray(Charsets.UTF_8)),
-            scenario = "media-hls",
-        )
-    }
-
-    private fun hlsPlaylistResult(): ServeResult {
-        val playlist = """
-            #EXTM3U
-            #EXT-X-VERSION:3
-            #EXT-X-TARGETDURATION:10
-            #EXT-X-MEDIA-SEQUENCE:0
-            #EXTINF:10.0,
-            $HLS_SEGMENT_0_PATH
-            #EXTINF:10.0,
-            $HLS_SEGMENT_1_PATH
-            #EXT-X-ENDLIST
-        """.trimIndent()
-        return ServeResult(
-            status = 200,
-            headers = linkedMapOf("Content-Type" to "application/vnd.apple.mpegurl"),
-            body = Body.Raw(playlist.toByteArray(Charsets.UTF_8)),
-            scenario = "media-hls",
-        )
-    }
-
-    private fun hlsSegmentResult(req: HarnessRequest): ServeResult {
-        // Small placeholder segment bodies (188 bytes, TS sync byte).
-        // The gate checks the sniffer observes the playlist, not segment
-        // decoding — segments are never decoded here.
-        val bytes = ByteArray(188) { 0x47 }
-        return ServeResult(
-            status = 200,
-            headers = linkedMapOf("Content-Type" to "video/mp2t"),
-            body = Body.Raw(bytes),
-            scenario = "media-hls",
-        )
-    }
-
-    private fun msePageResult(): ServeResult {
-        val html = """
-            <!doctype html>
-            <html><head><meta charset="utf-8"><title>In-page player</title></head>
-            <body>
-            <p>This page streams with an in-page player (blob/MSE).</p>
-            <script>
-            const ms = new MediaSource();
-            const url = URL.createObjectURL(ms);
-            const v = document.createElement('video');
-            v.src = url;
-            document.body.appendChild(v);
-            </script>
-            </body></html>
-        """.trimIndent()
-        return ServeResult(
-            status = 200,
-            headers = linkedMapOf("Content-Type" to "text/html; charset=utf-8"),
-            body = Body.Raw(html.toByteArray(Charsets.UTF_8)),
-            scenario = "media-mse-blob",
-        )
     }
 
     private fun pageResult(): ServeResult {

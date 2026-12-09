@@ -25,7 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Design tokens (design-tokens.md). Restated here; see MediaPanel.kt.
+// Design tokens (design-tokens.md). Restated here.
 private val TokenCard = Color(0xFFFFFDF8)
 private val TokenInk = Color(0xFF15110F)
 private val TokenMute = Color(0xFF7C7468)
@@ -91,8 +91,8 @@ data class SiteSettings(
      * `window.__ndmWebResourceRelay` and relay-eligible requests go
      * through the native `WebResourceRelay`). Bit 2 is unused by
      * NeoDM's AJAX script (1DM reads it in its script; NeoDM's
-     * port does not). Default 1 — capture-only, today's behaviour:
-     * the media sniffer needs capture ON to see anything.
+     * port does not). Default 1 — capture-only (the AJAX script
+     * logs requests; bit 1 = capture/log).
      *
      * 1DM divergence (documented, not silent): 1DM has NO per-site
      * ajax-mode field in `WebsiteSettingsInfo` — its
@@ -105,27 +105,6 @@ data class SiteSettings(
      * store API (`SiteSettingsStore.set`).
      */
     val ajaxOverrideMode: Int = 1,
-    /**
-     * 1DM `captureResources`: the media sniffer captures this site's
-     * resources (Batch F). Default TRUE — 1DM's `m9076(pageUrl,
-     * true, null)` (DECOMPILE.md:258); Batch A's false would leave
-     * the Grabber permanently empty for a site with no override.
-     */
-    val captureResources: Boolean = true,
-    /** 1DM `cacheIFrameUrls`: iframe/subdocument resources are cached for the Grabber (Batch F). */
-    val cacheIFrameUrls: Boolean = true,
-    /** 1DM additional content types the sniffer treats as downloadable for this site (Batch F). */
-    val additionalContentTypes: Set<String> = emptySet(),
-    /** 1DM additional file extensions the sniffer treats as downloadable for this site (Batch F). */
-    val additionalFileExtensions: Set<String> = emptySet(),
-    /** 1DM combined file-type-and-content-type string for this site (Batch F). */
-    val additionalFileTypeAndContentType: String = "",
-    /** 1DM additional resource sniffing for this site (Batch F). */
-    val additionalResourceSniffing: Boolean = false,
-    /** 1DM additional resource content types for this site (Batch F). */
-    val additionalResourceContentTypes: Set<String> = emptySet(),
-    /** 1DM additional resource extensions for this site (Batch F). */
-    val additionalResourceExtensions: Set<String> = emptySet(),
     /** 1DM `skipDownloadEditor`: browser downloads skip the editor for this site (Batch G1). */
     val skipDownloadEditor: Boolean = false,
     /** 1DM per-site `useragent` mode (Batch A): 0 = follow the tab, 2 = desktop, 4 = auto. */
@@ -177,14 +156,6 @@ class RoomSiteSettingsStore(private val dao: SiteSettingsDao) : SiteSettingsStor
             blockWebsite = row.blockWebsite,
             blockImages = row.blockImages,
             popupHandling = row.popupHandling,
-            captureResources = row.captureResources,
-            cacheIFrameUrls = row.cacheIFrameUrls,
-            additionalContentTypes = row.additionalContentTypes.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-            additionalFileExtensions = row.additionalFileExtensions.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-            additionalFileTypeAndContentType = row.additionalFileTypeAndContentType,
-            additionalResourceSniffing = row.additionalResourceSniffing,
-            additionalResourceContentTypes = row.additionalResourceContentTypes.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-            additionalResourceExtensions = row.additionalResourceExtensions.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
             skipDownloadEditor = row.skipDownloadEditor,
             useragent = row.useragent,
             darkMode = row.darkMode,
@@ -209,14 +180,6 @@ class RoomSiteSettingsStore(private val dao: SiteSettingsDao) : SiteSettingsStor
                 blockWebsite = settings.blockWebsite,
                 blockImages = settings.blockImages,
                 popupHandling = settings.popupHandling,
-                captureResources = settings.captureResources,
-                cacheIFrameUrls = settings.cacheIFrameUrls,
-                additionalContentTypes = settings.additionalContentTypes.joinToString(","),
-                additionalFileExtensions = settings.additionalFileExtensions.joinToString(","),
-                additionalFileTypeAndContentType = settings.additionalFileTypeAndContentType,
-                additionalResourceSniffing = settings.additionalResourceSniffing,
-                additionalResourceContentTypes = settings.additionalResourceContentTypes.joinToString(","),
-                additionalResourceExtensions = settings.additionalResourceExtensions.joinToString(","),
                 skipDownloadEditor = settings.skipDownloadEditor,
                 useragent = settings.useragent,
                 darkMode = settings.darkMode,

@@ -11,9 +11,9 @@ import java.io.File
  * (`neodm-bridge`, spec 013) enforces this list — the engine sends the
  * host set to it once at startup; this class is the source of truth
  * for the set and for the per-site exemption logic. Order is blocker
- * FIRST, then the sniffer (D-4B-10): a blocked request is never
- * observed by the sniffer, and a download capture never consults the
- * blocker at all (FR-431 regression test in [AdBlockerTest]).
+ * FIRST (D-4B-10): a blocked request never reaches the download
+ * path, and a download capture never consults the blocker at all
+ * (FR-431 regression test in [AdBlockerTest]).
  *
  * Matching is a compiled matcher (FR-434): the shipped list is parsed
  * once into a hash set; each request costs one host extraction plus a

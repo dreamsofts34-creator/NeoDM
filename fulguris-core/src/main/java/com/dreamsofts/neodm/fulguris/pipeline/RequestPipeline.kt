@@ -26,10 +26,9 @@ import java.util.concurrent.atomic.AtomicReference
  * 3. Static/internal URL check (`i.m70` — undecoded, §28.2).
  * 4. Current page URL blank → no processing.
  * 5. Localhost remapping + static check again.
- * 6. New main-frame navigation: clear the resource list (snapshot
- *    first), per-site settings, `blockWebsite` → block page, then
- *    the `httpsEverywhere` upgrade (main-frame `http:` → `https:`
- *    self-redirect when the site opts in).
+ * 6. New main-frame navigation: per-site settings, `blockWebsite`
+ *    → block page, then the `httpsEverywhere` upgrade (main-frame
+ *    `http:` → `https:` self-redirect when the site opts in).
  * 7. XHR-consumed marker / localhost flag.
  * 8. `isBlockAd(pageUrl)` — ad-blocking on for this page?
  * 9. Subdocument (iframe) marker.
@@ -46,9 +45,8 @@ import java.util.concurrent.atomic.AtomicReference
  *    target is resolved with the page the navigation came FROM
  *    (1DM's delegate looks the tab's document request up — it
  *    never passes the request URL as its own page).
- * 14. Record the resource; blocked → own response / block page /
- *    notify path (noopframe for subdocuments, CORS empty text/plain
- *    otherwise).
+ * 14. Blocked → own response / block page / notify path (noopframe
+ *    for subdocuments, CORS empty text/plain otherwise).
  * 15. Cache cosmetic filters (Batch C).
  * 16. Referer recording (only when non-empty).
  * 17. GET header cache (removed when empty).
@@ -59,9 +57,8 @@ import java.util.concurrent.atomic.AtomicReference
  *    (K4's VPN/DNS relay decision is a separate, not-started row;
  *    the §3.1 transport does not route through a VPN.)
  *
- * The hard ordering rule: the SW probe is step 1 and the engine
- * call comes before the resource recording — otherwise SW downloads
- * break and blocked resources leak into the Grabber.
+ * The hard ordering rule: the SW probe is step 1 — otherwise SW
+ * downloads break.
  *
  * Clean-room re-implementation in NeoDM's own code. The step order
  * and the constants (2.5% / 100 ms live in the client, not here)
@@ -70,8 +67,6 @@ import java.util.concurrent.atomic.AtomicReference
 class RequestPipeline(
     /** The tab id, passed to the engine call (1DM's `tabId`). */
     private val tabId: String,
-    /** The per-tab resource list (step 14 writes it). */
-    private val resourceList: TabResourceList,
     /** The per-tab referer + header cache (steps 16–17 write it). */
     private val requestContext: RequestContextStore,
     /** The §7 engine seam (Batch B: the list adapter; Batch C: the real engine). */
@@ -165,7 +160,7 @@ class RequestPipeline(
      * Fail-open (crash fix, spec 025 §13): the pipeline runs on the
      * WebView's network threads, where an uncaught throw kills the
      * whole app process — a single throwing step (engine, probe,
-     * sniffer hook, block page) must never do that. Any throw in the
+     * block page) must never do that. Any throw in the
      * steps is logged and answered with null (the WebView loads the
      * request normally), so a bad rule or a bad list can only
      * fail-open, never crash the browser. Step 2 already swallowed
@@ -200,11 +195,9 @@ class RequestPipeline(
         val localhost = localhostProcessor.process(requestUrl)
         val processedUrl = localhost.url
         staticUrlResponse(processedUrl)?.let { return it }
-        // Step 6: a new main-frame navigation clears the resource
-        // list (snapshot first) and checks the per-site block.
+        // Step 6: a new main-frame navigation checks the per-site block.
         val isNewNavigation = isNewMainFrameNavigation(request, pageUrl)
         if (isNewNavigation) {
-            resourceList.clear(snapshot = true)
             onMainFrameNavigation(processedUrl)
             if (blockWebsiteForPage(effectivePageUrl)) {
                 return blockPageResponse(rule = BLOCK_WEBSITE_RULE, url = processedUrl)
@@ -285,23 +278,7 @@ class RequestPipeline(
                 return skipResponse(target)
             }
         }
-        // Step 14: record the resource (unless localhost-processed),
-        // then the blocked handling.
-        if (!localhost.processed) {
-            resourceList.addResource(
-                InterceptedResource(
-                    url = processedUrl,
-                    method = request.method,
-                    pageUrl = effectivePageUrl,
-                    typeHint = hint ?: ResourceTypeHint.fromUrl(processedUrl),
-                    isSubdocument = isSubdocument,
-                    isMainFrame = request.isForMainFrame,
-                    blocked = decision.blocked,
-                    rule = decision.rule,
-                    response = decision.response,
-                )
-            )
-        }
+        // Step 14: the blocked handling.
         if (decision.blocked) {
             // The engine's own response wins.
             decision.response?.let { return it }

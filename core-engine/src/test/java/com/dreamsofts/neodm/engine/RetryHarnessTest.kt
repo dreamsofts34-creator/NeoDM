@@ -762,6 +762,219 @@ class RetryHarnessTest {
         assertNoByteReadTwice(factory.reads, totalBytes)
     }
 
+    // ---- Stall-ladder episode coalescing (phone verdict 2026-12-08) ----
+
+    /**
+     * A probe client that models the phone log's dead link: the
+     * ORIGINAL url answers only before the download starts (the
+     * enqueue probe); once segments are transferring it fails with
+     * NETWORK_ERROR — the stall the ladder must heal. A REFRESHED
+     * url always answers: the apply-probe after a refresh succeeds.
+     * Every call is recorded so the test can count ladder probes.
+     */
+    private class StallProbeClient(
+        private val totalBytes: Long,
+        private val oldUrl: String,
+        private val freshUrl: String,
+        private val downloadStarted: AtomicBoolean,
+    ) : ProbeClient {
+        val calls = Collections.synchronizedList(mutableListOf<String>())
+
+        private fun ok(url: String) = ProbeResult(
+            finalUrl = url,
+            redirectTrail = emptyList(),
+            totalBytes = totalBytes,
+            rangeSupported = true,
+            etag = "\"$totalBytes-1\"",
+            etagWeak = null,
+            lastModified = "Wed, 01 Jan 2025 00:00:00 GMT",
+            fileName = "file.bin",
+            mimeType = "application/octet-stream",
+            isTrap = false,
+            failureReason = null,
+            httpStatus = 206,
+        )
+
+        private fun failed(url: String) = ok(url).copy(
+            rangeSupported = false,
+            totalBytes = null,
+            etag = null,
+            lastModified = null,
+            failureReason = "NETWORK_ERROR",
+            httpStatus = null,
+        )
+
+        override suspend fun probe(url: String, headers: Map<String, String>): ProbeResult {
+            calls.add(url)
+            return when {
+                url == freshUrl -> ok(url)
+                downloadStarted.get() -> failed(url)
+                else -> ok(url)
+            }
+        }
+    }
+
+    @Test
+    fun `eight segments stalling at once share one ladder episode - one refresh, three ladder probes, cap halved once`() = runBlocking {
+        // Phone log 2026-12-08 13:00:31 (build 10, id=2): 8 segments
+        // stalled on one network event and each ran its own ladder —
+        // 16 NETWORK_ERROR probes in <1 s, 8 refresh tabs, and the
+        // shared heal cap halved 8 times down to 1. The episode
+        // coordinator runs the ladder once per stall event: one
+        // recycle probe, one reduce probe, one refresh (one tab), one
+        // apply-probe — and every stalled segment heals through it
+        // with no backoff and no attempt consumed (CI-fix-37).
+        val totalBytes = 8L * 1024 * 1024
+        val oldUrl = "http://127.0.0.1/old/file.bin"
+        val freshUrl = "http://127.0.0.1/fresh/file.bin"
+        val downloadStarted = AtomicBoolean(false)
+        lateinit var factory: ScriptedCallFactory
+        // Attempts per segment (keyed by segment index): the first
+        // attempt stalls before any byte; the retry after the shared
+        // ladder serves normally.
+        val attemptsBySegment = ConcurrentHashMap<Long, AtomicInteger>()
+        factory = ScriptedCallFactory(totalBytes) { request, call, _ ->
+            downloadStarted.set(true)
+            val segment = (factory.rangeStart(request) ?: 0L) / (1024L * 1024L)
+            val attempt = attemptsBySegment.computeIfAbsent(segment) { AtomicInteger(0) }.getAndIncrement()
+            if (attempt == 0) factory.serve(request, call, stallAfterBytes = 0)
+            else factory.serve(request, call)
+        }
+        val probe = StallProbeClient(totalBytes, oldUrl, freshUrl, downloadStarted)
+        val refreshCalls = AtomicInteger(0)
+        val capAtRefresh = Collections.synchronizedList(mutableListOf<Int?>())
+        val refresher = LinkRefresher { download ->
+            refreshCalls.incrementAndGet()
+            // The reduce step runs before the refresh step: with one
+            // episode the shared cap was halved exactly once (8 -> 4).
+            // Pre-fix the 8 concurrent ladders halved it to 1.
+            capAtRefresh.add(k().engine.healConnectionCapFor(download.id))
+            RefreshedLink(
+                url = freshUrl,
+                fileName = download.fileName,
+                totalBytes = download.totalBytes,
+                etag = download.etag,
+            )
+        }
+        start(
+            probeClientOverride = probe,
+            downloadClientOverride = factory,
+            linkRefresher = refresher,
+        )
+        val id = k().engine.enqueue(
+            EnqueueRequest(oldUrl, requestedConnections = 8),
+        )
+        val (collected, collectJob) = collectEvents(id)
+        awaitStatus(id, DownloadStatus.COMPLETED)
+        collectJob.cancel()
+        val row = k().repository.get(id)!!
+        assertEquals(FakeHarness.deterministicSha256(totalBytes, 1), row.actualHash)
+        // Exactly one link refresh for the whole stall event — one
+        // browser tab in production, not eight.
+        assertEquals("one shared episode refreshes the link once", 1, refreshCalls.get())
+        assertEquals(
+            "the refresh applied exactly once",
+            1, collected.filterIsInstance<DownloadEvent.LinkRefreshed>().size,
+        )
+        // Exactly three ladder probes: recycle + reduce (both fail
+        // against the dead link) + the apply-probe (fresh link ok).
+        // Plus the one enqueue probe. Pre-fix: 16 failing ladder
+        // probes + 8 apply-probes.
+        assertEquals(
+            "old-url probes are the enqueue probe + recycle + reduce, got ${probe.calls}",
+            3, probe.calls.count { it == oldUrl },
+        )
+        assertEquals(
+            "fresh-url probes are the single apply-probe, got ${probe.calls}",
+            1, probe.calls.count { it == freshUrl },
+        )
+        assertEquals("the shared cap was halved exactly once", listOf(4), capAtRefresh)
+        // Every stall healed via the ladder: no backoff, no attempt.
+        assertTrue("a ladder-recovered stall records no backoff wait, delays=${k().delays}", k().delays.isEmpty())
+        assertEquals("a ladder-recovered stall consumes no retry attempt", 0, row.retryCount)
+        // The retries after the refresh go to the FRESH url: the
+        // segment attempt reads the live row (D4), so the refresh
+        // takes effect mid-run instead of on the next worker.
+        assertEquals(
+            "first attempts go to the old url",
+            8, factory.requests.count { it.url == oldUrl },
+        )
+        assertEquals(
+            "retries after the refresh go to the fresh url",
+            8, factory.requests.count { it.url == freshUrl },
+        )
+        assertNoByteReadTwice(factory.reads, totalBytes)
+    }
+
+    @Test
+    fun `a later stall after bytes flowed starts a new ladder episode`() = runBlocking {
+        // The reuse rule must not swallow a genuinely new stall: the
+        // first episode heals the 0-byte stall (one refresh); the
+        // retries deliver 256 KiB each and stall again — bytes flowed
+        // since the first episode, so the second stall runs its own
+        // ladder. It recovers at the recycle step (the fresh link
+        // answers), so no second refresh is needed — but the second
+        // episode's probe must exist: a swallowed episode would show
+        // no second recycle probe at all.
+        val totalBytes = 8L * 1024 * 1024
+        val oldUrl = "http://127.0.0.1/old/file.bin"
+        val freshUrl = "http://127.0.0.1/fresh/file.bin"
+        val downloadStarted = AtomicBoolean(false)
+        lateinit var factory: ScriptedCallFactory
+        val attemptsBySegment = ConcurrentHashMap<Long, AtomicInteger>()
+        factory = ScriptedCallFactory(totalBytes) { request, call, _ ->
+            downloadStarted.set(true)
+            val segment = (factory.rangeStart(request) ?: 0L) / (1024L * 1024L)
+            val attempt = attemptsBySegment.computeIfAbsent(segment) { AtomicInteger(0) }.getAndIncrement()
+            when (attempt) {
+                0 -> factory.serve(request, call, stallAfterBytes = 0)
+                1 -> factory.serve(request, call, stallAfterBytes = 256L * 1024)
+                else -> factory.serve(request, call)
+            }
+        }
+        val probe = StallProbeClient(totalBytes, oldUrl, freshUrl, downloadStarted)
+        val refreshCalls = AtomicInteger(0)
+        val refresher = LinkRefresher { download ->
+            refreshCalls.incrementAndGet()
+            RefreshedLink(
+                url = freshUrl,
+                fileName = download.fileName,
+                totalBytes = download.totalBytes,
+                etag = download.etag,
+            )
+        }
+        start(
+            probeClientOverride = probe,
+            downloadClientOverride = factory,
+            linkRefresher = refresher,
+        )
+        val id = k().engine.enqueue(
+            EnqueueRequest(oldUrl, requestedConnections = 8),
+        )
+        awaitStatus(id, DownloadStatus.COMPLETED)
+        val row = k().repository.get(id)!!
+        assertEquals(FakeHarness.deterministicSha256(totalBytes, 1), row.actualHash)
+        // Only the first episode refreshed: the second recovered at
+        // the recycle probe (the fresh link answers).
+        assertEquals("only the first episode refreshes", 1, refreshCalls.get())
+        // Probes: enqueue (old) + episode 1 recycle/reduce (old, fail)
+        // + episode 1 apply (fresh, ok) + episode 2 recycle (fresh,
+        // ok). A swallowed second episode would show no fresh-url
+        // recycle probe — the fresh count would stay 1.
+        assertEquals(
+            "old-url probes are the enqueue probe + episode-1 recycle + reduce, got ${probe.calls}",
+            3, probe.calls.count { it == oldUrl },
+        )
+        assertEquals(
+            "fresh-url probes are the episode-1 apply + the episode-2 recycle, got ${probe.calls}",
+            2, probe.calls.count { it == freshUrl },
+        )
+        // Both stalls healed via the ladder: no backoff, no attempt.
+        assertTrue("ladder-recovered stalls record no backoff wait, delays=${k().delays}", k().delays.isEmpty())
+        assertEquals("ladder-recovered stalls consume no retry attempt", 0, row.retryCount)
+        assertNoByteReadTwice(factory.reads, totalBytes)
+    }
+
     // ---- T056 (US1, FR-015): never-retry failure starts no retry episode, no fail-fast ----
 
     @Test

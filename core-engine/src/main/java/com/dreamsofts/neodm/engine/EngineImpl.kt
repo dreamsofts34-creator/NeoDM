@@ -69,6 +69,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -765,6 +766,30 @@ class EngineImpl(
     private fun credentialFor(row: DownloadEntity): CredentialRef? =
         row.ftpCredentialRef?.takeIf { it.isNotEmpty() }?.let { CredentialRef(it) }
 
+    /**
+     * One stall-ladder episode shared by every segment of a run that
+     * stalled on the same network event (phone verdict 2026-12-08:
+     * 8 segments stalling at once ran 8 ladders — 16 probes in <1 s
+     * plus 8 refresh tabs).
+     *
+     * The episode is created by the first segment to reach the ladder
+     * ([runStallLadderShared]); every other segment stalling on the
+     * same event joins it ([result]) instead of running its own ladder
+     * — one recycle probe, one reduce, at most one link refresh per
+     * episode. [startedAtMs] is the episode's start instant: a segment
+     * that received no byte after it started belongs to the same event
+     * and reuses the completed result; a segment that received bytes
+     * after it started stalled on a new event and starts a fresh
+     * episode. The per-segment episode rule
+     * ([SegmentHandle.stallLadderRunAtMs] + [stallLadderDue]) is
+     * unchanged — joining still counts as healing via the ladder for
+     * that segment (CI-fix-37: no backoff, no attempt consumed).
+     */
+    private class LadderEpisode(
+        val startedAtMs: Long,
+        val result: CompletableDeferred<StallLadderResult>,
+    )
+
     private class WorkerHandle(
         /** Set by [startWorker] right after launch; null only in the
          * microsecond before that assignment, which no caller can observe
@@ -913,6 +938,17 @@ class EngineImpl(
          * Null = no reduction applied this run.
          */
         @Volatile var healConnectionCap: Int? = null,
+        /**
+         * Stall-ladder episode coalescing (phone verdict 2026-12-08):
+         * the in-flight or just-completed ladder episode for this run
+         * (see [LadderEpisode]). One ladder per stall event, shared by
+         * every segment that stalled on it — the reduce step halves
+         * [healConnectionCap] once per episode instead of once per
+         * segment, and the refresh step opens one tab instead of one
+         * per segment. Reset per run: the handle is per `startWorker`
+         * call.
+         */
+        val ladderEpisode: AtomicReference<LadderEpisode?> = AtomicReference(null),
     )
 
     private sealed interface AttemptOutcome {
@@ -1588,6 +1624,14 @@ class EngineImpl(
      * registered for this id. Test-visible only — no behaviour.
      */
     internal fun hasLiveWorker(id: Long): Boolean = workers.containsKey(id)
+
+    /**
+     * Stall-ladder coalescing probe (phone verdict 2026-12-08): the
+     * run-local heal connection cap for a live download, or null when
+     * no worker is registered / no reduction was applied this run.
+     * Test-visible only — no behaviour.
+     */
+    internal fun healConnectionCapFor(downloadId: Long): Int? = workers[downloadId]?.healConnectionCap
 
     /** Records a register: peak = max(peak, live handle count for this download). */
     private fun noteWorkerRegistered(downloadId: Long) {
@@ -4221,7 +4265,7 @@ class EngineImpl(
                         // one connection, so the run handle IS that
                         // connection's episode state).
                         handle.stallLadderRunAtMs = nowMs()
-                        when (val healed = runStallLadder(currentRow, handle)) {
+                        when (val healed = runStallLadderShared(currentRow, handle, handle.lastByteAtMs)) {
                             is StallLadderResult.Recovered -> {
                                 handle.stallDetected = false
                                 // CI-36: a stall-ladder recovery IS a retry —
@@ -5121,7 +5165,7 @@ class EngineImpl(
                         // and the sibling paid a retry backoff instead
                         // of healing for free).
                         segHandle.stallLadderRunAtMs = nowMs()
-                        when (val healed = runStallLadder(row, supervisorHandle)) {
+                        when (val healed = runStallLadderShared(row, supervisorHandle, segHandle.lastByteAtMs)) {
                             is StallLadderResult.Recovered -> {
                                 segHandle.stallDetected = false
                                 // CI-13: do NOT increment the row's
@@ -5231,9 +5275,21 @@ class EngineImpl(
             throw RuntimeException("injected: worker fault")
         }
         val id = row.id
-        val partFile = File(row.partPath)
+        // Stall-ladder follow-up (phone verdict 2026-12-08): a ladder
+        // LINK_REFRESH updates the row's URL in Room, but the segments
+        // retry with the snapshot `row` captured at fan-out — the
+        // refresh never takes effect until a new worker starts, so a
+        // stalled download keeps hammering the dead URL. Re-read the
+        // live row once per attempt (one cheap read; attempts are
+        // infrequent) and run this attempt against it — URL,
+        // validators, and totalBytes all track the refresh. The
+        // single-stream path already re-reads per attempt; this is the
+        // parallel twin. Falls back to the snapshot when the row is
+        // gone mid-run.
+        val attemptRow = repository.get(id) ?: row
+        val partFile = File(attemptRow.partPath)
         val startByte = segment.startByte
-        val endByteExclusive = segment.endByte?.plus(1) ?: row.totalBytes
+        val endByteExclusive = segment.endByte?.plus(1) ?: attemptRow.totalBytes
             ?: return SegmentAttemptOutcome.Terminal("NO_LENGTH")
         val length = endByteExclusive - startByte
         if (length <= 0) return SegmentAttemptOutcome.Terminal("BAD_SEGMENT")
@@ -5245,7 +5301,7 @@ class EngineImpl(
         repository.updateSegment(segment.copy(state = SegmentState.RUNNING))
         // Phase 2.4 (T043/FR-013): the host gate — no new request to a
         // host under a Retry-After wait starts before it elapses.
-        awaitHostGate(row.finalUrl ?: row.url)
+        awaitHostGate(attemptRow.finalUrl ?: attemptRow.url)
         segHandle.lastByteAtMs = nowMs()
         // Phase 2.4 (T018): the attempt's start instant — the FR-004
         // evidence rule judges siblings against it.
@@ -5290,13 +5346,13 @@ class EngineImpl(
                 // transport (Range + If-Range for HTTP, REST for FTP);
                 // the end is the stored inclusive endByte, else the
                 // file's last byte, else open-ended.
-                val rangeEnd = segment.endByte ?: row.totalBytes?.minus(1)
-                transportFor(row, row.finalUrl ?: row.url).openRange(
-                    row.finalUrl ?: row.url,
+                val rangeEnd = segment.endByte ?: attemptRow.totalBytes?.minus(1)
+                transportFor(attemptRow, attemptRow.finalUrl ?: attemptRow.url).openRange(
+                    attemptRow.finalUrl ?: attemptRow.url,
                     TransportRange(offset, rangeEnd),
-                    credentialFor(row),
-                    TransportValidators(row.etag, row.lastModified),
-                    headersFor(row),
+                    credentialFor(attemptRow),
+                    TransportValidators(attemptRow.etag, attemptRow.lastModified),
+                    headersFor(attemptRow),
                     // Sim run 5 (S01/S02/S03): register the attempt
                     // before the blocking open, so pause() and the
                     // watchdog above can interrupt a header stall.
@@ -5308,7 +5364,7 @@ class EngineImpl(
                 // pretend to resume). Recorded in the HealLog; the
                 // fallback re-probes and slice-consumes.
                 healLog.log("core-engine", "REST_UNSUPPORTED", "FALLBACK_SINGLE_STREAM", "APP_ALIVE")
-                return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)
+                return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, attemptRow, doneBytes, checkpointCoordinator)
             } catch (e: IOException) {
                 // B-2: a failed stop checkpoint retries the segment
                 // (or pauses with OUT_OF_SPACE on a full disk) instead
@@ -5331,7 +5387,7 @@ class EngineImpl(
                 // the same expression is recomputed here.)
                 healLog.logDiagnostic(
                     "NeoDM/transfer",
-                    "Segment open id=$id seg=${segment.segmentIndex} range=bytes=$offset-${segment.endByte ?: row.totalBytes?.minus(1) ?: ""} status=$status contentRange=${conn.header("Content-Range") ?: "absent"}",
+                    "Segment open id=$id seg=${segment.segmentIndex} range=bytes=$offset-${segment.endByte ?: attemptRow.totalBytes?.minus(1) ?: ""} status=$status contentRange=${conn.header("Content-Range") ?: "absent"}",
                 )
                 // CI-fix-31 (F09-P0): the run-6 error evidence, read
                 // ONCE — the 403 branch's `connection_limit` signal
@@ -5340,14 +5396,14 @@ class EngineImpl(
                 // the segment writer.
                 val errorBodyPrefix = if (status !in 200..299) readErrorBodyPrefix(conn) else null
                 if (errorBodyPrefix != null) {
-                    logErrorResponse(row.finalUrl ?: row.url, status, conn, errorBodyPrefix)
+                    logErrorResponse(attemptRow.finalUrl ?: attemptRow.url, status, conn, errorBodyPrefix)
                 }
                 // Phase 2.11 (T067, contracts §7.5): a 2xx answer with
                 // a text/html body where a non-HTML file was expected
                 // is a captive portal — park before the status branches
                 // (a portal answers 200, and its bytes must never reach
                 // the segment writer).
-                if (status in 200..299 && isPortalAnswer(conn, row)) {
+                if (status in 200..299 && isPortalAnswer(conn, attemptRow)) {
                     return SegmentAttemptOutcome.NetworkWait(NetworkWaitReason.CAPTIVE_PORTAL)
                 }
                 when {
@@ -5422,7 +5478,7 @@ class EngineImpl(
                         // Range ignored: verify the file didn't change,
                         // then fetch this segment's slice from a plain GET.
                         conn.close()
-                        return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)
+                        return handleRangeIgnored(segment, segHandle, supervisorHandle, writer, progress, attemptRow, doneBytes, checkpointCoordinator)
                     }
                     status == 206 -> {
                         val start = parseRangeStart(conn.header("Content-Range"))
@@ -5438,7 +5494,7 @@ class EngineImpl(
                 val buffer = pool.acquire()
                 try {
                     return streamIntoSegment(
-                        conn.body.source(), segment, segHandle, supervisorHandle, writer, progress, row, doneBytes,
+                        conn.body.source(), segment, segHandle, supervisorHandle, writer, progress, attemptRow, doneBytes,
                         bodyStartOffset = offset, initialDownloaded = offset - startByte,
                         buffer = buffer,
                         checkpointCoordinator = checkpointCoordinator,
@@ -6146,6 +6202,12 @@ class EngineImpl(
      * sibling segments each keep their own episode.
      */
     private suspend fun runStallLadder(row: DownloadEntity, handle: WorkerHandle): StallLadderResult {
+        // Ladder-coalescing follow-up (same stale-snapshot defect as
+        // the segment attempt, D4): the ladder probed the snapshot
+        // row's URL, so a second stall after a refresh re-probed the
+        // DEAD url, failed, and opened a second refresh tab for a link
+        // that was already fresh. Run the ladder against the live row.
+        val liveRow = repository.get(row.id) ?: row
         val ladder = StallLadder(
             healLog = healLog,
             recycleProbe = { download ->
@@ -6166,7 +6228,7 @@ class EngineImpl(
                 }.isSuccess
             },
             applyRefreshedLink = { _, fresh ->
-                val current = repository.get(row.id) ?: return@StallLadder false
+                val current = repository.get(liveRow.id) ?: return@StallLadder false
                 applyRefreshedLink(current, fresh)
                 probeFor(fresh.url, credentialFor(current), proxyConfigFor(current), row = current).failureReason == null
             },
@@ -6175,7 +6237,94 @@ class EngineImpl(
             // so production has ONE bound for both refresh paths.
             linkRefreshTimeoutMs = refreshTimeoutMs,
         )
-        return ladder.run(row)
+        return ladder.run(liveRow)
+    }
+
+    /**
+     * Stall-ladder episode coalescing (phone verdict 2026-12-08): the
+     * shared entry point every stalled connection uses instead of
+     * calling [runStallLadder] directly.
+     *
+     * One network stall silences every live segment at once (the
+     * phone log: 8 watchdogs fired in the same second), and each
+     * segment used to run its own full ladder — 8 recycle probes + 8
+     * reduce probes in <1 s, 8 link-refresh tabs, and the shared
+     * [WorkerHandle.healConnectionCap] halved 8 times down to 1. The
+     * episode ([WorkerHandle.ladderEpisode]) runs the ladder once per
+     * stall event; every other segment stalling on the same event
+     * joins it and takes the same [StallLadderResult].
+     *
+     * Join rule: an in-flight episode is always joined. A completed
+     * episode is reused only when this connection received no byte
+     * after it started ([lastByteAtMs] <= episode start) — the same
+     * stall event. Bytes after the episode started mean a new stall
+     * episode, so the caller starts a fresh one. The per-connection
+     * episode rule ([stallLadderDue]) still runs first in the callers
+     * — this only dedupes the execution, it never decides whether a
+     * connection is due a heal (CI-fix-37 behaviour preserved: a
+     * joined segment heals with no backoff and no attempt consumed).
+     *
+     * Cancellation: joining suspends on the episode's deferred. A
+     * joiner cancelled by its own pause/cancel/park rethrows (the
+     * launchWorker catch converts it by the handle flags, as before).
+     * An episode that died without the run ending (its starter was
+     * cancelled while this segment was not) is cleared and the caller
+     * starts a fresh episode instead of failing a stall that is
+     * still real.
+     */
+    private suspend fun runStallLadderShared(
+        row: DownloadEntity,
+        handle: WorkerHandle,
+        lastByteAtMs: Long,
+    ): StallLadderResult {
+        while (true) {
+            val now = nowMs()
+            val current = handle.ladderEpisode.get()
+            val join = current != null &&
+                (!current.result.isCompleted || lastByteAtMs <= current.startedAtMs)
+            if (join) {
+                try {
+                    return current!!.result.await()
+                } catch (e: CancellationException) {
+                    if (handle.pauseRequested || handle.cancelRequested || handle.networkWaitRequested) throw e
+                    handle.ladderEpisode.compareAndSet(current, null)
+                    continue
+                }
+            }
+            val fresh = LadderEpisode(now, CompletableDeferred())
+            if (handle.ladderEpisode.compareAndSet(current, fresh)) {
+                return runLadderEpisode(row, handle, fresh)
+            }
+            // Lost the claim/replace race; re-read and re-decide.
+        }
+    }
+
+    /**
+     * Runs one ladder episode as its starter and completes the
+     * episode for every joiner. A cancellation cancels the episode
+     * (joiners rethrow or start fresh, see [runStallLadderShared]);
+     * any other failure is recorded as a failed ladder so joiners are
+     * never stranded on an uncompleted deferred — the ladder's own
+     * steps never throw ([StallLadder.runStep] swallows), so this is
+     * defensive only.
+     */
+    private suspend fun runLadderEpisode(
+        row: DownloadEntity,
+        handle: WorkerHandle,
+        episode: LadderEpisode,
+    ): StallLadderResult {
+        val result = try {
+            runStallLadder(row, handle)
+        } catch (e: CancellationException) {
+            episode.result.cancel()
+            throw e
+        } catch (e: Exception) {
+            val failed = StallLadderResult.Failed(e.message ?: e.javaClass.simpleName)
+            episode.result.complete(failed)
+            return failed
+        }
+        episode.result.complete(result)
+        return result
     }
 
     /**

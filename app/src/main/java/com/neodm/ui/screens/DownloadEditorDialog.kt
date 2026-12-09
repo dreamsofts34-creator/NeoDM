@@ -308,12 +308,17 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                         Text(if (showAdvanced) "Hide" else "Show", color = c.pri, fontSize = 13.sp)
                     }
                     if (showAdvanced) {
-                        // Connections (4/8/16, 8 selected).
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Connections", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(4, 8, 16).forEach { count ->
-                                    FolderChip("$count", connections == count, onClick = { connections = count })
+                        // Connections (4/8/16, 8 selected). A playlist
+                        // target has no parts — the engine uses its
+                        // playlist parallelism — so the row hides
+                        // there (Lane F).
+                        if (target.playlistSegments == null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Connections", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(4, 8, 16).forEach { count ->
+                                        FolderChip("$count", connections == count, onClick = { connections = count })
+                                    }
                                 }
                             }
                         }

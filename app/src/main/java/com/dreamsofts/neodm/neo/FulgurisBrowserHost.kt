@@ -42,16 +42,9 @@ import com.dreamsofts.neodm.browser.BrowserDownloadInfo
 import com.dreamsofts.neodm.browser.DownloadHandoff
 import com.dreamsofts.neodm.browser.DownloadInfoBuilder
 import com.dreamsofts.neodm.browser.DownloadRefresh
-import com.dreamsofts.neodm.browser.FacebookSource
-import com.dreamsofts.neodm.browser.MegaSource
 import com.dreamsofts.neodm.browser.MegaTokenStore
-import com.dreamsofts.neodm.browser.GrabberRepository
 import com.dreamsofts.neodm.browser.IncognitoManager
-import com.dreamsofts.neodm.browser.MediaKind
-import com.dreamsofts.neodm.browser.MediaProber
-import com.dreamsofts.neodm.browser.MediaSniffer
 import com.dreamsofts.neodm.browser.NavHistoryEntry
-import com.dreamsofts.neodm.browser.SnifferSiteSettings
 import com.dreamsofts.neodm.browser.PermissionGrant
 import com.dreamsofts.neodm.browser.SitePermission
 import com.dreamsofts.neodm.browser.SiteSettings
@@ -69,15 +62,11 @@ import com.dreamsofts.neodm.fulguris.FulgurisHost
 import com.dreamsofts.neodm.fulguris.NoYesAsk
 import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
 import com.dreamsofts.neodm.fulguris.sw.ServiceWorkerDownloadBridge
-import com.dreamsofts.neodm.network.DownloadHttpClient
-import com.dreamsofts.neodm.network.OkHttpProbeClient
-import com.dreamsofts.neodm.network.ProbeClient
 import com.dreamsofts.neodm.fulguris.adblock.FilterEngineAdBlock
 import com.dreamsofts.neodm.fulguris.adblock.PopupDecision
 import com.dreamsofts.neodm.fulguris.adblock.PopupHandling
 import com.dreamsofts.neodm.fulguris.adblock.PopupPolicy
 import com.dreamsofts.neodm.fulguris.adblock.ResourceTypeHintWaiter
-import com.dreamsofts.neodm.fulguris.pipeline.InterceptedResource
 import com.dreamsofts.neodm.fulguris.pipeline.ResourceTypeHint
 import com.dreamsofts.neodm.fulguris.browser.SessionsManager
 import com.dreamsofts.neodm.fulguris.browser.TabModelFromBundle
@@ -106,26 +95,34 @@ import com.dreamsofts.neodm.logging.LogTags
 import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.runtime.SafeMode
 import com.dreamsofts.neodm.logging.WebViewSettingsSnapshot
+import com.dreamsofts.neodm.network.DownloadHttpClient
+import com.dreamsofts.neodm.vsengine.VS_SNIFFER_INJECTION_JS
+import com.dreamsofts.neodm.vsengine.VsCookieProvider
+import com.dreamsofts.neodm.vsengine.VsRegistry
+import com.dreamsofts.neodm.vsengine.VsRequest
+import com.dreamsofts.neodm.vsengine.VsResolver
+import com.dreamsofts.neodm.vsengine.VsSnifferEngine
+import com.dreamsofts.neodm.vsengine.VsStream
+import com.dreamsofts.neodm.vsengine.VsTransferKind
 import com.neodm.ui.model.BrowserHostBridge
 import com.neodm.ui.model.BrowserTab
 import com.neodm.ui.model.BlobDownloadProgress
-import com.neodm.ui.model.DetectedMedia
 import com.neodm.ui.model.DlStatus
-import com.neodm.ui.model.FeedMedia
 import com.neodm.ui.model.HttpAuthInfo
 import com.neodm.ui.model.JsDialogInfo
 import com.neodm.ui.model.JsDialogKind
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.model.PermissionRequestInfo
 import com.neodm.ui.model.extensionOf
-import com.neodm.ui.model.fileNameOf
 import com.neodm.ui.model.hostOf
 import com.neodm.ui.theme.ThemeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -142,8 +139,7 @@ import java.util.UUID
  * [TabsManager] + [WebPageTab] + [WebViewEx]), and this host is the
  * `FulgurisHost` that wires it to NeoDM's UI state ([NeoState]),
  * settings ([BrowserPrefsStore]), download engine (via the editor),
- * media sniffer ([MediaSniffer]) and incognito profiles
- * ([IncognitoManager]).
+ * and incognito profiles ([IncognitoManager]).
  *
  * What changed vs the old host, and why:
  * - Tab identity is the Fulguris tab id (`WebPageTab.id: Int`, exposed
@@ -185,13 +181,6 @@ import java.util.UUID
 class FulgurisBrowserHost(
     context: Context,
     private val state: NeoState,
-    /**
-     * Spec 025 Batch F (§5/§6): the Connect prober's client
-     * (injected by MainActivity; null in tests — the host builds
-     * its own probe client then, and the sniffer still works
-     * without a prober, just without MIME/size resolution).
-     */
-    probeClient: ProbeClient? = null,
     /**
      * Spec 025 Batch F (UX-28): the stored HLS AES keys (injected
      * by MainActivity — the Hilt @Singleton over the
@@ -240,63 +229,6 @@ class FulgurisBrowserHost(
     val prefsStore = BrowserPrefsStore(appContext)
     private val tabStore = TabStore(appContext)
     private val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    /**
-     * Spec 025 Batch F (§5/§6): the 3-input sniffer (intercept
-     * records + the document-start engine + the SW bridge) with its
-     * Connect prober. The per-site settings come from the host's
-     * `DomainSettings` cache (sync reads); a new capture refreshes
-     * the media sheet when it is the current tab's.
-     */
-    private val mediaProber: MediaProber? = runCatching {
-        MediaProber(probeClient ?: OkHttpProbeClient(DownloadHttpClient.createProbeClient()))
-    }.getOrNull()
-    private val sniffer = MediaSniffer(
-        siteSettings = object : SnifferSiteSettings {
-            override fun captureResources(domain: String): Boolean =
-                domainSettings.getCaptureResources(domain)
-            override fun cacheIFrameUrlsEnabled(domain: String): Boolean =
-                domainSettings.getCacheIFrameUrlsEnabled(domain)
-            override fun additionalContentTypes(domain: String): Set<String> =
-                domainSettings.getAdditionalContentTypesInSniffer(domain)
-            override fun additionalFileExtensions(domain: String): Set<String> =
-                domainSettings.getAdditionalFileExtensionsInSniffer(domain)
-            override fun additionalFileTypeAndContentType(domain: String): String =
-                domainSettings.getAdditionalFileTypeAndContentTypeInSnifferStr(domain)
-            override fun additionalResourceSniffing(domain: String): Boolean =
-                domainSettings.getAdditionalResourceSniffing(domain)
-            override fun additionalResourceContentTypes(domain: String): Set<String> =
-                domainSettings.getAdditionalResourceContentTypes(domain)
-            override fun additionalResourceExtensions(domain: String): Set<String> =
-                domainSettings.getAdditionalResourceExtensions(domain)
-        },
-        prober = mediaProber,
-        scope = hostScope,
-        onCaptured = { tabId, _ ->
-            // E2E run 2 (F10): refresh on the main thread. The old
-            // code called refreshDetectedMedia() directly — and this
-            // callback fires on the WebView's network thread
-            // (addCapturedLink is called from shouldInterceptRequest),
-            // so it mutated Compose snapshot state off-main. The same
-            // write is already posted to hostScope in onPageResource
-            // with an audit note saying it belongs on main; make the
-            // capture path match. Off-main snapshot writes are
-            // fragile in practice (SnapshotStateException from a
-            // background thread is a documented Compose crash class).
-            if (currentTabId?.toString() == tabId) hostScope.launch { refreshDetectedMedia() }
-        },
-        // Spec 025 §4 (SW trigger fix 2026-12-03, R-1): the
-        // capture-time SW-servability predicate — a link is marked
-        // SW-servable at capture when it is the CURRENT tab's and
-        // the tab's worker can serve the URL (see
-        // [isWorkerServableUrl]). Captures for other tabs read
-        // false (conservative — the download-start trigger still
-        // prepares when that tab is current).
-        swServable = { tabId, url ->
-            tabId == currentTabId?.toString() && isWorkerServableUrl(url)
-        },
-    )
-    /** Spec 025 Batch F (§6): the Grabber over the sniffer's store. */
-    val grabber = GrabberRepository(sniffer, mediaProber)
     private val incognitoManager = IncognitoManager()
     private val tabPreviewStore = TabPreviewStore(application)
     private val faviconModel = FaviconModel(application)
@@ -442,6 +374,9 @@ class FulgurisBrowserHost(
                 editorSwPrepared = null
             }
         }
+        // Lane F (VS Engine): the picker hands a tapped variant to
+        // the host, which resolves it and opens the download editor.
+        state.onVsVariantPicked = { stream -> resolveVsVariant(stream) }
     }
 
     /**
@@ -614,6 +549,26 @@ class FulgurisBrowserHost(
     /** Last time a tab was the shown tab (epoch millis, core tab id) — the switcher's inactive group (spec 019 §4). */
     private val lastUsedAtByTab = mutableMapOf<Int, Long>()
 
+    /**
+     * Lane F (VS Engine wiring): one sniffer + registry per tab.
+     * Created in [onTabWebViewCreated] (the WebView exists there),
+     * cleared in [deleteTabAt]. The registry is the per-page video
+     * list; the sniffer owns the probe transport + this tab's cookie
+     * provider. Never shared across tabs — a tab's detections belong
+     * to its own page.
+     */
+    private class VsTabWiring(
+        val sniffer: VsSnifferEngine,
+        val registry: VsRegistry,
+        /** The page URL the registry was last started for (the startPage guard). */
+        var lastPageUrl: String? = null,
+        /** The job feeding this tab's videos into state (current tab only). */
+        var videosJob: Job? = null,
+    )
+
+    /** Tab id → its VS Engine wiring. */
+    private val vsWiringByTab = mutableMapOf<Int, VsTabWiring>()
+
     /** The current tab's SSL state (recorded; the lock UI reads the URL scheme today). */
     private var currentSslState: SslState = SslState.None
 
@@ -638,7 +593,6 @@ class FulgurisBrowserHost(
 
     private var nextLocalId = 1000L
     private var nextTabIncognito = false
-    private var lastFeedMedia: FeedMedia? = null
     private var fullscreenTabId: Int? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
 
@@ -884,29 +838,6 @@ class FulgurisBrowserHost(
         override fun allowOpenExternalApp(domain: String): Boolean = siteSettings(domain).allowOpenExternalApp
         override fun askOpenTab(domain: String): Boolean = siteSettings(domain).askOpenTab
 
-        /**
-         * Spec 025 Batch F (§5 rows 22–24): the media sniffer's
-         * per-site settings, read from the cached `SiteSettings`.
-         * `captureResources` defaults TRUE (1DM's m9076 default) —
-         * the model default is true and the v2→v3 migration flips
-         * stored rows to 1, so an unconfigured site captures.
-         */
-        override fun getCaptureResources(domain: String): Boolean =
-            siteSettings(domain).captureResources
-        override fun getCacheIFrameUrlsEnabled(domain: String): Boolean =
-            siteSettings(domain).cacheIFrameUrls
-        override fun getAdditionalContentTypesInSniffer(domain: String): Set<String> =
-            siteSettings(domain).additionalContentTypes
-        override fun getAdditionalFileExtensionsInSniffer(domain: String): Set<String> =
-            siteSettings(domain).additionalFileExtensions
-        override fun getAdditionalFileTypeAndContentTypeInSnifferStr(domain: String): String =
-            siteSettings(domain).additionalFileTypeAndContentType
-        override fun getAdditionalResourceSniffing(domain: String): Boolean =
-            siteSettings(domain).additionalResourceSniffing
-        override fun getAdditionalResourceContentTypes(domain: String): Set<String> =
-            siteSettings(domain).additionalResourceContentTypes
-        override fun getAdditionalResourceExtensions(domain: String): Set<String> =
-            siteSettings(domain).additionalResourceExtensions
         override fun locationEnabled(domain: String): Boolean =
             sitePermission(domain, SitePermission.LOCATION) == PermissionGrant.ALLOW
 
@@ -1261,6 +1192,10 @@ class FulgurisBrowserHost(
             // Spec 025 Batch C (§7.5): the site-info sheet's blocked
             // count follows the current tab.
             refreshBlockedCount()
+            // Lane F (VS Engine): the current tab's videos feed the
+            // picker state — switch the collection to this tab's
+            // registry (the previous tab's job is cancelled).
+            collectVsVideos(tab)
             // Spec 022 (S-1): a tab switch is a new page for the open
             // find — re-apply the query (the bar stays open per tab,
             // Chrome's behaviour).
@@ -1278,6 +1213,10 @@ class FulgurisBrowserHost(
     override fun onPageStarted(tab: WebPageTab) {
         // Phone verdict #3 §D: see onTabChanged above.
         NeoLog.i(LogTags.BROWSER, "page-started tab=${tab.id} url=${NeoLog.hostOf(tab.url)}")
+        // Lane F (VS Engine): a new main-frame navigation starts a
+        // fresh page in this tab's registry (any tab, not just the
+        // current one — background tabs detect too).
+        startVsPage(tab)
         if (tab == currentTab()) {
             // Crash-loop guard, per-load marker (spec 025 §13,
             // re-audit R1): a new main-frame navigation re-arms the
@@ -1306,6 +1245,9 @@ class FulgurisBrowserHost(
         // the current-tab early return so a background tab's finish
         // is visible too.
         NeoLog.i(LogTags.BROWSER, "page-finished tab=${tab.id} url=${NeoLog.hostOf(tab.url)}")
+        // Lane F (VS Engine): inject the DOM sniffer into the
+        // finished page (any tab — background tabs detect too).
+        injectVsSniffer(tab)
         if (tab != currentTab()) return
         // Spec 025 H (§13): the tab finished a page — it is healthy
         // again, so its crash-retry count drops and the crash-loop
@@ -1325,7 +1267,6 @@ class FulgurisBrowserHost(
             // Spec 021 A-02: the tab's incognito state gates the
             // recording — an incognito visit never reaches history.
             state.recordVisit(url, tab.title.takeIf { it.isNotBlank() }, incognito = tab.isIncognito)
-            refreshDetectedMedia()
             // The preview, once per URL (a SPA finishes repeatedly).
             if (lastThumbnailUrlByTab[tab.id] != url) {
                 lastThumbnailUrlByTab[tab.id] = url
@@ -1536,63 +1477,6 @@ class FulgurisBrowserHost(
             }
         }
         return false
-    }
-
-    override fun onPageResource(request: WebResourceRequest, pageUrl: String): WebResourceResponse? {
-        // The core's AdBlocker already answered first — a blocked
-        // request never reaches here. Sniff what is left for the
-        // capture panel, attributed to the current tab (background
-        // tabs are paused/frozen, so in practice requests come from
-        // the current tab).
-        //
-        // Spec 025 Batch F (§5, input 1): the sniffer's first input
-        // is the pipeline's intercept record (the tab's resource
-        // list already holds it — the pipeline's step 14 ran before
-        // this call), not just the URL + method. The record carries
-        // the type hint, the iframe flag, and the block rule, so the
-        // sniffer can skip blocked/main-frame/fragment/iframe
-        // requests instead of listing them. When the record is not
-        // found (a defensive fallback), the old URL+method observe
-        // still captures the link.
-        val tabId = currentTabId?.toString() ?: return null
-        val requestUrl = request.url.toString()
-        val alreadySeen = sniffer.isUrlCaptured(tabId, requestUrl)
-        val record = currentTab()?.resourceList?.resources
-            ?.lastOrNull { it.url == requestUrl && it.method == request.method }
-        // E2E run 2 (F10): trace media URLs through the sniffer
-        // chain — one line per link, no per-byte spam. The URL is
-        // logged without query/fragment. The media gate reuses the
-        // sniffer's own classification so the log follows the
-        // classifier exactly.
-        val traceMedia = sniffer.classify(requestUrl, request.method) != null
-        if (traceMedia) {
-            NeoLog.i(
-                LogTags.BROWSER,
-                "sniffer: intercept ${NeoLog.sanitizeUrl(requestUrl)} tab=$tabId " +
-                    "record=${record != null} blocked=${record?.blocked} mainFrame=${record?.isMainFrame}",
-            )
-        }
-        val captured = if (record != null) {
-            sniffer.observeRecord(tabId, record) != null
-        } else {
-            sniffer.observe(tabId, requestUrl, request.method) != null
-        }
-        if (traceMedia) {
-            NeoLog.i(
-                LogTags.BROWSER,
-                "sniffer: observe ${NeoLog.sanitizeUrl(requestUrl)} captured=$captured alreadySeen=$alreadySeen",
-            )
-        }
-        if (captured && !alreadySeen && currentTabId?.toString() == tabId) {
-            // Phone-failure audit (spec 025, 2026-12-03): this runs
-            // on the WebView's network thread (shouldInterceptRequest),
-            // but refreshDetectedMedia mutates Compose snapshot state
-            // (detectedMedia / feedMedia) — that write belongs on the
-            // main thread. Post it to the host scope instead of
-            // touching UI state from a network thread.
-            hostScope.launch { refreshDetectedMedia() }
-        }
-        return null
     }
 
     override fun showMessage(message: String) {
@@ -2077,15 +1961,17 @@ class FulgurisBrowserHost(
         NeoLog.i(LogTags.BROWSER, "Service-worker download bridge unsupported on this WebView — SW downloads fall back to the normal path")
     }
 
-    // ---- Spec 025 Batch F (§5/§6): the sniffer + Grabber ----
-
     /**
-     * A tab's WebView was created: wire the tab's media-capture
-     * sink to the sniffer, so the JsBridge's `handleM3u8Url`
-     * decisions reach it from the first navigation.
+     * A tab's WebView was created (Lane A diagnostics, phone
+     * verdict #3 Bug A): one NeoLog line per tab creation with
+     * the memory headroom + the WebView build — a tab-load crash
+     * is only diagnosable with the conditions the tab was
+     * created under. (Gate-fix 2026-12-08: Lane D deleted this
+     * override's header while removing the sniffer wiring, which
+     * orphaned the body and closed the class early — restored
+     * without the sniffer line, which stays deleted.)
      */
     override fun onTabWebViewCreated(tab: WebPageTab) {
-        tab.mediaCaptureSink = sniffer.captureSink(tab.id.toString())
         // Lane A diagnostics (phone verdict #3 Bug A): one line
         // per tab creation with the memory headroom + the WebView
         // build — a tab-load crash is only diagnosable with the
@@ -2103,6 +1989,175 @@ class FulgurisBrowserHost(
                 LogTags.BROWSER,
                 "tab-created tab=${tab.id} mem-avail-mb=${memInfo.availMem / 1_048_576} " +
                     "mem-total-mb=${memInfo.totalMem / 1_048_576} webview=$webViewVersion",
+            )
+        }
+        // Lane F (VS Engine): wire this tab's video detection — the
+        // registry + sniffer, the `VsSniffer` JS interface, and the
+        // passive request observation. Guarded: a failed wiring must
+        // never break tab creation, and detection is best-effort —
+        // the browser works without it.
+        wireVsForTab(tab)
+    }
+
+    /**
+     * Lane F: builds (or reuses) the tab's VS wiring and attaches
+     * it to the tab's WebView + client. The sniffer probes with the
+     * shared probe transport and this tab's session cookies; the
+     * blocklist stays ALLOW_ALL (v1 — the filter engine has no cheap
+     * URL-level check; see the proof note). The request hook only
+     * launches a coroutine — it never blocks the load — and the
+     * registry's own `onRequest` returns after a cheap classify +
+     * dedup check (the probe runs in the registry's scope).
+     */
+    private fun wireVsForTab(tab: WebPageTab) {
+        runCatching {
+            val wiring = vsWiringByTab.getOrPut(tab.id) {
+                val sniffer = VsSnifferEngine(
+                    okHttpClient = DownloadHttpClient.createProbeClient(),
+                    cookieProvider = VsCookieProvider { url -> cookiesForTab(tab, url).orEmpty() },
+                )
+                VsTabWiring(sniffer = sniffer, registry = VsRegistry(sniffer))
+            }
+            tab.webView?.addJavascriptInterface(
+                VsDomBridge { url, title, poster, formatHint ->
+                    hostScope.launch {
+                        runCatching {
+                            wiring.registry.onDomMedia(
+                                url = url,
+                                title = title ?: "",
+                                poster = poster,
+                                formatHint = formatHint,
+                            )
+                        }
+                    }
+                },
+                "VsSniffer",
+            )
+            tab.webPageClient.onRequestObserved = { request, pageUrl ->
+                hostScope.launch {
+                    runCatching {
+                        wiring.registry.onRequest(
+                            VsRequest(
+                                url = request.url.toString(),
+                                headers = request.requestHeaders,
+                                pageUrl = pageUrl,
+                                pageTitle = tab.title,
+                                userAgent = tab.userAgent,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Lane F: starts a new VS page for the tab's navigation — guarded
+     * by URL, so a duplicate start for the same URL never wipes
+     * detections that already arrived. A navigation of the current
+     * tab closes the picker (its videos are gone).
+     */
+    private fun startVsPage(tab: WebPageTab) {
+        val wiring = vsWiringByTab[tab.id] ?: return
+        val url = tab.url
+        if (url.isBlank() || url == wiring.lastPageUrl) return
+        wiring.lastPageUrl = url
+        hostScope.launch {
+            runCatching { wiring.registry.startPage(url, tab.title) }
+        }
+        if (tab == currentTab()) state.closeVsPicker()
+    }
+
+    /**
+     * Lane F: collects the tab's registry videos into
+     * `state.vsVideos` (current tab only — every other tab's job is
+     * cancelled first). DRM variants are filtered out here, so the
+     * chip count and the picker list always agree.
+     */
+    private fun collectVsVideos(tab: WebPageTab) {
+        vsWiringByTab.values.forEach { it.videosJob?.cancel(); it.videosJob = null }
+        val wiring = vsWiringByTab[tab.id]
+        if (wiring == null) {
+            state.setVsVideos(emptyList())
+            return
+        }
+        wiring.videosJob = hostScope.launch {
+            runCatching {
+                wiring.registry.videos.collect { videos ->
+                    state.setVsVideos(VsDownloadMapping.visibleVideos(videos))
+                }
+            }
+        }
+    }
+
+    /** Lane F: injects the VS DOM sniffer into the tab's finished page. */
+    private fun injectVsSniffer(tab: WebPageTab) {
+        val view = tab.webView ?: return
+        if (!view.settings.javaScriptEnabled) return
+        // The script is safe to inject repeatedly (re-injection just
+        // re-scans) and hooks fetch/XHR + MutationObserver, so videos
+        // loaded after the finish are caught as well.
+        runCatching { view.evaluateJavascript(VS_SNIFFER_INJECTION_JS, null) }
+    }
+
+    /**
+     * Lane F: resolves a picked variant and opens the download editor
+     * for it. Runs in hostScope (network I/O). DIRECT files go through
+     * the existing link editor (the SW prepare is kept); PLAYLISTs
+     * open the playlist editor (no SW prepare — the manifest is not
+     * the file). A failure toasts and clears the resolving state; the
+     * picker stays open so the user can pick another variant.
+     */
+    private fun resolveVsVariant(stream: VsStream) {
+        val tab = currentTab()
+        val wiring = tab?.let { vsWiringByTab[it.id] }
+        if (wiring == null) {
+            state.clearVsResolving()
+            state.toast("Couldn't load this video — check your connection and try again")
+            return
+        }
+        hostScope.launch {
+            // VsResolver.resolve() already returns Result (it wraps its
+            // body in runCatching), so no outer runCatching here — that
+            // would double-wrap into Result<Result<…>> and the fold
+            // below would see a Result instead of the resolved download.
+            val result = VsResolver(wiring.sniffer).resolve(stream)
+            state.clearVsResolving()
+            result.fold(
+                onSuccess = { resolved ->
+                    state.closeVsPicker()
+                    when (resolved.transferKind) {
+                        VsTransferKind.DIRECT -> {
+                            val audio = stream.audioUrl?.takeIf { it.isNotBlank() }
+                            if (audio != null) {
+                                state.openDownloadEditorForAv(
+                                    videoUrl = stream.url,
+                                    audioUrl = audio,
+                                    fileName = resolved.fileName,
+                                    mimeType = stream.mimeType,
+                                    sizeBytes = stream.fileSizeBytes.takeIf { it > 0 },
+                                )
+                            } else {
+                                state.openDownloadEditorForLink(
+                                    url = stream.url,
+                                    mimeType = stream.mimeType,
+                                    sizeBytes = stream.fileSizeBytes.takeIf { it > 0 },
+                                )
+                            }
+                        }
+                        VsTransferKind.PLAYLIST -> state.openDownloadEditorForPlaylist(resolved)
+                    }
+                },
+                onFailure = { error ->
+                    NeoLog.w(LogTags.BROWSER, "VS resolve failed: ${error.message}")
+                    state.toast(
+                        if (error.message?.contains("DRM", ignoreCase = true) == true) {
+                            "This video is protected and can't be downloaded"
+                        } else {
+                            "Couldn't load this video — check your connection and try again"
+                        },
+                    )
+                },
             )
         }
     }
@@ -2141,37 +2196,10 @@ class FulgurisBrowserHost(
         NeoLog.i(LogTags.BROWSER, "sw-bridge tab=${tab.id} $detail")
     }
 
-    /** A banner was clicked: the sniffer parses the JSON and opens the URL when one is found. */
-    override fun onBannerClick(bannerJson: String) {
-        sniffer.handleBannerClick(bannerJson) { url ->
-            // A banner opens in the current tab's mode (incognito
-            // when the current tab is incognito).
-            openTab(url, currentTab()?.isIncognito == true)
-        }
-    }
-
-    /** The Grabber's link capture, delegated to the sniffer (the current tab's store). */
-    override fun grabDownloadLink(urls: List<String>, flags: List<Int>): Boolean {
-        val tabId = currentTabId?.toString() ?: return false
-        return sniffer.grabDownloadLink(tabId, urls, flags)
-    }
-
-    /** The generic-video-link lookup, delegated to the sniffer (the current tab's store). */
-    override fun getGenericVideoLink(url: String): String? {
-        val tabId = currentTabId?.toString() ?: return null
-        return sniffer.getGenericVideoLink(tabId, url)
-    }
-
-    /** Whether a URL is already captured, delegated to the sniffer (the current tab's store). */
-    override fun isUrlCaptured(url: String): Boolean {
-        val tabId = currentTabId?.toString() ?: return false
-        return sniffer.isUrlCaptured(tabId, url)
-    }
-
     /**
      * A service-worker download is ready (spec 025 Batch E, §4):
      * the page's worker validated the fetch and [prepared] is
-     * streaming. Batch F stores it here (closing any previous
+     * streaming. The host stores it here (closing any previous
      * un-consumed one — a Prepared holds a live stream and must not
      * leak); Batch G1 consumes it ([takePendingSwPrepared]) when
      * the download hand-off builds the `DownloadInfo` whose source
@@ -2181,11 +2209,6 @@ class FulgurisBrowserHost(
     override fun onServiceWorkerDownloadReady(prepared: ServiceWorkerDownloadBridge.Prepared) {
         pendingSwPrepared?.close()
         pendingSwPrepared = prepared
-        // Spec 025 §4/§9 (gap fix 2026-12-03, Gap 1): the worker
-        // validated this URL — mark the captured link SW-served, so
-        // the Grabber prepares it first on a later download instead
-        // of fetching over plain HTTP.
-        currentTab()?.id?.toString()?.let { sniffer.markServedByServiceWorker(it, prepared.url) }
         NeoLog.i(LogTags.BROWSER, "Service-worker download ready: ${NeoLog.sanitizeUrl(prepared.url)}")
     }
 
@@ -2223,21 +2246,6 @@ class FulgurisBrowserHost(
     }
 
     /**
-     * Drives the service-worker download for a captured link (the
-     * §5/§6 third input): when the current tab's bridge is
-     * installed, the link is prepared through the worker and the
-     * ready stream lands in [pendingSwPrepared] for Batch G1.
-     * Returns false when there is no installed bridge — the caller
-     * falls back to the normal editor flow.
-     */
-    fun prepareServiceWorkerDownload(link: com.dreamsofts.neodm.browser.CapturedLink): Boolean {
-        val tab = currentTab() ?: return false
-        return sniffer.prepareServiceWorkerDownload(tab.serviceWorkerBridge, link, tabId = tab.id.toString()) { prepared ->
-            onServiceWorkerDownloadReady(prepared)
-        }
-    }
-
-    /**
      * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): true when the
      * current tab's worker CAN serve [url] — the bridge's own
      * design, not a guess. The page-side `prepare` only succeeds
@@ -2266,7 +2274,7 @@ class FulgurisBrowserHost(
      * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): the trigger —
      * prepares the SW drain for a FIRST download of a worker-served
      * URL, with no prior prepare and no flag. Takes an already
-     * pending Prepared for [url] first (a Grabber prepare, a retry);
+     * pending Prepared for [url] first (a previous prepare, a retry);
      * else, when the tab's worker can serve the URL (see
      * [isWorkerServableUrl]), starts the prepare and awaits the
      * ready callback — bounded by the bridge's own 8 s prepare
@@ -2288,24 +2296,14 @@ class FulgurisBrowserHost(
         val tab = currentTab() ?: return null
         val bridge = tab.serviceWorkerBridge ?: return null
         if (!isWorkerServableUrl(url)) return null
-        // The stored capture carries the true kind/MIME/size; a
-        // first-seen URL builds a minimal link (the prepare reads
-        // only url/MIME/size — the kind never reaches the bridge).
-        val stored = currentCapturedLinks().firstOrNull { it.url == url }
-        val link = stored ?: com.dreamsofts.neodm.browser.CapturedLink(
-            url = url,
-            pageUrl = tab.url.orEmpty(),
-            kind = kindForSwPrepare(url, mimeType),
-            mimeType = mimeType,
-            sizeBytes = sizeBytes,
-            filename = com.dreamsofts.neodm.fulguris.documentstart.MediaUrlClassifier.deriveFilename(url, null, mimeType),
-            origin = com.dreamsofts.neodm.browser.CaptureOrigin.INTERCEPT,
-        )
-        // The prepare adds exactly one in-flight entry (a Prepared,
-        // or a DirectContext while it bootstraps); when it closes
-        // without ready, the count drops back — the fail-fast signal.
+        // The prepare reads only url/MIME/size. It adds exactly
+        // one in-flight entry (a Prepared, or a DirectContext while
+        // it bootstraps); when it closes without ready, the count
+        // drops back — the fail-fast signal.
         val baseline = bridge.activeCount()
-        if (!prepareServiceWorkerDownload(link)) return null
+        bridge.prepare(url, mimeType, null, sizeBytes ?: -1L) { prepared ->
+            onServiceWorkerDownloadReady(prepared)
+        }
         val deadline = System.currentTimeMillis() + ServiceWorkerDownloadBridge.PREPARE_TIMEOUT_MS + 500L
         while (System.currentTimeMillis() < deadline) {
             takePendingSwPreparedFor(url)?.let { return it }
@@ -2313,128 +2311,6 @@ class FulgurisBrowserHost(
             kotlinx.coroutines.delay(50)
         }
         return null
-    }
-
-    /** The kind for a synthetic prepare link (MIME first, extension second — the prepare ignores it). */
-    private fun kindForSwPrepare(url: String, mimeType: String?): com.dreamsofts.neodm.browser.MediaKind {
-        val mime = mimeType?.substringBefore(";")?.trim()?.lowercase().orEmpty()
-        return when {
-            mime.startsWith("video/") -> com.dreamsofts.neodm.browser.MediaKind.VIDEO
-            mime.startsWith("audio/") -> com.dreamsofts.neodm.browser.MediaKind.AUDIO
-            mime == "application/vnd.apple.mpegurl" || mime == "application/dash+xml" ||
-                url.substringBefore("?").lowercase().endsWith(".m3u8") ||
-                url.substringBefore("?").lowercase().endsWith(".mpd") -> com.dreamsofts.neodm.browser.MediaKind.PLAYLIST
-            else -> com.dreamsofts.neodm.browser.MediaKind.FILE
-        }
-    }
-
-    /** The current tab's captured links (the Grabber's source). */
-    fun currentCapturedLinks(): List<com.dreamsofts.neodm.browser.CapturedLink> {
-        val tabId = currentTabId?.toString() ?: return emptyList()
-        return sniffer.capturedLinksFor(tabId)
-    }
-
-    /** The current tab's intercept records (the Grabber's "Refresh links" re-reads them). */
-    fun currentResourceList(): List<com.dreamsofts.neodm.fulguris.pipeline.InterceptedResource> {
-        val list = currentTab()?.resourceList ?: return emptyList()
-        // After a main-frame navigation the live list is empty until
-        // requests flow; the snapshot keeps the previous page's
-        // resources visible instead of a blank list.
-        return if (list.resources.isEmpty()) list.lastResources else list.resources
-    }
-
-    /**
-     * Fetches at most [maxBytes] raw bytes of [url] (UX-31's byte
-     * preview on the PageResourceList). Null when the prober is
-     * unavailable or the fetch fails.
-     */
-    suspend fun fetchResourcePreview(url: String, maxBytes: Int): ByteArray? =
-        mediaProber?.fetchBytes(url, maxBytes)
-
-    /** The current tab's Facebook videos (UX-26), from its captured links. */
-    fun currentFacebookVideos(postTitle: String?): List<com.dreamsofts.neodm.browser.RemoteFile> {
-        val tabId = currentTabId?.toString() ?: return emptyList()
-        return FacebookSource.extractVideos(
-            sniffer.capturedLinksFor(tabId),
-            state.pageUrl.orEmpty(),
-            postTitle,
-        ) { url -> isAlreadyDownloaded(url) }
-    }
-
-    /**
-     * True when a URL already has a download row (UX-25's
-     * skip-existing). The UI layer has no URL on its rows
-     * (`DownloadSummary` / `Download` carry the filename, not the
-     * URL), so the match is by filename — conservative: two
-     * different URLs with the same filename count as one existing
-     * download, and the duplicate is skipped rather than
-     * re-downloaded.
-     */
-    fun isAlreadyDownloaded(url: String): Boolean {
-        val name = com.neodm.ui.model.fileNameOf(url)
-        return state.downloads.any { it.name == name }
-    }
-
-    /** Refreshes the current tab's Grabber snapshot from the sniffer's live store. */
-    fun refreshGrabber() {
-        val tabId = currentTabId?.toString() ?: return
-        grabber.refreshFromSniffer(tabId)
-    }
-
-    /** "Refresh links" (the Grabber screen): re-reads the records, re-probes, recurses (UX-29). */
-    fun refreshGrabberLinks(onDone: () -> Unit = {}) {
-        val tabId = currentTabId?.toString() ?: return
-        val pageUrl = state.pageUrl ?: return
-        hostScope.launch {
-            grabber.refreshLinks(tabId, pageUrl, currentResourceList(), onDone)
-        }
-    }
-
-    /**
-     * Starts every selected Grabber file through the normal gates
-     * (the host's `startCapture` runs roaming / cap / warn): the
-     * multi-link (UX-24) or multi-post (UX-25) requests the
-     * repository built.
-     *
-     * Spec 025 §4 (SW multi-select fix 2026-12-03, R-1 residual):
-     * the multi-select direct start used to bypass both the
-     * hand-off and the editor, so a worker-served URL fetched
-     * over plain HTTP. Each request is now prepared per-link at
-     * enqueue time, through the same [prepareSwForDownload]
-     * trigger the single-link path uses: a link the tab's worker
-     * can serve (installed + controlling + same-origin — the
-     * capture-time `servedByServiceWorker` mark is that same
-     * servability, recorded at capture; the live predicate is
-     * the gate, so a stale mark never prepares) gets its drain
-     * attached to the request copy (`swPrepared` +
-     * `SERVICE_WORKER` source) before the gates run, and the
-     * engine drains the worker's stream instead of fetching over
-     * HTTP. A non-servable link returns null immediately with no
-     * prepare attempted, so its behaviour is unchanged. The
-     * prepares run SEQUENTIALLY — the pending-Prepared slot is
-     * single, so concurrent prepares would clobber each other —
-     * each bounded by the 8 s prepare deadline; a failed /
-     * timed-out prepare falls back to the plain HTTP request,
-     * never blocking or dropping the download. A request the
-     * gates park (warn / storage) carries its drain with it and
-     * the engine takes it on confirm; a request the gates drop
-     * closes its drain (see `NeoState.startCapture`).
-     */
-    fun startGrabberDownloads(requests: List<com.dreamsofts.neodm.engine.EnqueueRequest>) {
-        hostScope.launch {
-            for (request in requests) {
-                val prepared = prepareSwForDownload(request.url, null, null)
-                val start = if (prepared != null) {
-                    request.copy(
-                        swPrepared = PreparedSwDrain(prepared),
-                        sourceType = com.dreamsofts.neodm.data.SourceType.SERVICE_WORKER,
-                    )
-                } else {
-                    request
-                }
-                state.startCapture(start)
-            }
-        }
     }
 
     /**
@@ -2558,8 +2434,8 @@ class FulgurisBrowserHost(
 
     /**
      * Spec 025 §4 (SW trigger fix 2026-12-03, R-1): opens the
-     * download editor for a link the user picked (Grabber / media
-     * sheet / long-press menu — the [BrowserHostBridge] entry).
+     * download editor for a link the user picked (long-press
+     * menu — the [BrowserHostBridge] entry).
      * The SW drain is prepared FIRST, while the user still has
      * nothing on screen: when the tab's worker can serve the URL,
      * the prepare runs (bounded by the bridge's 8 s deadline) and
@@ -2800,12 +2676,6 @@ class FulgurisBrowserHost(
                 }
                 AdBlockDecision.Allowed -> { /* proceed */ }
             }
-            // 3b. The resource-list restore (§9.1, gap fix 2026-12-03,
-            // Gap 9): the download is confirmed (the check passed), so
-            // the snapshot the download's own navigation cleared comes
-            // back, with the download record kept. The guarded restore
-            // no-ops when the page's resources are still live.
-            restoreResourceListAfterDownloadConfirm(tab, request, referer)
             // 3c. The blob metadata (§9.1, gap fix 2026-12-03, Gap 8):
             // a blob download evaluates the page's registry FIRST, so
             // the editor shows the registry's filename / MIME / size
@@ -2994,10 +2864,6 @@ class FulgurisBrowserHost(
                     }
                 },
             )
-            // Gap 9 (2026-12-03): a refresh capture confirms the same
-            // way — the referer tab's snapshot comes back with the
-            // capture record kept (guarded: no-op when live).
-            restoreResourceListAfterDownloadConfirm(currentTab(), request, referer)
             val consumed = coordinator.onCapture(tabId, captured)
             // F-1: the Prepared is owned by whoever consumed the
             // capture now (the engine, or the editor via
@@ -3131,38 +2997,6 @@ class FulgurisBrowserHost(
             }
         } ?: return null
         return runCatching { DownloadHandoff.parseBlobMetadataResult(raw) }.getOrNull()
-    }
-
-    /**
-     * Spec 025 §9.1 (gap fix 2026-12-03, Gap 9): restores the
-     * tab's resource-list snapshot after a download is confirmed
-     * (the ad-block check passed) — the download's own navigation
-     * cleared the list, and the restore brings the page's
-     * resources back with the download record kept. The guarded
-     * restore no-ops when the page's resources are still live, so
-     * this is safe to call for every confirmed download (and for a
-     * refresh capture, which confirms the same way).
-     */
-    private fun restoreResourceListAfterDownloadConfirm(
-        tab: WebPageTab?,
-        request: BrowserDownloadRequest,
-        referer: String?,
-    ) {
-        val list = tab?.resourceList ?: return
-        val record = (list.resources + list.lastResources)
-            .firstOrNull { it.url == request.url }
-            ?: InterceptedResource(
-                url = request.url,
-                method = "GET",
-                pageUrl = referer ?: "",
-                typeHint = ResourceTypeHint.fromUrl(request.url),
-                isSubdocument = false,
-                isMainFrame = false,
-                blocked = false,
-                rule = null,
-                response = null,
-            )
-        list.restoreAfterDownloadConfirmIfCleared(record)
     }
 
     /**
@@ -3320,16 +3154,6 @@ class FulgurisBrowserHost(
         hostScope.launch { openEditor(info) }
     }
 
-    /** The current tab's MEGA links (UX-27), from its captured links — the separate source module (like Facebook's). */
-    fun currentMegaLinks(postTitle: String?): List<com.dreamsofts.neodm.browser.RemoteFile> {
-        val tabId = currentTabId?.toString() ?: return emptyList()
-        return MegaSource.extractLinks(
-            sniffer.capturedLinksFor(tabId),
-            state.pageUrl.orEmpty(),
-            postTitle,
-        ) { url -> isAlreadyDownloaded(url) }
-    }
-
     override fun onBlobDownloadSaved(filename: String, uri: Uri) {
         state.blobDownloadProgress = null
         currentBlobFilename = null
@@ -3442,24 +3266,11 @@ class FulgurisBrowserHost(
         state.toast("Link copied")
     }
 
-    /**
-     * Spec 025 Batch F (§6): copies arbitrary text (the Grabber's
-     * "Export selected" — the selected links, one per line).
-     */
-    fun copyText(text: String) {
-        val clean = text.trim()
-        if (clean.isBlank()) return
-        com.dreamsofts.neodm.quickaccess.ClipboardWriter.copy(appContext, clean)
-        state.toast("Links copied")
-    }
-
     override fun closeEngineTab(engineTabId: String): Boolean {
         val id = engineTabId.toIntOrNull() ?: return false
         val position = tabsManager.allTabs.indexOfFirst { it.id == id }
         if (position < 0) return false
-        val wasCurrent = currentTabId == id
         deleteTabAt(position)
-        if (wasCurrent) state.detectedMedia.clear()
         syncTabsToState()
         syncRecentlyClosed()
         return true
@@ -3473,7 +3284,6 @@ class FulgurisBrowserHost(
         // WebView for a frozen tab from its saved state.
         tabsManager.tabChanged(position, false, false)
         syncTabsToState()
-        refreshDetectedMedia()
         return true
     }
 
@@ -4325,39 +4135,6 @@ class FulgurisBrowserHost(
         }
     }
 
-    /** Sniffer observations for the current tab, as UI data. */
-    fun currentDetectedMedia(): List<DetectedMedia> {
-        val id = currentTabId?.toString() ?: return emptyList()
-        return sniffer.observationsFor(id).map { observation ->
-            DetectedMedia(
-                url = observation.url,
-                mimeType = observation.mimeType,
-                sizeBytes = observation.sizeBytes,
-                isPlaylist = observation.kind == MediaKind.PLAYLIST,
-                // F-13: the kind travels with the item so the
-                // notification can fire only for real media
-                // (video / audio / playlists), never plain images.
-                kind = observation.kind,
-            )
-        }
-    }
-
-    fun refreshDetectedMedia() {
-        val media = currentDetectedMedia()
-        val feedCandidate = media.firstOrNull { !it.isPlaylist }?.toFeedMedia()
-            ?: media.firstOrNull()?.toFeedMedia()
-        if (feedCandidate != null) lastFeedMedia = feedCandidate
-        state.updateDetectedMedia(media, lastFeedMedia)
-        // E2E run 2 (F10): the last link of the sniffer chain — log
-        // what the UI actually received, including whether the
-        // capture notification is visible.
-        NeoLog.i(
-            LogTags.BROWSER,
-            "sniffer: refresh tab=$currentTabId media=${media.size} " +
-                "notificationVisible=${state.captureNotificationVisible}",
-        )
-    }
-
     /** The site's settings for the site-info sheet (read from the store). */
     suspend fun siteSettingsFor(host: String): SiteSettings = prefsStore.get(host)
 
@@ -4474,12 +4251,18 @@ class FulgurisBrowserHost(
             )
             while (recentlyClosed.size > MAX_RECENTLY_CLOSED) recentlyClosed.removeLast()
         }
-        sniffer.clearTab(tab.id.toString())
         tabGroups.remove(tab.id)
         tabPreviewStore.remove(tab.id)
         state.tabThumbnails.remove(tab.id.toString())
         lastThumbnailUrlByTab.remove(tab.id)
         lastUsedAtByTab.remove(tab.id)
+        // Lane F (VS Engine): a closed tab ends its detection —
+        // clear the registry and drop the wiring (no leak, no stale
+        // videos for a closed tab).
+        vsWiringByTab.remove(tab.id)?.let { wiring ->
+            wiring.videosJob?.cancel()
+            hostScope.launch { runCatching { wiring.registry.clear() } }
+        }
         // Spec 025 Batch G1 (§10): a closed tab ends its refresh
         // session (the engine's wait returns null).
         refreshCoordinator?.onTabClosed(tab.id.toString())
@@ -4536,34 +4319,6 @@ class FulgurisBrowserHost(
             nightMask == Configuration.UI_MODE_NIGHT_YES
         }
     }
-}
-
-private fun DetectedMedia.toFeedMedia(): FeedMedia {
-    val host = hostOf(url) ?: url
-    val isVideo = (mimeType?.startsWith("video/") == true) ||
-        fileNameOf(url).lowercase().endsWith(".mp4") ||
-        fileNameOf(url).lowercase().endsWith(".webm") ||
-        fileNameOf(url).lowercase().endsWith(".mkv")
-    return FeedMedia(
-        url = url,
-        host = host,
-        fileName = fileNameOf(url),
-        sizeLabel = sizeBytes?.let { formatFeedBytes(it) } ?: "Size unknown",
-        mimeType = mimeType,
-        isVideo = isVideo,
-    )
-}
-
-private fun formatFeedBytes(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
-    val units = arrayOf("B", "KiB", "MiB", "GiB", "TiB")
-    var value = bytes.toDouble()
-    var unit = 0
-    while (value >= 1024.0 && unit < units.lastIndex) {
-        value /= 1024.0
-        unit++
-    }
-    return "%.1f %s".format(value, units[unit])
 }
 
 /**

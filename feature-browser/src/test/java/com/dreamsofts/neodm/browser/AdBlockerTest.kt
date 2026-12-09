@@ -16,9 +16,9 @@ import org.junit.rules.TemporaryFolder
  * The capture-never-blocked regression is modelled here as the routing
  * contract (D-4B-10): intercept requests go through the blocker first,
  * `DownloadListener` capture events bypass it entirely. The live proof
- * is the harness gate (SnifferHarnessTest); this test pins the routing
- * order so a future refactor cannot silently route captures through
- * the blocker.
+ * is the plain download hand-off (FulgurisBrowserHandoffTest); this
+ * test pins the routing order so a future refactor cannot silently
+ * route captures through the blocker.
  */
 class AdBlockerTest {
 
