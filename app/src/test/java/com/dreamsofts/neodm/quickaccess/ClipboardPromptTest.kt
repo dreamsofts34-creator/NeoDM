@@ -109,17 +109,16 @@ class ClipboardPromptTest {
                     text.contains("getPrimaryClip")
             }
             .toList()
-        // The clipboard is touched in exactly three files:
+        // The clipboard is touched in exactly two files:
         // ClipboardPrompt.kt (the foreground-only reader + writer)
-        // and OmniboxBar.kt (Chrome's "Text you copied": the clipboard
-        // is read when the omnibox gains focus — a foreground,
-        // user-initiated gesture, never a background read), and
-        // MainActivity.kt (spec 025 G2 §11: the foreground clipboard
+        // and MainActivity.kt (spec 025 G2 §11: the foreground clipboard
         // listener + the onResume read — both go through the same
         // ClipboardReader.readForeground, both pref-gated).
+        // Lane C (2026-12-08) deleted the omnibox "Text you copied"
+        // pill, so OmniboxBar.kt no longer reads the clipboard at all.
         assertEquals(
             "ClipboardManager must appear in exactly these files",
-            listOf("ClipboardPrompt.kt", "MainActivity.kt", "OmniboxBar.kt"),
+            listOf("ClipboardPrompt.kt", "MainActivity.kt"),
             clipboardFiles.map { it.name }.sorted(),
         )
         val text = File(
@@ -131,17 +130,10 @@ class ClipboardPromptTest {
         // getPrimaryClip() — the source text holds "primaryClip".)
         assertEquals(1, text.split("primaryClip").size - 1)
         assertTrue(text.contains("fun readForeground()"))
-        // OmniboxBar's single read is foreground-guarded: it sits
-        // inside onFocusChanged, in the `isFocused` branch (the user
-        // tapped the omnibox) — never on a background path.
-        val omniboxText = File(
-            mainTree,
-            "com/neodm/ui/screens/OmniboxBar.kt",
-        ).readText()
-        assertEquals(1, omniboxText.split("primaryClip").size - 1)
-        val focusIdx = omniboxText.indexOf("if (focusState.isFocused)")
-        val clipIdx = omniboxText.indexOf("CLIPBOARD_SERVICE")
-        assertTrue("omnibox clipboard read must be inside the focus-gained branch", focusIdx >= 0 && clipIdx > focusIdx)
+        // Lane C (2026-12-08) deleted the omnibox "Text you copied"
+        // pill: OmniboxBar.kt no longer touches the clipboard at
+        // all (the first assertion above already pins the file list),
+        // so there is no omnibox read left to foreground-guard here.
         // Spec 025 G2 (§11): MainActivity holds the ONE clipboard
         // listener in the app, and it is foreground-only by lifecycle:
         // registered in onResume, unregistered in onPause, so it can

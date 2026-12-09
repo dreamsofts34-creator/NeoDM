@@ -7,8 +7,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * FR-017: the module set is exactly the nine modules besides `:app`
- * (eight with placeholders below, plus `:feature-torrent`) — no
+ * FR-017: the module set is exactly the ten modules besides `:app`
+ * (nine with placeholders below, plus `:feature-torrent`) — no
  * extras, none missing. Any new module not in the plan fails this
  * test until the spec is updated (and this test with it).
  *
@@ -38,6 +38,10 @@ class ModuleSetTest {
         "feature-browser" to "com.dreamsofts.neodm.browser.BrowserFeature",
         "feature-extractor" to "com.dreamsofts.neodm.extractor.ExtractorFeature",
         "automation" to "com.dreamsofts.neodm.automation.AutomationModule",
+        // Lane F (2026-12-09): the standalone :vs-engine module
+        // (detection + resolution only) — a real module, not a
+        // stray; the set is bumped with it.
+        "vs-engine" to "com.dreamsofts.neodm.vsengine.VsRegistry",
     )
 
     private val expectedPackages = setOf(
@@ -60,6 +64,10 @@ class ModuleSetTest {
         "com.dreamsofts.neodm.extractor.sites",
         "com.dreamsofts.neodm.torrent",
         "com.dreamsofts.neodm.automation",
+        // Lane F (2026-12-09): the standalone :vs-engine module
+        // (detection + resolution only) — a real package, not a
+        // stray; the set is bumped with it.
+        "com.dreamsofts.neodm.vsengine",
         // Spec 025 strip: `com.dreamsofts.neodm.ui.settings` is gone —
         // its last two screens (MuseConnectScreen, AuditLogScreen)
         // were removed and the package is now empty.

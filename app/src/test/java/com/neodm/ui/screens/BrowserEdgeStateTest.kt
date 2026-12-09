@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -33,13 +34,19 @@ import org.robolectric.RobolectricTestRunner
  * the SAME state object. Anything held in plain `remember` is lost
  * by the second composition; anything in [NeoState] survives.
  *
- * Expected results against current code:
- * - `omnibox typed text survives rotation` FAILS (OmniboxBar holds
- *   the field in plain `remember` — R2-3 R5).
+ * Expected results against current code (all three pass):
+ * - `omnibox typed text survives rotation` PASSES (the field is
+ *   `rememberSaveable` per spec 022 E-2, not plain `remember`).
  * - `find bar query survives rotation` PASSES (query lives in
  *   NeoState — the clean half, pinned so a fix does not regress it).
- * - `ssl interstitial advanced section survives rotation` FAILS
- *   (the expander is plain `remember` — R2-3 R6).
+ * - `ssl interstitial advanced section survives rotation` PASSES.
+ *
+ * Lane C note: the omnibox suggestions are one attached card now,
+ * so the page + search rows ALSO contain the URL/query text — a
+ * bare `onNodeWithText` matches three nodes after focus. Tests here
+ * scope text lookups to the editable field
+ * (`hasSetTextAction() and hasText(…)`), the same pattern as the
+ * Batch T F8 fix in OmniboxLayoutTest.
  */
 @RunWith(RobolectricTestRunner::class)
 class BrowserEdgeStateTest {
@@ -92,11 +99,13 @@ class BrowserEdgeStateTest {
         // editing, or the cached handle is stale. After the
         // clearance the field is empty, so the input step finds it
         // by its set-text action instead of by its old text.
-        composeRule.onNodeWithText(url).performTextClearance()
+        // Scoped to the editable field: the attached suggestions
+        // card's page + search rows also contain the URL text.
+        composeRule.onNode(hasSetTextAction() and hasText(url)).performTextClearance()
         composeRule.onNode(hasSetTextAction()).performTextInput("example query")
-        composeRule.onNodeWithText("example query").assertIsDisplayed()
+        composeRule.onNode(hasSetTextAction() and hasText("example query")).assertIsDisplayed()
         rotate(state)
-        composeRule.onNodeWithText("example query").assertIsDisplayed()
+        composeRule.onNode(hasSetTextAction() and hasText("example query")).assertIsDisplayed()
     }
 
     @Test
