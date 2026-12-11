@@ -529,6 +529,15 @@ private fun DownloadSummary.toUiDownload(): Download {
         // to the row so the segment bar shows the actual parts
         // filling in parallel instead of the aggregate look.
         perPartPercents = perPartPercents,
+        // Build 14 phone verdict, Bug 1 (2026-12-11): the live
+        // resume-by-skip position rides to the row with the rate.
+        skippedBytes = skippedBytes,
+        skipTotalBytes = skipTotalBytes,
+        // Build 14 phone verdict, improvements 1+2 (2026-12-11):
+        // resume support + parallelism ride to the row so it can
+        // show "Resume: No" and the honest bar shape.
+        resumeSupported = resumeSupported,
+        isParallel = isParallel,
         // Spec 025 Batch G1 (UX-14): the row's URL (copy / redownload
         // / refresh actions).
         url = url,

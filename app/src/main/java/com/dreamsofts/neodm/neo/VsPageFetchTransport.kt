@@ -65,13 +65,19 @@ class VsPageFetchTransport(
         }
     }
 
-    private fun buildFetchScript(requestId: String, url: String): String {
+    /** Internal for tests: the script must carry `referrerPolicy: 'no-referrer'` (step 1b). */
+    internal fun buildFetchScript(requestId: String, url: String): String {
         // JSONObject.quote escapes the values for safe embedding in the
         // JS literal (no string concatenation of raw URLs into code).
         val u = JSONObject.quote(url)
         val id = JSONObject.quote(requestId)
         return "(function(){var u=$u;var id=$id;" +
-            "fetch(u,{credentials:'include',redirect:'follow'})" +
+            // referrerPolicy 'no-referrer' (build-14 phone verdict):
+            // the browser would otherwise send the top page as
+            // Referer — the same poison Referer that 403'd the
+            // direct fetch (twimg anti-hotlink). Cookies still
+            // travel (credentials:'include').
+            "fetch(u,{credentials:'include',redirect:'follow',referrerPolicy:'no-referrer'})" +
             ".then(function(r){if(!r.ok){window.VsSniffer.onPageFetchResult(id,false,'');return;}" +
             "return r.text().then(function(t){window.VsSniffer.onPageFetchResult(id,true,t);});})" +
             ".catch(function(){window.VsSniffer.onPageFetchResult(id,false,'');});})();"

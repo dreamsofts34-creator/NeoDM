@@ -885,6 +885,18 @@ class EngineImpl(
          */
         @Volatile var lastPerPartPercents: Map<Int, Float> = emptyMap(),
         /**
+         * Build 14 phone verdict, Bug 1 (2026-12-11): the last
+         * emitted resume-by-skip position for this download — how
+         * much of the durable prefix the current attempt has
+         * re-read (`lastSkippedBytes`, of `lastSkipTotalBytes` total).
+         * Merged into the summary by [observeAll] so the row can
+         * show the skip honestly. Written only by [emit], alongside
+         * the rate; a stopped worker leaves no handle, so a
+         * non-running row reads 0 / 0.
+         */
+        @Volatile var lastSkippedBytes: Long = 0,
+        @Volatile var lastSkipTotalBytes: Long = 0,
+        /**
          * Phase 2.6 (T033/T035, FR-603/FR-604): true once host-limit
          * evidence fired during this run. The completion consumer reads
          * it to suppress the +1 raise for an evidence run (SC-6.1) —
@@ -3205,6 +3217,17 @@ class EngineImpl(
                     // aggregate percent (null when the total is
                     // unknown — a stream), and the row's §26 flags.
                     perPartPercents = workers[it.id]?.lastPerPartPercents ?: emptyMap(),
+                    // Build 14 phone verdict, Bug 1 (2026-12-11):
+                    // the live skip position, from the worker handle
+                    // (0 / 0 when idle or not skipping).
+                    skippedBytes = workers[it.id]?.lastSkippedBytes ?: 0,
+                    skipTotalBytes = workers[it.id]?.lastSkipTotalBytes ?: 0,
+                    // Build 14 phone verdict, improvements 1+2
+                    // (2026-12-11): resume support is the row's
+                    // probe-time `acceptRanges`; parallelism is the
+                    // stored kind (RANGE = split, >= 2 segments).
+                    resumeSupported = it.acceptRanges,
+                    isParallel = it.transferKind == TransferKind.RANGE,
                     percent = it.totalBytes?.takeIf { total -> total > 0 }?.let { total ->
                         (it.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                     },
@@ -3412,17 +3435,24 @@ class EngineImpl(
                     }
                     else -> Unit
                 }
-                // B-7 (2026-12-08): the start check demands 2× totalBytes
-                // (file + publish copy) — the reservation must hold the
-                // same 2×, or a nearly-full phone downloads 100% and
-                // then fails at publish. The publish copy's share is
-                // released in publishStep (the .part is truncated back
-                // to totalBytes before the copy), so the copy reuses
-                // exactly the held space.
-                if (!spacePreflight.reserve(File(row.partPath), totalBytes.timesTwoSaturating())) {
-                    failRow(row, "OUT_OF_SPACE")
-                    return
-                }
+                // Build 14 phone verdict, Bug 2 (2026-12-11): the
+                // B-7 (2026-12-08) 2× reservation is GONE from the
+                // `.part` file — `reserve()` grew the part to
+                // `2 × totalBytes` on the first worker start, so
+                // `partFile.length()` read 2× the file size from the
+                // first pause on (build 14 log: partLen=2494465980
+                // for a 1247232990-byte file) and really allocated
+                // 2.5 GB for a 1.2 GB download. The final file was
+                // never corrupt (the writer is positional and publish
+                // truncates to totalBytes), but the length invariant
+                // — part length == downloaded bytes — was broken for
+                // every diagnostic and recovery path that reads it.
+                // The 2× free-space START check above stays, and the
+                // publish-time re-check (publishStep) stays: a
+                // nearly-full phone now pauses with OUT_OF_SPACE at
+                // publish instead of failing at 100% (the pinned
+                // fallback — a resume retries the publish), rather
+                // than holding 2× disk for the whole transfer.
             }
 
             // Phase 2.11 (T063, contracts §7.1–§7.3): the network gate
@@ -8061,6 +8091,15 @@ class EngineImpl(
         var lastCheckpointBytes = offset
         var progressBytes = offset
         var progressAtMs = nowMs()
+        // Build 14 phone verdict, Bug 1 (2026-12-11): skip-progress
+        // baselines — network bytes CONSUMED this attempt (skipped +
+        // written), so the skip phase can report a real throughput
+        // instead of silence. `skipProgressBytes` is attempt-relative
+        // (0 at the attempt start); `skipStartedAtMs` is set when the
+        // 200 branch arms the skip, for the skip-complete diagnostic.
+        var skipProgressBytes = 0L
+        var skipProgressAtMs = nowMs()
+        var skipStartedAtMs = 0L
         try {
             // CI-fix-30 (F09): the headers are built once — the
             // transfer and the diagnostic below read the same map, so
@@ -8219,6 +8258,13 @@ class EngineImpl(
                                 return AttemptOutcome.RestartFromZero("FILE_CHANGED")
                             }
                             skipRemaining = offset
+                            skipStartedAtMs = nowMs()
+                            // The skip clock starts here, not at the
+                            // attempt start (probe + connect took
+                            // seconds) — the first skip tick must
+                            // measure network throughput, not the
+                            // connect wait.
+                            skipProgressAtMs = nowMs()
                             healLog.logDiagnostic(
                                 "NeoDM/transfer",
                                 "Resume by skip id=$id offset=$offset status=200",
@@ -8369,6 +8415,21 @@ class EngineImpl(
                         skipRemaining -= skip
                         writeOffset = skip.toInt()
                         writeLen = read - writeOffset
+                        // Build 14 phone verdict, Bug 1 (2026-12-11):
+                        // the skip just finished on this chunk — reset
+                        // the write-progress baselines here, so the
+                        // first post-skip tick measures only real write
+                        // throughput instead of diluting it across the
+                        // whole skip duration (an 80 s skip would
+                        // otherwise report ~1 KB/s after it ended).
+                        if (skipRemaining == 0L) {
+                            progressBytes = downloaded
+                            progressAtMs = nowMs()
+                            healLog.logDiagnostic(
+                                "NeoDM/transfer",
+                                "Skip complete id=$id offset=$offset tookMs=${nowMs() - skipStartedAtMs}",
+                            )
+                        }
                     }
                     if (writeLen > 0) {
                         try {
@@ -8407,6 +8468,38 @@ class EngineImpl(
                             )
                             progressBytes = downloaded
                             progressAtMs = now
+                        }
+                    }
+                    // Build 14 phone verdict, Bug 1 (2026-12-11): the
+                    // skip phase used to emit NOTHING — `downloaded`
+                    // never moved while the prefix was re-read, so the
+                    // row sat frozen at 0.0 MB/s while data flowed and
+                    // the owner kept pausing a healthy download (the
+                    // skip treadmill: every pause restarts the skip
+                    // from byte 0). While the skip runs, emit on the
+                    // same tick interval with the real network
+                    // throughput (consumed bytes — skipped + written)
+                    // and the skip position, so the row shows
+                    // "Resuming…" with live numbers instead of looking
+                    // dead. `downloaded` is NOT inflated: the bar
+                    // stays at the durable bytes, which are the truth.
+                    if (skipRemaining > 0) {
+                        val now = nowMs()
+                        if (now - skipProgressAtMs >= deviceProfile.progressTickIntervalMs) {
+                            val consumed = (offset - skipRemaining) + (downloaded - offset)
+                            val elapsed = (now - skipProgressAtMs).coerceAtLeast(1)
+                            val bps = (consumed - skipProgressBytes) * 1_000 / elapsed
+                            emit(
+                                id,
+                                DownloadEvent.Progress(
+                                    downloaded, row.totalBytes, bps,
+                                    perPartPercents = singleStreamPercents(downloaded, row.totalBytes),
+                                    skippedBytes = offset - skipRemaining,
+                                    skipTotalBytes = offset,
+                                ),
+                            )
+                            skipProgressBytes = consumed
+                            skipProgressAtMs = now
                         }
                     }
                 }
@@ -9181,17 +9274,18 @@ class EngineImpl(
             is ConflictResolver.Decision.Overwrite -> conflictDecision.fileName
             is ConflictResolver.Decision.Skip -> current.fileName // unreachable (returned above)
         }
-        // B-7 (2026-12-08): the publish copy needs its own free space.
-        // The start reserve holds 2× totalBytes on the .part file;
-        // release the publish copy's share first — truncate a
-        // single-leg .part back to totalBytes (the publisher copies
-        // only the first totalBytes bytes, so the trailing sparse
-        // region is never published) — so the copy reuses exactly
-        // the held space. A remuxed A/V part is never truncated
-        // (the muxed file legitimately exceeds totalBytes). Then
-        // re-check: when another app ate the space mid-transfer,
-        // PAUSE with OUT_OF_SPACE (a resume retries the publish)
-        // instead of failing the download at 100%.
+        // Build 14 phone verdict, Bug 2 (2026-12-11): the B-7 start
+        // reserve is gone, but a `.part` can still be LONGER than
+        // totalBytes — a part written by build 14 (whose reserve grew
+        // it to 2× total) survives an app upgrade, and the publisher
+        // copies only the first totalBytes bytes (T044), so the
+        // trailing sparse region is never published. Truncate a
+        // single-leg over-long `.part` back to totalBytes here anyway,
+        // so the file on disk is exactly the download. A remuxed A/V
+        // part is never truncated (the muxed file legitimately exceeds
+        // totalBytes). Then re-check: when another app ate the space
+        // mid-transfer, PAUSE with OUT_OF_SPACE (a resume retries
+        // the publish) instead of failing the download at 100%.
         val totalForPublish = current.totalBytes
         if (current.audioUri == null && totalForPublish != null &&
             partFile.length() > totalForPublish
@@ -9669,6 +9763,12 @@ class EngineImpl(
         if (event is DownloadEvent.Progress) {
             workers[id]?.lastBytesPerSecond = event.bytesPerSecond
             workers[id]?.lastPerPartPercents = event.perPartPercents
+            // Build 14 phone verdict, Bug 1 (2026-12-11): the skip
+            // position rides the same choke point — a normal tick
+            // carries 0 / 0 and clears a finished skip, so a stale
+            // "Resuming…" can never linger past the skip.
+            workers[id]?.lastSkippedBytes = event.skippedBytes
+            workers[id]?.lastSkipTotalBytes = event.skipTotalBytes
             // Spec 025 gap-fix (2026-12-03, P0): a Progress emit must
             // NEVER suspend a worker — `tryEmit` returns immediately
             // (dropping the stalest buffered event when full) instead of

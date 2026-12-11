@@ -1,20 +1,20 @@
 package com.dreamsofts.neodm.engine
 
-import android.content.Context
-import android.os.storage.StorageManager
 import java.io.File
-import java.io.RandomAccessFile
 
 /**
- * Free-space preflight + reservation (T030, FR-018, research Decision 10).
+ * Free-space preflight (T030, FR-018, research Decision 10).
  *
  * Before writing, the engine runs [check]: required = file size + publish
  * copy (≈ 2× the file) when the size is known; unknown-length downloads
  * skip the size-based preflight (the size cannot be computed) and a
  * disk-full mid-download pauses with `OUT_OF_SPACE` instead of failing.
- * [reserve] then allocates the space with
- * `StorageManager.allocateBytes` on the open `.part` file (allocation,
- * not merely sparse `setLength`).
+ * There is deliberately NO on-disk reservation: the B-7 (2026-12-08)
+ * 2× `reserve()` grew the `.part` file itself to 2× the file size, so
+ * `partFile.length()` read 2× totalBytes from the first pause on
+ * (build 14 phone verdict, Bug 2) — the part length must equal the
+ * downloaded bytes. The publish-time re-check in publishStep is the
+ * backstop for space vanishing mid-transfer.
  *
  * "Disk-full" here means local device ENOSPC only — it is distinct from a
  * server 507 Insufficient Storage response, which is a never-retry FAILED
@@ -29,8 +29,6 @@ sealed interface PreflightResult {
 
 interface SpacePreflight {
     fun check(partDir: File, totalBytes: Long?): PreflightResult
-    /** Reserves [bytes] for [partFile]; false when allocation is not possible. */
-    fun reserve(partFile: File, bytes: Long): Boolean
     /**
      * Phase 2.12 (T091, contracts §8.7): free bytes under [partDir],
      * for the disk-full auto-resume margin check. A plain read of the
@@ -39,10 +37,8 @@ interface SpacePreflight {
     fun availableBytes(partDir: File): Long
 }
 
-/** Android implementation: `StatFs` + `StorageManager.allocateBytes`. */
-class AndroidSpacePreflight(
-    private val context: Context,
-) : SpacePreflight {
+/** Android implementation: `StatFs` free-space reads only. */
+class AndroidSpacePreflight : SpacePreflight {
 
     override fun check(partDir: File, totalBytes: Long?): PreflightResult {
         if (totalBytes == null) return PreflightResult.UnknownLength
@@ -70,39 +66,6 @@ class AndroidSpacePreflight(
             android.os.StatFs(partDir.path).availableBytes
         } catch (_: IllegalArgumentException) {
             null
-        }
-    }
-
-    override fun reserve(partFile: File, bytes: Long): Boolean {
-        if (bytes <= 0) return true
-        val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
-            ?: return fallbackReserve(partFile, bytes)
-        return try {
-            RandomAccessFile(partFile, "rw").use { raf ->
-                val fd = raf.fd
-                if (storageManager.isAllocationSupported(fd)) {
-                    try {
-                        storageManager.allocateBytes(fd, bytes)
-                    } catch (_: java.io.IOException) {
-                        return false
-                    }
-                } else {
-                    raf.setLength(bytes)
-                }
-                true
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    /** Weaker fallback where allocation is unsupported: sparse `setLength` + the StatFs preflight. */
-    private fun fallbackReserve(partFile: File, bytes: Long): Boolean {
-        return try {
-            RandomAccessFile(partFile, "rw").use { it.setLength(bytes) }
-            true
-        } catch (_: Exception) {
-            false
         }
     }
 

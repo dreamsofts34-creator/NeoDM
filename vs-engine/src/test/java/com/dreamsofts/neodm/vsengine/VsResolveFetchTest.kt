@@ -210,6 +210,146 @@ class VsResolveFetchTest {
     }
 
     @Test
+    fun `HLS playlist 403s with the page Referer, resolves on retry without it`() = runBlocking {
+        val transport = VsFakeTransport()
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720
+            https://cdn.example.org/hls/720p.m3u8
+        """.trimIndent()
+        // Anti-hotlink host (build-14 phone verdict: twimg): 403 when
+        // a Referer is present, 200 otherwise — the exact niazitv
+        // failure, where the resolver sent the page URL as Referer
+        // and 403'd 3x with no retry.
+        transport.respond("https://cdn.example.org/hls/master.m3u8") { request ->
+            if (request.header("Referer").isNullOrBlank()) {
+                transport.okResponse(request, master, "application/vnd.apple.mpegurl")
+            } else {
+                transport.errorResponse(request, 403, "forbidden")
+            }
+        }
+        transport.text("https://cdn.example.org/hls/720p.m3u8", mediaPlaylist, "application/vnd.apple.mpegurl")
+
+        val resolved = resolver(transport).resolve(
+            stream("https://cdn.example.org/hls/master.m3u8") {
+                copy(referer = pageUrl, cookie = "session=abc")
+            },
+        ).getOrThrow()
+
+        assertEquals(2, resolved.segments.size)
+        // Exactly one 403 + one 200 on the master: the first attempt
+        // carried the poison Referer, the retry carried none.
+        assertEquals(2, transport.requestCount("https://cdn.example.org/hls/master.m3u8"))
+        assertFalse(
+            transport.lastHeaders("https://cdn.example.org/hls/master.m3u8").containsKey("Referer"),
+        )
+        assertFalse(
+            transport.lastHeaders("https://cdn.example.org/hls/master.m3u8").containsKey("Cookie"),
+        )
+    }
+
+    @Test
+    fun `HLS resolve still fails honestly when the retry also 403s`() = runBlocking {
+        val transport = VsFakeTransport()
+        // Unconditional 403: the retry must not mask the original
+        // failure, and the error must name the status + host.
+        // (The error is registered for the exact requested URL,
+        // query included — the fake matches URLs exactly.)
+        transport.errorStatus("https://cdn.example.org/hls/master.m3u8?token=secret123", 403)
+
+        val result = resolver(transport).resolve(
+            stream("https://cdn.example.org/hls/master.m3u8?token=secret123") {
+                copy(referer = pageUrl)
+            },
+        )
+
+        assertTrue(result.isFailure)
+        val message = result.exceptionOrNull()?.message.orEmpty()
+        assertTrue("expected HTTP 403 in: $message", message.contains("HTTP 403"))
+        assertTrue("expected the host in: $message", message.contains("cdn.example.org"))
+        assertFalse("the session token must never leak into the log: $message", message.contains("secret123"))
+        // First attempt + one retry, no more. The fake keys request
+        // counts by the EXACT requested URL (query included) — the
+        // resolver requests the token URL, so that is what is counted.
+        assertEquals(2, transport.requestCount("https://cdn.example.org/hls/master.m3u8?token=secret123"))
+    }
+
+    @Test
+    fun `fMP4 init segment is not listed as a DIRECT download`() = runBlocking {
+        val transport = VsFakeTransport()
+        // Twitter's #EXT-X-MAP init segment (build-14 phone verdict):
+        // 838 bytes, ftyp + moov (mvex) and NO mdat/moof — zero
+        // media samples. The probe used to list it as a DIRECT MP4
+        // and the engine "downloaded" an unplayable file.
+        transport.bytes(
+            "https://video.twimg.com/amplify_video/1/vid/avc1/0/0/480x270/init.mp4",
+            fakeInitSegmentBytes(838),
+            "video/mp4",
+        )
+
+        val sniffer = VsSnifferEngine(transport.client())
+        val streams = sniffer.probeUrl(
+            url = "https://video.twimg.com/amplify_video/1/vid/avc1/0/0/480x270/init.mp4",
+            pageTitle = "Test Video",
+            pageUrl = pageUrl,
+            userAgent = tabUa,
+            isHighConfidence = true,
+        )
+
+        assertTrue("an init segment must never be offered as a download", streams.isEmpty())
+    }
+
+    @Test
+    fun `real small MP4 with media data is still listed`() = runBlocking {
+        val transport = VsFakeTransport()
+        // Same size class, but a real file: ftyp + mdat, no mvex —
+        // the init-segment guard must not eat real media.
+        transport.bytes(
+            "https://cdn.example.org/video/clip.mp4",
+            fakeMp4WithMediaBytes(500),
+            "video/mp4",
+        )
+
+        val sniffer = VsSnifferEngine(transport.client())
+        val streams = sniffer.probeUrl(
+            url = "https://cdn.example.org/video/clip.mp4",
+            pageTitle = "Test Video",
+            pageUrl = pageUrl,
+            userAgent = tabUa,
+            isHighConfidence = true,
+        )
+
+        assertEquals(1, streams.size)
+        assertEquals(VsFormat.MP4, streams[0].format)
+    }
+
+    /** ftyp + moov(mvex), no mdat/moof — the shape of an fMP4 init segment. */
+    private fun fakeInitSegmentBytes(size: Int): ByteArray {
+        val bytes = ByteArray(size)
+        // ftyp box at offset 0: size(4) + "ftyp" + brand "isom".
+        bytes[4] = 'f'.code.toByte(); bytes[5] = 't'.code.toByte()
+        bytes[6] = 'y'.code.toByte(); bytes[7] = 'p'.code.toByte()
+        bytes[8] = 'i'.code.toByte(); bytes[9] = 's'.code.toByte()
+        bytes[10] = 'o'.code.toByte(); bytes[11] = 'm'.code.toByte()
+        // moov box with an mvex box inside (offset 32).
+        bytes[32] = 'm'.code.toByte(); bytes[33] = 'v'.code.toByte()
+        bytes[34] = 'e'.code.toByte(); bytes[35] = 'x'.code.toByte()
+        return bytes
+    }
+
+    /** ftyp + mdat, no mvex — a real (if tiny) MP4 with media data. */
+    private fun fakeMp4WithMediaBytes(size: Int): ByteArray {
+        val bytes = ByteArray(size)
+        bytes[4] = 'f'.code.toByte(); bytes[5] = 't'.code.toByte()
+        bytes[6] = 'y'.code.toByte(); bytes[7] = 'p'.code.toByte()
+        bytes[8] = 'i'.code.toByte(); bytes[9] = 's'.code.toByte()
+        bytes[10] = 'o'.code.toByte(); bytes[11] = 'm'.code.toByte()
+        bytes[32] = 'm'.code.toByte(); bytes[33] = 'd'.code.toByte()
+        bytes[34] = 'a'.code.toByte(); bytes[35] = 't'.code.toByte()
+        return bytes
+    }
+
+    @Test
     fun `DOM-reported streams carry the page referer and UA`() = runBlocking {
         val transport = VsFakeTransport()
         val masterBody = """

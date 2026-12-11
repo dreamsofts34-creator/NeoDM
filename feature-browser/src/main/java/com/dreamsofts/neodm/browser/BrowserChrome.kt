@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -127,6 +128,29 @@ data class SiteSettings(
     val allowOpenExternalApp: Boolean = true,
     /** 1DM `askOpenTab`: ask before this site opens a new tab (Batch H §15). Default false — no confirm. */
     val askOpenTab: Boolean = false,
+    // ---- Spec 025 VS compat batch (§21 capture/sniffer, 2026-12-11) ----
+    // The Room columns + DataStore keys for these already exist
+    // (Batch F §5 rows 22–24 wrote them; they were unread since
+    // the sniffer that read them was removed 2026-12-08). This
+    // batch wires them to the VS Engine. All eight are mapped in
+    // BOTH stores (Room + DataStore) — a partial mapping would
+    // wipe the unmapped columns on every write.
+    /** 1DM `captureResources`: video capture for this site. Default ON (1DM's `m9076` default captures). */
+    val captureResources: Boolean = true,
+    /** 1DM `cacheIFrameUrlsEnabled`: iframe URLs are cached for referer upgrades. Default ON. */
+    val cacheIFrameUrls: Boolean = true,
+    /** 1DM `getAdditionalContentTypesInSniffer`: comma-separated extra content types (`!type` excludes). */
+    val additionalContentTypes: String = "",
+    /** 1DM `getAdditionalFileExtensionsInSniffer`: comma-separated extra file extensions (`!ext` excludes). */
+    val additionalFileExtensions: String = "",
+    /** 1DM `getAdditionalFileTypeAndContentTypeInSnifferStr`: the combined string, stored as-is. */
+    val additionalFileTypeAndContentType: String = "",
+    /** 1DM `getAdditionalResourceSniffing`: the site's additional lists apply (mode 2). Default OFF. */
+    val additionalResourceSniffing: Boolean = false,
+    /** 1DM `getAdditionalResourceContentTypes`: extra resource content types. Stored; no consumer yet (the resource list does not exist — the Grabber stays removed). */
+    val additionalResourceContentTypes: String = "",
+    /** 1DM `getAdditionalResourceExtensions`: extra resource extensions. Stored; no consumer yet (see above). */
+    val additionalResourceExtensions: String = "",
 )
 
 /**
@@ -165,6 +189,17 @@ class RoomSiteSettingsStore(private val dao: SiteSettingsDao) : SiteSettingsStor
             blockWebRTCLeak = row.blockWebRTCLeak,
             ignoreSSLErrors = row.ignoreSSLErrors,
             httpsEverywhere = row.httpsEverywhere,
+            // VS compat batch (§21 capture/sniffer): the columns
+            // already exist (Batch F); map them or a write would
+            // wipe them.
+            captureResources = row.captureResources,
+            cacheIFrameUrls = row.cacheIFrameUrls,
+            additionalContentTypes = row.additionalContentTypes,
+            additionalFileExtensions = row.additionalFileExtensions,
+            additionalFileTypeAndContentType = row.additionalFileTypeAndContentType,
+            additionalResourceSniffing = row.additionalResourceSniffing,
+            additionalResourceContentTypes = row.additionalResourceContentTypes,
+            additionalResourceExtensions = row.additionalResourceExtensions,
         )
     }
 
@@ -189,6 +224,14 @@ class RoomSiteSettingsStore(private val dao: SiteSettingsDao) : SiteSettingsStor
                 blockWebRTCLeak = settings.blockWebRTCLeak,
                 ignoreSSLErrors = settings.ignoreSSLErrors,
                 httpsEverywhere = settings.httpsEverywhere,
+                captureResources = settings.captureResources,
+                cacheIFrameUrls = settings.cacheIFrameUrls,
+                additionalContentTypes = settings.additionalContentTypes,
+                additionalFileExtensions = settings.additionalFileExtensions,
+                additionalFileTypeAndContentType = settings.additionalFileTypeAndContentType,
+                additionalResourceSniffing = settings.additionalResourceSniffing,
+                additionalResourceContentTypes = settings.additionalResourceContentTypes,
+                additionalResourceExtensions = settings.additionalResourceExtensions,
             ),
         )
     }
@@ -320,6 +363,47 @@ fun SiteSettingsControls(
                 onCheckedChange = { onSettingsChanged(settings.copy(adBlockerOff = it)) },
             )
         }
+        // VS compat batch (§21 capture/sniffer): video capture for
+        // this site, the iframe-URL cache, and the additional
+        // sniffing lists. Minimal copy, same pattern as the rows
+        // above; the lists are comma-separated values.
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(text = "Video capture", color = TokenInk, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Switch(
+                checked = settings.captureResources,
+                onCheckedChange = { onSettingsChanged(settings.copy(captureResources = it)) },
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(text = "Cache iframe URLs", color = TokenInk, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Switch(
+                checked = settings.cacheIFrameUrls,
+                onCheckedChange = { onSettingsChanged(settings.copy(cacheIFrameUrls = it)) },
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(text = "Additional resource sniffing", color = TokenInk, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Switch(
+                checked = settings.additionalResourceSniffing,
+                onCheckedChange = { onSettingsChanged(settings.copy(additionalResourceSniffing = it)) },
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = settings.additionalFileExtensions,
+            onValueChange = { onSettingsChanged(settings.copy(additionalFileExtensions = it)) },
+            label = { Text(text = "Additional file extensions", color = TokenMute, fontSize = 14.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = settings.additionalContentTypes,
+            onValueChange = { onSettingsChanged(settings.copy(additionalContentTypes = it)) },
+            label = { Text(text = "Additional content types", color = TokenMute, fontSize = 14.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Spacer(modifier = Modifier.height(12.dp))
         Button(
             onClick = { onSettingsChanged(SiteSettings()) },

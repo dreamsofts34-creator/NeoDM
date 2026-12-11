@@ -76,7 +76,7 @@ class BrowserChromeUiTest {
         )
         state.setCurrentTab("10", null)
         // Session history (the omnibox ranks from it) + the persisted
-        // history (the Discover feed reads it). harryflix and Second
+        // history (the Most Visited tiles read it). harryflix and Second
         // page share the example.com host (one Most Visited tile);
         // Wikipedia is the second distinct host.
         state.recordVisit("https://example.com/harryflix", "harryflix")
@@ -87,18 +87,20 @@ class BrowserChromeUiTest {
     }
 
     @Test
-    fun `NTP is Chrome-like - fakebox, Incognito chip, history-derived Most Visited tiles, no logo or fixed shortcuts (Lane G4)`() {
+    fun `NTP is Chrome-like - wordmark, fakebox below it, Incognito chip, history-derived Most Visited tiles, no Discover (NTP redesign)`() {
         val state = ntpState()
         composeRule.setContent { BrowserScreen(state) }
 
-        // The toolbar IS the omnibox: the fakebox pill (engine mark +
-        // "Search Google or type URL" + mic + Lens) — no logo, no
-        // hero search bar.
+        // The "NeoDM" wordmark where the Google doodle was, and the
+        // fakebox pill directly below it ("Search Google or type URL"
+        // + mic, no scan/Lens icon) — no hero search bar, no logo
+        // image, no Google "G" mark.
+        composeRule.onNodeWithText("NeoDM").assertIsDisplayed()
         composeRule.onNodeWithText("Search Google or type URL").assertIsDisplayed()
-        composeRule.onNodeWithText("NeoDM").assertDoesNotExist()
+        composeRule.onNodeWithText("G").assertDoesNotExist()
         composeRule.onNodeWithText("Browser & download manager").assertDoesNotExist()
         composeRule.onNodeWithText("Search or enter URL").assertDoesNotExist()
-        // Chrome 141 one-tap Incognito chip below the toolbar.
+        // Chrome 141 one-tap Incognito chip below the fakebox.
         composeRule.onNodeWithText("Incognito").assertIsDisplayed()
         // Most Visited tiles come from real history — one per host:
         // Wikipedia + Second page (example.com); harryflix is the
@@ -111,8 +113,8 @@ class BrowserChromeUiTest {
         composeRule.onNodeWithText("GitHub").assertDoesNotExist()
         composeRule.onNodeWithText("Downloads").assertDoesNotExist()
         composeRule.onNodeWithText("Add").assertDoesNotExist()
-        // No Discover feed yet (nothing loaded — the feed hides until
-        // real articles resolve); no "AI Mode", no "Page grabber".
+        // No Discover feed at all (removed entirely, NTP redesign) —
+        // no "AI Mode", no "Page grabber".
         composeRule.onNodeWithText("Discover").assertDoesNotExist()
         composeRule.onNodeWithText("AI Mode").assertDoesNotExist()
         composeRule.onNodeWithText("Page grabber").assertDoesNotExist()
@@ -265,7 +267,7 @@ class BrowserChromeUiTest {
         composeRule.onNodeWithContentDescription("Incognito").assertIsDisplayed()
         // The toolbar's tab count is the Ghost while incognito.
         composeRule.onNodeWithContentDescription("Incognito tab").assertIsDisplayed()
-        // No pills, no shortcuts, no Discover feed on the incognito NTP.
+        // No pills, no shortcuts on the incognito NTP.
         composeRule.onNodeWithText("AI Mode").assertDoesNotExist()
         composeRule.onNodeWithText("harryflix").assertDoesNotExist()
     }

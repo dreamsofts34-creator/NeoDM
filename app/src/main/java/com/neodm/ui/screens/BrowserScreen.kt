@@ -14,6 +14,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -39,25 +41,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.neodm.ui.components.*
 import com.neodm.ui.model.CloudflareIssueInfo
-import com.neodm.ui.model.DiscoverArticle
 import com.neodm.ui.model.HideElementConfirmInfo
 import com.neodm.ui.model.NavTab
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.theme.ChromeTheme
 import com.neodm.ui.theme.Neo
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.neodm.ui.theme.NeoFonts
 
 /**
  * THE browser screen (spec 016, §3 — one persistent screen, the 1DM
@@ -133,7 +138,7 @@ private fun BrowserScreenChrome(
         // the WHOLE screen (Chrome on a phone) — the bar + the
         // suggestion list only. The normal toolbar, progress, download
         // row and content are not composed while it is open, so the
-        // tab/menu buttons, the NTP tiles/Discover and the WebView
+        // tab/menu buttons, the NTP tiles and the WebView
         // are genuinely gone, not just covered. The switch fades
         // (150/100 ms, the menu timing); closing restores the normal
         // screen exactly. The bottom nav lives in NeoDmApp, outside
@@ -287,27 +292,44 @@ private fun BrowserScreenChrome(
 }
 
 /**
- * The NTP toolbar (Lane G4 — Chrome's new-tab toolbar): the fakebox
- * omnibox pill (engine mark + "Search <Engine> or type URL" + mic +
- * Lens) + the tab-count square + the overflow menu. The fakebox is
- * a display pill, not a field — tapping it opens the fullscreen
- * omnibox ([NeoState.omniboxOpen], Chrome's zero-suggest screen:
- * the bar + the suggestion list only, no toolbar buttons, no NTP
- * content below). No Back arrow, no Home, no bottom nav — system
- * back (Chrome's NTP).
+ * The NTP top bar (NTP redesign, owner 2026-12-11): Chrome's
+ * new-tab top — Home on the left, the profile avatar + the
+ * tab-count square + the overflow menu on the right. The omnibox
+ * is NOT here any more: it sits below the "NeoDM" wordmark in
+ * the home content ([BrowserHomeContent]), where the owner put it.
+ * No Back arrow, no bottom nav — system back (Chrome's NTP).
+ *
+ * The profile avatar is the app's own "N" mark (NeoDM has no
+ * accounts, so there is no user photo to show and no sign-in to
+ * open). Tapping it opens Settings — the app-management surface.
  */
 @Composable
 private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
     // The incognito NTP stays dark (spec 021 A-08) — the toolbar
     // matches the dark panel, not the light page background.
-    val toolbarBg = if (incognito) Neo.colors.panel else Neo.colors.bg
+    val c = Neo.colors
+    val toolbarBg = if (incognito) c.panel else c.bg
     Row(
         Modifier.fillMaxWidth().background(toolbarBg).statusBarsPadding()
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        NtpFakebox(state, onTap = { state.omniboxOpen = true }, modifier = Modifier.weight(1f))
+        IconBtn(NeoIcon.Home, "Home", onClick = { state.goHome() })
+        Spacer(Modifier.weight(1f))
+        // Chrome's profile avatar — the "N" mark in the primary
+        // circle (see the KDoc above for why it is not a photo).
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).background(c.pri)
+                .semantics { contentDescription = "Profile" }
+                .clickable { state.go(NavTab.Settings) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "N", color = Color.White, fontSize = 16.sp,
+                fontWeight = FontWeight.ExtraBold, maxLines = 1,
+            )
+        }
         TabCountButton(state)
         IconBtn(NeoIcon.Dots, "Browser menu", onClick = { state.menuOpen = true })
     }
@@ -316,7 +338,7 @@ private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
 /**
  * The fullscreen omnibox (Chrome on a phone): the whole screen
  * switches to it when the bar is tapped — the omnibox row on top
- * ("+" new-tab button, the focused field, Lens on the NTP) and
+ * ("+" new-tab button, the focused field) and
  * below it only the full-width, scrollable suggestion list. No
  * tab-count button, no menu, no share, no NTP content, no WebView
  * below — the normal screen is not composed while this is open
@@ -366,28 +388,38 @@ private fun FullscreenOmnibox(state: NeoState) {
 }
 
 /**
- * The NTP fakebox (Lane G4 — Chrome's new-tab omnibox): the
- * search-engine mark + "Search <Engine> or type URL" + mic + Lens,
+ * The NTP fakebox (Lane G4 — Chrome's new-tab omnibox; NTP
+ * redesign 2026-12-11: it now sits BELOW the "NeoDM" wordmark in
+ * the home content, where the owner put it, instead of in the top
+ * row): the search mark + "Search <Engine> or type URL" + mic,
  * in the Chrome omnibox tone. It is a display pill — tapping it
- * opens the real omnibox, focused. Mic opens voice search; Lens
- * opens the QR scanner (the omnibox's own scan action).
+ * opens the real omnibox, focused. Mic opens voice search. No
+ * scan/Lens icon (the QR scanner was removed 2026-12-11).
+ * The mark is a magnifier for Google — the "G" text is a Google
+ * look-alike and is gone; other engines keep their initial.
+ * Pressing the pill scales it to 98% (press feedback).
  */
 @Composable
 private fun NtpFakebox(state: NeoState, onTap: () -> Unit, modifier: Modifier = Modifier) {
     val c = Neo.colors
     val isGoogle = state.searchEngineId.equals("google", ignoreCase = true)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.98f else 1f,
+        animationSpec = tween(120), label = "fakebox-press",
+    )
     Row(
-        modifier.height(46.dp).clip(RoundedCornerShape(999.dp)).background(c.tone)
-            .clickable(onClick = onTap)
+        modifier.height(46.dp)
+            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+            .clip(RoundedCornerShape(999.dp)).background(c.tone)
+            .clickable(interactionSource = interactionSource, onClick = onTap)
             .padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (isGoogle) {
-            Text(
-                "G", color = c.ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-            )
+            Ico(NeoIcon.Search, size = 22.dp, tint = c.mute, description = null)
         } else {
             Box(
                 Modifier.size(32.dp).background(c.pri, CircleShape),
@@ -406,7 +438,6 @@ private fun NtpFakebox(state: NeoState, onTap: () -> Unit, modifier: Modifier = 
             modifier = Modifier.weight(1f),
         )
         IconBtn(NeoIcon.Mic, "Voice search", onClick = { state.requestVoiceSearch() }, tint = c.mute)
-        IconBtn(NeoIcon.Scan, "Scan QR code", onClick = { state.qrScannerOpen = true }, tint = c.mute)
     }
 }
 
@@ -497,24 +528,28 @@ private fun TabCountButton(state: NeoState) {
 }
 
 /**
- * The home content (Lane G4 — Chrome's NTP): the one-tap Incognito
- * chip below the toolbar, the history-derived Most Visited tiles
- * (horizontally scrollable, long-press to remove), and the real
- * Discover feed — nothing else. No logo, no hero search bar (the
- * toolbar above IS the omnibox), no fixed shortcuts. The incognito
- * NTP below is unchanged in shape (Ghost + text) but has no hero
- * omnibox either — the toolbar is the omnibox there too.
+ * The home content (Lane G4 — Chrome's NTP; NTP redesign, owner
+ * 2026-12-11): the "NeoDM" wordmark where Google's doodle was,
+ * the omnibox fakebox directly below it, the one-tap Incognito
+ * chip, and the history-derived Most Visited tiles (horizontally
+ * scrollable, long-press to remove) — nothing else. The Discover
+ * / news section is REMOVED entirely (owner order): no feed, no
+ * heading, no toggle. No logo image, no fixed shortcuts. The
+ * incognito NTP below is unchanged in shape (Ghost + text) but
+ * has no hero omnibox either — the toolbar is the omnibox there
+ * too. Both variants enter with the NTP animation (fade + 4dp
+ * rise over 220 ms, [ntpEnter]).
  */
 @Composable
 private fun BrowserHomeContent(state: NeoState, incognito: Boolean = false) {
     val c = Neo.colors
     // The incognito NTP (spec 021 A-08): Chrome's dark variant — the
     // Ghost, "You've gone Incognito", one line of explanation. No
-    // shortcuts, no Discover feed: both are history-derived, and
-    // history must not leak into an incognito tab (A-02).
+    // shortcuts: they are history-derived, and history must not leak
+    // into an incognito tab (A-02).
     if (incognito) {
         Column(
-            Modifier.fillMaxSize().background(c.panel)
+            Modifier.fillMaxSize().background(c.panel).ntpEnter()
                 .verticalScroll(rememberScrollState())
                 .padding(start = 24.dp, end = 24.dp, top = 48.dp, bottom = 30.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -538,11 +573,18 @@ private fun BrowserHomeContent(state: NeoState, incognito: Boolean = false) {
     var customizeOpen by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(c.bg)) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 30.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).ntpEnter()
+                .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 30.dp),
         ) {
+            // The wordmark, centered, where the Google doodle was.
+            NeoDmWordmark(modifier = Modifier.align(Alignment.CenterHorizontally))
+            // The omnibox, directly below the branding (owner order).
+            NtpFakebox(
+                state, onTap = { state.omniboxOpen = true },
+                modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+            )
             // Chrome 141 one-tap Incognito chip below the address bar.
-            IncognitoChip(state)
+            IncognitoChip(state, modifier = Modifier.padding(top = 20.dp))
             // Most Visited tiles — history-derived, horizontally
             // scrollable, long-press to remove (Chrome's NTP).
             if (state.mostVisitedEnabled) {
@@ -553,15 +595,6 @@ private fun BrowserHomeContent(state: NeoState, incognito: Boolean = false) {
                         modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
                     )
                 }
-            }
-            // Discover — real news (Google News RSS), never sample
-            // headlines. The section hides while loading and on any
-            // failure, like Chrome with the feed off.
-            if (state.discoverFeedEnabled) {
-                DiscoverSection(
-                    state, onCustomize = { customizeOpen = true },
-                    modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
-                )
             }
         }
         // "Customize Chrome" — the floating pill bottom-right
@@ -584,6 +617,50 @@ private fun BrowserHomeContent(state: NeoState, incognito: Boolean = false) {
         if (customizeOpen) {
             CustomizeChromeSheet(state, onDismiss = { customizeOpen = false })
         }
+    }
+}
+
+/**
+ * The "NeoDM" wordmark (NTP redesign, owner 2026-12-11): a TEXT
+ * wordmark where the Google doodle was — "Neo" in ink, "DM" in
+ * the primary accent, Geist ExtraBold 56sp with the design doc's
+ * tight tracking (logo 56sp / 800 / −3.4, docs/UI-DESIGN.md).
+ * Never a drawn logo and never a Google-like "G".
+ */
+@Composable
+private fun NeoDmWordmark(modifier: Modifier = Modifier) {
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = Neo.colors.ink)) { append("Neo") }
+            withStyle(SpanStyle(color = Neo.colors.pri)) { append("DM") }
+        },
+        fontFamily = NeoFonts.Sans,
+        fontSize = 56.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-3.4).sp,
+        maxLines = 1,
+        modifier = modifier,
+    )
+}
+
+/**
+ * The NTP enter animation (NTP redesign, owner 2026-12-11):
+ * fade + 4dp rise over 220 ms (the design doc's screen-enter:
+ * 0.22s ease, translateY 4dp + fade). Runs once per composition
+ * — the content is always composed, only its alpha/offset
+ * animate, so tests and TalkBack see the nodes immediately.
+ */
+@Composable
+private fun Modifier.ntpEnter(): Modifier {
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val progress by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(220), label = "ntp-enter",
+    )
+    return this.graphicsLayer {
+        alpha = progress
+        translationY = (1f - progress) * 4.dp.toPx()
     }
 }
 
@@ -634,9 +711,17 @@ internal fun MostVisitedTilesRow(
 private fun MostVisitedTile(state: NeoState, tile: NeoState.MostVisitedTile) {
     LaunchedEffect(tile.url) { state.requestUrlFavicon(tile.url, tile.title) }
     val favicon = state.urlFavicons[tile.url]
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = tween(120), label = "tile-press",
+    )
     Column(
         Modifier.width(78.dp).clip(RoundedCornerShape(16.dp))
+            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
             .combinedClickable(
+                interactionSource = interactionSource,
                 onClick = { state.openUrl(tile.url) },
                 onLongClick = {
                     state.removeMostVisitedTile(tile.host)
@@ -672,116 +757,11 @@ private fun MostVisitedTile(state: NeoState, tile: NeoState.MostVisitedTile) {
 }
 
 /**
- * The Discover feed section (Lane G4 — Chrome's NTP Discover):
- * "Discover" heading + the ⋮ that opens Customize Chrome, then one
- * card per real article. Loads once when the NTP shows (history
- * must be loaded first). While loading, or on any failure, the
- * section hides entirely — never a spinner card, never sample
- * headlines.
- */
-@Composable
-private fun DiscoverSection(
-    state: NeoState,
-    onCustomize: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = Neo.colors
-    LaunchedEffect(state.historyLoaded, state.discoverFeedEnabled) {
-        if (state.discoverFeedEnabled && state.historyLoaded) state.loadDiscoverFeed()
-    }
-    if (!state.discoverLoaded || state.discoverArticles.isEmpty()) return
-    Column(modifier) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Discover", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            IconBtn(NeoIcon.Dots, "Customize Discover", onClick = onCustomize, tint = c.mute)
-        }
-        Spacer(Modifier.height(10.dp))
-        for (article in state.discoverArticles) {
-            DiscoverCard(article, state)
-            Spacer(Modifier.height(10.dp))
-        }
-    }
-}
-
-/**
- * One Discover card (preview: 18dp radius): the source favicon in
- * a round tile, the title (two lines), and "Source · 2h ago".
- * No thumbnail — :app has no image loader, and a fake gradient
- * thumb would be mock content. Tap opens the article.
- */
-@Composable
-private fun DiscoverCard(article: DiscoverArticle, state: NeoState) {
-    val c = Neo.colors
-    LaunchedEffect(article.sourceUrl) {
-        if (article.sourceUrl.isNotBlank()) state.requestUrlFavicon(article.sourceUrl, article.source)
-    }
-    val favicon = state.urlFavicons[article.sourceUrl]
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.card)
-            .clickable { state.openUrl(article.url) }
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            Modifier.size(40.dp).clip(CircleShape).background(c.tone),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (favicon != null) {
-                Image(
-                    favicon, contentDescription = null,
-                    modifier = Modifier.size(40.dp).clip(CircleShape),
-                )
-            } else {
-                Text(
-                    article.source.take(1).uppercase(), color = c.ink, fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                article.title, color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp,
-            )
-            Text(
-                buildString {
-                    if (article.source.isNotBlank()) append(article.source)
-                    val rel = relativeTime(article.publishedAt)
-                    if (rel.isNotEmpty()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(rel)
-                    }
-                },
-                color = c.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
-}
-
-/** "2h ago" / "45m ago" / "Yesterday" / "10 Dec" — the Discover card's time. Empty when unknown. */
-private fun relativeTime(publishedAt: Long): String {
-    if (publishedAt <= 0L) return ""
-    val diff = System.currentTimeMillis() - publishedAt
-    if (diff < 0) return ""
-    val minutes = diff / 60_000
-    if (minutes < 1) return "Just now"
-    if (minutes < 60) return "${minutes}m ago"
-    val hours = minutes / 60
-    if (hours < 24) return "${hours}h ago"
-    val days = hours / 24
-    if (days == 1L) return "Yesterday"
-    if (days < 7) return "$days days ago"
-    return SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(publishedAt))
-}
-
-/**
  * The "Customize Chrome" sheet (preview): a bottom sheet with the
- * two NTP toggles — Discover feed and Most Visited. Slides up over
- * 200 ms (Chrome's sheet motion) on a fading scrim; tapping the
- * scrim or Done closes it. The toggles are in-memory for this lane
+ * NTP toggle — Most Visited. Slides up over 200 ms (Chrome's sheet
+ * motion) on a fading scrim; tapping the scrim or Done closes it.
+ * The Discover toggle is gone with the feed (NTP redesign,
+ * owner 2026-12-11). The toggle is in-memory for this lane
  * (no persisted store yet — see the report).
  */
 @Composable
@@ -812,14 +792,6 @@ private fun CustomizeChromeSheet(state: NeoState, onDismiss: () -> Unit) {
                     "Customize Chrome", fontSize = 18.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
                 )
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 10.dp)
-                        .clickable { state.discoverFeedEnabled = !state.discoverFeedEnabled },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Show Discover feed", fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    NeoSwitch(checked = state.discoverFeedEnabled)
-                }
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 10.dp)
                         .clickable { state.mostVisitedEnabled = !state.mostVisitedEnabled },

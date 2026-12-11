@@ -80,6 +80,32 @@ data class Download(
      * aggregate 8-segment look instead; never fabricated.
      */
     val perPartPercents: Map<Int, Float> = emptyMap(),
+    /**
+     * Build 14 phone verdict, Bug 1 (2026-12-11): resume-by-skip
+     * progress — how much of the durable prefix the current attempt
+     * has re-read (`skippedBytes`, of `skipTotalBytes` total). 0 / 0
+     * when not skipping. The row shows "Resuming…" with these
+     * numbers while a skip runs, instead of a frozen row at
+     * 0.0 MB/s.
+     */
+    val skippedBytes: Long = 0,
+    val skipTotalBytes: Long = 0,
+    /**
+     * Build 14 phone verdict, improvement 1 (2026-12-11): whether
+     * the host supports resume (Range) — from the summary, which
+     * mirrors the row's probe-time `acceptRanges` (1DM's
+     * `DownloadInfo.resume`). False shows "Resume: No" on the row.
+     * Default true: never label a download unresumable without proof.
+     */
+    val resumeSupported: Boolean = true,
+    /**
+     * Build 14 phone verdict, improvement 2 (2026-12-11): whether
+     * this download is genuinely multithreaded (summary's
+     * `isParallel`: `transferKind == RANGE`, >= 2 segments). False
+     * shows one straight progress bar; true keeps the segment bar.
+     * Default false: unknown means straight, never faked parallel.
+     */
+    val isParallel: Boolean = false,
 )
 
 /**
@@ -1182,11 +1208,11 @@ class NeoState(private val engine: NeoEngine? = null) {
     val tabThumbnails = mutableStateMapOf<String, ImageBitmap>()
 
     /**
-     * Favicons by page URL (spec 019 §4 — the NTP shortcuts and the
-     * Discover feed resolve a page's favicon through the host's
-     * [FaviconModel]; a missing entry means "not resolved yet" and
-     * the tile shows its first-letter fallback meanwhile). Filled by
-     * the coordinator's [onRequestUrlFavicon] hook.
+     * Favicons by page URL (spec 019 §4 — the NTP shortcuts resolve
+     * a page's favicon through the host's [FaviconModel]; a missing
+     * entry means "not resolved yet" and the tile shows its
+     * first-letter fallback meanwhile). Filled by the coordinator's
+     * [onRequestUrlFavicon] hook.
      */
     val urlFavicons = mutableStateMapOf<String, ImageBitmap>()
 
@@ -1246,7 +1272,7 @@ class NeoState(private val engine: NeoEngine? = null) {
      * incognito state is passed in by the host, and an incognito visit
      * leaves no entry in `visitedPages`, the persisted `history`, or
      * (via `onHistoryChange`) the `HistoryStore`, so it can never
-     * surface in History, Discover, or omnibox suggestions.
+     * surface in History or omnibox suggestions.
      */
     fun recordVisit(url: String, title: String?, incognito: Boolean = false) {
         if (incognito) return
@@ -1524,7 +1550,7 @@ class NeoState(private val engine: NeoEngine? = null) {
     /** Persists the history list through the coordinator hook (no-op when unset). */
     var onHistoryChange: ((List<com.dreamsofts.neodm.neo.HistoryEntry>) -> Unit)? = null
 
-    /** The persisted history has finished its first load (spec 019 §4 — the NTP Discover feed shows Chrome's spinner card until this is true, then the feed or the honest empty state). */
+    /** The persisted history has finished its first load (spec 019 §4). */
     var historyLoaded by mutableStateOf(false)
         private set
 
@@ -1673,35 +1699,12 @@ class NeoState(private val engine: NeoEngine? = null) {
         if (host !in removedMostVisitedHosts) removedMostVisitedHosts += host
     }
 
-    // ---- Discover feed (Lane G4 — Chrome NTP) ----
-    /** The NTP Discover feed toggle (Customize Chrome sheet). Default ON. */
-    var discoverFeedEnabled by mutableStateOf(true)
+    // ---- Discover feed: REMOVED entirely (NTP redesign, owner
+    // 2026-12-11). The news section is gone — no feed state, no
+    // fetcher, no toggle. (DiscoverFeed.kt was deleted with it.)
 
     /** The NTP Most Visited toggle (Customize Chrome sheet). Default ON. */
     var mostVisitedEnabled by mutableStateOf(true)
-
-    /** Discover articles for the NTP feed (empty = not loaded yet). */
-    val discoverArticles = mutableStateListOf<DiscoverArticle>()
-
-    /** True once a Discover fetch has resolved (success or failure). */
-    var discoverLoaded by mutableStateOf(false)
-        private set
-
-    /**
-     * Loads the Discover feed once (Google News RSS, device locale).
-     * A failure resolves to an empty list — the NTP hides the section,
-     * exactly like Chrome with the feed off. [fetcher] is injectable
-     * for tests; production uses [DiscoverFeed.fetchTopStories].
-     */
-    suspend fun loadDiscoverFeed(
-        fetcher: suspend () -> List<DiscoverArticle> = { DiscoverFeed.fetchTopStories() },
-    ) {
-        if (discoverLoaded) return
-        val articles = runCatching { fetcher() }.getOrDefault(emptyList())
-        discoverArticles.clear()
-        discoverArticles.addAll(articles.take(10))
-        discoverLoaded = true
-    }
 
     // ---- Reading list (Lane G4 — Chrome menu) ----
     /** Saved-for-later pages (persisted by the coordinator via ReadingListStore). */
@@ -2407,10 +2410,9 @@ class NeoState(private val engine: NeoEngine? = null) {
         onSearchEngineChange?.invoke(engineId)
     }
 
-    // ---- QR scanner + shortcut editor overlays (spec 013, A2) ----
-    /** True while the in-app QR scanner overlay is open. */
-    var qrScannerOpen by mutableStateOf(false)
-
+    // ---- Shortcut editor overlay (spec 013, A2) ----
+    // (The QR scanner overlay was removed 2026-12-11 with its
+    // open-state flag: still crashing on build 14, no log.)
     /** True while the shortcut editor sheet is open. */
     var shortcutEditorOpen by mutableStateOf(false)
 

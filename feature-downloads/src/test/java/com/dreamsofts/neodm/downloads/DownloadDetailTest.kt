@@ -6,8 +6,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.data.BranchQueryBuilder
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadRepository
@@ -170,6 +172,11 @@ class DownloadDetailTest {
         downloadedBytes: Long = 0L,
         totalBytes: Long? = 8L * 1024 * 1024,
         errorReason: String? = null,
+        // Build 14 phone verdict, improvements 1+2: the row's
+        // probe-time range support + transfer kind. Defaults are
+        // the entity defaults (no ranges, RANGE).
+        acceptRanges: Boolean = false,
+        transferKind: TransferKind = TransferKind.RANGE,
     ) {
         rows.value = mapOf(
             id to DownloadEntity(
@@ -184,6 +191,8 @@ class DownloadDetailTest {
                 expectedHash = "a".repeat(64),
                 createdAt = 1_700_000_000_000L,
                 updatedAt = 1_700_000_000_000L,
+                acceptRanges = acceptRanges,
+                transferKind = transferKind,
             ),
         )
     }
@@ -258,11 +267,48 @@ class DownloadDetailTest {
     @Test
     fun `paused row shows PAUSED with the durable offset`() {
         // Unknown total here so the durable offset reads as bytes only.
-        seedRow(status = DownloadStatus.PAUSED, downloadedBytes = 123_456L, totalBytes = null)
+        // Resumable: the "Resume" here must be the action button only
+        // (a non-resumable row also shows a "Resume: No" details row).
+        seedRow(status = DownloadStatus.PAUSED, downloadedBytes = 123_456L, totalBytes = null, acceptRanges = true)
         setContent()
         composeRule.onNodeWithText("PAUSED").assertIsDisplayed()
         composeRule.onNodeWithText("120.6 KiB downloaded", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Resume").assertIsDisplayed()
+    }
+
+    @Test
+    fun `non-resumable row shows Resume No in the details (build 14 verdict improvement 1)`() {
+        // RUNNING so there is no Resume action button — the only
+        // "Resume" node is the details row, like 1DM's
+        // "Link (Resume: No)".
+        seedRow(acceptRanges = false)
+        setContent()
+        composeRule.onNodeWithText("Resume").assertIsDisplayed()
+        composeRule.onNodeWithText("No").assertIsDisplayed()
+    }
+
+    @Test
+    fun `resumable row shows no Resume details row`() {
+        seedRow(acceptRanges = true)
+        setContent()
+        composeRule.onAllNodesWithText("No").assertCountEquals(0)
+    }
+
+    @Test
+    fun `single-threaded row with no live ranges shows one straight bar (build 14 verdict improvement 2)`() {
+        seedRow(acceptRanges = false, transferKind = TransferKind.STREAM)
+        setContent()
+        composeRule.onNodeWithTag("segment-map-bar", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("segment-map-segment-0", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `parallel row with no live ranges keeps the eight-bar map`() {
+        seedRow(acceptRanges = true, transferKind = TransferKind.RANGE)
+        setContent()
+        composeRule.onNodeWithTag("segment-map-segment-0", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("segment-map-segment-7", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("segment-map-bar", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test

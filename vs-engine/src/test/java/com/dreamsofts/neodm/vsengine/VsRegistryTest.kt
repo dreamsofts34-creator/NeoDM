@@ -54,9 +54,12 @@ class VsRegistryTest {
         #EXT-X-ENDLIST
     """.trimIndent()
 
-    private fun registryWith(transport: VsFakeTransport): VsRegistry {
+    private fun registryWith(
+        transport: VsFakeTransport,
+        interceptRecords: VsInterceptRecords = VsInterceptRecords.NONE,
+    ): VsRegistry {
         val sniffer = VsSnifferEngine(transport.client())
-        return VsRegistry(sniffer, CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        return VsRegistry(sniffer, CoroutineScope(SupervisorJob() + Dispatchers.Default), interceptRecords)
     }
 
     private fun registerHls(transport: VsFakeTransport, base: String = "https://cdn.example.org/video") {
@@ -279,5 +282,188 @@ class VsRegistryTest {
         assertTrue(registry.isAudioOnlyPlaylistUrl("https://cdn.example.org/v/audio-en.m3u8"))
         assertTrue(!registry.isAudioOnlyPlaylistUrl("https://cdn.example.org/v/master.m3u8"))
         assertTrue(!registry.isAudioOnlyPlaylistUrl("https://cdn.example.org/v/1080p/index.m3u8"))
+    }
+
+    // -- Step 2: intercept-time referer / header records -------------------
+
+    private val iframeReferer = "https://twitter.com/i/status/123456"
+
+    /** A records store that reports the iframe's Referer + headers for the master URL. */
+    private fun iframeRecords() = VsInterceptRecords { url ->
+        if (url == "https://cdn.example.org/video/master.m3u8") {
+            VsInterceptRecord(
+                referer = iframeReferer,
+                method = "GET",
+                headers = mapOf(
+                    "Referer" to iframeReferer,
+                    "Authorization" to "Bearer t",
+                    "Accept-Language" to "en",
+                ),
+                isSubdocument = true,
+            )
+        } else {
+            null
+        }
+    }
+
+    @Test
+    fun `intercepted iframe Referer is recorded and handed off`() = runBlocking {
+        val transport = VsFakeTransport()
+        registerHls(transport)
+        val registry = registryWith(transport, iframeRecords())
+        registry.startPage(pageUrl, pageTitle)
+
+        // The DOM path reports the master with NO headers — before
+        // step 2 the probe used the page URL as Referer (and the
+        // anti-hotlink host 403'd it). The intercept record must win.
+        registry.onDomMedia(
+            "https://cdn.example.org/video/master.m3u8",
+            pageTitle,
+            null,
+            "HLS",
+            pageUrl = pageUrl,
+            userAgent = "VsTest/1.0",
+        )
+        awaitVideos(registry) { it.size == 1 }
+
+        val variant = registry.videos.value.single().variants.first()
+        assertEquals(iframeReferer, variant.referer)
+        assertEquals(iframeReferer, transport.lastHeaders("https://cdn.example.org/video/master.m3u8")["Referer"])
+    }
+
+    @Test
+    fun `hand-off carries the intercepted headers`() = runBlocking {
+        val transport = VsFakeTransport()
+        registerHls(transport)
+        val registry = registryWith(transport, iframeRecords())
+        registry.startPage(pageUrl, pageTitle)
+
+        registry.onDomMedia(
+            "https://cdn.example.org/video/master.m3u8",
+            pageTitle,
+            null,
+            "HLS",
+            pageUrl = pageUrl,
+            userAgent = "VsTest/1.0",
+        )
+        awaitVideos(registry) { it.size == 1 }
+
+        val variant = registry.videos.value.single().variants.first()
+        assertEquals("Bearer t", variant.extraHeaders["Authorization"])
+        assertEquals("en", variant.extraHeaders["Accept-Language"])
+    }
+
+    @Test
+    fun `new page re-reads the records store instead of keeping the old referer`() = runBlocking {
+        val transport = VsFakeTransport()
+        registerHls(transport)
+        // The store is per-page (the pipeline clears it on a new
+        // main-frame navigation): page 1 records referer A, page 2
+        // records referer B for the SAME playlist URL.
+        var currentReferer = "https://old.example.com/watch"
+        val records = VsInterceptRecords { url ->
+            if (url == "https://cdn.example.org/video/master.m3u8") {
+                VsInterceptRecord(currentReferer, "GET", mapOf("Referer" to currentReferer))
+            } else {
+                null
+            }
+        }
+        val registry = registryWith(transport, records)
+        registry.startPage("https://old.example.com/watch", pageTitle)
+        registry.onDomMedia(
+            "https://cdn.example.org/video/master.m3u8", pageTitle, null, "HLS",
+            pageUrl = "https://old.example.com/watch", userAgent = "VsTest/1.0",
+        )
+        awaitVideos(registry) { it.size == 1 }
+        assertEquals(
+            "https://old.example.com/watch",
+            registry.videos.value.single().variants.first().referer,
+        )
+
+        currentReferer = "https://new.example.com/watch"
+        registry.startPage("https://new.example.com/watch", pageTitle)
+        registry.onDomMedia(
+            "https://cdn.example.org/video/master.m3u8", pageTitle, null, "HLS",
+            pageUrl = "https://new.example.com/watch", userAgent = "VsTest/1.0",
+        )
+        awaitVideos(registry) { it.size == 1 }
+        assertEquals(
+            "https://new.example.com/watch",
+            registry.videos.value.single().variants.first().referer,
+        )
+    }
+
+    // -- Step 3: iframe-context upgrade -------------------------------------
+
+    @Test
+    fun `intercept upgrades a DOM-reported stream's referer`() = runBlocking {
+        val transport = VsFakeTransport()
+        registerHls(transport)
+        val registry = registryWith(transport)
+        registry.startPage(pageUrl, pageTitle)
+
+        // DOM reports first — the stream is published with the page
+        // URL as Referer (the fallback).
+        registry.onDomMedia(
+            "https://cdn.example.org/video/master.m3u8", pageTitle, null, "HLS",
+            pageUrl = pageUrl, userAgent = "VsTest/1.0",
+        )
+        awaitVideos(registry) { it.size == 1 }
+        assertEquals(pageUrl, registry.videos.value.single().variants.first().referer)
+
+        // The intercept arrives late with the iframe's real Referer.
+        registry.onRequest(
+            VsRequest(
+                url = "https://cdn.example.org/video/master.m3u8",
+                headers = mapOf("Referer" to iframeReferer),
+                pageUrl = pageUrl,
+                pageTitle = pageTitle,
+                userAgent = "VsTest/1.0",
+                isSubdocument = true,
+            ),
+        )
+        awaitVideos(registry) {
+            it.single().variants.first().referer == iframeReferer
+        }
+        // No re-probe: the upgrade rewrites the published stream.
+        assertEquals(1, transport.requestCount("https://cdn.example.org/video/master.m3u8"))
+    }
+
+    @Test
+    fun `a better referer is never downgraded`() = runBlocking {
+        val transport = VsFakeTransport()
+        registerHls(transport)
+        val registry = registryWith(transport)
+        registry.startPage(pageUrl, pageTitle)
+
+        // The iframe intercept arrives first — twitter.com wins.
+        registry.onRequest(
+            VsRequest(
+                url = "https://cdn.example.org/video/master.m3u8",
+                headers = mapOf("Referer" to iframeReferer),
+                pageUrl = pageUrl,
+                pageTitle = pageTitle,
+                userAgent = "VsTest/1.0",
+                isSubdocument = true,
+            ),
+        )
+        awaitVideos(registry) { it.size == 1 }
+        assertEquals(iframeReferer, registry.videos.value.single().variants.first().referer)
+
+        // A later intercept carrying the page URL as Referer (the
+        // top page fetching the same media) must NOT replace it.
+        registry.onRequest(
+            VsRequest(
+                url = "https://cdn.example.org/video/master.m3u8",
+                headers = mapOf("Referer" to pageUrl),
+                pageUrl = pageUrl,
+                pageTitle = pageTitle,
+                userAgent = "VsTest/1.0",
+                isSubdocument = false,
+            ),
+        )
+        delay(300)
+        assertEquals(iframeReferer, registry.videos.value.single().variants.first().referer)
+        assertEquals(1, transport.requestCount("https://cdn.example.org/video/master.m3u8"))
     }
 }

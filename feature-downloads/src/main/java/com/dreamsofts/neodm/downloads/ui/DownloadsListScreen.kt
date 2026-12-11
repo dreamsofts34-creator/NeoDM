@@ -569,8 +569,12 @@ private fun DownloadRow(
                     }
                 }
             }
+            // Build 14 phone verdict, improvement 1 (2026-12-11):
+            // a download whose host does not support resume says so
+            // next to its size, like 1DM ("Resume: No").
+            val bytesText = monoBytes(row.downloadedBytes, row.totalBytes)
             Text(
-                text = monoBytes(row.downloadedBytes, row.totalBytes),
+                text = if (row.resumeSupported) bytesText else "$bytesText · Resume: No",
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = FontFamily.Monospace,
             )
@@ -618,29 +622,70 @@ private fun DownloadRow(
                 }
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp)
-                .testTag("segments-$filled"),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            repeat(8) { index ->
+        // Build 14 phone verdict, improvement 2 (2026-12-11): the
+        // 8-segment bar is only for a genuinely parallel download.
+        // A single-threaded download shows one straight bar with the
+        // real aggregate progress — 8 boxes would fake 8 connections
+        // that never existed. An unknown total leaves the bar empty.
+        if (row.isParallel) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("segments-$filled"),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                repeat(8) { index ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(
+                                if (index < filled) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            ),
+                    )
+                }
+            }
+        } else {
+            val progressFraction = fraction?.toFloat()?.coerceIn(0f, 1f) ?: 0f
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .testTag("progress-bar"),
+            ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth(progressFraction)
                         .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(
-                            if (index < filled) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        ),
+                        .background(MaterialTheme.colorScheme.primary)
+                        .testTag("progress-fill"),
                 )
             }
         }
         if (row.status == DownloadStatus.RUNNING && row.bytesPerSecond > 0) {
             Text(
                 text = "${formatFileSize(row.bytesPerSecond)}/s",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        // Build 14 phone verdict, Bug 1 (2026-12-11): while the
+        // server ignores Range, a resume re-reads the durable prefix
+        // from byte 0 — the bar cannot move until the skip finishes,
+        // so the row says so with live numbers instead of looking
+        // dead at 0.0 MB/s. The byte count above stays at the durable
+        // bytes (the truth); this line is the skip, not progress.
+        if (row.status == DownloadStatus.RUNNING && row.skipTotalBytes > 0) {
+            Text(
+                text = "Resuming… ${formatFileSize(row.skippedBytes)} / ${formatFileSize(row.skipTotalBytes)}",
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

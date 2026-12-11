@@ -164,9 +164,7 @@ abstract class EngineModule {
 
         @Provides
         @Singleton
-        fun provideSpacePreflight(
-            @ApplicationContext context: Context,
-        ): SpacePreflight = AndroidSpacePreflight(context)
+        fun provideSpacePreflight(): SpacePreflight = AndroidSpacePreflight()
 
         @Provides
         @Singleton

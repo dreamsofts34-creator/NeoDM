@@ -118,4 +118,21 @@ class NeoViewModelPerPartTest {
         assertEquals(1, vm.ui.downloads.size)
         assertEquals(emptyMap<Int, Float>(), vm.ui.downloads[0].perPartPercents)
     }
+
+    @Test
+    fun `resume support and parallelism reach the UI row (build 14 verdict improvements)`() = runTest {
+        // A range-ignoring host: the row must know it cannot resume
+        // and runs single-stream. A ranged host: resumable + parallel.
+        val single = summary(7, emptyMap()).copy(resumeSupported = false, isParallel = false)
+        val parallel = summary(8, emptyMap()).copy(resumeSupported = true, isParallel = true)
+        val vm = NeoViewModel(FakeCommands(listOf(single, parallel)), null, null)
+
+        assertEquals(2, vm.ui.downloads.size)
+        val singleRow = vm.ui.downloads.first { it.id == 7L }
+        val parallelRow = vm.ui.downloads.first { it.id == 8L }
+        assertEquals(false, singleRow.resumeSupported)
+        assertEquals(false, singleRow.isParallel)
+        assertEquals(true, parallelRow.resumeSupported)
+        assertEquals(true, parallelRow.isParallel)
+    }
 }

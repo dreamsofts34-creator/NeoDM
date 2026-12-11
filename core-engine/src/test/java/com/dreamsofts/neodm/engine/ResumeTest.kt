@@ -10,7 +10,9 @@ import com.dreamsofts.neodm.network.ProbeClient
 import com.dreamsofts.neodm.runtime.DeviceProfile
 import com.dreamsofts.neodm.runtime.DeviceTier
 import java.io.File
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -352,6 +354,84 @@ class ResumeTest {
             skipKit.close()
         }
     }
+
+    /**
+     * Build 14 phone verdict, Bug 1 (2026-12-11): on the Google
+     * video host the owner paused twice during the resume-by-skip
+     * and the row sat frozen at 5 MB / 1.2 GB, 0.0 MB/s, while data
+     * flowed at 63 KB/s — every pause restarts the skip from byte 0
+     * (the server answers 200 from byte 0), and the skip phase
+     * emitted no progress at all, so a healthy download looked dead.
+     * The skip must report itself: a pause DURING the skip, then a
+     * second resume, must still complete — and skip-phase Progress
+     * events (real network throughput + skipped/total) must be
+     * observable on BOTH resumes, so the row can show "Resuming…"
+     * instead of silence. The `range-ignored-slow` scenario throttles
+     * the host to 256 KiB/s, so the 512 KiB skip takes ~2 s and a
+     * pause mid-skip is deterministic instead of a race.
+     */
+    @Test
+    fun `pause during resume-by-skip reports the skip honestly and still completes on the second resume`() =
+        runBlocking {
+            val seen = mutableListOf<DownloadEvent.Progress>()
+            val id = insertPausedRow(
+                "range-ignored-slow", half,
+                etag = null, lastModified = null,
+                contentHash = FakeHarness.RANGE_IGNORED_CONTENT_HASH,
+            )
+            val collectJob = kit.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                kit.engine.observe(id).collect { event ->
+                    if (event is DownloadEvent.Progress) seen.add(event)
+                }
+            }
+            try {
+                // Resume #1: wait until the skip is visible, then
+                // pause mid-skip (as the owner did on the phone).
+                kit.engine.resume(id)
+                withTimeout(60_000) {
+                    while (seen.none { it.skipTotalBytes == half && it.skippedBytes > 0 }) delay(50)
+                }
+                val skipEventsResume1 = seen.filter { it.skipTotalBytes == half }
+                assertTrue(
+                    "the skip must report live progress, not silence",
+                    skipEventsResume1.isNotEmpty(),
+                )
+                assertTrue(
+                    "skip speed must be real network throughput, not 0",
+                    skipEventsResume1.any { it.bytesPerSecond > 0 },
+                )
+                assertTrue(
+                    "the bar must stay at the durable bytes during the skip (never inflated)",
+                    skipEventsResume1.all { it.downloadedBytes == half },
+                )
+                // Pause mid-skip: nothing new may have landed — the
+                // durable offset is still the checkpointed prefix.
+                kit.engine.pause(id)
+                awaitStatus(id, DownloadStatus.PAUSED)
+                assertEquals(half, kit.repository.get(id)!!.downloadedBytes)
+
+                // Resume #2: the skip restarts from byte 0 (the
+                // server starts at byte 0) but reports itself again,
+                // and the download then completes with a valid hash.
+                seen.clear()
+                kit.engine.resume(id)
+                withTimeout(60_000) {
+                    while (seen.none { it.skipTotalBytes == half && it.skippedBytes > 0 }) delay(50)
+                }
+                assertTrue(
+                    "the second resume must report its skip too",
+                    seen.any {
+                        it.skipTotalBytes == half && it.skippedBytes > 0 && it.bytesPerSecond > 0
+                    },
+                )
+                awaitStatus(id, DownloadStatus.COMPLETED)
+                val row = kit.repository.get(id)!!
+                assertEquals(server.fileSize(), row.downloadedBytes)
+                assertEquals(server.expectedHash(1), row.actualHash)
+            } finally {
+                collectJob.cancel()
+            }
+        }
 
     /**
      * Engine-power (2026-12-05): the same host, but the stored hash

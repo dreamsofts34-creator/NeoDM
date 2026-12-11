@@ -67,6 +67,21 @@ class SiteSettingsDefaultsTest {
     }
 
     @Test
+    fun `spec 025 VS compat defaults (capture on, iframe cache on, lists empty)`() {
+        val defaults = SiteSettings()
+        // 1DM's m9076 default captures; the v2→v3 migration flips
+        // existing rows to 1 and new rows take the entity default.
+        assertEquals(true, defaults.captureResources)
+        assertEquals(true, defaults.cacheIFrameUrls)
+        assertEquals("", defaults.additionalContentTypes)
+        assertEquals("", defaults.additionalFileExtensions)
+        assertEquals("", defaults.additionalFileTypeAndContentType)
+        assertEquals(false, defaults.additionalResourceSniffing)
+        assertEquals("", defaults.additionalResourceContentTypes)
+        assertEquals("", defaults.additionalResourceExtensions)
+    }
+
+    @Test
     fun `minimal model fields can be set per site`() {
         val settings = SiteSettings(
             blockImages = true,

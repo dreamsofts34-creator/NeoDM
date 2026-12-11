@@ -139,6 +139,18 @@ class BrowserPrefsStore(
                     // defaults when an old row lacks them.
                     allowOpenExternalApp = row.optBoolean("allowOpenExternalApp", true),
                     askOpenTab = row.optBoolean("askOpenTab", false),
+                    // VS compat batch (§21 capture/sniffer): new
+                    // keys read as their defaults when an old row
+                    // lacks them (capture ON, iframe cache ON,
+                    // additional sniffing OFF, lists empty).
+                    captureResources = row.optBoolean("captureResources", true),
+                    cacheIFrameUrls = row.optBoolean("cacheIFrameUrls", true),
+                    additionalContentTypes = row.optString("additionalContentTypes", ""),
+                    additionalFileExtensions = row.optString("additionalFileExtensions", ""),
+                    additionalFileTypeAndContentType = row.optString("additionalFileTypeAndContentType", ""),
+                    additionalResourceSniffing = row.optBoolean("additionalResourceSniffing", false),
+                    additionalResourceContentTypes = row.optString("additionalResourceContentTypes", ""),
+                    additionalResourceExtensions = row.optString("additionalResourceExtensions", ""),
                 )
             }
             out
@@ -170,6 +182,14 @@ class BrowserPrefsStore(
             row.put("httpsEverywhere", settings.httpsEverywhere)
             row.put("allowOpenExternalApp", settings.allowOpenExternalApp)
             row.put("askOpenTab", settings.askOpenTab)
+            row.put("captureResources", settings.captureResources)
+            row.put("cacheIFrameUrls", settings.cacheIFrameUrls)
+            row.put("additionalContentTypes", settings.additionalContentTypes)
+            row.put("additionalFileExtensions", settings.additionalFileExtensions)
+            row.put("additionalFileTypeAndContentType", settings.additionalFileTypeAndContentType)
+            row.put("additionalResourceSniffing", settings.additionalResourceSniffing)
+            row.put("additionalResourceContentTypes", settings.additionalResourceContentTypes)
+            row.put("additionalResourceExtensions", settings.additionalResourceExtensions)
             obj.put(host, row)
         }
         dataStore.edit { it[SITE_SETTINGS_KEY] = obj.toString() }

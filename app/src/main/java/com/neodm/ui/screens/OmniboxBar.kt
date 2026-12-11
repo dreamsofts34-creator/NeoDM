@@ -170,12 +170,14 @@ object GoogleSuggest {
  * behaviour (Lane C) is gone: a blank field is what the owner
  * approved in the preview, and it is also what his Chrome does.
  *
- * Bar variants: unfocused home = engine mark ("G" for Google, the
- * engine's initial otherwise) + "Search <Engine> or type URL" +
- * mic + Lens/scan; unfocused page = lock (or "Not secure" warning)
- * + the live page URL, nothing else in the pill (spec 020); focused
- * page = globe + text + X; focused home (NTP) = "+" new-tab button
- * at the left (Chromium's NTP plus button) + text + X + Lens.
+ * Bar variants: unfocused home = search mark (a magnifier for
+ * Google — the "G" text is a Google look-alike and is gone, NTP
+ * redesign 2026-12-11; the engine's initial otherwise) + "Search
+ * <Engine> or type URL" + mic; unfocused page = lock (or "Not
+ * secure" warning) + the live page URL, nothing else in the pill
+ * (spec 020); focused page = globe + text + X; focused home
+ * (NTP) = "+" new-tab button at the left (Chromium's NTP plus
+ * button) + text + X.
  *
  * The dropdown is ONE continuous card attached directly under the
  * bar while focused (preview: 22dp radius, 9dp gap) — never a
@@ -196,7 +198,7 @@ object GoogleSuggest {
  * Chrome shows none there; tiles stay on the NTP only). Tapping
  * the empty area below the rows closes it (tap-blank), like
  * Chrome's tap-outside. The bar itself is unchanged (the "+" new
- * tab button, the field, X, Lens).
+ * tab button, the field, X).
  *
  * Closing is explicit, never the focus blur: a row tap, submit,
  * back, or tap-blank calls [onClose]. A blur must not close — its
@@ -214,7 +216,6 @@ fun OmniboxBar(
     state: NeoState,
     modifier: Modifier = Modifier,
     showLock: Boolean = false,
-    onScan: () -> Unit = { state.qrScannerOpen = true },
     /** Focus the field as soon as it composes (the NTP fakebox hands over to the real bar). */
     autoFocus: Boolean = false,
     /** Re-request focus when this changes (the NTP handover bumps it after swallowing a settle blur). */
@@ -229,7 +230,7 @@ fun OmniboxBar(
     onClose: () -> Unit = {},
 ) {
     ChromeTheme {
-        OmniboxBarChrome(state, modifier, showLock, onScan, autoFocus, onFocusChange, refocusTick, fullscreen, onClose)
+        OmniboxBarChrome(state, modifier, showLock, autoFocus, onFocusChange, refocusTick, fullscreen, onClose)
     }
 }
 
@@ -238,7 +239,6 @@ private fun OmniboxBarChrome(
     state: NeoState,
     modifier: Modifier = Modifier,
     showLock: Boolean = false,
-    onScan: () -> Unit = { state.qrScannerOpen = true },
     autoFocus: Boolean = false,
     onFocusChange: (Boolean) -> Unit = {},
     refocusTick: Int = 0,
@@ -437,13 +437,11 @@ private fun OmniboxBarChrome(
                     }
                 }
             } else if (isGoogle) {
-                // Chrome's "G" mark (the engine picker decides the
-                // mark — Google's is the G, not the Neo "n", which
-                // duplicated the NTP avatar).
-                Text(
-                    "G", color = c.ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                )
+                // The search mark (NTP redesign 2026-12-11): a
+                // magnifier, not the "G" text — the "G" is a Google
+                // look-alike. The engine picker decides the mark;
+                // other engines keep their initial below.
+                Ico(NeoIcon.Search, size = 22.dp, tint = c.mute, description = null)
             } else {
                 // Other engines: the engine's initial in the primary
                 // circle (the old "n" mark, generalised).
@@ -576,18 +574,15 @@ private fun OmniboxBarChrome(
                         tint = c.ink, size = 42.dp,
                     )
                 }
-                // The focused NTP omnibox keeps Lens at the right
-                // (preview state 2); the page variant keeps nothing
-                // else in the pill.
-                if (!isPage) {
-                    IconBtn(NeoIcon.Scan, "Scan QR code", onClick = onScan)
-                }
+                // Focused, the pill holds only the clear button at
+                // the right (the QR scan / Lens action was removed
+                // 2026-12-11 with the scanner); the page variant
+                // keeps nothing else in the pill.
             } else if (!showLock) {
                 // The mic (spec 015, §4 — Chrome's voice search):
                 // the system voice recognizer, its result submitted
                 // as a search / URL.
                 IconBtn(NeoIcon.Mic, "Voice search", onClick = { state.requestVoiceSearch() })
-                IconBtn(NeoIcon.Scan, "Scan QR code", onClick = onScan)
             }
             // Page variant: nothing else in the pill (spec 020). The
             // bookmark star, mic and reload used to live here — four

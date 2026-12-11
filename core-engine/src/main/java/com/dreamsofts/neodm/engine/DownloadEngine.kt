@@ -445,6 +445,22 @@ sealed interface DownloadEvent {
          * are omitted, never fabricated — see [PartPercents].
          */
         val perPartPercents: Map<Int, Float> = emptyMap(),
+        /**
+         * Build 14 phone verdict, Bug 1 (2026-12-11): resume-by-skip
+         * progress — the server ignores Range, so a resume re-reads
+         * the durable prefix from byte 0 and discards it. While the
+         * skip runs, `downloadedBytes` does not move (nothing new
+         * landed) and the row looked dead at 0.0 MB/s while data
+         * flowed. The skip phase now reports itself: `skippedBytes`
+         * is how much of the prefix has been re-read so far,
+         * `skipTotalBytes` is the whole prefix (`offset`, 0 = not
+         * skipping). `bytesPerSecond` during a skip is the real
+         * network throughput (consumed bytes, skipped + written),
+         * never 0 while the socket moves. Both are 0 on a normal
+         * progress tick, so non-skip emitters are unaffected.
+         */
+        val skippedBytes: Long = 0,
+        val skipTotalBytes: Long = 0,
     ) : DownloadEvent
     // totalBytes == null → UI shows bytes only, never a fabricated percentage.
     data class Completed(val publishedUri: String, val sha256: String) : DownloadEvent
@@ -549,6 +565,40 @@ data class DownloadSummary(
      * running (a non-running row shows its aggregate percent).
      */
     val perPartPercents: Map<Int, Float> = emptyMap(),
+    /**
+     * Build 14 phone verdict, Bug 1 (2026-12-11): resume-by-skip
+     * progress, live from the worker handle like `bytesPerSecond`
+     * (0 / 0 when no worker is running or no skip is in progress).
+     * `skippedBytes` is how much of the durable prefix the current
+     * attempt has re-read so far; `skipTotalBytes` is the whole
+     * prefix. The UI shows "Resuming…" with these numbers while a
+     * skip runs, instead of a frozen row at 0.0 MB/s.
+     */
+    val skippedBytes: Long = 0,
+    val skipTotalBytes: Long = 0,
+    /**
+     * Build 14 phone verdict, improvement 1 (2026-12-11): whether the
+     * host supports resume (Range) — the probe-time verdict, stored
+     * on the row as `acceptRanges` (1DM's `DownloadInfo.resume`:
+     * YES/NO). The UI shows "Resume: No" when this is false, like
+     * 1DM does. It reports host capability, not the engine's
+     * skip-resume: a range-ignoring host still resumes by re-reading
+     * the prefix, but the server itself does not support resume.
+     * Default true: a summary built without a row never shows the
+     * label.
+     */
+    val resumeSupported: Boolean = true,
+    /**
+     * Build 14 phone verdict, improvement 2 (2026-12-11): whether
+     * this download is genuinely multithreaded — `transferKind ==
+     * RANGE`, which is exactly the split case (`SegmentPlanner.plan`
+     * never returns a 1-segment table, so RANGE always means >= 2
+     * segments). The UI shows the 8-segment bar only for parallel
+     * downloads; a single-stream download shows one straight bar
+     * with the real aggregate progress, never a faked 8-box look.
+     * Default false: unknown means straight, never faked parallel.
+     */
+    val isParallel: Boolean = false,
     /**
      * Spec 025 G2 (§26): aggregate percent 0f..1f, or null when the
      * total is unknown (a stream — the UI shows an indeterminate

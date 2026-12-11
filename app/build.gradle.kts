@@ -122,13 +122,6 @@ dependencies {
     implementation(libs.room.runtime)
     // Phase 7.5 (T065): ZXing core for the pairing QR code.
     implementation(libs.zxing.core)
-    // Spec 013 (proper browser): CameraX + ML Kit Barcode Scanning for
-    // the real in-app QR scanner (omnibox scan button). On-device only,
-    // no network. CameraX 1.7.0, ML Kit 17.3.0 (both verified 2026-11-30).
-    implementation(libs.camerax.camera2)
-    implementation(libs.camerax.lifecycle)
-    implementation(libs.camerax.view)
-    implementation(libs.mlkit.barcode.scanning)
     // Spec 013 (proper browser): DataStore Preferences for the shortcut
     // store (custom browser shortcuts, persisted). Same artifact
     // core-data uses; declared here so :app compiles against it

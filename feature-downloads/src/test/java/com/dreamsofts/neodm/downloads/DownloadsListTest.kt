@@ -30,6 +30,7 @@ import com.dreamsofts.neodm.data.NeoDMDatabase
 import com.dreamsofts.neodm.data.PromotionSnapshot
 import com.dreamsofts.neodm.data.QueueRepository
 import com.dreamsofts.neodm.data.ResumeRecord
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.downloads.di.ListBranch
 import com.dreamsofts.neodm.downloads.di.ListFilter
 import com.dreamsofts.neodm.downloads.di.ListPreferences
@@ -134,6 +135,12 @@ class DownloadsListTest {
         hidden: Boolean = false,
         fileMissing: Boolean = false,
         publishedUri: String? = null,
+        // Build 14 phone verdict, improvements 1+2: the row's
+        // probe-time range support + transfer kind. Defaults are
+        // the entity defaults (no ranges, RANGE) — tests that care
+        // pass them explicitly.
+        acceptRanges: Boolean = false,
+        transferKind: TransferKind = TransferKind.RANGE,
     ) = DownloadEntity(
         url = "https://example.com/$fileName",
         fileName = fileName,
@@ -147,6 +154,8 @@ class DownloadsListTest {
         hidden = hidden,
         fileMissing = fileMissing,
         publishedUri = publishedUri,
+        acceptRanges = acceptRanges,
+        transferKind = transferKind,
     )
 
     // ---- Room leg: the branch is a query ----
@@ -782,6 +791,10 @@ class DownloadsListTest {
                 downloadedBytes = 1_000_000_000L,
                 totalBytes = 2_000_000_000L,
                 createdAt = 1000,
+                // A normal resumable parallel download: the row shows
+                // the 8-segment bar and no "Resume: No" label.
+                acceptRanges = true,
+                transferKind = TransferKind.RANGE,
             ),
         )
         repo.addRow(
@@ -791,6 +804,8 @@ class DownloadsListTest {
                 downloadedBytes = 2_000_000_000L,
                 totalBytes = 2_000_000_000L,
                 createdAt = 2000,
+                acceptRanges = true,
+                transferKind = TransferKind.RANGE,
             ),
         )
         val commands = FakeListCommands(repo.observeAll())
@@ -828,11 +843,58 @@ class DownloadsListTest {
         composeRule.onAllNodesWithText("1.0 MB/s")[0].assertIsDisplayed()
         composeRule.onAllNodesWithText("1.0 MB/s")[1].assertIsDisplayed()
         composeRule.onNodeWithTag("segments-4", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("Resume: No", substring = true).assertCountEquals(0)
         composeRule.onNodeWithText("setup.zip").assertIsDisplayed()
         composeRule.onAllNodesWithText("Done").assertCountEquals(2)
         composeRule.onAllNodesWithText("Done")[0].assertIsDisplayed()
         composeRule.onAllNodesWithText("Done")[1].assertIsDisplayed()
         assertTrue(commands.addCalls.isEmpty())
+    }
+
+    @Test
+    fun singleThreadedRowShowsStraightBarAndResumeNo() {
+        // Build 14 phone verdict, improvements 1+2: a download on a
+        // range-ignoring host runs single-stream — one straight bar
+        // with the real progress (never 8 faked segments) and a
+        // "Resume: No" label next to its size.
+        val repo = FakeListRepository()
+        repo.addRow(
+            row(
+                "stream.bin",
+                DownloadStatus.RUNNING,
+                downloadedBytes = 1_000_000_000L,
+                totalBytes = 2_000_000_000L,
+                createdAt = 1000,
+                acceptRanges = false,
+                transferKind = TransferKind.STREAM,
+            ),
+        )
+        val commands = FakeListCommands(repo.observeAll())
+        commands.summaries.value = listOf(
+            DownloadSummary(
+                id = 1,
+                fileName = "stream.bin",
+                status = DownloadStatus.RUNNING,
+                downloadedBytes = 1_000_000_000L,
+                totalBytes = 2_000_000_000L,
+                bytesPerSecond = 1_048_576L,
+            ),
+        )
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        composeRule.setContent {
+            DownloadsListScreen(
+                viewModel = vm,
+                onAddClick = {},
+                onDownloadClick = {},
+                onCategoriesClick = {},
+            )
+        }
+        composeRule.onNodeWithText("stream.bin").assertIsDisplayed()
+        composeRule.onNodeWithText("953.7 MB / 1.9 GB · Resume: No").assertIsDisplayed()
+        composeRule.onNodeWithTag("progress-bar", useUnmergedTree = true).assertIsDisplayed()
+        // 50% would be segments-4 on a parallel row — no segment
+        // boxes at all on a single-threaded row.
+        composeRule.onNodeWithTag("segments-4", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test

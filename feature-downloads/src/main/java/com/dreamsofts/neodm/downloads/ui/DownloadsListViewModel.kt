@@ -10,6 +10,7 @@ import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.QueueRepository
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.downloads.CategoryResolver
 import com.dreamsofts.neodm.downloads.di.ListBranch
 import com.dreamsofts.neodm.downloads.di.ListFilter
@@ -78,6 +79,30 @@ class DownloadsListViewModel(
         val totalBytes: Long?,
         val status: DownloadStatus,
         val bytesPerSecond: Long,
+        /**
+         * Build 14 phone verdict, Bug 1 (2026-12-11): resume-by-skip
+         * progress — how much of the durable prefix the current
+         * attempt has re-read (`skippedBytes`, of `skipTotalBytes`
+         * total). 0 / 0 when not skipping. The row shows "Resuming…"
+         * with these numbers while a skip runs, instead of a frozen
+         * row at 0.0 MB/s.
+         */
+        val skippedBytes: Long = 0,
+        val skipTotalBytes: Long = 0,
+        /**
+         * Build 14 phone verdict, improvement 1 (2026-12-11):
+         * whether the host supports resume (Range) — the row's
+         * probe-time `acceptRanges` (1DM's `DownloadInfo.resume`).
+         * False shows "Resume: No" on the row.
+         */
+        val resumeSupported: Boolean = true,
+        /**
+         * Build 14 phone verdict, improvement 2 (2026-12-11):
+         * whether this download is genuinely multithreaded
+         * (`transferKind == RANGE`, >= 2 segments). False shows one
+         * straight progress bar; true keeps the 8-segment bar.
+         */
+        val isParallel: Boolean = false,
         val categoryId: Long?,
         val queueId: Long?,
         /** The download's URL (the row menu's copy / redownload actions). */
@@ -218,6 +243,15 @@ class DownloadsListViewModel(
                 totalBytes = summary?.totalBytes ?: entity.totalBytes,
                 status = summary?.status ?: entity.status,
                 bytesPerSecond = summary?.bytesPerSecond ?: 0L,
+                skippedBytes = summary?.skippedBytes ?: 0L,
+                skipTotalBytes = summary?.skipTotalBytes ?: 0L,
+                // Build 14 phone verdict, improvements 1+2
+                // (2026-12-11): resume support + parallelism are
+                // durable probe-time facts, so they read from the
+                // entity (the summary carries the same values — it
+                // copies these columns in `observeAll`).
+                resumeSupported = entity.acceptRanges,
+                isParallel = entity.transferKind == TransferKind.RANGE,
                 categoryId = entity.categoryId,
                 queueId = entity.queueId,
                 url = entity.url,

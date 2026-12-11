@@ -1193,10 +1193,29 @@ class ServiceWorkerDownloadBridge(
  * per-install UUIDs mean only the owning bridge ever answers).
  * Bridges are held weakly and pruned when dead, so a destroyed
  * tab never leaks through the global client.
+ *
+ * VS step 5 (§5/§4): the router also carries the SW request
+ * observer — the app host sets [requestObserver] to feed the
+ * service worker's own network fetches to the current tab's video
+ * registry (a SW-served playlist never reaches
+ * `WebViewClient.shouldInterceptRequest`, so without this the
+ * sniffer is blind to it). Public so the app host can set it; the
+ * observer is invoked ONLY from the SW client (never from the
+ * pipeline's probe path — see [SwRouterClient]).
  */
-internal object SwProbeRouter {
+object SwProbeRouter {
     private val lock = Any()
     private val bridges = mutableListOf<WeakReference<ServiceWorkerDownloadBridge>>()
+
+    /**
+     * VS step 5: called with every request the global
+     * `ServiceWorkerClientCompat` sees (pass-through included),
+     * on the SW worker thread. The observer must never throw
+     * (the client guards it) and never block (it only launches
+     * work). Null = no observation.
+     */
+    @Volatile
+    var requestObserver: ((WebResourceRequest) -> Unit)? = null
 
     fun register(bridge: ServiceWorkerDownloadBridge) {
         synchronized(lock) {
@@ -1211,9 +1230,10 @@ internal object SwProbeRouter {
         }
     }
 
-    /** Test-only: forget every bridge (a fresh router per test class). */
+    /** Test-only: forget every bridge and the observer (a fresh router per test class). */
     fun clear() {
         synchronized(lock) { bridges.clear() }
+        requestObserver = null
     }
 
     fun interceptProbe(request: WebResourceRequest): WebResourceResponse? {
@@ -1235,8 +1255,19 @@ internal object SwProbeRouter {
 /**
  * A `ServiceWorkerClientCompat` that delegates to [SwProbeRouter].
  * (Named, so the bridge's install reads as what it is.)
+ *
+ * VS step 5: the observer fires FIRST, for every request the
+ * worker makes — including pass-through ones the probe answers
+ * null for. Guarded: a throwing observer must never break the
+ * probe (or the page's download). The observer is NOT invoked
+ * from [SwProbeRouter.interceptProbe] itself: the pipeline calls
+ * that for every normal request too, and those are already fed to
+ * the registry by `onRequestObserved` — invoking it there would
+ * double-feed every request.
  */
 private class SwRouterClient : ServiceWorkerClientCompat() {
-    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
-        SwProbeRouter.interceptProbe(request)
+    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
+        runCatching { SwProbeRouter.requestObserver?.invoke(request) }
+        return SwProbeRouter.interceptProbe(request)
+    }
 }

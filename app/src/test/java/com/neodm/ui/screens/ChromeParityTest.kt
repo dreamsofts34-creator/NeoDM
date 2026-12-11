@@ -14,10 +14,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import com.dreamsofts.neodm.ComponentActivityRule
 import com.neodm.ui.model.BrowserTab
-import com.neodm.ui.model.DiscoverArticle
-import com.neodm.ui.model.DiscoverFeed
 import com.neodm.ui.model.NeoState
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,10 +26,11 @@ import org.robolectric.RobolectricTestRunner
 
 /**
  * Lane G4 Chrome-parity regression tests: the NTP fakebox handover,
- * the Discover feed (real articles, never sample headlines), the
- * tab switcher's swipe-to-close, the reading list, the Customize
+ * the tab switcher's swipe-to-close, the reading list, the Customize
  * sheet, and the Recent tabs sheet — driven through the real
- * [BrowserScreen] / [BrowserMenu] under Robolectric.
+ * [BrowserScreen] / [BrowserMenu] under Robolectric. The Discover
+ * feed tests were deleted with the feed (NTP redesign, owner
+ * 2026-12-11 — the news section is gone entirely).
  */
 @RunWith(RobolectricTestRunner::class)
 class ChromeParityTest {
@@ -60,9 +58,9 @@ class ChromeParityTest {
         composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
         // Tap the fakebox → the whole screen switches to the
         // fullscreen omnibox (Chrome on a phone): the focused bar +
-        // the full-width suggestion list only. The normal toolbar
-        // (tab-count button, menu), the NTP tiles and the Discover
-        // feed are not composed while it is open.
+        // the full-width suggestion list only. The normal top bar
+        // (home, avatar, tab-count button, menu), the wordmark and
+        // the NTP tiles are not composed while it is open.
         // Lane G4 gate note: performClick / performTouchInput do not
         // deliver to this pill in Robolectric (the node has the click
         // action and correct bounds, verified by probe, yet neither
@@ -140,38 +138,6 @@ class ChromeParityTest {
     }
 
     @Test
-    fun `discover feed renders real articles from the fetcher`() {
-        val loaded = NeoState()
-        runBlocking {
-            loaded.loadDiscoverFeed {
-                listOf(
-                    DiscoverArticle(
-                        "Test headline", "https://news.example/1", "Example News",
-                        System.currentTimeMillis() - 2 * 60 * 60 * 1000,
-                    ),
-                )
-            }
-        }
-        composeRule.setContent { BrowserScreen(loaded) }
-        composeRule.onNodeWithText("Discover").assertIsDisplayed()
-        composeRule.onNodeWithText("Test headline").assertIsDisplayed()
-        // The card renders source + time as one node
-        // ("Example News · 2h ago") — match by substring.
-        composeRule.onNodeWithText("Example News", substring = true).assertIsDisplayed()
-    }
-
-    @Test
-    fun `discover feed hides on a failed fetch`() {
-        // A failed fetch resolves to an empty list — the section
-        // hides entirely, like Chrome with the feed off.
-        val failed = NeoState()
-        runBlocking { failed.loadDiscoverFeed { throw IllegalStateException("no network") } }
-        assertTrue(failed.discoverArticles.isEmpty())
-        composeRule.setContent { BrowserScreen(failed) }
-        composeRule.onNodeWithText("Discover").assertDoesNotExist()
-    }
-
-    @Test
     fun `swiping a tab card sideways closes it`() {
         val state = ntpState()
         state.tabs.clear()
@@ -211,15 +177,17 @@ class ChromeParityTest {
     }
 
     @Test
-    fun `customize sheet opens, its toggles hide the tiles, and Done closes it`() {
+    fun `customize sheet opens, its toggle hides the tiles, and Done closes it`() {
         val state = ntpState()
         composeRule.setContent { BrowserScreen(state) }
         composeRule.onNodeWithText("Wikipedia").assertIsDisplayed()
         composeRule.onNodeWithText("Customize Chrome").performClick()
-        composeRule.onNodeWithText("Show Discover feed").assertIsDisplayed()
+        // The Discover toggle is gone with the feed (NTP redesign,
+        // owner 2026-12-11) — only the Most Visited toggle remains.
+        composeRule.onNodeWithText("Show Discover feed").assertDoesNotExist()
         composeRule.onNodeWithText("Show Most Visited").assertIsDisplayed()
         composeRule.onNodeWithText("Done").performClick()
-        composeRule.onNodeWithText("Show Discover feed").assertDoesNotExist()
+        composeRule.onNodeWithText("Show Most Visited").assertDoesNotExist()
         // The toggles are the switch: turning Most Visited off
         // hides the tiles row.
         state.mostVisitedEnabled = false
@@ -261,27 +229,5 @@ class ChromeParityTest {
         composeRule.onNodeWithText("New Tab").performClick()
         assertEquals(2, state.tabs.size)
         assertFalse(state.tabsOpen)
-    }
-
-    @Test
-    fun `discover rss parsing reads items and skips malformed ones`() {
-        val xml = """
-            <rss version="2.0"><channel>
-            <item><title>First story</title><link>https://news.example/1</link>
-            <source url="https://news.example/">Example News</source>
-            <pubDate>Tue, 10 Dec 2024 07:00:00 GMT</pubDate></item>
-            <item><title></title><link>https://news.example/2</link></item>
-            <item><title>Second story</title><link>https://news.example/3</link></item>
-            </channel></rss>
-        """.trimIndent()
-        val articles = DiscoverFeed.parseRss(xml)
-        assertEquals(2, articles.size)
-        assertEquals("First story", articles[0].title)
-        assertEquals("https://news.example/1", articles[0].url)
-        assertEquals("Example News", articles[0].source)
-        assertEquals("https://news.example/", articles[0].sourceUrl)
-        assertTrue(articles[0].publishedAt > 0L)
-        assertEquals("Second story", articles[1].title)
-        assertEquals("", articles[1].source)
     }
 }

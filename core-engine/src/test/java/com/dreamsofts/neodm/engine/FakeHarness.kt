@@ -687,6 +687,16 @@ class FakeHarness(
             // a validator. The engine must resume by skipping the
             // durable prefix, never restart from zero.
             "range-ignored" -> serveRangeIgnored(exchange, method, path, range, ifRange)
+            // Build 14 phone verdict, Bug 1 (2026-12-11): the same
+            // host throttled to 256 KiB/s, so a resume-by-skip takes
+            // seconds instead of milliseconds — a pause DURING the
+            // skip is observable (the phone bug: the skip restarts
+            // from byte 0 on every pause, and the row showed nothing
+            // while it ran).
+            "range-ignored-slow" -> serveRangeIgnored(
+                exchange, method, path, range, ifRange,
+                throttle = slowRateBytesPerSec,
+            )
             "out-of-range-416" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
             "truncated-body" -> {
                 if (range != null) serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
@@ -994,6 +1004,7 @@ class FakeHarness(
         path: String,
         range: String?,
         ifRange: String?,
+        throttle: Long? = null,
     ) {
         serveBody(
             exchange, method, path, range, ifRange,
@@ -1001,7 +1012,7 @@ class FakeHarness(
                 "X-Goog-Hash" to RANGE_IGNORED_CONTENT_HASH,
                 "Content-Type" to "application/octet-stream",
             ),
-            200, deterministicBytes(size, 1), null, false,
+            200, deterministicBytes(size, 1), throttle, false,
         )
     }
 

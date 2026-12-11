@@ -251,11 +251,12 @@ fun NeoDmApp(
             ) {
                 BrowserMenu(state, onItemClick)
             }
-            // Spec 013 (Phase A): the QR scanner (full-screen overlay)
-            // and the shortcut editor (bottom sheet) live here, above
-            // the browser, so they open from the omnibox / the "Add"
-            // tile on any screen.
-            if (state.qrScannerOpen) QrScanner(state)
+            // The shortcut editor (bottom sheet) lives here, above
+            // the browser, so it opens from the "Add" tile on any
+            // screen. (The QR scanner was removed 2026-12-11: it
+            // kept crashing on the owner's phone on build 14 after
+            // the build-14 lifecycle fix, with no crash log to
+            // diagnose from — removed rather than fixed blind.)
             if (state.shortcutEditorOpen) {
                 AnimatedVisibility(
                     state.shortcutEditorOpen,

@@ -1,10 +1,14 @@
 package com.dreamsofts.neodm.neo
 
 import android.webkit.JavascriptInterface
+import com.dreamsofts.neodm.browser.SiteSettings
 import com.dreamsofts.neodm.engine.PlaylistSegmentInput
+import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
 import com.neodm.ui.model.DownloadEditorTarget
+import com.dreamsofts.neodm.vsengine.VsCaptureSettings
 import com.dreamsofts.neodm.vsengine.VsResolvedDownload
 import com.dreamsofts.neodm.vsengine.VsSegment
+import com.dreamsofts.neodm.vsengine.VsStream
 import com.dreamsofts.neodm.vsengine.VsTransferKind
 import com.dreamsofts.neodm.vsengine.VsVideo
 
@@ -28,10 +32,25 @@ import com.dreamsofts.neodm.vsengine.VsVideo
  * playlist fetch (`VsPageFetchTransport`) — the fallback that runs
  * when the direct OkHttp fetch fails. It defaults to a no-op so other
  * construction sites keep compiling.
+ *
+ * Step 4 (VS universal): a third method, `onMediaBody`, carries a
+ * response body the page's fetch/XHR hooks read in-page
+ * (`handleM3u8Url(..., body, ...)` — 1DM §3.1/§5.2). The host feeds
+ * it to the tab's registry, which stores it for the resolver — a
+ * playlist the page already fetched resolves with zero network
+ * requests. Also defaults to a no-op.
+ *
+ * Compat batch (2026-12-11): a fourth method, `onBlobMediaFound`,
+ * carries a `<video>` element playing a `blob:` URL. The host reads
+ * the blob's metadata from the page's blob registry and feeds it to
+ * the tab's registry (`onBlobMedia`) — the URL is never probed over
+ * the network. Also defaults to a no-op.
  */
 class VsDomBridge(
     private val onMediaFound: (url: String, title: String?, poster: String?, formatHint: String) -> Unit,
     private val onPageFetchResult: (requestId: String, ok: Boolean, body: String?) -> Unit = { _, _, _ -> },
+    private val onMediaBody: (url: String, body: String?, mime: String?) -> Unit = { _, _, _ -> },
+    private val onBlobMediaFound: (blobUrl: String, title: String?, poster: String?) -> Unit = { _, _, _ -> },
 ) {
     @JavascriptInterface
     fun onMediaFound(url: String, title: String?, poster: String?, formatHint: String) {
@@ -42,6 +61,18 @@ class VsDomBridge(
     @JavascriptInterface
     fun onPageFetchResult(requestId: String, ok: Boolean, body: String?) {
         runCatching { onPageFetchResult(requestId, ok, body) }
+    }
+
+    /** Step 4: a fetch/XHR response body read in-page (see `VsRegistry.onMediaBody`). */
+    @JavascriptInterface
+    fun onMediaBody(url: String, body: String?, mime: String?) {
+        runCatching { onMediaBody(url, body, mime) }
+    }
+
+    /** Compat batch: a `<video>` element playing a `blob:` URL (see `VsRegistry.onBlobMedia`). */
+    @JavascriptInterface
+    fun onBlobMediaFound(blobUrl: String, title: String?, poster: String?) {
+        runCatching { onBlobMediaFound(blobUrl, title, poster) }
     }
 }
 
@@ -127,4 +158,58 @@ object VsDownloadMapping {
     // (`openDownloadEditorForLink` / `openDownloadEditorForAv`) —
     // the bridge path keeps the SW prepare for worker-served files —
     // so there is no direct-target builder here by design.
+
+    /**
+     * Compat batch (2026-12-11): the per-site record → the
+     * sniffer's settings. Pure mapping: the comma-separated
+     * additional lists are parsed here ([VsCaptureSettings]
+     * parsing — trim / lowercase / drop blanks, `!` negation
+     * preserved); the two `additionalResource*` lists have no
+     * consumer (the resource list does not exist) and are not
+     * carried over.
+     */
+    fun siteSettingsToVsCaptureSettings(settings: SiteSettings): VsCaptureSettings =
+        VsCaptureSettings(
+            captureEnabled = settings.captureResources,
+            cacheIFrameUrls = settings.cacheIFrameUrls,
+            additionalResourceSniffing = settings.additionalResourceSniffing,
+            additionalContentTypes = VsCaptureSettings.parseAdditionalList(settings.additionalContentTypes),
+            additionalFileExtensions = VsCaptureSettings.parseAdditionalList(settings.additionalFileExtensions),
+        )
+
+    /**
+     * Compat batch: the editor request for a picked blob stream.
+     * Null when the stream is not a blob — the caller keeps the
+     * normal DIRECT path then. A blob stream goes through the
+     * existing blob editor path (`openDownloadEditorForRequest`):
+     * the editor retains the blob while open, and the confirm
+     * reads the bytes out of the page (the engine can never
+     * fetch a `blob:` URL). The file name always carries a video
+     * extension — the blob's registry name may not — so the
+     * editor never offers an extension-less file.
+     */
+    fun toBlobEditorRequest(stream: VsStream, fileName: String): BrowserDownloadRequest? {
+        if (!stream.isBlob) return null
+        val base = fileName.trim().ifBlank { "video" }
+        val lower = base.lowercase()
+        val hasVideoExt = BLOB_VIDEO_EXTENSIONS.any { lower.endsWith(".$it") }
+        val name = if (hasVideoExt) base else "$base.${stream.format.defaultExt}"
+        return BrowserDownloadRequest(
+            url = stream.url,
+            filename = name,
+            mimeType = stream.mimeType,
+            contentLength = stream.fileSizeBytes,
+            userAgent = stream.userAgent.takeIf { it.isNotBlank() },
+            referer = stream.referer.takeIf { it.isNotBlank() },
+            // Blob URLs carry no cookies; asking the CookieManager
+            // about one is meaningless (the listener does the same).
+            cookies = null,
+            isBlob = true,
+        )
+    }
+
+    /** Video extensions a blob file name may already carry. */
+    private val BLOB_VIDEO_EXTENSIONS: Set<String> = setOf(
+        "mp4", "m4v", "webm", "mkv", "mov", "3gp", "flv", "avi", "ogv",
+    )
 }

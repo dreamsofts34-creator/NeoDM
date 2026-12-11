@@ -62,6 +62,7 @@ import com.dreamsofts.neodm.fulguris.FulgurisHost
 import com.dreamsofts.neodm.fulguris.NoYesAsk
 import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
 import com.dreamsofts.neodm.fulguris.sw.ServiceWorkerDownloadBridge
+import com.dreamsofts.neodm.fulguris.sw.SwProbeRouter
 import com.dreamsofts.neodm.fulguris.adblock.FilterEngineAdBlock
 import com.dreamsofts.neodm.fulguris.adblock.PopupDecision
 import com.dreamsofts.neodm.fulguris.adblock.PopupHandling
@@ -96,7 +97,9 @@ import com.dreamsofts.neodm.logging.NeoLog
 import com.dreamsofts.neodm.runtime.SafeMode
 import com.dreamsofts.neodm.logging.WebViewSettingsSnapshot
 import com.dreamsofts.neodm.network.DownloadHttpClient
+import com.dreamsofts.neodm.vsengine.InMemoryVsMediaBodyStore
 import com.dreamsofts.neodm.vsengine.VS_SNIFFER_INJECTION_JS
+import com.dreamsofts.neodm.vsengine.VsCaptureSettings
 import com.dreamsofts.neodm.vsengine.VsCookieProvider
 import com.dreamsofts.neodm.vsengine.VsPageFetcher
 import com.dreamsofts.neodm.vsengine.VsRegistry
@@ -654,6 +657,19 @@ class FulgurisBrowserHost(
                 domainSettings.siteSettings(host).blockWebRTCLeak != settings.blockWebRTCLeak
             domainSettings.refreshSiteSettings(host, settings)
             state.siteInfoSettings = settings
+            // Compat batch: the VS Engine reads its per-site
+            // settings live — capture off clears the picker at
+            // once (no reload), capture on re-injects the hooks
+            // (the script re-scans), and the additional lists
+            // refresh as window vars.
+            hostScope.launch {
+                currentTab()?.let { tab ->
+                    runCatching {
+                        applyVsCaptureSettings(tab)
+                        injectVsSniffer(tab)
+                    }
+                }
+            }
             currentTab()?.let { tab ->
                 // The tab re-reads its domain settings on the next
                 // load; desktop mode applies immediately (UA swap
@@ -2014,19 +2030,37 @@ class FulgurisBrowserHost(
      */
     private fun wireVsForTab(tab: WebPageTab) {
         runCatching {
+            installSwRequestObserverOnce()
             val wiring = vsWiringByTab.getOrPut(tab.id) {
                 // Lane G1: the tab's in-page playlist fetch transport —
                 // the fallback when the direct OkHttp fetch fails (the
                 // 1DM model: the page's own fetch with the full session).
                 val pageFetchTransport = tab.webView?.let { VsPageFetchTransport(it) }
+                // Step 4: ONE body store per tab, shared by the
+                // sniffer (fetchText reads it first) and the registry
+                // (onMediaBody writes it) — the same instance, or
+                // captured bodies would never reach the resolver.
+                val mediaBodyStore = InMemoryVsMediaBodyStore()
                 val sniffer = VsSnifferEngine(
                     okHttpClient = DownloadHttpClient.createProbeClient(),
                     cookieProvider = VsCookieProvider { url -> cookiesForTab(tab, url).orEmpty() },
                     pageFetcher = pageFetchTransport ?: VsPageFetcher.NONE,
+                    mediaBodyStore = mediaBodyStore,
+                    // Compat batch: the tab's per-site capture
+                    // settings at wiring time (re-applied on every
+                    // navigation in startVsPage).
+                    initialCaptureSettings = vsCaptureSettingsFor(tab),
                 )
                 VsTabWiring(
                     sniffer = sniffer,
-                    registry = VsRegistry(sniffer),
+                    // Step 2: the registry reads the tab's pipeline
+                    // referer/header store through this adapter.
+                    registry = VsRegistry(
+                        sniffer,
+                        interceptRecords = TabInterceptRecords(tab),
+                        mediaBodyStore = mediaBodyStore,
+                        initialCaptureSettings = vsCaptureSettingsFor(tab),
+                    ),
                     pageFetchTransport = pageFetchTransport,
                 )
             }
@@ -2054,6 +2088,43 @@ class FulgurisBrowserHost(
                     onPageFetchResult = { requestId, ok, body ->
                         wiring.pageFetchTransport?.complete(requestId, ok, body)
                     },
+                    onMediaBody = { url, body, mime ->
+                        // Step 4: the page's fetch/XHR hooks read a
+                        // playlist body in-page — feed it to the
+                        // registry (the bridge runs on the JS thread;
+                        // the registry call is a coroutine launch).
+                        hostScope.launch {
+                            runCatching {
+                                wiring.registry.onMediaBody(url, body.orEmpty(), mime.orEmpty())
+                            }
+                        }
+                    },
+                    onBlobMediaFound = { blobUrl, title, poster ->
+                        // Compat batch: a <video> element playing a
+                        // blob: URL. The blob's metadata comes from
+                        // the page's blob registry — never a network
+                        // probe (a blob: URL is only valid in its
+                        // page). An unsafe extension never reaches
+                        // the registry (the hand-off refuses it
+                        // again at download time).
+                        hostScope.launch {
+                            runCatching {
+                                val metadata = fetchBlobMetadata(tab, blobUrl) ?: return@launch
+                                if (!DownloadHandoff.isSafeBlobExtension(metadata.extension)) return@launch
+                                wiring.registry.onBlobMedia(
+                                    blobUrl = blobUrl,
+                                    mimeType = metadata.mimeType,
+                                    sizeBytes = metadata.size,
+                                    extension = metadata.extension,
+                                    fileName = metadata.fileName,
+                                    title = title ?: "",
+                                    poster = poster,
+                                    pageUrl = tab.url,
+                                    userAgent = tab.userAgent,
+                                )
+                            }
+                        }
+                    },
                 ),
                 "VsSniffer",
             )
@@ -2067,9 +2138,125 @@ class FulgurisBrowserHost(
                                 pageUrl = pageUrl,
                                 pageTitle = tab.title,
                                 userAgent = tab.userAgent,
+                                // Step 3: the iframe marker — the
+                                // platform's Sec-Fetch-Dest (the
+                                // pipeline's step-9 primary signal;
+                                // modern WebViews always stamp it).
+                                isSubdocument = isSubdocumentRequest(request),
                             ),
                         )
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * Compat batch: the tab's per-site capture settings, resolved
+     * through the live domain lookup (subdomain walk). A blank URL
+     * reads as the defaults (capture ON everywhere).
+     */
+    private fun vsCaptureSettingsFor(tab: WebPageTab): VsCaptureSettings {
+        val host = canonicalPermissionHost(tab.url)
+        return VsDownloadMapping.siteSettingsToVsCaptureSettings(domainSettings.siteSettings(host))
+    }
+
+    /**
+     * Compat batch: pushes the tab's current per-site capture
+     * settings into its sniffer + registry (live, no re-create).
+     * Turning capture OFF clears the published videos at once
+     * (the registry does that in `updateCaptureSettings`).
+     */
+    private suspend fun applyVsCaptureSettings(tab: WebPageTab) {
+        val wiring = vsWiringByTab[tab.id] ?: return
+        val settings = vsCaptureSettingsFor(tab)
+        wiring.sniffer.updateCaptureSettings(settings)
+        wiring.registry.updateCaptureSettings(settings)
+    }
+
+    /**
+     * Compat batch: the per-site additional lists as JS window
+     * vars (`window.__vsExtraMediaExtensions` /
+     * `window.__vsExtraMediaTypes`), which the injection script
+     * reads lazily in `looksLikeMedia` /
+     * `inspectContentTypeAndBody`. Values are JSON-encoded one by
+     * one — never raw string interpolation, so a hostile setting
+     * cannot break out of the literal. Empty when the site has
+     * not opted into additional sniffing (the JS net then matches
+     * the native gate exactly). Extensions carry their leading
+     * dot (the script substring-matches them).
+     */
+    private fun vsExtraMediaVarsScript(settings: VsCaptureSettings): String {
+        fun array(values: List<String>): String =
+            values.joinToString(prefix = "[", postfix = "]", separator = ",") {
+                DownloadHandoff.jsonEncode(it)
+            }
+        val extensions = if (settings.additionalResourceSniffing) {
+            VsCaptureSettings.additionalExtensionSet(settings.additionalFileExtensions)
+                .map { ".$it" }
+        } else {
+            emptyList()
+        }
+        val types = if (settings.additionalResourceSniffing) {
+            VsCaptureSettings.additionalContentTypeSet(settings.additionalContentTypes).toList()
+        } else {
+            emptyList()
+        }
+        return "window.__vsExtraMediaExtensions=${array(extensions)};" +
+            "window.__vsExtraMediaTypes=${array(types)};"
+    }
+
+    /**
+     * VS Engine step 3: is this request from a subdocument
+     * (iframe)? The platform's `Sec-Fetch-Dest` — the pipeline's
+     * step-9 primary signal (modern WebViews always stamp it; a
+     * main-frame navigation is never a subdocument). The legacy
+     * Accept/extension fallback lives in the pipeline, not here:
+     * the host only needs the platform signal to rank referers.
+     */
+    private fun isSubdocumentRequest(request: WebResourceRequest): Boolean {
+        if (request.isForMainFrame) return false
+        val dest = request.requestHeaders.entries
+            .firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+            ?.value?.trim()?.lowercase()
+        return dest in TabInterceptRecords.SUBDOCUMENT_DESTINATIONS
+    }
+
+    /**
+     * VS Engine step 5 (§5/§4): the global ServiceWorkerClient
+     * sees the service worker's own network fetches — requests the
+     * page's WebViewClient never sees, because a SW-served playlist
+     * bypasses `shouldInterceptRequest`. Feed them to the CURRENT
+     * tab's registry, exactly like `onRequestObserved`: the
+     * registry classifies + dedups, so non-media SW traffic is a
+     * cheap no-op, and the SW fetch's real headers (the iframe
+     * document's Referer) reach the probe. Runs on the SW worker
+     * thread — the observer only launches a coroutine, never blocks
+     * the fetch. Routing is by current tab: the SW client carries
+     * no tab id, and the foreground tab is the one whose picker is
+     * visible (a background tab's SW fetch can surface in the
+     * current tab's picker — rare and harmless: the entry still
+     * resolves and downloads correctly).
+     */
+    private var swObserverInstalled = false
+
+    private fun installSwRequestObserverOnce() {
+        if (swObserverInstalled) return
+        swObserverInstalled = true
+        SwProbeRouter.requestObserver = { request ->
+            hostScope.launch {
+                runCatching {
+                    val tab = currentTab() ?: return@launch
+                    vsWiringByTab[tab.id]?.registry?.onRequest(
+                        VsRequest(
+                            url = request.url.toString(),
+                            headers = request.requestHeaders,
+                            pageUrl = tab.url,
+                            pageTitle = tab.title,
+                            userAgent = tab.userAgent,
+                            isSubdocument = isSubdocumentRequest(request),
+                        ),
+                    )
                 }
             }
         }
@@ -2087,7 +2274,12 @@ class FulgurisBrowserHost(
         if (url.isBlank() || url == wiring.lastPageUrl) return
         wiring.lastPageUrl = url
         hostScope.launch {
-            runCatching { wiring.registry.startPage(url, tab.title) }
+            runCatching {
+                // Compat batch: the new page's site settings reach
+                // the sniffer + registry before any detection runs.
+                applyVsCaptureSettings(tab)
+                wiring.registry.startPage(url, tab.title)
+            }
         }
         if (tab == currentTab()) state.closeVsPicker()
     }
@@ -2130,10 +2322,19 @@ class FulgurisBrowserHost(
     private fun injectVsSniffer(tab: WebPageTab) {
         val view = tab.webView ?: return
         if (!view.settings.javaScriptEnabled) return
+        // Compat batch: capture off for this site = no hooks, no
+        // picker. The per-site additional lists ride in as window
+        // vars right after the injection (the script reads them
+        // lazily — a settings change refreshes them without a
+        // re-inject).
+        val wiring = vsWiringByTab[tab.id]
+        val settings = wiring?.sniffer?.captureSettings ?: VsCaptureSettings()
+        if (!settings.captureEnabled) return
         // The script is safe to inject repeatedly (re-injection just
         // re-scans) and hooks fetch/XHR + MutationObserver, so videos
         // loaded after the finish are caught as well.
         runCatching { view.evaluateJavascript(VS_SNIFFER_INJECTION_JS, null) }
+        runCatching { view.evaluateJavascript(vsExtraMediaVarsScript(settings), null) }
     }
 
     /**
@@ -2180,6 +2381,25 @@ class FulgurisBrowserHost(
                     state.closeVsPicker()
                     when (resolved.transferKind) {
                         VsTransferKind.DIRECT -> {
+                            if (stream.isBlob) {
+                                // Compat batch: a blob video goes
+                                // through the existing blob editor
+                                // path — retain while open, and the
+                                // confirm reads the bytes out of the
+                                // page (the engine can never fetch a
+                                // blob: URL). The release on editor
+                                // close is already wired (see
+                                // onDownloadEditorClosed).
+                                VsDownloadMapping.toBlobEditorRequest(stream, resolved.fileName)?.let { request ->
+                                    retainBlobForEditor(stream.url)
+                                    state.openDownloadEditorForRequest(request)
+                                } ?: state.openDownloadEditorForLink(
+                                    url = stream.url,
+                                    mimeType = stream.mimeType,
+                                    sizeBytes = stream.fileSizeBytes.takeIf { it > 0 },
+                                )
+                                return@fold
+                            }
                             val audio = stream.audioUrl?.takeIf { it.isNotBlank() }
                             if (audio != null) {
                                 state.openDownloadEditorForAv(
@@ -4252,8 +4472,8 @@ class FulgurisBrowserHost(
     }
 
     /**
-     * The page favicon for [url] (the NTP shortcuts + Discover feed
-     * resolve through the host — the UI must never read the core's
+     * The page favicon for [url] (the NTP shortcuts resolve
+     * through the host — the UI must never read the core's
      * [FaviconModel] directly). Returns the model's letter bitmap
      * when no favicon is known, never null.
      */

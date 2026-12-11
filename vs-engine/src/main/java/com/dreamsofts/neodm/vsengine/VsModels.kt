@@ -50,6 +50,16 @@ data class VsStream(
     val isDrmProtected: Boolean = false,
     val bitrateBps: Long = -1L,
     val sourcePageUrl: String = "",
+    /**
+     * Compat batch (2026-12-11): true when this stream IS a
+     * `blob:` URL the page created (`URL.createObjectURL`) and a
+     * `<video>` element plays. A blob URL is only valid inside its
+     * page — OkHttp can never fetch it — so the resolver returns
+     * it DIRECT and the host downloads it through the existing
+     * blob retain/release hand-off (Batch G1), which reads the
+     * bytes out of the page. Never set for http(s) streams.
+     */
+    val isBlob: Boolean = false,
 )
 
 /**
@@ -78,6 +88,14 @@ data class VsRequest(
     val pageUrl: String = "",
     val pageTitle: String = "",
     val userAgent: String = "",
+    /**
+     * Step 3: true when the request came from a subdocument
+     * (iframe) — the host derives it from `Sec-Fetch-Dest`
+     * (`iframe` / `frame` / `nested-document`). A subdocument
+     * Referer is the requesting document's own URL, so it
+     * outranks the page-URL fallback (see [VsRegistry] rank).
+     */
+    val isSubdocument: Boolean = false,
 )
 
 /**

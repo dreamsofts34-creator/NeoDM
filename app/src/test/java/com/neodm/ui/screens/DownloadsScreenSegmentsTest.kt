@@ -28,7 +28,11 @@ import org.robolectric.annotation.Config
  * that multithreading "doesn't happen".
  *
  * The aggregate 8-segment look is kept as the fallback when the
- * engine reports no live parts (paused / done / waiting rows).
+ * engine reports no live parts (paused / done / waiting rows) — but
+ * only for a genuinely parallel download. A single-threaded download
+ * shows one straight bar with the real aggregate progress instead
+ * (build 14 phone verdict, improvement 2): the 8-box look would fake
+ * 8 connections that never existed.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w800dp-h1400dp")
@@ -49,6 +53,7 @@ class DownloadsScreenSegmentsTest {
         progress: Float,
         perPartPercents: Map<Int, Float>,
         status: DlStatus = DlStatus.Running,
+        isParallel: Boolean = true,
     ): NeoState {
         val state = NeoState(engine = RecordingEngine())
         state.downloads.clear()
@@ -56,6 +61,7 @@ class DownloadsScreenSegmentsTest {
             Download(
                 7, "100Mb.dat", "DAT", 105f, progress, status,
                 perPartPercents = perPartPercents,
+                isParallel = isParallel,
             ),
         )
         // A Running row would otherwise re-open the battery prompt
@@ -71,6 +77,15 @@ class DownloadsScreenSegmentsTest {
         val fill = composeRule.onNodeWithTag("download-segment-fill-$index", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.width
         val outer = composeRule.onNodeWithTag("download-segment-$index", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.width
+        return if (outer > 0f) fill / outer else 0f
+    }
+
+    /** Fill of the straight bar as a fraction of its track (0f..1f). */
+    private fun straightFillRatio(): Float {
+        val fill = composeRule.onNodeWithTag("download-progress-fill", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.width
+        val outer = composeRule.onNodeWithTag("download-progress-bar", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.width
         return if (outer > 0f) fill / outer else 0f
     }
@@ -122,7 +137,9 @@ class DownloadsScreenSegmentsTest {
     @Test
     fun `no live parts keeps the aggregate eight-segment look`() {
         composeRule.setContent {
-            DownloadsScreen(stateWithRow(progress = 50f, perPartPercents = emptyMap()))
+            // A parallel download with no live worker: the aggregate
+            // 8-segment fallback is honest — it really did split.
+            DownloadsScreen(stateWithRow(progress = 50f, perPartPercents = emptyMap(), isParallel = true))
         }
         composeRule.onNodeWithText("100Mb.dat").assertIsDisplayed()
         composeRule.waitForIdle()
@@ -134,5 +151,34 @@ class DownloadsScreenSegmentsTest {
         assertEquals("aggregate box 3 is full", 1f, fillRatio(3), 0.15f)
         assertEquals("aggregate box 4 is empty", 0f, fillRatio(4), 0.15f)
         assertEquals("aggregate box 7 is empty", 0f, fillRatio(7), 0.15f)
+    }
+
+    @Test
+    fun `a single-threaded download with no live parts shows one straight bar`() {
+        composeRule.setContent {
+            DownloadsScreen(stateWithRow(progress = 50f, perPartPercents = emptyMap(), isParallel = false))
+        }
+        composeRule.onNodeWithText("100Mb.dat").assertIsDisplayed()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("download-progress-bar", useUnmergedTree = true).assertIsDisplayed()
+        // No segment boxes at all — the 8-box look would fake 8
+        // connections that never existed.
+        composeRule.onNodeWithTag("download-segment-0", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals("the straight bar shows the real aggregate", 0.5f, straightFillRatio(), 0.15f)
+    }
+
+    @Test
+    fun `a single-threaded download with an unknown total leaves the straight bar empty`() {
+        composeRule.setContent {
+            // progress 0 with an unknown total (sizeMb 0): the bar
+            // must stay empty, never a fabricated fill.
+            val state = stateWithRow(progress = 0f, perPartPercents = emptyMap(), isParallel = false)
+            state.downloads[0] = state.downloads[0].copy(sizeMb = 0f)
+            DownloadsScreen(state)
+        }
+        composeRule.onNodeWithText("100Mb.dat").assertIsDisplayed()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("download-progress-bar", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals("unknown total means no fill", 0f, straightFillRatio(), 0.15f)
     }
 }

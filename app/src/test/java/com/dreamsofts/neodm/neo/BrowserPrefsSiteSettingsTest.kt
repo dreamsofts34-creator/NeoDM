@@ -106,4 +106,50 @@ class BrowserPrefsSiteSettingsTest {
         // An unrelated host gets the defaults, not the parent's.
         assertEquals(SiteSettings(), prefs.get("other.org"))
     }
+
+    @Test
+    fun `spec 025 VS compat fields round-trip through the store`() = runBlocking {
+        val prefs = store("site-settings-vs-compat")
+        val settings = SiteSettings(
+            captureResources = false,
+            cacheIFrameUrls = false,
+            additionalContentTypes = "application/x-foo, video/x-matroska",
+            additionalFileExtensions = "m2ts, f4v",
+            additionalFileTypeAndContentType = "m2ts:video/x-matroska",
+            additionalResourceSniffing = true,
+            additionalResourceContentTypes = "application/x-bar",
+            additionalResourceExtensions = "m2ts",
+        )
+        prefs.set("example.com", settings)
+        val back = prefs.get("example.com")
+        assertEquals(false, back.captureResources)
+        assertEquals(false, back.cacheIFrameUrls)
+        assertEquals("application/x-foo, video/x-matroska", back.additionalContentTypes)
+        assertEquals("m2ts, f4v", back.additionalFileExtensions)
+        assertEquals("m2ts:video/x-matroska", back.additionalFileTypeAndContentType)
+        assertEquals(true, back.additionalResourceSniffing)
+        assertEquals("application/x-bar", back.additionalResourceContentTypes)
+        assertEquals("m2ts", back.additionalResourceExtensions)
+    }
+
+    @Test
+    fun `old rows without the VS compat keys read as the defaults`() = runBlocking {
+        // A row written before this batch has no capture keys: it
+        // reads as capture ON (the 1DM default) with empty lists.
+        val file = File(RuntimeEnvironment.getApplication().filesDir, "site-settings-vs-compat-old.preferences_pb")
+        val dataStore: androidx.datastore.core.DataStore<Preferences> =
+            PreferenceDataStoreFactory.create(produceFile = { file })
+        dataStore.edit {
+            it[stringPreferencesKey("site_settings")] =
+                """{"example.com":{"javaScriptEnabled":false}}"""
+        }
+        val prefs = BrowserPrefsStore(dataStore)
+        val back = prefs.get("example.com")
+        assertEquals(false, back.javaScriptEnabled)
+        assertEquals(true, back.captureResources)
+        assertEquals(true, back.cacheIFrameUrls)
+        assertEquals("", back.additionalContentTypes)
+        assertEquals("", back.additionalFileExtensions)
+        assertEquals(false, back.additionalResourceSniffing)
+    }
 }

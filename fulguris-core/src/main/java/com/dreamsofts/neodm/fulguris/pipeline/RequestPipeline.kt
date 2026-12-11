@@ -199,6 +199,15 @@ class RequestPipeline(
         val isNewNavigation = isNewMainFrameNavigation(request, pageUrl)
         if (isNewNavigation) {
             onMainFrameNavigation(processedUrl)
+            // VS step 2 (§2 steps 16–17): the referer/header cache
+            // is per-PAGE — a new document drops the previous
+            // page's records, or a DOM report on the new page could
+            // pick up the old page's Referer for the same URL (and
+            // the §9 hand-off would hand off a stale session).
+            // The main-frame request itself is recorded below
+            // (steps 16–17 run after step 6 in this intercept), so
+            // the clear never wipes the new page's own records.
+            requestContext.clear()
             if (blockWebsiteForPage(effectivePageUrl)) {
                 return blockPageResponse(rule = BLOCK_WEBSITE_RULE, url = processedUrl)
             }

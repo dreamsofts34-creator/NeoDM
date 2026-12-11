@@ -15,11 +15,17 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * B-7 regression tests (backend stability audit §8, 2026-12-08):
- * the start check demands 2× totalBytes (file + publish copy), so
- * the reservation must hold 2× too — and a publish that finds the
- * space gone mid-transfer pauses with OUT_OF_SPACE instead of
- * failing the download at 100%.
+ * Space + publish tests (backend stability audit §8, 2026-12-08):
+ * the start check demands 2× totalBytes (file + publish copy), and a
+ * publish that finds the space gone mid-transfer pauses with
+ * OUT_OF_SPACE instead of failing the download at 100%.
+ *
+ * Build 14 phone verdict, Bug 2 (2026-12-11): the B-7 2×
+ * `reserve()` is GONE — it grew the `.part` file itself to
+ * 2× totalBytes, so `partFile.length()` read 2× the file size from
+ * the first pause on. The part length must equal the downloaded
+ * bytes; the start check + the publish-time re-check are the
+ * space safety net now (see the first test below).
  *
  * The space is driven through the kit's [FakeSpacePreflight]:
  * `availableBytes` is plenty at start, then dropped to zero
@@ -101,24 +107,36 @@ class SpaceReservePublishTest {
     private fun partFile(id: Long): File = File(k().partDir, "$id.part")
 
     @Test
-    fun `start reserves twice the file size for the publish copy`() = runBlocking {
-        val totalBytes = 1L * 1024 * 1024
-        // "slow", not "range-ok": a 1 MiB fast download can complete
-        // between the 10 ms status polls, so RUNNING would never be
-        // observed and the await would time out.
-        val id = k().engine.enqueue(EnqueueRequest(srv().url("slow")))
-        awaitStatus(id, DownloadStatus.RUNNING)
-        val reserved = k().spacePreflight.reservedBytes
-        assertTrue(
-            "reserve must hold 2x totalBytes ($totalBytes): $reserved",
-            reserved.contains(totalBytes * 2),
-        )
-        assertFalse(
-            "the old 1x reserve must be gone: $reserved",
-            reserved.contains(totalBytes),
-        )
-        awaitCompleted(id)
-    }
+    fun `part file length equals downloaded bytes after a pause, never twice the file size`() =
+        runBlocking {
+            val totalBytes = 1L * 1024 * 1024
+            // "slow", not "range-ok": a 1 MiB fast download can complete
+            // between the 10 ms status polls, so RUNNING would never be
+            // observed and the await would time out.
+            val id = k().engine.enqueue(EnqueueRequest(srv().url("slow")))
+            awaitStatus(id, DownloadStatus.RUNNING)
+            awaitRowAtLeast(id, 1)
+            k().engine.pause(id)
+            awaitStatus(id, DownloadStatus.PAUSED)
+            val row = k().repository.get(id)!!
+            // Build 14 phone verdict, Bug 2 (2026-12-11): the B-7 2×
+            // reserve grew the `.part` to 2× totalBytes on the first
+            // worker start, so the pause log read partLen=2× total
+            // from the first pause on. The writer is positional, so
+            // the part length must be exactly the bytes that landed.
+            assertEquals(
+                "the .part length must be the downloaded bytes, not a preallocation",
+                row.downloadedBytes,
+                partFile(id).length(),
+            )
+            assertTrue(
+                "the .part must never be twice the file size",
+                partFile(id).length() < totalBytes * 2,
+            )
+            // The pause is clean: resume completes and publishes.
+            k().engine.resume(id)
+            awaitCompleted(id)
+        }
 
     @Test
     fun `publish with no free space pauses with OUT_OF_SPACE instead of failing`() =

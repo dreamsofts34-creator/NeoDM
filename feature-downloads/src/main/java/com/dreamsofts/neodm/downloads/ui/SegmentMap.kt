@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -40,7 +41,11 @@ import com.dreamsofts.neodm.downloads.formatBytes
  *
  * No ranges yet (single-stream, or no progress emitted): the 8-bar overall
  * pattern from the debug screen, with no fabricated percentage when the
- * total is unknown (no segment is filled then — bytes only).
+ * total is unknown (no segment is filled then — bytes only). Build 14
+ * phone verdict, improvement 2 (2026-12-11): that 8-bar pattern is
+ * only for a genuinely parallel download (`isParallel`); a
+ * single-threaded download shows one straight bar with the real
+ * aggregate progress instead — 8 boxes would fake 8 connections.
  */
 @Composable
 fun SegmentMap(
@@ -48,6 +53,7 @@ fun SegmentMap(
     downloadedBytes: Long,
     totalBytes: Long?,
     modifier: Modifier = Modifier,
+    isParallel: Boolean = false,
 ) {
     val filledDescription = if (totalBytes == null) {
         "Segment map, ${formatBytes(downloadedBytes)} downloaded, total size unknown"
@@ -59,8 +65,35 @@ fun SegmentMap(
             .fillMaxWidth()
             .semantics { contentDescription = filledDescription },
     ) {
-        if (segmentRanges.isEmpty()) {
-            // Single-stream fallback: the debug screen's 8-bar pattern.
+        if (segmentRanges.isEmpty() && !isParallel) {
+            // Single-threaded, no live ranges: one straight bar,
+            // real aggregate progress — 8 boxes would fake 8
+            // connections that never existed. An unknown total
+            // leaves the bar empty, never a fabricated fill.
+            val fraction = if (totalBytes == null || totalBytes <= 0) {
+                0f
+            } else {
+                (downloadedBytes.toDouble() / totalBytes).toFloat().coerceIn(0f, 1f)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .testTag("segment-map-bar"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .testTag("segment-map-fill"),
+                )
+            }
+        } else if (segmentRanges.isEmpty()) {
+            // Parallel, no live ranges yet: the debug screen's 8-bar pattern.
             val filled = if (totalBytes == null || totalBytes <= 0) {
                 0
             } else {
@@ -79,7 +112,8 @@ fun SegmentMap(
                             .background(
                                 if (index < filled) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.surfaceVariant,
-                            ),
+                            )
+                            .testTag("segment-map-segment-$index"),
                     )
                 }
             }

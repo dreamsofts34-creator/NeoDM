@@ -4,6 +4,7 @@ import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import androidx.webkit.ScriptHandler
+import androidx.webkit.ServiceWorkerClientCompat
 import org.junit.Assert.assertTrue
 import org.robolectric.RuntimeEnvironment
 
@@ -57,6 +58,8 @@ class FakeScriptHandler : ScriptHandler {
  */
 class TestPlatform {
     var clientSet = false
+    /** The `ServiceWorkerClientCompat` the bridge installed (VS step 5: the observer tests call it). */
+    var installedClient: ServiceWorkerClientCompat? = null
     var listenerAdded: String? = null
     var listenerRemoved: String? = null
     var scriptAdded: String? = null
@@ -88,7 +91,7 @@ class TestPlatform {
         mainThreadRunner = { it.run() },
         timeoutScheduler = scheduler,
         evaluateJavascript = { evaluateScripts.add(it) },
-        setServiceWorkerClient = { clientSet = true },
+        setServiceWorkerClient = { clientSet = true; installedClient = it },
         addWebMessageListener = { _, name, _, _ ->
             if (listenerThrows) throw UnsupportedOperationException("no listener")
             listenerAdded = name

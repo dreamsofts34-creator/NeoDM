@@ -114,8 +114,7 @@ class VsDownloadMappingTest {
     }
 
     @Test
-    fun `DRM variants are hidden and an all-DRM video disappears`() {
-        val clean = VsVideo(
+    fun `DRM variants are hidden and an all-DRM video disappears`() {        val clean = VsVideo(
             groupKey = "g1",
             title = "Clean video",
             format = VsFormat.HLS,
@@ -143,5 +142,84 @@ class VsDownloadMappingTest {
         assertEquals(1, visible[1].variants.size)
         assertEquals("1080p", visible[1].variants[0].qualityLabel)
         assertTrue(visible.none { it.title == "Protected video" })
+    }
+
+    // -- Compat batch: blob editor requests -----------------------------------
+
+    private fun blobStream(
+        url: String = "blob:https://player.example.org/9d2f1a",
+        mimeType: String = "video/mp4",
+        sizeBytes: Long = 50_000_000L,
+    ) = VsStream(
+        url = url,
+        title = "Clip",
+        qualityLabel = "HD",
+        format = VsFormat.MP4,
+        fileSizeBytes = sizeBytes,
+        mimeType = mimeType,
+        referer = "https://player.example.org/watch",
+        userAgent = "NeoDM/1.0 (Linux; Android)",
+        sourcePageUrl = "https://player.example.org/watch",
+        isBlob = true,
+    )
+
+    @Test
+    fun `blob stream maps to a blob editor request with an extension`() {
+        val request = VsDownloadMapping.toBlobEditorRequest(blobStream(), "Clip")
+        assertEquals("blob:https://player.example.org/9d2f1a", request?.url)
+        assertEquals("Clip.mp4", request?.filename)
+        assertEquals("video/mp4", request?.mimeType)
+        assertEquals(50_000_000L, request?.contentLength)
+        assertEquals(true, request?.isBlob)
+        assertEquals("https://player.example.org/watch", request?.referer)
+        assertNull(request?.cookies)
+    }
+
+    @Test
+    fun `blob file name keeps an existing video extension`() {
+        val request = VsDownloadMapping.toBlobEditorRequest(blobStream(), "Clip.webm")
+        assertEquals("Clip.webm", request?.filename)
+    }
+
+    @Test
+    fun `blob file name falls back to video when blank`() {
+        val request = VsDownloadMapping.toBlobEditorRequest(blobStream(), "   ")
+        assertEquals("video.mp4", request?.filename)
+    }
+
+    @Test
+    fun `non-blob stream maps to no blob request`() {
+        assertNull(VsDownloadMapping.toBlobEditorRequest(hlsStream(), "Ertugrul S01E01"))
+    }
+
+    // -- Compat batch: per-site settings mapping -------------------------------
+
+    @Test
+    fun `site settings map to capture settings with parsed lists`() {
+        val settings = com.dreamsofts.neodm.browser.SiteSettings(
+            captureResources = false,
+            cacheIFrameUrls = false,
+            additionalResourceSniffing = true,
+            additionalContentTypes = " Application/X-Foo , video/x-matroska ",
+            additionalFileExtensions = " m2ts, .F4V ",
+        )
+        val mapped = VsDownloadMapping.siteSettingsToVsCaptureSettings(settings)
+        assertEquals(false, mapped.captureEnabled)
+        assertEquals(false, mapped.cacheIFrameUrls)
+        assertEquals(true, mapped.additionalResourceSniffing)
+        assertEquals(listOf("application/x-foo", "video/x-matroska"), mapped.additionalContentTypes)
+        assertEquals(listOf("m2ts", ".f4v"), mapped.additionalFileExtensions)
+    }
+
+    @Test
+    fun `site settings default to capture on with empty lists`() {
+        val mapped = VsDownloadMapping.siteSettingsToVsCaptureSettings(
+            com.dreamsofts.neodm.browser.SiteSettings(),
+        )
+        assertEquals(true, mapped.captureEnabled)
+        assertEquals(true, mapped.cacheIFrameUrls)
+        assertEquals(false, mapped.additionalResourceSniffing)
+        assertTrue(mapped.additionalContentTypes.isEmpty())
+        assertTrue(mapped.additionalFileExtensions.isEmpty())
     }
 }

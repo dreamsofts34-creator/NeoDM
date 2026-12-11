@@ -70,7 +70,6 @@ enum class NeoIcon(val path: String) {
     Grab("M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 12h8"),
     Close("M6 6l12 12M18 6L6 18"),
     Share(circle(6f, 12f, 2.2f) + circle(17f, 6f, 2.2f) + circle(17f, 18f, 2.2f) + "M8 11l7-4M8 13l7 4"),
-    Scan("M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" + circle(12f, 12f, 3f)),
     Clip(rect(6f, 5f, 12f, 16f, 2f) + "M9 5V4h6v1M9 11h6M9 15h4"),
     // Spec 015: the browser menu / site-info / permission icons.
     Mic(rect(9f, 3f, 6f, 11f, 3f) + "M5 11a7 7 0 0 0 14 0M12 18v3"),

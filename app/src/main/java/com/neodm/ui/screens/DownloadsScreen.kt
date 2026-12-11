@@ -382,14 +382,19 @@ private fun DownloadRow(
                         )
                     }
                     Segments(d)
+                    // Build 14 phone verdict, improvement 1
+                    // (2026-12-11): a download whose host does not
+                    // support resume says so next to its size, like
+                    // 1DM ("Resume: No"). Resumable rows stay clean.
+                    val sizeText = if (done) formatSize(d.sizeMb)
+                        // E2E run 3 (UI-5): an unknown total (sizeMb == 0)
+                        // rendered "0 MB / 0 MB" — the total is unknown,
+                        // not zero.
+                        else if (d.sizeMb <= 0f) formatSize(d.sizeMb * d.progress / 100f) + " / —"
+                        else formatSize(d.sizeMb * d.progress / 100f) + " / " + formatSize(d.sizeMb)
                     WrapBetween(Modifier.fillMaxWidth().padding(top = 7.dp)) {
                         Text(
-                            if (done) formatSize(d.sizeMb)
-                            // E2E run 3 (UI-5): an unknown total (sizeMb == 0)
-                            // rendered "0 MB / 0 MB" — the total is unknown,
-                            // not zero.
-                            else if (d.sizeMb <= 0f) formatSize(d.sizeMb * d.progress / 100f) + " / —"
-                            else formatSize(d.sizeMb * d.progress / 100f) + " / " + formatSize(d.sizeMb),
+                            if (d.resumeSupported) sizeText else "$sizeText · Resume: No",
                             style = mono(11.5f, c.mute), maxLines = 1,
                         )
                         Text(
@@ -401,6 +406,21 @@ private fun DownloadRow(
                         TextButton(onClick = onRefreshLink) {
                             Text("Refresh link", color = c.pri, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+                    // Build 14 phone verdict, Bug 1 (2026-12-11):
+                    // while the server ignores Range, a resume
+                    // re-reads the durable prefix from byte 0 — the
+                    // bar cannot move until the skip finishes, so the
+                    // row says so with live numbers instead of looking
+                    // dead at 0.0 MB/s. The byte count above stays at
+                    // the durable bytes (the truth); this line is the
+                    // skip, not progress.
+                    if (running && d.skipTotalBytes > 0) {
+                        Text(
+                            "Resuming… " + formatSize(d.skippedBytes / 1_000_000f) + " / " + formatSize(d.skipTotalBytes / 1_000_000f),
+                            style = mono(11.5f, c.mute), maxLines = 1,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
                     }
                 }
             }
@@ -439,7 +459,7 @@ fun ExtBadge(ext: String, active: Boolean) {
 /** The paused-segment gold (round 1 slim Downloads): orange active, gold paused, green done. */
 private val PausedGold = Color(0xFFC9A227)
 
-/** 8 segments = 8 connections — when the engine reports no live parts. */
+/** 8 segments = 8 connections — for a genuinely parallel download with no live parts; a single-threaded download shows one straight bar. */
 @Composable
 private fun Segments(d: Download) {
     val c = Neo.colors
@@ -455,7 +475,10 @@ private fun Segments(d: Download) {
     // connections visibly fill together and a single stream shows
     // exactly one box. Empty (no live worker — paused / done /
     // waiting, playlist progress) keeps the aggregate 8-segment
-    // look below, unchanged.
+    // look for a genuinely parallel download; a single-threaded
+    // download shows one straight bar instead (build 14 phone
+    // verdict, improvement 2) — the 8-box look would fake 8
+    // connections that never existed.
     val parts = d.perPartPercents.entries.sortedBy { it.key }
     Row(Modifier.fillMaxWidth().padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         if (parts.isNotEmpty()) {
@@ -473,7 +496,10 @@ private fun Segments(d: Download) {
                     }
                 }
             }
-        } else {
+        } else if (d.isParallel) {
+            // No live worker on a genuinely parallel download
+            // (paused / done / waiting): the aggregate 8-segment
+            // look, unchanged — the download really did split.
             val progress by animateFloatAsState(d.progress, tween(1000), label = "progress")
             repeat(8) { k ->
                 val fill = (progress / 12.5f - k).coerceIn(0f, 1f)
@@ -486,6 +512,23 @@ private fun Segments(d: Download) {
                             .testTag("download-segment-fill-$k"),
                     )
                 }
+            }
+        } else {
+            // Build 14 phone verdict, improvement 2 (2026-12-11):
+            // a single-threaded download shows ONE straight bar
+            // with the real aggregate progress — the 8-segment look
+            // would fake 8 connections that never existed. An
+            // unknown total leaves the bar empty, never a fabricated
+            // fill.
+            val progress by animateFloatAsState(d.progress / 100f, tween(1000), label = "progress")
+            Box(
+                Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(2.dp)).background(c.line)
+                    .testTag("download-progress-bar"),
+            ) {
+                Box(
+                    Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).background(color)
+                        .testTag("download-progress-fill"),
+                )
             }
         }
     }

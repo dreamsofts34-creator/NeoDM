@@ -182,6 +182,38 @@ class EngineTest {
     }
 
     @Test
+    fun `enqueue maps resume support and parallelism onto the summary (build 14 verdict improvements)`() = runBlocking {
+        // 64 MiB: the planner only splits at >= 2 MiB, so the
+        // default 1 MiB harness would plan every file STREAM.
+        val server = FakeHarness(size = 64L * 1024 * 1024)
+        val kit = EngineTestKit(server)
+        try {
+            // `range-ok` probes rangeSupported=true with a 64 MiB
+            // file — the planner splits it (RANGE, >= 2 segments).
+            // `range-ignored` probes rangeSupported=false — the
+            // planner keeps it single-stream (STREAM).
+            val parallelId = kit.engine.enqueue(EnqueueRequest(server.url("range-ok")))
+            val singleId = kit.engine.enqueue(EnqueueRequest(server.url("range-ignored")))
+            val rowParallel = kit.repository.get(parallelId)
+            val rowSingle = kit.repository.get(singleId)
+            assertEquals(true, rowParallel?.acceptRanges)
+            assertEquals(false, rowSingle?.acceptRanges)
+            assertEquals(TransferKind.RANGE, rowParallel?.transferKind)
+            assertEquals(TransferKind.STREAM, rowSingle?.transferKind)
+            val summaries = kit.engine.observeAll().first()
+            val parallel = summaries.first { it.id == parallelId }
+            val single = summaries.first { it.id == singleId }
+            assertEquals(true, parallel.resumeSupported)
+            assertEquals(true, parallel.isParallel)
+            assertEquals(false, single.resumeSupported)
+            assertEquals(false, single.isParallel)
+        } finally {
+            kit.close()
+            server.close()
+        }
+    }
+
+    @Test
     fun `parallel progress events are throttled to the HIGH tier tick (FR-1304)`() = runBlocking {
         // Phase 2.13 (FR-1304): the conflated progress interval is the
         // tier progress tick, not the checkpoint cadence — HIGH is 4 Hz

@@ -68,7 +68,33 @@ class VsSnifferEngine(
      * JVM-testable and Android-free.
      */
     private val pageFetcher: VsPageFetcher = VsPageFetcher.NONE,
+    /**
+     * Step 4: bodies the page's fetch/XHR hooks already read
+     * in-page ([VsRegistry.onMediaBody]). [fetchText] consults
+     * this FIRST — a captured playlist body resolves with zero
+     * network requests, on hosts the native client would 403 on.
+     * Defaults to [VsMediaBodyStore.NONE].
+     */
+    private val mediaBodyStore: VsMediaBodyStore = VsMediaBodyStore.NONE,
+    /**
+     * Compat batch (2026-12-11): per-site capture settings
+     * (1DM §21). Live-updatable by the host — the tab's site
+     * settings can change while the page is open. The additional
+     * extension/content-type lists only apply when
+     * [VsCaptureSettings.additionalResourceSniffing] is on.
+     */
+    initialCaptureSettings: VsCaptureSettings = VsCaptureSettings(),
 ) {
+
+    /** Per-site capture settings (live-updatable by the host). */
+    @Volatile
+    var captureSettings: VsCaptureSettings = initialCaptureSettings
+        private set
+
+    /** Applies new per-site capture settings (live, no re-create). */
+    fun updateCaptureSettings(settings: VsCaptureSettings) {
+        captureSettings = settings
+    }
 
     enum class SniffConfidence {
         NONE,
@@ -98,6 +124,19 @@ class VsSnifferEngine(
         // 2. Explicit video/manifest file extensions
         if (VIDEO_EXTENSIONS.any { path.endsWith(it) }) {
             return SniffConfidence.HIGH_CONFIDENCE
+        }
+
+        // 2b. Compat batch: a per-site additional extension
+        // (1DM `getAdditionalFileExtensionsInSniffer`, mode 2 —
+        // only when the site opted into additional sniffing).
+        // The extension is the path suffix without its dot.
+        if (captureSettings.additionalResourceSniffing) {
+            val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
+            if (ext.isNotBlank() &&
+                ext in VsCaptureSettings.additionalExtensionSet(captureSettings.additionalFileExtensions)
+            ) {
+                return SniffConfidence.HIGH_CONFIDENCE
+            }
         }
 
         // Ignore obvious non-media static assets unless disguised playlist hints exist
@@ -254,7 +293,11 @@ class VsSnifferEngine(
             resolvedMime.startsWith("audio/", ignoreCase = true) ||
             resolvedMime.contains("mpegurl", ignoreCase = true) ||
             resolvedMime.contains("mp2t", ignoreCase = true) ||
-            (resolvedMime.contains("octet-stream", ignoreCase = true) && (isHighConfidence || probeInfo.contentLength > 200_000L || detectedMagicFormat != null))
+            (resolvedMime.contains("octet-stream", ignoreCase = true) && (isHighConfidence || probeInfo.contentLength > 200_000L || detectedMagicFormat != null)) ||
+            // Compat batch: a per-site additional content type
+            // (1DM `getAdditionalContentTypesInSniffer`, mode 2 —
+            // only when the site opted into additional sniffing).
+            isAdditionalContentType(resolvedMime)
 
         val isClearlyNonMedia = resolvedMime.startsWith("text/html", ignoreCase = true) ||
             resolvedMime.startsWith("application/javascript", ignoreCase = true) ||
@@ -274,6 +317,14 @@ class VsSnifferEngine(
 
         // Skip tiny blobs (< 40 KB) unless high-confidence audio/video
         if (probeInfo.contentLength in 1L..40_000L && !isConfirmedMediaMime && detectedMagicFormat == null) {
+            return@withContext emptyList()
+        }
+
+        // fMP4 init segment (build-14 phone verdict): an 838-byte
+        // "MP4" with zero samples is not a video — never list it as
+        // a DIRECT download. The HLS resolver attaches it via
+        // `#EXT-X-MAP` when the real stream is picked.
+        if (probeInfo.isInitSegment) {
             return@withContext emptyList()
         }
 
@@ -307,6 +358,17 @@ class VsSnifferEngine(
         val isHlsMagic: Boolean = false,
         val isDashMagic: Boolean = false,
         val magicFormat: VsFormat? = null,
+        /**
+         * True when the held bytes ARE the whole file and it is an
+         * fMP4 initialization segment (`ftyp` + `mvex`, no `mdat` /
+         * `moof` — zero media samples). Twitter's
+         * `#EXT-X-MAP` init segment is exactly this: an 838-byte
+         * "MP4" that is not a video. Never listed as a DIRECT
+         * download (build-14 phone verdict); the HLS resolver
+         * attaches it via `#EXT-X-MAP` when the real stream is
+         * picked.
+         */
+        val isInitSegment: Boolean = false,
     )
 
     private fun probeMediaHeadersAndMagic(
@@ -364,6 +426,17 @@ class VsSnifferEngine(
                     val isDash = headText.startsWith("<MPD", ignoreCase = true) ||
                         (headText.startsWith("<?xml", ignoreCase = true) && headText.contains("<MPD", ignoreCase = true))
                     val magicFmt = detectBinaryVideoMagic(peek, readCount)
+                    // fMP4 init segment: the held bytes cover the
+                    // whole file (contentLen <= bytes read) and it
+                    // has `ftyp` + `mvex` with no `mdat`/`moof` —
+                    // an init segment, not a video file. Unknown
+                    // length (-1) can never prove whole-file
+                    // coverage, so it is never marked here.
+                    val isInitSegment = contentLen in 1L..readCount &&
+                        containsBox(peek, readCount, "ftyp") &&
+                        containsBox(peek, readCount, "mvex") &&
+                        !containsBox(peek, readCount, "mdat") &&
+                        !containsBox(peek, readCount, "moof")
 
                     return MediaProbeInfo(
                         contentType = mime,
@@ -371,6 +444,7 @@ class VsSnifferEngine(
                         isHlsMagic = isHls,
                         isDashMagic = isDash,
                         magicFormat = magicFmt,
+                        isInitSegment = isInitSegment,
                     )
                 }
             }
@@ -396,6 +470,18 @@ class VsSnifferEngine(
         }
 
         return MediaProbeInfo(null, -1L)
+    }
+
+    private fun containsBox(bytes: ByteArray, len: Int, box: String): Boolean {
+        if (len < 4 || box.length != 4) return false
+        val needle = box.toByteArray(Charsets.US_ASCII)
+        outer@ for (i in 0..len - 4) {
+            for (j in 0..3) {
+                if (bytes[i + j] != needle[j]) continue@outer
+            }
+            return true
+        }
+        return false
     }
 
     private fun detectBinaryVideoMagic(bytes: ByteArray, len: Int): VsFormat? {
@@ -650,6 +736,12 @@ class VsSnifferEngine(
         cookie: String,
         extraHeaders: Map<String, String>,
     ): VsFetchResult {
+        // Step 4: a body the page already read in-page wins over
+        // any network request (1DM §3.1/§5.2 — the body arrives
+        // from the page, so no native re-fetch is ever needed).
+        mediaBodyStore.bodyFor(url)?.let { body ->
+            return VsFetchResult.Ok(body.take(MAX_FETCH_TEXT_CHARS), url)
+        }
         val direct = fetchTextDirect(url, referer, userAgent, cookie, extraHeaders)
         if (direct is VsFetchResult.Ok) return direct
         // In-page fallback only (never first): the page's own fetch
@@ -662,6 +754,33 @@ class VsSnifferEngine(
     }
 
     private fun fetchTextDirect(
+        url: String,
+        referer: String,
+        userAgent: String,
+        cookie: String,
+        extraHeaders: Map<String, String>,
+    ): VsFetchResult {
+        val first = fetchWithRedirects(url, referer, userAgent, cookie, extraHeaders)
+        // 403-retry without Referer + Cookie (build-14 phone verdict:
+        // twimg rejects a foreign Referer as anti-hotlink — the
+        // resolver's playlist fetch sent the niazitv page URL and
+        // 403'd 3×). One retry, whole loop (a 403 can arrive after a
+        // hop); the retry carries no Referer and no Cookie. If it
+        // also fails, the ORIGINAL 403 stands — never a silent
+        // fallback. Same rule as the engine probe
+        // (`EngineImpl.probeOnce`).
+        if (first is VsFetchResult.Http && first.status == 403 &&
+            (referer.isNotBlank() || cookie.isNotBlank())
+        ) {
+            val retry = fetchWithRedirects(url, "", userAgent, "", extraHeaders)
+            if (retry is VsFetchResult.Ok) return retry
+            return first
+        }
+        return first
+    }
+
+    /** The redirect loop (one fetch attempt): follows 301/302/303/307/308. */
+    private fun fetchWithRedirects(
         url: String,
         referer: String,
         userAgent: String,
@@ -737,7 +856,14 @@ class VsSnifferEngine(
         data class Error(val result: VsFetchResult) : FetchOnceResult
     }
 
-    private fun buildExtraHeaders(rawHeaders: Map<String, String>): Map<String, String> {
+    /**
+     * The request headers the probe forwards (`origin`,
+     * `authorization`, `accept`, `accept-language` and `x-*`) —
+     * the same filter the intercept path uses. Public so the
+     * registry can rebuild a stream's forwarded headers from a
+     * later intercept (step 3 upgrade).
+     */
+    fun buildExtraHeaders(rawHeaders: Map<String, String>): Map<String, String> {
         val keepKeys = setOf("origin", "authorization", "accept", "accept-language")
         return rawHeaders.entries
             .filter { (k, v) ->
@@ -745,6 +871,19 @@ class VsSnifferEngine(
                 v.isNotBlank() && (lk in keepKeys || lk.startsWith("x-"))
             }
             .associate { it.key to it.value }
+    }
+
+    /**
+     * Compat batch: true when [mimeType] is one of the site's
+     * additional content types (mode 2 only — the site must have
+     * opted into additional sniffing). The MIME type is compared
+     * without parameters and lower-cased.
+     */
+    fun isAdditionalContentType(mimeType: String): Boolean {
+        if (!captureSettings.additionalResourceSniffing) return false
+        val normalized = mimeType.substringBefore(';').trim().lowercase(Locale.US)
+        if (normalized.isBlank()) return false
+        return normalized in VsCaptureSettings.additionalContentTypeSet(captureSettings.additionalContentTypes)
     }
 
     private fun Map<String, String>.headerIgnoreCase(name: String): String? {
@@ -892,10 +1031,46 @@ const val VS_SNIFFER_INJECTION_JS = """
             } catch (e) {}
         }
 
+        // Compat batch (2026-12-11): a <video> element playing a
+        // blob: URL (the page fetched the file and handed the
+        // player an object URL — the bytes never crossed a
+        // fetch/XHR the hooks could see, e.g. blob-response XHR
+        // or a WebSocket source). The blob itself is only valid
+        // inside this page, so the native side reads its metadata
+        // from the page's blob registry before listing it — the
+        // URL is never probed over the network.
+        function reportBlob(url, poster, customTitle) {
+            if (!url || typeof url !== 'string') return;
+            try {
+                var key = 'blob:' + url;
+                if (seen.has(key)) return;
+                seen.add(key);
+                if (window.VsSniffer && window.VsSniffer.onBlobMediaFound) {
+                    window.VsSniffer.onBlobMediaFound(
+                        url,
+                        customTitle || document.title || '',
+                        poster || ''
+                    );
+                }
+            } catch (e) {}
+        }
+
+        // One video src, http(s) or blob: — the blob: branch is
+        // the only place blob: URLs enter the sniffer (report()
+        // above still drops them everywhere else).
+        function reportVideoSrc(src, poster, title) {
+            if (!src || typeof src !== 'string') return;
+            if (src.indexOf('blob:') === 0) {
+                reportBlob(src, poster, title);
+                return;
+            }
+            report(src, poster, title, 'VIDEO');
+        }
+
         function looksLikeMedia(u) {
             if (!u || typeof u !== 'string') return false;
             var l = u.toLowerCase();
-            return l.indexOf('.m3u8') !== -1 ||
+            if (l.indexOf('.m3u8') !== -1 ||
                    l.indexOf('.m3u') !== -1 ||
                    l.indexOf('.mp4') !== -1 ||
                    l.indexOf('.webm') !== -1 ||
@@ -905,7 +1080,22 @@ const val VS_SNIFFER_INJECTION_JS = """
                    l.indexOf('mime=video') !== -1 ||
                    l.indexOf('/hls/') !== -1 ||
                    l.indexOf('playlist') !== -1 ||
-                   l.indexOf('manifest') !== -1;
+                   l.indexOf('manifest') !== -1) {
+                return true;
+            }
+            // Compat batch: per-site additional extensions — the
+            // host sets window.__vsExtraMediaExtensions (e.g.
+            // ['.m2ts', '.f4v']) from the site's settings. A URL
+            // carrying one counts as media even though no built-in
+            // rule matches it. Guarded: a missing var reads as [].
+            try {
+                var extraExts = window.__vsExtraMediaExtensions || [];
+                for (var k = 0; k < extraExts.length; k++) {
+                    var e = (extraExts[k] || '').toLowerCase();
+                    if (e && l.indexOf(e) !== -1) return true;
+                }
+            } catch (err) {}
+            return false;
         }
 
         function inspectContentTypeAndBody(url, contentType, textSample) {
@@ -922,6 +1112,16 @@ const val VS_SNIFFER_INJECTION_JS = """
                 report(url, '', document.title, 'MP4');
                 return;
             }
+            // Compat batch: per-site additional content types — the
+            // host sets window.__vsExtraMediaTypes from the site's
+            // settings (same list the native probe gate uses).
+            try {
+                var extraTypes = window.__vsExtraMediaTypes || [];
+                if (extraTypes.indexOf(ct) !== -1) {
+                    report(url, '', document.title, 'MP4');
+                    return;
+                }
+            } catch (err) {}
             if (textSample && typeof textSample === 'string') {
                 var trimmed = textSample.trimStart();
                 if (trimmed.indexOf('#EXTM3U') === 0) {
@@ -943,10 +1143,10 @@ const val VS_SNIFFER_INJECTION_JS = """
             videos.forEach(function(v) {
                 var poster = v.getAttribute('poster') || ogImg;
                 var title = v.getAttribute('data-title') || v.getAttribute('title') || doc.title || document.title;
-                if (v.currentSrc) report(v.currentSrc, poster, title, 'VIDEO');
-                if (v.src) report(v.src, poster, title, 'VIDEO');
+                if (v.currentSrc) reportVideoSrc(v.currentSrc, poster, title);
+                if (v.src) reportVideoSrc(v.src, poster, title);
                 v.querySelectorAll('source').forEach(function(s) {
-                    if (s.src) report(s.src, poster, title, 'VIDEO');
+                    if (s.src) reportVideoSrc(s.src, poster, title);
                 });
             });
 
@@ -1003,14 +1203,79 @@ const val VS_SNIFFER_INJECTION_JS = """
                 var v = e.target;
                 if (v && v.tagName === 'VIDEO') {
                     var poster = v.getAttribute('poster') || '';
-                    if (v.currentSrc) report(v.currentSrc, poster, document.title, 'VIDEO');
-                    if (v.src) report(v.src, poster, document.title, 'VIDEO');
+                    if (v.currentSrc) reportVideoSrc(v.currentSrc, poster, document.title);
+                    if (v.src) reportVideoSrc(v.src, poster, document.title);
                     v.querySelectorAll('source').forEach(function(s) {
-                        if (s.src) report(s.src, poster, document.title, 'VIDEO');
+                        if (s.src) reportVideoSrc(s.src, poster, document.title);
                     });
                 }
             }, true);
         });
+
+        // Read a cloned response body to completion, up to maxChars —
+        // chunk by chunk, cancelling once the cap is hit (a playlist
+        // larger than one chunk must arrive whole; a huge body must
+        // never be buffered in full). Calls done(text) with what was
+        // read. Step 4: the old hook read only the FIRST chunk, so a
+        // playlist past one chunk arrived truncated.
+        function readBodyUpTo(cloned, maxChars, done) {
+            if (!cloned.body || !cloned.body.getReader || typeof TextDecoder === 'undefined') {
+                if (cloned.text) {
+                    cloned.text().then(function(txt) { done(txt.slice(0, maxChars)); }).catch(function(){});
+                }
+                return;
+            }
+            var reader = cloned.body.getReader();
+            var decoder = new TextDecoder('utf-8');
+            var parts = [];
+            var total = 0;
+            function pump() {
+                reader.read().then(function(res) {
+                    if (res.done) {
+                        try { parts.push(decoder.decode()); } catch (ignore) {}
+                        done(parts.join(''));
+                        return;
+                    }
+                    if (res.value) {
+                        var chunk = decoder.decode(res.value, { stream: true });
+                        var room = maxChars - total;
+                        if (room <= 0) {
+                            try { reader.cancel(); } catch (ignore) {}
+                            done(parts.join(''));
+                            return;
+                        }
+                        if (chunk.length > room) chunk = chunk.slice(0, room);
+                        parts.push(chunk);
+                        total += chunk.length;
+                    }
+                    pump();
+                }).catch(function() { done(parts.join('')); });
+            }
+            pump();
+        }
+
+        // Is this body worth sending to the native side? A playlist
+        // (#EXTM3U / <MPD) or a small JSON body (scanned for
+        // embedded media URLs). Anything else stays a URL-only
+        // report — video bytes never cross the bridge.
+        function isReportableBody(ct, text) {
+            if (!text) return false;
+            var trimmed = text.replace(/^\s+/, '');
+            if (trimmed.indexOf('#EXTM3U') === 0) return true;
+            if (trimmed.indexOf('<MPD') === 0) return true;
+            if (trimmed.indexOf('<?xml') === 0 && trimmed.indexOf('<MPD') !== -1) return true;
+            var lc = (ct || '').toLowerCase();
+            if (lc.indexOf('json') !== -1 && text.length < 262144) return true;
+            return false;
+        }
+
+        function reportBody(url, ct, text) {
+            try {
+                if (window.VsSniffer && window.VsSniffer.onMediaBody && isReportableBody(ct, text)) {
+                    window.VsSniffer.onMediaBody(url, text.slice(0, 2097152), ct || '');
+                }
+            } catch (e) {}
+        }
 
         // Hook window.fetch to inspect Content-Type + #EXTM3U response text
         var origFetch = window.fetch;
@@ -1023,26 +1288,16 @@ const val VS_SNIFFER_INJECTION_JS = """
                         var finalUrl = resp.url || u;
                         var ct = resp.headers ? (resp.headers.get('content-type') || '') : '';
                         inspectContentTypeAndBody(finalUrl, ct, null);
-                        var isManifestOrText = ct.indexOf('text/') !== -1 || ct.indexOf('mpegurl') !== -1 || ct.indexOf('xml') !== -1;
+                        var isManifestOrText = ct.indexOf('text/') !== -1 || ct.indexOf('mpegurl') !== -1 || ct.indexOf('xml') !== -1 || ct.indexOf('json') !== -1;
                         var clHeader = resp.headers ? resp.headers.get('content-length') : null;
                         var cl = clHeader ? parseInt(clHeader, 10) : -1;
                         var isSmallUnknown = (!ct || ct.indexOf('octet-stream') !== -1) && cl > 0 && cl < 262144;
                         if ((isManifestOrText && (cl <= 0 || cl < 524288)) || isSmallUnknown) {
                             var cloned = resp.clone();
-                            if (cloned.body && cloned.body.getReader && typeof TextDecoder !== 'undefined') {
-                                var reader = cloned.body.getReader();
-                                reader.read().then(function(res) {
-                                    try { reader.cancel(); } catch (ignore) {}
-                                    if (res && res.value) {
-                                        var sample = new TextDecoder('utf-8').decode(res.value.subarray(0, 1024));
-                                        inspectContentTypeAndBody(finalUrl, ct, sample);
-                                    }
-                                }).catch(function(){});
-                            } else if (cl > 0 && cl < 262144) {
-                                cloned.text().then(function(txt) {
-                                    inspectContentTypeAndBody(finalUrl, ct, txt.slice(0, 1024));
-                                }).catch(function(){});
-                            }
+                            readBodyUpTo(cloned, 2097152, function(txt) {
+                                inspectContentTypeAndBody(finalUrl, ct, txt.slice(0, 1024));
+                                reportBody(finalUrl, ct, txt);
+                            });
                         }
                     } catch (e) {}
                     return resp;
@@ -1063,14 +1318,61 @@ const val VS_SNIFFER_INJECTION_JS = """
                 try {
                     var finalUrl = this.responseURL || this.__vsUrl;
                     var ct = this.getResponseHeader('content-type') || '';
-                    var txt = (this.responseType === '' || this.responseType === 'text')
-                        ? (this.responseText || '').slice(0, 1024)
+                    var full = (this.responseType === '' || this.responseType === 'text')
+                        ? (this.responseText || '')
                         : '';
-                    inspectContentTypeAndBody(finalUrl, ct, txt);
+                    inspectContentTypeAndBody(finalUrl, ct, full.slice(0, 1024));
+                    reportBody(finalUrl, ct, full);
                 } catch (e) {}
             });
             return origSend.apply(this, arguments);
         };
+
+        // Compat batch (2026-12-11): hook WebSocket (1DM §3 — a
+        // Proxy on construct, Reflect.construct so subclasses,
+        // instanceof, statics and the no-new throw all keep the
+        // platform's behaviour). A passive 'message' listener
+        // observes TEXT frames that look like playlists/manifests
+        // and forwards them through the same onMediaBody bridge
+        // the fetch/XHR hooks use. HARD GUARDS: binary frames
+        // (Blob/ArrayBuffer — video bytes) are ignored, messages
+        // over 262,144 chars are ignored, the socket is never
+        // blocked, delayed or altered, and every failure is
+        // swallowed — a broken hook must never break the page.
+        // Sockets opened BEFORE this script injects (page finish)
+        // are missed, exactly like the fetch/XHR hooks above.
+        try {
+            var OrigWS = window.WebSocket;
+            if (OrigWS && typeof Proxy !== 'undefined' && typeof Reflect !== 'undefined' && !window.__vsWsHooked) {
+                window.__vsWsHooked = true;
+                window.WebSocket = new Proxy(OrigWS, {
+                    construct: function(target, args, newTarget) {
+                        var ws = Reflect.construct(target, args, newTarget);
+                        try {
+                            var wsUrl = '';
+                            try { wsUrl = new URL(String(args[0]), window.location.href).href; } catch (e) { wsUrl = String(args[0] || ''); }
+                            ws.addEventListener('message', function(ev) {
+                                try {
+                                    var data = ev && ev.data;
+                                    if (typeof data !== 'string') return;
+                                    if (data.length > 262144) return;
+                                    var t = data.replace(/^\s+/, '');
+                                    var isManifest = t.indexOf('#EXTM3U') === 0 ||
+                                        t.indexOf('<MPD') === 0 ||
+                                        (t.indexOf('<?xml') === 0 && t.indexOf('<MPD') !== -1);
+                                    var isJson = t.charAt(0) === '{' || t.charAt(0) === '[';
+                                    if (!isManifest && !isJson) return;
+                                    if (window.VsSniffer && window.VsSniffer.onMediaBody) {
+                                        window.VsSniffer.onMediaBody(wsUrl, data.slice(0, 2097152), '');
+                                    }
+                                } catch (e) {}
+                            });
+                        } catch (e) {}
+                        return ws;
+                    }
+                });
+            }
+        } catch (e) {}
 
         try {
             var scanTimer = null;

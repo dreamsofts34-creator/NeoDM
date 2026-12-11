@@ -1107,21 +1107,12 @@ class FakePublisher(
 /** Fake preflight: plenty of space unless [availableBytes] is set low. */
 class FakeSpacePreflight(
     var availableBytes: Long = Long.MAX_VALUE,
-    var reserveSucceeds: Boolean = true,
 ) : SpacePreflight {
-    /** Every [reserve] call's byte count, in order (B-7: the 2× reserve). */
-    val reservedBytes = mutableListOf<Long>()
-
     override fun check(partDir: File, totalBytes: Long?): PreflightResult {
         if (totalBytes == null) return PreflightResult.UnknownLength
         val required = if (totalBytes > Long.MAX_VALUE / 2) Long.MAX_VALUE else totalBytes * 2
         return if (availableBytes >= required) PreflightResult.Ok
         else PreflightResult.Insufficient(required, availableBytes)
-    }
-
-    override fun reserve(partFile: File, bytes: Long): Boolean {
-        reservedBytes.add(bytes)
-        return reserveSucceeds
     }
 
     override fun availableBytes(partDir: File): Long = availableBytes

@@ -879,6 +879,33 @@ class RequestPipelineTest {
         assertNull(context.headersFor("https://example.com/v.mp4"))
     }
 
+    @Test
+    fun `step 6 new main-frame navigation clears the previous page referer and header records`() {
+        val context = InMemoryRequestContextStore()
+        val p = pipeline(requestContext = context)
+        // Page 1: a subresource records its Referer + headers.
+        p.intercept(
+            request(
+                "https://cdn.example.com/video/master.m3u8",
+                headers = mapOf("Referer" to "https://old.example.com/watch"),
+            ),
+            "https://old.example.com/watch",
+        )
+        assertEquals(
+            RefererEntry("https://old.example.com/watch", "GET"),
+            context.refererFor("https://cdn.example.com/video/master.m3u8"),
+        )
+        // Page 2: a new main-frame navigation (a different page, the
+        // same CDN playlist URL) must drop page 1's records — the
+        // new page's DOM report must never inherit the old Referer.
+        p.intercept(
+            request("https://new.example.com/watch", mainFrame = true),
+            "https://new.example.com/watch",
+        )
+        assertNull(context.refererFor("https://cdn.example.com/video/master.m3u8"))
+        assertNull(context.headersFor("https://cdn.example.com/video/master.m3u8"))
+    }
+
     // -- Step 18 + order ---------------------------------------------------
 
     @Test

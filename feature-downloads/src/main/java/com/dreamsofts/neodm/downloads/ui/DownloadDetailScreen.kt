@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.downloads.R
 import com.dreamsofts.neodm.downloads.formatBytes
 import com.dreamsofts.neodm.downloads.formatEta
@@ -165,6 +166,12 @@ fun DownloadDetailScreen(
                     segmentRanges = segmentRanges,
                     downloadedBytes = downloadedBytes,
                     totalBytes = totalBytes,
+                    // Build 14 phone verdict, improvement 2
+                    // (2026-12-11): the map's no-ranges fallback is
+                    // the 8-bar pattern only for a genuinely parallel
+                    // download; a single-threaded download shows one
+                    // straight bar.
+                    isParallel = row!!.transferKind == TransferKind.RANGE,
                 )
                 // Mono numbers (tokens): downloaded / total + speed + ETA.
                 // Unknown total: bytes only, never a fabricated percentage.
@@ -199,10 +206,35 @@ fun DownloadDetailScreen(
                         )
                     }
                 }
+                // Build 14 phone verdict, Bug 1 (2026-12-11): the
+                // resume-by-skip phase, same line as the list row —
+                // the bar cannot move until the prefix is re-read,
+                // so the detail says so instead of looking stuck.
+                val skippedBytes = progress?.skippedBytes ?: 0L
+                val skipTotalBytes = progress?.skipTotalBytes ?: 0L
+                if (skipTotalBytes > 0) {
+                    Text(
+                        text = "Resuming… ${formatBytes(skippedBytes)} / ${formatBytes(skipTotalBytes)}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 14.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 DetailRow(
                     label = stringResource(R.string.detail_host),
                     value = hostOf(row!!.url),
                 )
+                // Build 14 phone verdict, improvement 1 (2026-12-11):
+                // a download whose host does not support resume says
+                // so in the details, like 1DM's "Link (Resume: No)".
+                // Resumable rows show nothing — no noise for the
+                // normal case.
+                if (!row!!.acceptRanges) {
+                    DetailRow(
+                        label = stringResource(R.string.detail_resume),
+                        value = "No",
+                    )
+                }
                 row!!.expectedHash?.let { hash ->
                     DetailRow(
                         label = stringResource(R.string.detail_expected_hash),

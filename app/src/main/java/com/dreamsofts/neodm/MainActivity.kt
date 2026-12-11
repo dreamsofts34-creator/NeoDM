@@ -953,11 +953,10 @@ class MainActivity : FragmentActivity() {
                         uiScope.launch { readingListStore.save(list) }
                     }
                 }
-                // Spec 019 (§4): the NTP shortcuts + Discover feed
-                // resolve a page's favicon through the host's
-                // FaviconModel (the UI must never read the core
-                // directly). Resolved once per URL into
-                // `urlFavicons`; a failed lookup leaves the
+                // Spec 019 (§4): the NTP shortcuts resolve a page's
+                // favicon through the host's FaviconModel (the UI must
+                // never read the core directly). Resolved once per URL
+                // into `urlFavicons`; a failed lookup leaves the
                 // first-letter tile in place.
                 LaunchedEffect(browserHost) {
                     neoState.onRequestUrlFavicon = { url, title ->
