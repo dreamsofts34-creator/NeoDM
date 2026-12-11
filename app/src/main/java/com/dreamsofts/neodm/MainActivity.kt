@@ -813,6 +813,13 @@ class MainActivity : FragmentActivity() {
                         val referer = DownloadRefresh.refererFor(download)
                         if (referer == null) null else browserHost.openRefreshTab(referer, info)
                     }
+                    // Build-13 phone verdict (2026-12-11): the coordinator
+                    // closes a refresh tab whose session ended without a
+                    // capture (timeout / cancel) — otherwise dead refresh
+                    // tabs pile up. The host posts the close to Main.
+                    refreshCoordinator.closeRefreshTab = { tabId ->
+                        browserHost.closeRefreshTab(tabId)
+                    }
                 }
                 // Spec 015 (§4): the browser's Activity-owned pieces —
                 // the voice recognizer (omnibox mic), the file picker

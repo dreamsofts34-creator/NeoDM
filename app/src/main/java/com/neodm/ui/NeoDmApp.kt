@@ -174,7 +174,7 @@ fun NeoDmApp(
         val c = Neo.colors
         SystemBarIcons(darkBackground = c.isDark)
         BackHandler(
-            enabled = state.fullscreenActive || state.sheetOpen || state.menuOpen || state.tabsOpen ||
+            enabled = state.fullscreenActive || state.omniboxOpen || state.sheetOpen || state.menuOpen || state.tabsOpen ||
                 state.subPage != null || (state.navTab == NavTab.Browser && state.pageUrl != null) ||
                 state.navTab != NavTab.Downloads,
         ) {

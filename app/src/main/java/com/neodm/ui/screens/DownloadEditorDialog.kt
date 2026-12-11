@@ -99,6 +99,17 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
     var speedLimitBps by remember(target) { mutableStateOf<Long?>(null) }
     var startNow by remember(target) { mutableStateOf(true) }
     var wifiOnly by remember(target) { mutableStateOf(state.pauseOnMobile) }
+    // Build-13 phone verdict (2026-12-11): whether the user TOUCHED
+    // the Wi-Fi-only toggle. The toggle's initial state mirrors the
+    // global rule (pauseOnMobile) so the row shows its effective
+    // state — but the stored flag must be the user's EXPLICIT choice,
+    // not a snapshot of the global: a snapshot parks the row forever
+    // (the engine ORs row || global), so flipping the global OFF
+    // never un-parked it and only remove + re-add started it (1DM's
+    // dialog does the same — its checkbox value is the user's choice,
+    // `setWifiOnly(checkbox.isChecked())`, and the global only seeds
+    // the creation default). Untouched = inherit the global (false).
+    var wifiOnlyTouched by remember(target) { mutableStateOf(false) }
     var folderChoiceOpen by remember(target) { mutableStateOf(false) }
     // Spec 025 UX-23: the split A/V pair — the video leg and the
     // separate audio leg, both editable; Start enqueues them as one
@@ -279,7 +290,13 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                             } else {
                                 state.confirmDownloadEditor(
                                     name, connections, folder, videoUrl, audioUrl,
-                                    hidden, systemDownload, speedLimitBps, startNow, wifiOnly,
+                                    // Build-13 phone verdict: only an
+                                    // explicitly toggled Wi-Fi-only
+                                    // reaches the row (see wifiOnlyTouched
+                                    // above) — an untouched toggle
+                                    // inherits the global rule instead of
+                                    // snapshotting it into the row.
+                                    hidden, systemDownload, speedLimitBps, startNow, if (wifiOnlyTouched) wifiOnly else false,
                                 )
                             }
                         }
@@ -347,7 +364,7 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text("Wi-Fi only", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
+                            Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it; wifiOnlyTouched = true })
                         }
                         // The hidden toggle + the system-downloader
                         // checkbox (eligible direct files only, OFF).

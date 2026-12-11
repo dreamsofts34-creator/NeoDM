@@ -121,9 +121,9 @@ class BrowserChromeUiTest {
     }
 
     @Test
-    fun `omnibox edit mode shows one attached suggestions card, no clipboard pill, and the clear button empties the field`() {
+    fun `omnibox edit mode shows the fullscreen suggestion list, no clipboard pill, and the clear button empties the field`() {
         // The clipboard holds text — the pill must still not appear:
-        // the Chrome-style card never reads the clipboard.
+        // the Chrome-style list never reads the clipboard.
         val context = ApplicationProvider.getApplicationContext<Context>()
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(
@@ -135,13 +135,16 @@ class BrowserChromeUiTest {
         state.pageUrl = "https://example.com/series"
         composeRule.setContent { BrowserScreen(state) }
 
-        // Focus the omnibox: one attached card, no floating pill.
+        // Focus the omnibox: the fullscreen suggestion list (Chrome
+        // on a phone — the focused bar switches the whole screen,
+        // the suggestions are no longer an attached card), no
+        // floating pill.
         composeRule.onNode(hasSetTextAction()).performClick()
         composeRule.onNodeWithText("Text you copied").assertDoesNotExist()
-        composeRule.onNodeWithTag("omnibox-suggestions-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("omnibox-suggestions-list").assertIsDisplayed()
         // Clear the loaded URL so the empty-query history shows.
         composeRule.onNode(hasSetTextAction()).performTextClearance()
-        // With an empty query the card shows the recent pages.
+        // With an empty query the list shows the recent pages.
         composeRule.onAllNodesWithText("harryflix")[0].assertIsDisplayed()
         // Typing filters to the match: the page row shows the match
         // (title + URL) and the search row shows the typed query.
@@ -150,7 +153,7 @@ class BrowserChromeUiTest {
         composeRule.onAllNodesWithText("harryflix")[0].assertIsDisplayed()
         composeRule.onNodeWithTag("omnibox-search-row").assertIsDisplayed()
         composeRule.onNode(hasSetTextAction()).assertTextEquals("harry")
-        // The clear button empties the field (and the card falls back
+        // The clear button empties the field (and the list falls back
         // to the recent pages). assertTextEquals("") cannot prove an
         // empty field here: the placeholder lives inside the field's
         // decorationBox, so it merges into the field's semantics
@@ -569,30 +572,32 @@ class BrowserChromeUiTest {
     fun `omnibox tap blanks the field and shows the current page as the page row, the X clears for a fresh query (Lane G4)`() {
         // Lane G4 (approved preview): tapping the bar BLANKS the
         // field — the current URL moves below, into the page row of
-        // the attached card — and typing starts a fresh query, never
-        // appends to the URL. The old cursor-at-end behaviour
+        // the suggestion list — and typing starts a fresh query,
+        // never appends to the URL. The old cursor-at-end behaviour
         // (Lane C) is gone.
         val state = ntpState()
         state.pageUrl = "https://example.com/"
         composeRule.setContent { BrowserScreen(state) }
         composeRule.waitForIdle()
-        val field = composeRule.onNode(hasSetTextAction())
-        field.assertTextEquals("https://example.com/")
-        field.performClick()
+        composeRule.onNode(hasSetTextAction()).assertTextEquals("https://example.com/")
+        composeRule.onNode(hasSetTextAction()).performClick()
         composeRule.waitForIdle()
-        // The field is blank (the placeholder shows) and the card
-        // shows the current page as its page row.
+        // The field is blank (the placeholder shows) and the list
+        // shows the current page as its page row. The field node is
+        // re-fetched after the tap: focusing opens the fullscreen
+        // omnibox, which disposes the toolbar field and composes a
+        // fresh one — a node held across the tap would be stale.
         composeRule.onNodeWithText("Search or type a URL").assertIsDisplayed()
         composeRule.onNodeWithTag("omnibox-page-row").assertIsDisplayed()
         // Typing starts fresh — it never appends to the URL.
-        field.performTextInput("wikipedia.org")
+        composeRule.onNode(hasSetTextAction()).performTextInput("wikipedia.org")
         composeRule.waitForIdle()
-        field.assertTextEquals("wikipedia.org")
+        composeRule.onNode(hasSetTextAction()).assertTextEquals("wikipedia.org")
         // The pencil (Edit) fills the field with the page row's URL
         // again — here the Wikipedia match's URL.
         composeRule.onNodeWithContentDescription("Edit address").performClick()
         composeRule.waitForIdle()
-        field.assertTextEquals("https://www.wikipedia.org/")
+        composeRule.onNode(hasSetTextAction()).assertTextEquals("https://www.wikipedia.org/")
         // The X clears the field so a fresh query can be typed.
         // (assertTextEquals("") cannot prove this: the placeholder
         // merges into the field's semantics Text, so the assertion
@@ -601,8 +606,8 @@ class BrowserChromeUiTest {
         composeRule.onNodeWithContentDescription("Clear address bar").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Search or type a URL").assertIsDisplayed()
-        field.performTextInput("https://www.wikipedia.org")
+        composeRule.onNode(hasSetTextAction()).performTextInput("https://www.wikipedia.org")
         composeRule.waitForIdle()
-        field.assertTextEquals("https://www.wikipedia.org")
+        composeRule.onNode(hasSetTextAction()).assertTextEquals("https://www.wikipedia.org")
     }
 }

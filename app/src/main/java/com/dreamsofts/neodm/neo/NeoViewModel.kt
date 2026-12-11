@@ -231,6 +231,16 @@ class NeoViewModel(
                     if (summary.status == DownloadStatus.WAITING_NETWORK) {
                         ui.toast(waitReasonText(summary.errorReason))
                     }
+                    // Build-13 phone verdict (2026-12-11): a resume tap
+                    // on a REFRESHING_LINK row used to do nothing the
+                    // user could see — the engine re-drove the refresh
+                    // (and opened another visible referer tab per tap).
+                    // The engine no longer re-drives a running await, so
+                    // the tap names what is happening instead: the link
+                    // refresh is already in progress.
+                    if (summary.status == DownloadStatus.REFRESHING_LINK) {
+                        ui.toast("Refreshing link — please wait")
+                    }
                 }
             // Phone-verdict-3 fix (B-7): same swallow as pause() —
             // log the failure so a resume that dies inside the engine

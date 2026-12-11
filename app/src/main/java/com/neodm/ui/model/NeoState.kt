@@ -2557,6 +2557,18 @@ class NeoState(private val engine: NeoEngine? = null) {
     var tabsOpen by mutableStateOf(false)
     var menuOpen by mutableStateOf(false)
     var sheetOpen by mutableStateOf(false)
+    // Chrome-parity fullscreen omnibox: the focused
+    // omnibox is a full-screen state, not a dropdown card — the
+    // whole browser screen switches to it (bar + suggestion list
+    // only). Lives in NeoState (next to tabsOpen/menuOpen) so
+    // [handleBack] and the BackHandler can close it first, and so
+    // it survives rotation like the other top-level UI states
+    // (NeoState is ViewModel-held; the activity handles config
+    // changes). Set by the fakebox tap / the page bar's focus, and
+    // cleared by an explicit close (suggestion tap, submit, back,
+    // tap-blank) — never by a focus blur, whose dispose-fire on
+    // rotation would otherwise close it under the user's feet.
+    var omniboxOpen by mutableStateOf(false)
     var sheetUrl by mutableStateOf(if (engine == null) SAMPLE_URL else "")
     var toastMessage by mutableStateOf<String?>(null)
         private set
@@ -2979,6 +2991,12 @@ class NeoState(private val engine: NeoEngine? = null) {
     fun handleBack() {
         when {
             fullscreenActive -> hideFullscreen()
+            // Chrome: back closes the focused omnibox first — it is
+            // the topmost surface while open — before any navigation
+            // or tab switch. Without this, back on a page with the
+            // omnibox open would navigate the page back, and on the
+            // NTP it would exit the app.
+            omniboxOpen -> omniboxOpen = false
             sheetOpen -> sheetOpen = false
             menuOpen -> menuOpen = false
             tabsOpen -> tabsOpen = false
@@ -4415,7 +4433,8 @@ internal fun waitReasonText(reason: String?): String = when (reason) {
 internal fun failureReasonText(reason: String?): String = when (reason) {
     "NETWORK_ERROR" -> "Network error"
     "NOT_FOUND" -> "File not found"
-    "FORBIDDEN", "LINK_EXPIRED" -> "Link expired"
+    "FORBIDDEN" -> "Access denied by the host"
+    "LINK_EXPIRED" -> "Link expired"
     "OUT_OF_SPACE" -> "Not enough space"
     "DB_CORRUPT", "DB_OPEN_FAILED" -> "Storage error"
     null -> "Download failed"

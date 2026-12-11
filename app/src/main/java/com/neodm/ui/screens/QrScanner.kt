@@ -49,6 +49,55 @@ import com.neodm.ui.model.NeoState
 import com.neodm.ui.model.SearchEngines
 import com.neodm.ui.model.isWebLink
 import com.neodm.ui.theme.Neo
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * The testable seam for the scanner lifecycle (build-13 phone crash,
+ * 2026-12-11): the guard that stops the analyzer the moment the
+ * screen closes, so no frame is ever submitted to a closed ML Kit
+ * client and no result ever navigates after close. Pure Kotlin, no
+ * CameraX / ML Kit — [QrScanGuardTest] pins it on the JVM.
+ *
+ * The crash was an NPE inside ML Kit (`ImageAnalysisAbstractAnalyzer`
+ * lambda → `com.google.mlkit.vision.barcode.internal.zzg.zzb`)
+ * because the old code created the scanner in the `AndroidView`
+ * factory, never `close()`d it, never unbound the camera, ran the
+ * analyzer on the MAIN executor, and let the async `process()` result
+ * navigate after the screen had closed. The documented pattern
+ * (CameraX + ML Kit docs; react-native-qr-camera-pro performance
+ * doc): create the client once, `close()` it on dispose, `unbindAll()`
+ * on dispose, run the analyzer on a single background executor, and
+ * close the `ImageProxy` on every path.
+ */
+class QrScanGuard {
+    private val closed = AtomicBoolean(false)
+    private val delivered = AtomicBoolean(false)
+
+    /** True once [close] ran — no frame or result may proceed. */
+    fun isClosed(): Boolean = closed.get()
+
+    /**
+     * True for a frame accepted while the scanner is open and no
+     * result has been delivered yet. Frames arriving after close —
+     * or after a result — are rejected (the caller closes the
+     * `ImageProxy` at once).
+     */
+    fun tryAcceptFrame(): Boolean = !closed.get() && !delivered.get()
+
+    /**
+     * True exactly once, for the first result delivered while the
+     * scanner is open. A late `process()` completion (after close,
+     * or a second code in flight) returns false and must not
+     * navigate.
+     */
+    fun tryDeliver(): Boolean = !closed.get() && delivered.compareAndSet(false, true)
+
+    /** Idempotent: marks the session closed; safe to call twice. */
+    fun close() {
+        closed.set(true)
+    }
+}
 
 /**
  * The real QR scanner (spec 013, Phase A) — CameraX preview + ML Kit
@@ -58,6 +107,13 @@ import com.neodm.ui.theme.Neo
  * The camera permission is requested on first use; a denial shows an
  * honest message (no fake viewfinder). The scanner stops the moment a
  * code is read (one scan = one navigation).
+ *
+ * Lifecycle (build-13 crash fix): the ML Kit client is created once
+ * per composition and `close()`d in `DisposableEffect.onDispose`,
+ * together with `cameraProvider.unbindAll()` and the analyzer
+ * executor shutdown — the analyzer can never outlive the screen.
+ * The provider-future listener re-checks the guard before binding,
+ * so a late future completion after dispose binds nothing.
  */
 @Composable
 fun QrScanner(state: NeoState, modifier: Modifier = Modifier) {
@@ -71,8 +127,25 @@ fun QrScanner(state: NeoState, modifier: Modifier = Modifier) {
                 PackageManager.PERMISSION_GRANTED,
         )
     }
-    var scanned by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    // Build-13 crash fix: one client per composition (created here,
+    // not in the AndroidView factory, so onDispose can close it), one
+    // guard, one analyzer executor. The guard is the single source of
+    // truth for "the screen is still open".
+    val guard = remember { QrScanGuard() }
+    val scanner = remember {
+        BarcodeScanning.getClient(
+            BarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build(),
+        )
+    }
+    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val mainExecutor = remember { ContextCompat.getMainExecutor(context) }
+    // The bound provider, so onDispose can unbind it. Read at dispose
+    // time (the State object is captured, `.value` is read on call).
+    val cameraProviderRef = remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -85,6 +158,21 @@ fun QrScanner(state: NeoState, modifier: Modifier = Modifier) {
         if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
+    // Build-13 crash fix: the whole camera session ends here — guard
+    // closes first (no new frame / result can pass from this point),
+    // then the camera unbinds (the analyzer stops), then the ML Kit
+    // client closes, then the analyzer executor shuts down. The
+    // order matters: closing the guard first is what keeps a frame
+    // already in flight from navigating after the client is gone.
+    DisposableEffect(Unit) {
+        onDispose {
+            guard.close()
+            runCatching { cameraProviderRef.value?.unbindAll() }
+            runCatching { scanner.close() }
+            cameraExecutor.shutdown()
+        }
+    }
+
     Box(
         modifier.fillMaxSize().background(Color.Black).plainClick {},
     ) {
@@ -95,32 +183,41 @@ fun QrScanner(state: NeoState, modifier: Modifier = Modifier) {
                         val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                         cameraProviderFuture.addListener(
                             {
+                                // The future can complete after the
+                                // screen closed — bind nothing then.
+                                if (guard.isClosed()) return@addListener
                                 val cameraProvider = cameraProviderFuture.get()
                                 val preview = Preview.Builder().build().also {
                                     it.setSurfaceProvider(surfaceProvider)
                                 }
-                                val scanner = BarcodeScanning.getClient(
-                                    BarcodeScannerOptions.Builder()
-                                        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                                        .build(),
-                                )
                                 val analysis = ImageAnalysis.Builder()
                                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                     .build()
-                                analysis.setAnalyzer(ContextCompat.getMainExecutor(ctx)) { imageProxy ->
-                                    if (!scanned) analyze(imageProxy, scanner) { raw ->
-                                        scanned = true
-                                        state.qrScannerOpen = false
-                                        val text = raw.trim()
-                                        val url = when {
-                                            isWebLink(text) -> text
-                                            SearchEngines.looksLikeUrl(text) ->
-                                                SearchEngines.resolveInput(state.searchEngineId, text)
-                                            else -> SearchEngines.searchUrl(state.searchEngineId, text)
-                                        }
-                                        state.openUrl(url)
-                                    } else {
+                                // The analyzer runs on the background
+                                // executor, never the main executor
+                                // (the old main-executor analyzer is
+                                // what put the ML Kit crash on the
+                                // main thread). ML Kit callbacks arrive
+                                // on this executor; the navigation
+                                // below re-posts to Main.
+                                analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                    if (!guard.tryAcceptFrame()) {
                                         imageProxy.close()
+                                        return@setAnalyzer
+                                    }
+                                    analyze(imageProxy, scanner) { raw ->
+                                        mainExecutor.execute {
+                                            if (!guard.tryDeliver()) return@execute
+                                            state.qrScannerOpen = false
+                                            val text = raw.trim()
+                                            val url = when {
+                                                isWebLink(text) -> text
+                                                SearchEngines.looksLikeUrl(text) ->
+                                                    SearchEngines.resolveInput(state.searchEngineId, text)
+                                                else -> SearchEngines.searchUrl(state.searchEngineId, text)
+                                            }
+                                            state.openUrl(url)
+                                        }
                                     }
                                 }
                                 try {
@@ -131,6 +228,7 @@ fun QrScanner(state: NeoState, modifier: Modifier = Modifier) {
                                         preview,
                                         analysis,
                                     )
+                                    cameraProviderRef.value = cameraProvider
                                 } catch (_: Exception) {
                                     error = "The camera could not be started."
                                 }
@@ -187,10 +285,6 @@ fun QrScanner(state: NeoState, modifier: Modifier = Modifier) {
             )
         }
     }
-
-    DisposableEffect(Unit) {
-        onDispose { scanned = false }
-    }
 }
 
 /** Runs one frame through ML Kit; calls [onResult] with the first QR value found. */
@@ -212,7 +306,18 @@ private fun analyze(
         return
     }
     val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-    scanner.process(image)
+    // Build-13 crash fix: `process()` on a closed client throws
+    // synchronously — without this catch the ImageProxy would leak
+    // (no Task exists to complete-listener it) and the analyzer
+    // would die. The guard normally prevents this; the catch is the
+    // backstop for the close/submit race.
+    val task = try {
+        scanner.process(image)
+    } catch (_: Exception) {
+        imageProxy.close()
+        return
+    }
+    task
         .addOnSuccessListener { barcodes ->
             val raw = barcodes.firstOrNull()?.rawValue
             if (raw != null) onResult(raw)

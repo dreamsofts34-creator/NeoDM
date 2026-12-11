@@ -15,10 +15,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -186,6 +189,21 @@ object GoogleSuggest {
  * top recent page as the page row, then the Most Visited tiles row,
  * then a "Recent searches" heading over the recent pages.
  *
+ * The fullscreen variant ([fullscreen] = true, Chrome on a phone):
+ * the bar is the whole screen — no card, no tiles, no floating
+ * anything. Below the bar there is only the full-width, scrollable
+ * suggestion list (the same rows, without the Most Visited tiles —
+ * Chrome shows none there; tiles stay on the NTP only). Tapping
+ * the empty area below the rows closes it (tap-blank), like
+ * Chrome's tap-outside. The bar itself is unchanged (the "+" new
+ * tab button, the field, X, Lens).
+ *
+ * Closing is explicit, never the focus blur: a row tap, submit,
+ * back, or tap-blank calls [onClose]. A blur must not close — its
+ * dispose-fire on rotation would close the omnibox under the
+ * user's feet (spec 022 E-2), and the settle blur after the
+ * handover is swallowed + refocused, not a close.
+ *
  * The bar is 46dp, a full pill (preview), in the Chrome omnibox
  * tone (#303134 dark / #F1F3F4 light); the card is the Chrome card
  * colour. The card fades + expands in (150/200 ms, Chrome's menu
@@ -203,9 +221,15 @@ fun OmniboxBar(
     refocusTick: Int = 0,
     /** Focus changes, so a parent (the NTP fakebox) can swap back when focus is lost. */
     onFocusChange: (Boolean) -> Unit = {},
+    /** Full-screen omnibox state (Chrome on a phone): the bar + a
+     * full-width scrollable suggestion list, no card, no tiles. */
+    fullscreen: Boolean = false,
+    /** Called when the omnibox must close (row tap, submit, back,
+     * tap-blank). Never called on a focus blur. */
+    onClose: () -> Unit = {},
 ) {
     ChromeTheme {
-        OmniboxBarChrome(state, modifier, showLock, onScan, autoFocus, onFocusChange, refocusTick)
+        OmniboxBarChrome(state, modifier, showLock, onScan, autoFocus, onFocusChange, refocusTick, fullscreen, onClose)
     }
 }
 
@@ -218,6 +242,8 @@ private fun OmniboxBarChrome(
     autoFocus: Boolean = false,
     onFocusChange: (Boolean) -> Unit = {},
     refocusTick: Int = 0,
+    fullscreen: Boolean = false,
+    onClose: () -> Unit = {},
 ) {
     val c = Neo.colors
     val urlRed = if (c.isDark) ChromeRedDark else ChromeRedLight
@@ -313,12 +339,29 @@ private fun OmniboxBarChrome(
         focusManager.clearFocus()
         suggestions = emptyList()
         networkSuggestions = emptyList()
+        onClose()
         state.openUrl(SearchEngines.resolveInput(state.searchEngineId, input))
     }
 
     fun fill(text: String) {
         field = TextFieldValue(text, selection = TextRange(text.length))
         suggestions = state.omniboxSuggestions(text)
+    }
+
+    // Explicit close (never the blur — see the header): clear the
+    // focus, drop the suggestion state, and tell the parent to
+    // restore the normal screen. Every navigation path (row tap,
+    // submit) goes through this; the blur only ever hides the list.
+    fun closeAndClear() {
+        focusManager.clearFocus()
+        suggestions = emptyList()
+        networkSuggestions = emptyList()
+        onClose()
+    }
+
+    fun navigate(url: String) {
+        closeAndClear()
+        state.openUrl(url)
     }
 
     // History rows for the dropdown: the ranked matches while typing;
@@ -474,10 +517,17 @@ private fun OmniboxBarChrome(
                             // Lane G4 (approved preview): the field
                             // goes BLANK on focus — the current URL
                             // moves below, into the page row of the
-                            // attached card — and the user types a
+                            // suggestion list — and the user types a
                             // fresh query. The old cursor-at-end
-                            // behaviour (Lane C) is gone.
-                            if (field.text.isNotBlank()) {
+                            // behaviour (Lane C) is gone. Only when
+                            // the field still shows the synced URL:
+                            // the fullscreen bar re-requests focus
+                            // after a rotation (autoFocus), and that
+                            // re-focus must not blank a typed query
+                            // restored from rememberSaveable — the
+                            // query stays, like Chrome keeping it
+                            // when you tap back into the omnibox.
+                            if (field.text.isNotBlank() && field.text == state.pageUrl.orEmpty()) {
                                 field = TextFieldValue("")
                                 suggestions = emptyList()
                                 networkSuggestions = emptyList()
@@ -545,24 +595,12 @@ private fun OmniboxBarChrome(
             // widths. They are in the overflow menu now (Chrome's
             // placement); the pill is lock + URL only.
         }
-        // ONE continuous card attached under the bar (9dp gap,
-        // 22dp radius — the approved preview). Chrome's menu timing:
-        // fades in over 150 ms and expands over 200 ms; out over
-        // 100/150 ms. No floating pill, no clipboard row — the
-        // clipboard is never read.
-        AnimatedVisibility(
-            visible = dropdownOpen,
-            enter = fadeIn(tween(150)) + expandVertically(tween(200)),
-            exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
-        ) {
-            Column {
-                Spacer(Modifier.height(9.dp))
-                Column(
-                    Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(22.dp))
-                        .clip(RoundedCornerShape(22.dp)).background(c.card)
-                        .padding(vertical = 6.dp)
-                        .testTag("omnibox-suggestions-card"),
-                ) {
+        // The suggestion rows, shared by the attached card and the
+        // fullscreen list (Chrome on a phone): the page row, the
+        // search row, "Recent searches", history rows, engine
+        // completions. One definition, two containers — the rows
+        // must never drift apart.
+        val suggestionsContent: @Composable () -> Unit = {
                     if (query.isNotEmpty()) {
                         // 1. The page suggestion — the top history /
                         // bookmark match, or the typed text itself when
@@ -575,10 +613,7 @@ private fun OmniboxBarChrome(
                         OmniboxPageRow(
                             title = pageTitle, url = pageUrl, state = state, urlRed = urlRed,
                             onOpen = {
-                                focusManager.clearFocus()
-                                suggestions = emptyList()
-                                networkSuggestions = emptyList()
-                                if (pageSuggestion != null) state.openUrl(pageUrl) else submit(query)
+                                if (pageSuggestion != null) navigate(pageUrl) else submit(query)
                             },
                             onEdit = { editUrl ->
                                 field = TextFieldValue(editUrl, selection = TextRange(editUrl.length))
@@ -606,11 +641,7 @@ private fun OmniboxBarChrome(
                             ?: pageUrl
                         OmniboxPageRow(
                             title = pageTitle, url = pageUrl, state = state, urlRed = urlRed,
-                            onOpen = {
-                                focusManager.clearFocus()
-                                suggestions = emptyList()
-                                networkSuggestions = emptyList()
-                            },
+                            onOpen = { closeAndClear() },
                             onEdit = { editUrl ->
                                 field = TextFieldValue(editUrl, selection = TextRange(editUrl.length))
                                 suggestions = state.omniboxSuggestions(editUrl)
@@ -631,12 +662,7 @@ private fun OmniboxBarChrome(
                             OmniboxPageRow(
                                 title = top.title.ifBlank { top.url }, url = top.url,
                                 state = state, urlRed = urlRed,
-                                onOpen = {
-                                    focusManager.clearFocus()
-                                    suggestions = emptyList()
-                                    networkSuggestions = emptyList()
-                                    state.openUrl(top.url)
-                                },
+                                onOpen = { navigate(top.url) },
                                 onEdit = { editUrl ->
                                     field = TextFieldValue(editUrl, selection = TextRange(editUrl.length))
                                     suggestions = state.omniboxSuggestions(editUrl)
@@ -647,7 +673,9 @@ private fun OmniboxBarChrome(
                                     .padding(start = 60.dp).background(c.line),
                             )
                         }
-                        if (state.mostVisitedEnabled) {
+                        // No tiles in the fullscreen state (Chrome
+                        // shows none there) — tiles stay on the NTP.
+                        if (!fullscreen && state.mostVisitedEnabled) {
                             val tiles = state.mostVisitedTiles()
                             if (tiles.isNotEmpty()) {
                                 MostVisitedTilesRow(state = state, tiles = tiles)
@@ -680,10 +708,7 @@ private fun OmniboxBarChrome(
                     for (suggestion in plainRows) {
                         Row(
                             Modifier.fillMaxWidth().clickable {
-                                focusManager.clearFocus()
-                                suggestions = emptyList()
-                                networkSuggestions = emptyList()
-                                state.openUrl(suggestion.url)
+                                navigate(suggestion.url)
                             }.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
@@ -722,6 +747,51 @@ private fun OmniboxBarChrome(
                                 fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+        }
+        // Two containers, one row definition (above): the
+        // fullscreen list (Chrome on a phone — full-width,
+        // scrollable, no card chrome, no tiles) or the attached
+        // card (the approved preview). Both show only while
+        // focused with anything to show (dropdownOpen).
+        if (fullscreen) {
+            if (dropdownOpen) {
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                        .testTag("omnibox-suggestions-list")
+                        .clickable(
+                            // Tap-blank closes: a tap on the empty
+                            // area below the rows restores the normal
+                            // screen (Chrome's tap-outside). Rows
+                            // consume their own taps. No ripple — the
+                            // background is just background.
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { closeAndClear() },
+                ) {
+                    suggestionsContent()
+                }
+            }
+        } else {
+            // ONE continuous card attached under the bar (9dp gap,
+            // 22dp radius — the approved preview). Chrome's menu timing:
+            // fades in over 150 ms and expands over 200 ms; out over
+            // 100/150 ms. No floating pill, no clipboard row — the
+            // clipboard is never read.
+            AnimatedVisibility(
+                visible = dropdownOpen,
+                enter = fadeIn(tween(150)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+            ) {
+                Column {
+                    Spacer(Modifier.height(9.dp))
+                    Column(
+                        Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(22.dp)).background(c.card)
+                            .padding(vertical = 6.dp)
+                            .testTag("omnibox-suggestions-card"),
+                    ) {
+                        suggestionsContent()
                     }
                 }
             }

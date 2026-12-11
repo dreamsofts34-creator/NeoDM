@@ -779,6 +779,19 @@ class FakeHarness(
                 val body = """{"error":"forbidden","message":"access forbidden"}""".toByteArray()
                 respond(exchange, 403, method, path, range, ifRange, mapOf("Content-Type" to "application/json"), body)
             }
+            "forbidden-with-referer" -> {
+                // Build-13 phone verdict (2026-12-11): the twimg shape —
+                // the host 403s any request carrying a (foreign) Referer
+                // and serves normally without one. The probe must retry
+                // without the Referer and the transfer must use the same
+                // stripped set, or the download never completes.
+                if (exchange.requestHeaders.getFirst("Referer") != null) {
+                    val body = """{"error":"forbidden","message":"access forbidden"}""".toByteArray()
+                    respond(exchange, 403, method, path, range, ifRange, mapOf("Content-Type" to "application/json"), body)
+                } else {
+                    serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
+                }
+            }
             "forbidden-all-connections" -> {
                 // Phase 2.4 (T023): the first request serves normally
                 // (the probe succeeds); every subsequent connection 403s.

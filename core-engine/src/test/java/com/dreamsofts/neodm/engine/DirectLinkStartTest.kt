@@ -176,15 +176,14 @@ class DirectLinkStartTest {
     }
 
     @Test
-    fun `403 link fails with a visible FAILED row naming LINK_EXPIRED`() = runBlocking {
-        // A signed/expired link: the probe answers 403, which is
-        // AUTH_EXPIRED by definition; with no link refresher the row
-        // fails now (never waits forever for a refresher that does
-        // not exist) with LINK_EXPIRED.
+    fun `403 link fails with a visible FAILED row naming FORBIDDEN`() = runBlocking {
+        // Build-13 phone verdict (2026-12-11): the probe answers 403,
+        // which is NOT an expired link — the row fails honestly with
+        // FORBIDDEN instead of entering the refresh flow.
         val id = k().engine.enqueue(EnqueueRequest(srv().url("forbidden-first-request")))
         awaitStatus(id, DownloadStatus.FAILED, timeoutMs = 60_000)
         val reason = assertVisibleRowWithReason(id, DownloadStatus.FAILED)
-        assertEquals("LINK_EXPIRED", reason)
+        assertEquals("FORBIDDEN", reason)
     }
 
     @Test

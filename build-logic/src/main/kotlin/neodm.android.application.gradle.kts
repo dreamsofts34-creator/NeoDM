@@ -33,7 +33,7 @@ plugins {
 val releaseMajor = 1
 val releaseMinor = 0
 val releasePatch = 0
-val releaseBuild = 13
+val releaseBuild = 14
 val releaseVersionName = "1.0.0-beta.6"
 val releaseVersionCode = releaseMajor * 1_000_000 + releaseMinor * 10_000 + releasePatch * 100 + releaseBuild
 

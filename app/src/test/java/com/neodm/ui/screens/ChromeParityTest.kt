@@ -52,15 +52,17 @@ class ChromeParityTest {
     }
 
     @Test
-    fun `fakebox tap opens the focused omnibox with tiles and Recent searches`() {
+    fun `fakebox tap opens the focused fullscreen omnibox with Recent searches (no tiles, no toolbar buttons)`() {
         val state = ntpState()
         composeRule.setContent { BrowserScreen(state) }
         // The fakebox is showing; the real field is not composed yet.
         composeRule.onNodeWithText("Search Google or type URL").assertIsDisplayed()
         composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
-        // Tap the fakebox → the real omnibox, focused, blank, with
-        // the suggestions card: the top recent page as the page row,
-        // the Most Visited tiles, then "Recent searches".
+        // Tap the fakebox → the whole screen switches to the
+        // fullscreen omnibox (Chrome on a phone): the focused bar +
+        // the full-width suggestion list only. The normal toolbar
+        // (tab-count button, menu), the NTP tiles and the Discover
+        // feed are not composed while it is open.
         // Lane G4 gate note: performClick / performTouchInput do not
         // deliver to this pill in Robolectric (the node has the click
         // action and correct bounds, verified by probe, yet neither
@@ -71,20 +73,52 @@ class ChromeParityTest {
         composeRule.onNodeWithText("Search Google or type URL").fetchSemanticsNode()
             .config[SemanticsActions.OnClick].action?.invoke()
         composeRule.onNode(hasSetTextAction()).assertIsFocused()
-        composeRule.onNodeWithTag("omnibox-suggestions-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("omnibox-suggestions-list").assertIsDisplayed()
         composeRule.onNodeWithTag("omnibox-page-row").assertIsDisplayed()
         composeRule.onNodeWithText("Recent searches").assertIsDisplayed()
-        // "Wikipedia" / "Second page" each render in several places
-        // at once (the card's tile + page/recent row, plus the NTP
-        // tiles still composed underneath), so the bare lookup matches
-        // several nodes — asserting the first displayed one keeps the
-        // intent (the card shows these pages) without pinning the
+        // The fullscreen state hides the whole normal toolbar and
+        // the whole NTP content — none of it is composed.
+        composeRule.onNodeWithTag("tab-count-button").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Browser menu").assertDoesNotExist()
+        composeRule.onNodeWithText("Incognito").assertDoesNotExist()
+        composeRule.onNodeWithText("Customize Chrome").assertDoesNotExist()
+        // "Wikipedia" / "Second page" each render twice now (the
+        // page row + the recent row) — the NTP tiles are gone, so
+        // the bare lookup matches exactly those two; asserting the
+        // first displayed one keeps the intent without pinning the
         // count.
         composeRule.onAllNodesWithText("Wikipedia")[0].assertIsDisplayed()
         composeRule.onAllNodesWithText("Second page")[0].assertIsDisplayed()
         // Focus is still held after the handover settles (the settle
         // blur is swallowed + refocused, not left unfocused).
         composeRule.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test
+    fun `tapping a history row closes the fullscreen omnibox and restores the toolbar`() {
+        val state = ntpState()
+        composeRule.setContent { BrowserScreen(state) }
+        composeRule.onNodeWithText("Search Google or type URL").fetchSemanticsNode()
+            .config[SemanticsActions.OnClick].action?.invoke()
+        composeRule.onNodeWithTag("omnibox-suggestions-list").assertIsDisplayed()
+        // Tap a history row — a real close path: the row navigates
+        // and closes the fullscreen omnibox.
+        composeRule.onAllNodesWithText("Second page")[0].performClick()
+        composeRule.onNodeWithTag("omnibox-suggestions-list").assertDoesNotExist()
+        composeRule.onNodeWithTag("tab-count-button").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Browser menu").assertIsDisplayed()
+        // The tap navigated to the page, so the fakebox is gone and
+        // the page URL is current.
+        composeRule.onNodeWithText("Search Google or type URL").assertDoesNotExist()
+        assertEquals("https://example.com/second", state.pageUrl)
+    }
+
+    @Test
+    fun `handleBack closes the fullscreen omnibox before navigating`() {
+        val state = ntpState()
+        state.omniboxOpen = true
+        state.handleBack()
+        assertFalse(state.omniboxOpen)
     }
 
     @Test

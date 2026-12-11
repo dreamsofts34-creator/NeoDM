@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,99 +129,118 @@ private fun BrowserScreenChrome(
     )
 
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(if (incognitoNtp) c.panel else c.bg)) {
-            // F-19: the find bar REPLACES the toolbar while it is open
-            // (Chrome's behaviour) instead of stacking under it — at
-            // most one slim progress strip + one row ever sit under the
-            // bar.
-            if (state.findBarOpen) FindBar(state)
-            else if (isPage) BrowserToolbar(state, isPage)
-            else NtpTopRow(state, incognitoNtp)
-            if (progress > 0f) {
-                Box(Modifier.fillMaxWidth(progress).height(2.5.dp).background(c.pri))
-            }
-        // F-19: ONE row under the toolbar, ever. The blob row and
-        // the engine row are the same component with a different
-        // label — a blob in progress wins the slot, otherwise the
-        // most recently started running engine download shows.
-        val blob = state.blobDownloadProgress
-        if (blob != null) {
-            DownloadProgressRow(
-                label = if (blob.filename.isBlank()) blob.phase else "${blob.phase} ${blob.filename}",
-                percent = blob.percent,
-                onOpen = null,
-            )
-        } else {
-            state.activeDownload?.let { download ->
-                val activeCount = state.activeDownloadCount
+        // Chrome-parity fullscreen omnibox: tapping the bar switches
+        // the WHOLE screen (Chrome on a phone) — the bar + the
+        // suggestion list only. The normal toolbar, progress, download
+        // row and content are not composed while it is open, so the
+        // tab/menu buttons, the NTP tiles/Discover and the WebView
+        // are genuinely gone, not just covered. The switch fades
+        // (150/100 ms, the menu timing); closing restores the normal
+        // screen exactly. The bottom nav lives in NeoDmApp, outside
+        // this screen, so it stays visible throughout.
+        AnimatedVisibility(
+            visible = state.omniboxOpen,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            FullscreenOmnibox(state)
+        }
+        if (!state.omniboxOpen) {
+            Column(Modifier.fillMaxSize().background(if (incognitoNtp) c.panel else c.bg)) {
+                // F-19: the find bar REPLACES the toolbar while it is open
+                // (Chrome's behaviour) instead of stacking under it — at
+                // most one slim progress strip + one row ever sit under the
+                // bar.
+                if (state.findBarOpen) FindBar(state)
+                else if (isPage) BrowserToolbar(state, isPage)
+                else NtpTopRow(state, incognitoNtp)
+                if (progress > 0f) {
+                    Box(Modifier.fillMaxWidth(progress).height(2.5.dp).background(c.pri))
+                }
+            // F-19: ONE row under the toolbar, ever. The blob row and
+            // the engine row are the same component with a different
+            // label — a blob in progress wins the slot, otherwise the
+            // most recently started running engine download shows.
+            val blob = state.blobDownloadProgress
+            if (blob != null) {
                 DownloadProgressRow(
-                    label = buildString {
-                        append("Downloading ${download.name}")
-                        if (activeCount > 1) append(" · $activeCount downloading")
-                    },
-                    percent = download.progress.toInt(),
-                    onOpen = { state.go(NavTab.Downloads) },
+                    label = if (blob.filename.isBlank()) blob.phase else "${blob.phase} ${blob.filename}",
+                    percent = blob.percent,
+                    onOpen = null,
                 )
-            }
-        }
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            if (isPage) {
-                pageContent(state.pageUrl ?: "")
-                // A failed load says so (spec 016 addendum)
-                // instead of going blank white.
-                state.pageError?.let { error ->
-                    PageErrorCard(
-                        error = error,
-                        onRetry = { state.retryPageError() },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                // A dead renderer says so (spec 023 B-04 — Chrome's
-                // "Aw, Snap!"): a persistent card with Reload, never
-                // a silent blank tab and never a toast that vanishes
-                // while the page stays dead.
-                state.tabCrashed?.let { crashed ->
-                    CrashedTabCard(
-                        crashed = crashed,
-                        onReload = { state.reloadCrashedTab() },
-                        onCloseTab = { state.closeCrashedTab() },
-                        onCloseBrowser = { state.closeBrowser() },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                // An SSL error is Chrome's full-page interstitial
-                // (spec 021 A-07), not a dialog — it covers the page
-                // until the user chooses.
-                state.sslErrorRequest?.let { info ->
-                    SslErrorInterstitial(
-                        info = info,
-                        onBackToSafety = { state.answerSslError(false) },
-                        onProceed = { state.answerSslError(true) },
-                        onAlwaysIgnore = { state.answerSslErrorAlwaysIgnore() },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                // The hide-element picker (spec 025 Batch D, §19):
-                // a banner over the page while the user taps an
-                // element to hide it — Cancel stops the picker.
-                if (state.hideElementPickerActive) {
-                    HideElementPickerBanner(
-                        onCancel = { state.stopHideElementPicker() },
-                        modifier = Modifier.align(Alignment.TopCenter)
-                            .padding(top = 10.dp),
-                    )
-                }
             } else {
-                BrowserHomeContent(state, incognitoNtp)
+                state.activeDownload?.let { download ->
+                    val activeCount = state.activeDownloadCount
+                    DownloadProgressRow(
+                        label = buildString {
+                            append("Downloading ${download.name}")
+                            if (activeCount > 1) append(" · $activeCount downloading")
+                        },
+                        percent = download.progress.toInt(),
+                        onOpen = { state.go(NavTab.Downloads) },
+                    )
+                }
             }
-            // Lane F (VS Engine): the floating Videos chip — visible
-            // only while the current tab has detected videos; opens
-            // the picker sheet. Page tabs only (the NTP has no videos).
-            if (isPage) {
-                VsVideosChip(state, modifier = Modifier.align(Alignment.BottomEnd))
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                if (isPage) {
+                    pageContent(state.pageUrl ?: "")
+                    // A failed load says so (spec 016 addendum)
+                    // instead of going blank white.
+                    state.pageError?.let { error ->
+                        PageErrorCard(
+                            error = error,
+                            onRetry = { state.retryPageError() },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    // A dead renderer says so (spec 023 B-04 — Chrome's
+                    // "Aw, Snap!"): a persistent card with Reload, never
+                    // a silent blank tab and never a toast that vanishes
+                    // while the page stays dead.
+                    state.tabCrashed?.let { crashed ->
+                        CrashedTabCard(
+                            crashed = crashed,
+                            onReload = { state.reloadCrashedTab() },
+                            onCloseTab = { state.closeCrashedTab() },
+                            onCloseBrowser = { state.closeBrowser() },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    // An SSL error is Chrome's full-page interstitial
+                    // (spec 021 A-07), not a dialog — it covers the page
+                    // until the user chooses.
+                    state.sslErrorRequest?.let { info ->
+                        SslErrorInterstitial(
+                            info = info,
+                            onBackToSafety = { state.answerSslError(false) },
+                            onProceed = { state.answerSslError(true) },
+                            onAlwaysIgnore = { state.answerSslErrorAlwaysIgnore() },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    // The hide-element picker (spec 025 Batch D, §19):
+                    // a banner over the page while the user taps an
+                    // element to hide it — Cancel stops the picker.
+                    if (state.hideElementPickerActive) {
+                        HideElementPickerBanner(
+                            onCancel = { state.stopHideElementPicker() },
+                            modifier = Modifier.align(Alignment.TopCenter)
+                                .padding(top = 10.dp),
+                        )
+                    }
+                } else {
+                    BrowserHomeContent(state, incognitoNtp)
+                }
+                // Lane F (VS Engine): the floating Videos chip — visible
+                // only while the current tab has detected videos; opens
+                // the picker sheet. Page tabs only (the NTP has no videos).
+                if (isPage) {
+                    VsVideosChip(state, modifier = Modifier.align(Alignment.BottomEnd))
+                }
             }
         }
-    }
+        }
 
     // The grid tab switcher (spec 019 §4, Lane G4): a true full-screen
     // overlay over the browser — a sibling of the browser Column in
@@ -270,33 +290,14 @@ private fun BrowserScreenChrome(
  * The NTP toolbar (Lane G4 — Chrome's new-tab toolbar): the fakebox
  * omnibox pill (engine mark + "Search <Engine> or type URL" + mic +
  * Lens) + the tab-count square + the overflow menu. The fakebox is
- * a display pill, not a field — tapping it swaps in the real
- * omnibox, focused, with the suggestions card (Chrome's
- * zero-suggest); losing focus swaps the fakebox back. No Back arrow,
- * no Home, no bottom nav — system back (Chrome's NTP).
+ * a display pill, not a field — tapping it opens the fullscreen
+ * omnibox ([NeoState.omniboxOpen], Chrome's zero-suggest screen:
+ * the bar + the suggestion list only, no toolbar buttons, no NTP
+ * content below). No Back arrow, no Home, no bottom nav — system
+ * back (Chrome's NTP).
  */
 @Composable
 private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
-    // Whether the real omnibox (focused) is showing instead of the
-    // fakebox. rememberSaveable so a rotation while typing keeps the
-    // real bar, not a fakebox over typed text.
-    var omniboxOpen by rememberSaveable { mutableStateOf(false) }
-    // Whether the real omnibox has actually been focused since it
-    // opened. The focused bar's onFocusChanged fires once on attach
-    // with the current state (false) — that initial event is NOT a
-    // blur and must not close the bar the fakebox just opened; only
-    // a real focus loss (after focus was gained) closes it.
-    var hadFocus by remember { mutableStateOf(false) }
-    // Settle-blur allowance (Lane G4 gate fix): the handover tap can
-    // produce one spurious blur while focus settles — the field gains
-    // focus, then loses it once with no user action — and that blur
-    // must not close the bar the tap just opened. One allowance per
-    // open; a later, real blur (tap elsewhere) still closes it.
-    var settleBlurs by remember { mutableIntStateOf(0) }
-    // Bumped when a settle blur is swallowed, so the bar re-requests
-    // focus and ends up focused (an open-but-unfocused omnibox would
-    // strand the user with no keyboard).
-    var refocusTick by remember { mutableIntStateOf(0) }
     // The incognito NTP stays dark (spec 021 A-08) — the toolbar
     // matches the dark panel, not the light page background.
     val toolbarBg = if (incognito) Neo.colors.panel else Neo.colors.bg
@@ -306,25 +307,61 @@ private fun NtpTopRow(state: NeoState, incognito: Boolean = false) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (omniboxOpen) {
-            OmniboxBar(
-                state, showLock = false, autoFocus = true, refocusTick = refocusTick,
-                onFocusChange = { focused ->
-                    if (focused) hadFocus = true
-                    else if (hadFocus) {
-                        if (settleBlurs > 0) {
-                            settleBlurs--
-                            refocusTick++
-                        } else omniboxOpen = false
-                    }
-                },
-                modifier = Modifier.weight(1f).widthIn(min = 48.dp),
-            )
-        } else {
-            NtpFakebox(state, onTap = { hadFocus = false; settleBlurs = 1; omniboxOpen = true }, modifier = Modifier.weight(1f))
-        }
+        NtpFakebox(state, onTap = { state.omniboxOpen = true }, modifier = Modifier.weight(1f))
         TabCountButton(state)
         IconBtn(NeoIcon.Dots, "Browser menu", onClick = { state.menuOpen = true })
+    }
+}
+
+/**
+ * The fullscreen omnibox (Chrome on a phone): the whole screen
+ * switches to it when the bar is tapped — the omnibox row on top
+ * ("+" new-tab button, the focused field, Lens on the NTP) and
+ * below it only the full-width, scrollable suggestion list. No
+ * tab-count button, no menu, no share, no NTP content, no WebView
+ * below — the normal screen is not composed while this is open
+ * (BrowserScreenChrome), so those elements are genuinely gone.
+ * The bottom nav is outside this screen (NeoDmApp) and stays.
+ *
+ * The handover machinery (Lane G4 gate fix) lives here, with the
+ * bar it guards: the focused bar's onFocusChanged fires once on
+ * attach with the current state (false) — that initial event is
+ * NOT a blur (hadFocus); the handover tap can produce one
+ * spurious blur while focus settles, swallowed once per open
+ * (settleBlurs) with a refocus bump so the field ends up focused
+ * instead of stranded open-but-unfocused. Closing is explicit,
+ * never the blur (a dispose-blur on rotation must not close it):
+ * a row tap / submit / back / tap-blank calls onClose, and
+ * handleBack closes it from the system back key.
+ */
+@Composable
+private fun FullscreenOmnibox(state: NeoState) {
+    // Whether the bar has actually been focused since it opened
+    // (see above — the attach event is not a blur).
+    var hadFocus by remember { mutableStateOf(false) }
+    // One settle-blur allowance per open (see above).
+    var settleBlurs by remember { mutableIntStateOf(1) }
+    // Bumped when a settle blur is swallowed, so the bar
+    // re-requests focus.
+    var refocusTick by remember { mutableIntStateOf(0) }
+    Column(
+        Modifier.fillMaxSize().background(Neo.colors.bg).statusBarsPadding()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        OmniboxBar(
+            state, showLock = state.pageUrl != null, autoFocus = true,
+            refocusTick = refocusTick,
+            onFocusChange = { focused ->
+                if (focused) hadFocus = true
+                else if (hadFocus && settleBlurs > 0) {
+                    settleBlurs--
+                    refocusTick++
+                }
+            },
+            fullscreen = true,
+            onClose = { state.omniboxOpen = false },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -398,7 +435,14 @@ private fun BrowserToolbar(state: NeoState, isPage: Boolean) {
         // F-01: the omnibox is the one control that must never
         // shrink to zero — weight(1f) for the share of the row, plus
         // a hard 48dp floor so a future control can never starve it.
-        OmniboxBar(state, showLock = isPage, modifier = Modifier.weight(1f).widthIn(min = 48.dp))
+        // Tapping the bar opens the fullscreen omnibox (Chrome on a
+        // phone) — the focus edge is the trigger; the blur edge is
+        // ignored here (the bar is disposed by the switch, and its
+        // dispose-blur must not close what the focus just opened).
+        OmniboxBar(
+            state, showLock = isPage, modifier = Modifier.weight(1f).widthIn(min = 48.dp),
+            onFocusChange = { focused -> if (focused) state.omniboxOpen = true },
+        )
         // Chrome's toolbar shortcut (preview default: Share) — the
         // current page's share action, one tap away.
         val pageUrl = state.pageUrl
@@ -437,6 +481,7 @@ private fun TabCountButton(state: NeoState) {
     Box(
         Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
             .border(2.dp, c.line, RoundedCornerShape(8.dp))
+            .testTag("tab-count-button")
             .clickable { state.tabsOpen = true },
         contentAlignment = Alignment.Center,
     ) {

@@ -567,4 +567,67 @@ class NetworkPolicyHarnessTest {
         (k().engineSettings as FakeEngineSettings).setWifiOnlyGlobal(false)
         awaitCompleted(id)
     }
+
+    @Test
+    fun `sticky per-download wifi-only flag does not strand the row when the global rule is turned off`() = runBlocking {
+        // Build-13 phone verdict (2026-12-11): the owner added a video
+        // while Wi-Fi-only was ON, then turned the setting OFF — the row
+        // sat in "waiting for wifi only" until he removed and re-added
+        // it. The editor had snapshotted the global into the row's own
+        // `wifiOnly` flag, so the OR in evaluateNetworkPolicy kept
+        // waiting on the stale flag after the flip. Enqueue the row
+        // exactly as the old editor did (wifiOnly = true) on cellular.
+        (k().engineSettings as FakeEngineSettings).setWifiOnlyGlobal(true)
+        pol().setSnapshot(
+            ConnectivitySnapshot(
+                isConnected = true,
+                isWifi = false,
+                isMetered = true,
+                isCaptivePortal = false,
+            ),
+        )
+        val id = k().engine.enqueue(
+            EnqueueRequest(srv().url("range-ok"), wifiOnly = true),
+        )
+        awaitStatus(id, DownloadStatus.WAITING_NETWORK)
+        assertEquals("WIFI_ONLY", k().repository.get(id)!!.errorReason)
+        assertTrue(k().repository.get(id)!!.wifiOnly)
+
+        // Flipping the global OFF (no re-enqueue, no resume call):
+        // the flip clears the snapshotted flag and the row starts.
+        (k().engineSettings as FakeEngineSettings).setWifiOnlyGlobal(false)
+        awaitCompleted(id)
+        assertFalse(k().repository.get(id)!!.wifiOnly)
+    }
+
+    @Test
+    fun `manual resume after the global wifi-only rule is turned off starts the row`() = runBlocking {
+        // Same park as above; the manual resume is the path the owner
+        // would have tapped. resume() cancels the flip's pending
+        // scheduled resume, so a completion here proves the manual path
+        // re-checks the policy fresh (the cleared flag) instead of
+        // re-parking on the stale one.
+        (k().engineSettings as FakeEngineSettings).setWifiOnlyGlobal(true)
+        pol().setSnapshot(
+            ConnectivitySnapshot(
+                isConnected = true,
+                isWifi = false,
+                isMetered = true,
+                isCaptivePortal = false,
+            ),
+        )
+        val id = k().engine.enqueue(
+            EnqueueRequest(srv().url("range-ok"), wifiOnly = true),
+        )
+        awaitStatus(id, DownloadStatus.WAITING_NETWORK)
+        (k().engineSettings as FakeEngineSettings).setWifiOnlyGlobal(false)
+        // Wait for the flip's flag repair to land (the collector runs
+        // async on the engine scope), then tap resume at once — the
+        // scheduled resume cannot have fired yet (backoff ≥ 1.5 s).
+        withTimeout(60_000) {
+            while (k().repository.get(id)?.wifiOnly == true) delay(10)
+        }
+        k().engine.resume(id)
+        awaitCompleted(id)
+    }
 }

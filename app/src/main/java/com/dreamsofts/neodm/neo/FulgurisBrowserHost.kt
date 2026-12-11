@@ -3127,6 +3127,17 @@ class FulgurisBrowserHost(
     }
 
     /**
+     * Build-13 phone verdict (2026-12-11): closes a refresh tab whose
+     * session ended without a capture (timeout / cancel), called by the
+     * coordinator from the engine's worker thread. Posted to the host
+     * scope (Main) like the hand-off's close; a tab that is already
+     * gone is a no-op.
+     */
+    fun closeRefreshTab(tabId: String) {
+        hostScope.launch { closeTabById(tabId) }
+    }
+
+    /**
      * Spec 025 Batch G1 (§9, overlay-player form): the overlay
      * player's download — the video link the player is showing, with
      * the referer + headers from the tab's request context. The
@@ -3332,6 +3343,24 @@ class FulgurisBrowserHost(
         val id = engineTabId.toIntOrNull() ?: return false
         val position = tabsManager.allTabs.indexOfFirst { it.id == id }
         if (position < 0) return false
+        // Build-13 phone log (2026-12-11): tapping the already-current
+        // tab in the switcher emitted `tab-changed` twice for the same
+        // tab (and a duplicate VS line) — `tabChanged` flips
+        // `isForeground` false→true on the SAME tab, and the setter
+        // fires `onTabChanged` on every set. A re-select switches to
+        // nothing, so skip it. The frozen carve-out preserves crash
+        // recovery: `webViewOrRestore` relies on a same-value
+        // `isForeground = true` set to thaw a frozen tab and rebuild
+        // its WebView, so a frozen tab must still go through
+        // `tabChanged` (a setter guard would break that). The
+        // crash-recovery path calls `tabsManager.tabChanged` directly,
+        // never this function — it is unaffected, and a new tab's
+        // post-creation switch is never a re-select.
+        val tab = tabsManager.allTabs[position]
+        if (shouldSkipTabSwitch(tabsManager.currentTab == tab, tab.isFrozen)) {
+            syncTabsToState()
+            return true
+        }
         // tabChanged sets isForeground=true, which creates the
         // WebView for a frozen tab from its saved state.
         tabsManager.tabChanged(position, false, false)
@@ -4417,3 +4446,17 @@ fun shouldImportPersistedTab(profile: String, url: String, savedSize: Int): Bool
     if (savedSize == 1 && url.isHomeUri()) return false
     return true
 }
+
+/**
+ * Build-13 phone log (2026-12-11): whether re-selecting a tab must
+ * skip `tabChanged`. True only when the requested tab is already the
+ * current tab AND is not frozen — a re-select switches to nothing,
+ * and `tabChanged` would flip `isForeground` false→true on the same
+ * tab, emitting a duplicate `tab-changed` (and a duplicate VS line).
+ * A frozen current tab is never skipped: `webViewOrRestore` relies on
+ * the same-value `isForeground = true` set to thaw it and rebuild its
+ * WebView. Pure, so the rule is testable without a browser host
+ * fixture.
+ */
+internal fun shouldSkipTabSwitch(requestedIsCurrent: Boolean, requestedIsFrozen: Boolean): Boolean =
+    requestedIsCurrent && !requestedIsFrozen

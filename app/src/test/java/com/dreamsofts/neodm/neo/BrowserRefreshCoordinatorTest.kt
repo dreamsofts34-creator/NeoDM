@@ -172,6 +172,43 @@ class BrowserRefreshCoordinatorTest {
     }
 
     @Test
+    fun refreshClosesTheRefreshTabWhenTheTabClosesWithNoCapture() = runTest {
+        // Build-13 phone verdict (2026-12-11): every refresh opened a
+        // new visible tab and the dead ones stayed open (tabs 4, 6, 10
+        // piled up to 10) — the coordinator never closed a tab that
+        // ended with no capture. The finally closes it, so the
+        // pile-up cannot recur.
+        val coordinator = BrowserRefreshCoordinator()
+        coordinator.openReferrerPage = { _, _ -> "tab-1" }
+        val closed = mutableListOf<String>()
+        coordinator.closeRefreshTab = { closed.add(it) }
+        val deferred = async { coordinator.refresh(entity()) }
+        advanceUntilIdle()
+        coordinator.onTabClosed("tab-1")
+        assertNull(deferred.await())
+        assertEquals(listOf("tab-1"), closed)
+    }
+
+    @Test
+    fun refreshDoesNotCloseTheTabWhenACaptureArrives() = runTest {
+        // A capture is never closed here: the hand-off closes a plain
+        // capture's tab, and a worker-served capture keeps its tab
+        // until the drain ends — closing here would kill the stream.
+        val coordinator = BrowserRefreshCoordinator()
+        coordinator.openReferrerPage = { _, _ -> "tab-1" }
+        val closed = mutableListOf<String>()
+        coordinator.closeRefreshTab = { closed.add(it) }
+        val deferred = async { coordinator.refresh(entity()) }
+        advanceUntilIdle()
+        coordinator.onCapture(
+            "tab-1",
+            CapturedDownload("https://cdn.example.com/new/file.zip", contentLength = 1234),
+        )
+        assertEquals("https://cdn.example.com/new/file.zip", deferred.await()?.url)
+        assertTrue("a capture must not close its tab here", closed.isEmpty())
+    }
+
+    @Test
     fun refreshReturnsNullWhenTabCannotOpen() = runTest {
         assertNull(BrowserRefreshCoordinator().refresh(entity()))
     }

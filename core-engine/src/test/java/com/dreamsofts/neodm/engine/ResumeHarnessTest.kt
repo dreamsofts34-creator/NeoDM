@@ -236,21 +236,24 @@ class ResumeHarnessTest {
     }
 
     /**
-     * B-1 regression: the parallel resume re-probe 403s and the
+     * B-1 regression: the parallel resume re-probe 410s and the
      * refresher never resolves. Before the fix the row stranded in
      * REFRESHING_LINK forever (no worker, no second transfer request,
      * no timeout); now the bounded refresh await fails honestly as
      * FAILED / LINK_EXPIRED, visible as "Failed" with a working
      * Retry. The kit's 2 s refresh timeout stands in for the
      * production 5 min bound — the leg proves the bound fires, not
-     * the wall-clock value.
+     * the wall-clock value. (Build-13 phone verdict, 2026-12-11: a
+     * 403 is no longer the expiry stand-in — the probe 403 fails
+     * honestly at once — so this leg uses the 410 `signed-url-expiry`
+     * scenario, the genuine-expiry stand-in.)
      */
     @Test
-    fun `parallel resume re-probe 403 with a never-resolving refresher fails honestly instead of stranding`() = runBlocking {
+    fun `parallel resume re-probe 410 with a never-resolving refresher fails honestly instead of stranding`() = runBlocking {
         val neverRefresher = LinkRefresher { delay(Long.MAX_VALUE); null }
         val b1kit = EngineTestKit(server, linkRefresher = neverRefresher, refreshTimeoutMs = 2_000)
         try {
-            val id = seedPausedParallelRow(b1kit, "forbidden-first-request")
+            val id = seedPausedParallelRow(b1kit, "signed-url-expiry")
             val logBefore = server.log().size
             b1kit.engine.resume(id)
             awaitStatus(id, DownloadStatus.FAILED, timeoutMs = 30_000, useKit = b1kit)
@@ -261,7 +264,7 @@ class ResumeHarnessTest {
             // transfer — the strand's "no second transfer request"
             // signature, now ending in an honest failure instead.
             val afterResume = server.log().drop(logBefore)
-                .filter { it.path.endsWith("/forbidden-first-request/file.bin") }
+                .filter { it.path.endsWith("/signed-url-expiry/file.bin") }
             assertTrue("the resume must have issued its re-probe", afterResume.isNotEmpty())
             assertTrue(
                 "no transfer request may follow the failed re-probe",
@@ -291,49 +294,55 @@ class ResumeHarnessTest {
     }
 
     /**
-     * B-1, second-resume leg: while the row sits in REFRESHING_LINK
-     * with a never-resolving first refresh, a second manual resume
-     * must NOT silently no-op — it cancels the hung await and
-     * re-drives the refresh, and the fresh link resumes the download
-     * to completion. The kit's 60 s timeout is deliberately long so
-     * the second resume lands while the first await is still pending
-     * (proving the re-drive, not the timeout). The fresh link points
-     * at the working `range-ok` scenario for the same deterministic
-     * file, so the validators match and the resume continues from
-     * the checkpointed offsets.
+     * Build-13 phone verdict (2026-12-11), second-resume leg: while the
+     * row sits in REFRESHING_LINK with a first refresh still pending,
+     * a second manual resume must NOT cancel it and re-drive a fresh
+     * refresh — the old re-drive opened a new visible referer tab on
+     * every tap (the log's tabs 5, 7, 9). The tap only tells the user
+     * the refresh is in progress (the UI toasts); the FIRST refresh
+     * still completes the download. The refresher's single call
+     * resolves after a 3 s delay (inside the kit's 60 s timeout), so
+     * the second resume provably lands while the first await is still
+     * pending. The fresh link points at the working `range-ok`
+     * scenario for the same deterministic file, so the validators
+     * match and the resume continues from the checkpointed offsets.
+     * (The seed is the 410 `signed-url-expiry` scenario: a 403 is no
+     * longer the expiry stand-in.)
      */
     @Test
-    fun `second manual resume after a refresh strand re-drives the refresh instead of no-op`() = runBlocking {
+    fun `second manual resume during a refresh does not re-drive the refresh`() = runBlocking {
         val refreshCalls = AtomicInteger(0)
         val countingRefresher = LinkRefresher {
-            if (refreshCalls.incrementAndGet() == 1) {
-                delay(Long.MAX_VALUE) // The strand: never resolves.
-                null
-            } else {
-                RefreshedLink(
-                    url = server.url("range-ok"),
-                    fileName = "file.bin",
-                    totalBytes = server.fileSize(),
-                    etag = "\"${server.fileSize()}-1\"",
-                )
-            }
+            refreshCalls.incrementAndGet()
+            delay(3_000) // The first refresh takes a while to resolve.
+            RefreshedLink(
+                url = server.url("range-ok"),
+                fileName = "file.bin",
+                totalBytes = server.fileSize(),
+                etag = "\"${server.fileSize()}-1\"",
+            )
         }
         val b1kit = EngineTestKit(server, linkRefresher = countingRefresher, refreshTimeoutMs = 60_000)
         try {
-            val id = seedPausedParallelRow(b1kit, "forbidden-first-request", partBytes = server.fileSize())
+            val id = seedPausedParallelRow(b1kit, "signed-url-expiry", partBytes = server.fileSize())
             b1kit.engine.resume(id)
             awaitStatus(id, DownloadStatus.REFRESHING_LINK, timeoutMs = 30_000, useKit = b1kit)
             // The refresh await is launched async: wait until the first
             // call has actually started (not just the row parked), so
-            // the second resume below provably cancels a live await
+            // the second resume below provably lands on a live await
             // instead of racing an unscheduled job.
             withTimeout(30_000) {
                 while (refreshCalls.get() < 1) delay(50)
             }
 
             b1kit.engine.resume(id)
+            // No re-drive: the refresher is still on its first (and
+            // only) call — a short settle so a re-drive would have
+            // registered, well before the first call resolves at 3 s.
+            delay(500)
+            assertEquals("the second resume must not re-drive the refresh", 1, refreshCalls.get())
             awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 60_000, useKit = b1kit)
-            assertEquals("the second resume must have re-driven the refresh", 2, refreshCalls.get())
+            assertEquals("the first refresh still completes the download", 1, refreshCalls.get())
             val row = b1kit.repository.get(id)!!
             assertEquals(server.expectedHash(1), row.actualHash)
             assertEquals(server.fileSize(), row.downloadedBytes)
@@ -1247,7 +1256,7 @@ class ResumeHarnessTest {
         }
         val rkit = EngineTestKit(server, linkRefresher = refresher)
         try {
-            val id = seedPausedParallelRow(rkit, "forbidden-first-request")
+            val id = seedPausedParallelRow(rkit, "signed-url-expiry")
             val logBefore = server.log().size
             val events = Collections.synchronizedList(mutableListOf<DownloadEvent>())
             val collectJob = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -1293,7 +1302,7 @@ class ResumeHarnessTest {
         }
         val rkit = EngineTestKit(server, linkRefresher = refresher)
         try {
-            val id = seedPausedParallelRow(rkit, "forbidden-first-request")
+            val id = seedPausedParallelRow(rkit, "signed-url-expiry")
             val logBefore = server.log().size
             val events = Collections.synchronizedList(mutableListOf<DownloadEvent>())
             val collectJob = launch(start = CoroutineStart.UNDISPATCHED) {

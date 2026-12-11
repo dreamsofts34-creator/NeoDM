@@ -1427,20 +1427,23 @@ class RetryHarnessTest {
     }
 
     @Test
-    fun `forbidden-first-request enters REFRESHING_LINK`() = runBlocking {
-        // The refresher blocks: the row must stay parked in
-        // REFRESHING_LINK for the test to observe it.
+    fun `forbidden-first-request fails honestly instead of entering REFRESHING_LINK`() = runBlocking {
+        // Build-13 phone verdict (2026-12-11): a probe 403 is NOT an
+        // expired link — the row fails honestly as FAILED / FORBIDDEN
+        // (the refresher is never called, so the gate below stays
+        // uncompleted) instead of parking in REFRESHING_LINK for a
+        // 5-minute refresh that could never fix the headers.
+        val refreshCalls = AtomicInteger(0)
         val gate = CompletableDeferred<RefreshedLink?>()
-        start(linkRefresher = LinkRefresher { gate.await() })
+        start(linkRefresher = LinkRefresher { refreshCalls.incrementAndGet(); gate.await() })
         val id = k().engine.enqueue(EnqueueRequest(srv().url("forbidden-first-request")))
-        awaitStatus(id, DownloadStatus.REFRESHING_LINK)
+        awaitStatus(id, DownloadStatus.FAILED)
         val row = k().repository.get(id)!!
-        assertEquals("LINK_EXPIRED", row.errorReason)
+        assertEquals("FORBIDDEN", row.errorReason)
         assertEquals(0, row.retryCount)
+        assertEquals("a probe 403 must never call the refresher", 0, refreshCalls.get())
         // No retry episode: the probe 403 never recorded a delay.
         assertTrue("a first-request 403 must start no retry episode, delays=${k().delays}", k().delays.isEmpty())
-        k().engine.cancel(id)
-        awaitStatus(id, DownloadStatus.CANCELLED)
     }
 
     @Test

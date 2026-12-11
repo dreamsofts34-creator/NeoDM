@@ -43,6 +43,13 @@ import javax.inject.Singleton
  * ad-block check gates the capture BEFORE it is emitted to the
  * engine, so a blocked link never becomes the row's new URL.
  *
+ * Build-13 phone verdict (2026-12-11): a session that ends WITHOUT a
+ * capture (timeout, tab closed, cancel) also closes its tab — the old
+ * code left those tabs open forever, so the log's refresh tabs piled
+ * up to 10. A capture never closes here: the hand-off closes a plain
+ * capture's tab, and a worker-served capture keeps its tab until the
+ * drain ends (RefreshSwDrain closes it).
+ *
  * Sessions are keyed by the ENGINE tab id (`WebPageTab.id` as a
  * string). The hand-off peeks with [sessionForTab] and consumes with
  * [onCapture] / [cancelSession]; the engine's `refresh()` cleans its
@@ -86,6 +93,14 @@ class BrowserRefreshCoordinator @Inject constructor() : LinkRefresher {
      * on the caller's thread.
      */
     var openReferrerPage: (suspend (DownloadEntity, BrowserDownloadInfo) -> String?)? = null
+
+    /**
+     * Closes a refresh tab whose session ended without a capture
+     * (build-13 phone verdict, 2026-12-11). Set by MainActivity once
+     * the host exists, next to [openReferrerPage] — the same
+     * late-binding shape. Null = no close (the tab stays open).
+     */
+    var closeRefreshTab: ((String) -> Unit)? = null
 
     /**
      * The attachment for a refresh tab — the OLD row's info (url = the
@@ -141,10 +156,22 @@ class BrowserRefreshCoordinator @Inject constructor() : LinkRefresher {
             captureEvents.filter { it.tabId == tabId }.map { it.captured },
             tabClosedEvents.filter { it == tabId }.map { },
         ) { /* the tab is already open — see above */ }
+        // Build-13 phone verdict (2026-12-11): the refresh tab closes
+        // when the session ends WITHOUT a capture (timeout, tab closed,
+        // cancel) — the old code left it open forever, so the log's
+        // refresh tabs piled up to 10. A capture owns its own close and
+        // must NOT be closed here: the hand-off closes a plain
+        // capture's tab, and a worker-served capture keeps its tab
+        // until the drain ends (RefreshSwDrain closes it) — closing
+        // here would kill the stream.
+        var captured = false
         return try {
-            refresher.refresh(download)
+            val result = refresher.refresh(download)
+            captured = result != null
+            result
         } finally {
             sessions.remove(tabId)
+            if (!captured) closeRefreshTab?.invoke(tabId)
         }
     }
 

@@ -347,50 +347,53 @@ class PressureGateResumeTest {
     }
 
     /**
-     * CI-fix-35 (forceStart follow-up to B-1): forceStart() had the
-     * same silent no-op shape resume() had before B-1 — a second
-     * force start of a REFRESHING_LINK row returned at once against
-     * the already-running await (runWorker's REFRESHING_LINK branch),
-     * so the row stranded with a hung refresher. It must cancel the
-     * hung await and re-drive the refresh, exactly like the second
-     * manual resume leg in ResumeHarnessTest. The kit's 60 s timeout
-     * is deliberately long so the second force start lands while the
-     * first await is still pending (proving the re-drive, not the
-     * timeout). The fresh link points at the working `range-ok`
-     * scenario for the same deterministic file, so the validators
-     * match and the resume continues from the checkpointed offsets.
+     * Build-13 phone verdict (2026-12-11), force-start leg: while the
+     * row sits in REFRESHING_LINK with a first refresh still pending,
+     * a second force start must NOT cancel it and re-drive a fresh
+     * refresh — the old re-drive opened a new visible referer tab on
+     * every tap. The FIRST refresh still completes the download. The
+     * refresher's single call resolves after a 3 s delay (inside the
+     * kit's 60 s timeout), so the second force start provably lands
+     * while the first await is still pending. The fresh link points
+     * at the working `range-ok` scenario for the same deterministic
+     * file, so the validators match and the resume continues from
+     * the checkpointed offsets. (The seed is the 410
+     * `signed-url-expiry` scenario: a 403 is no longer the expiry
+     * stand-in.)
      */
     @Test
-    fun `second force start after a refresh strand re-drives the refresh instead of no-op`() = runBlocking {
+    fun `second force start during a refresh does not re-drive the refresh`() = runBlocking {
         val refreshCalls = AtomicInteger(0)
         val countingRefresher = LinkRefresher {
-            if (refreshCalls.incrementAndGet() == 1) {
-                delay(Long.MAX_VALUE) // The strand: never resolves.
-                null
-            } else {
-                RefreshedLink(
-                    url = server.url("range-ok"),
-                    fileName = "file.bin",
-                    totalBytes = server.fileSize(),
-                    etag = "\"${server.fileSize()}-1\"",
-                )
-            }
+            refreshCalls.incrementAndGet()
+            delay(3_000) // The first refresh takes a while to resolve.
+            RefreshedLink(
+                url = server.url("range-ok"),
+                fileName = "file.bin",
+                totalBytes = server.fileSize(),
+                etag = "\"${server.fileSize()}-1\"",
+            )
         }
         val k = buildKit(refresher = countingRefresher, refreshTimeoutMs = 60_000)
-        val id = seedPausedParallelRow(k, "forbidden-first-request", partBytes = server.fileSize())
+        val id = seedPausedParallelRow(k, "signed-url-expiry", partBytes = server.fileSize())
         k.engine.forceStart(id)
         awaitStatus(id, DownloadStatus.REFRESHING_LINK)
         // The refresh await is launched async: wait until the first
         // call has actually started (not just the row parked), so the
-        // second force start below provably cancels a live await
+        // second force start below provably lands on a live await
         // instead of racing an unscheduled job.
         withTimeout(30_000) {
             while (refreshCalls.get() < 1) delay(50)
         }
 
         k.engine.forceStart(id)
+        // No re-drive: the refresher is still on its first (and only)
+        // call — a short settle so a re-drive would have registered,
+        // well before the first call resolves at 3 s.
+        delay(500)
+        assertEquals("the second force start must not re-drive the refresh", 1, refreshCalls.get())
         awaitStatus(id, DownloadStatus.COMPLETED)
-        assertEquals("the second force start must have re-driven the refresh", 2, refreshCalls.get())
+        assertEquals("the first refresh still completes the download", 1, refreshCalls.get())
         val row = k.repository.get(id)!!
         assertEquals(server.expectedHash(1), row.actualHash)
         assertEquals(server.fileSize(), row.downloadedBytes)

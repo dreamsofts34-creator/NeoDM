@@ -689,14 +689,43 @@ class EngineImpl(
         // below read the same map, so the logged UA presence is the
         // sent one (not a second, possibly different resolution).
         val headers = headersFor(row)
-        if (factory != null && config != null) {
-            val result = OkHttpProbeClient(factory.probeClientFor(config))
-                .probe(url, headers)
-            logProbeDiagnostic(url, headers, result)
-            return result
+        val probeOnce: suspend (Map<String, String>) -> ProbeResult = { sentHeaders ->
+            if (factory != null && config != null) {
+                OkHttpProbeClient(factory.probeClientFor(config)).probe(url, sentHeaders)
+            } else {
+                probeClient.probe(url, sentHeaders)
+            }
         }
-        val result = probeClient.probe(url, headers)
+        val result = probeOnce(headers)
         logProbeDiagnostic(url, headers, result)
+        // Build-13 phone verdict (2026-12-11): a 403 on a probe that
+        // carried a Referer is retried once WITHOUT the Referer (and
+        // without the page Cookie) — video CDNs such as video.twimg.com
+        // reject a foreign Referer as anti-hotlink (reproduced by curl
+        // on the logged URL: no headers → 200, UA only → 200, UA +
+        // Referer:play.niazitv.pk → 403 even with a full browser header
+        // set, UA + Referer:twitter.com → 200/206; the
+        // douyin-tiktok-downloader README documents the same CDN class:
+        // "the CDN rejects cross-origin Referer as anti-hotlink"). A
+        // retry that succeeds records the row, so the transfer sends
+        // the same working set ([headersFor] consults the record); a
+        // retry that still 403s returns the original 403 — the caller
+        // fails it honestly, never refreshes it (a 403 is not an
+        // expired link, see [isAuthExpiredReason]).
+        if (result.failureReason == "FORBIDDEN" && row != null &&
+            headers.keys.any { it.equals("Referer", ignoreCase = true) }
+        ) {
+            val stripped = headers.filterKeys {
+                !it.equals("Referer", ignoreCase = true) &&
+                    !it.equals("Cookie", ignoreCase = true)
+            }
+            val retried = probeOnce(stripped)
+            logProbeDiagnostic(url, stripped, retried)
+            if (retried.failureReason == null) {
+                refererStrippedRowIds.add(row.id)
+                return retried
+            }
+        }
         return result
     }
 
@@ -744,7 +773,21 @@ class EngineImpl(
         // provider is read per request (it caches the string itself),
         // so a row that gains a UA later still wins over the fallback.
         val fallbackUa = runCatching { browserUserAgentProvider?.userAgent() }.getOrNull()
-        return HeaderProfiles.headersFor(row, rule, credentialStore, fallbackUa)
+        val headers = HeaderProfiles.headersFor(row, rule, credentialStore, fallbackUa)
+        // Build-13 phone verdict (2026-12-11): this row's Referer is
+        // poison for its host — the probe proved it (403 with Referer,
+        // 200/206 without). The transfer must send the same working set
+        // as the successful probe retry, not re-derive the poisoned
+        // one; every segment request reads this function, so the strip
+        // covers the whole transfer.
+        return if (refererStrippedRowIds.contains(row.id)) {
+            headers.filterKeys {
+                !it.equals("Referer", ignoreCase = true) &&
+                    !it.equals("Cookie", ignoreCase = true)
+            }
+        } else {
+            headers
+        }
     }
 
     /** A failed [ProbeResult] with [reason] (mirrors the FTP probe's `failed()`). */
@@ -1365,6 +1408,18 @@ class EngineImpl(
      */
     private val refreshedIds = ConcurrentHashMap.newKeySet<Long>()
     /**
+     * Build-13 phone verdict (2026-12-11): rows whose Referer is poison
+     * for their host — the probe got a 403 with the Referer and a
+     * 200/206 without it (video.twimg.com rejects a foreign Referer as
+     * anti-hotlink). The transfer must send the same working set as the
+     * successful probe retry, so [headersFor] strips Referer + Cookie
+     * for these ids. In-memory only: a restart re-probes before any
+     * transfer and re-derives the record. Never cleared per row — the
+     * entry is needed for the row's whole transfer life (including a
+     * pause/resume), and the set holds one Long per affected row.
+     */
+    private val refererStrippedRowIds = ConcurrentHashMap.newKeySet<Long>()
+    /**
      * Phase 2.4 (T021, FR-005): per-run host-limit caps, one per live
      * download run. Set when host-limit evidence is emitted (the count
      * of live transferring workers at that moment); the supervisor launch
@@ -1785,6 +1840,25 @@ class EngineImpl(
     private fun currentPolicyDecision(row: DownloadEntity): NetworkDecision {
         val policy = networkPolicy ?: return NetworkDecision.Allowed
         return evaluateNetworkPolicy(row, wifiOnlyGlobal, allowMeteredGlobal, mergedSnapshot(), stopOnRoaming)
+    }
+
+    /**
+     * Build-13 phone verdict (2026-12-11): repairs rows whose `wifiOnly`
+     * flag is a stale snapshot of the old global rule (see the
+     * `wifiOnlyGlobal` collector above). Only WAITING_NETWORK rows
+     * parked with WIFI_ONLY are touched — a PAUSED row's flag is the
+     * user's own state and is left alone (its manual resume re-checks
+     * the policy fresh, and the flip's re-evaluate does not touch
+     * PAUSED rows by design). RUNNING rows cannot be WIFI_ONLY-parked
+     * by definition. The flag clear is durable (a Room write), so the
+     * next snapshot cannot re-park the row on the stale flag.
+     */
+    private suspend fun clearSnapshottedWifiOnlyFlags() {
+        for (row in repository.getByStatus(DownloadStatus.WAITING_NETWORK)) {
+            if (row.wifiOnly && row.errorReason == "WIFI_ONLY") {
+                repository.update(row.copy(wifiOnly = false, updatedAt = nowMs()))
+            }
+        }
     }
 
     /**
@@ -2399,9 +2473,12 @@ class EngineImpl(
         val effectiveProbe: ProbeResult
         if (probe == null || probe.failureReason != null) {
             val reason = probe?.failureReason ?: "NETWORK_ERROR"
-            // Phase 2.4 (T020/FR-006): a 403/410 on the very first request
+            // Phase 2.4 (T020/FR-006): a 410 on the very first request
             // (probe) is AUTH_EXPIRED by definition — refresh flow, no
-            // retry episode, never a retry loop.
+            // retry episode, never a retry loop. A 403 is NOT expired
+            // (build-13 phone verdict, 2026-12-11 — see
+            // [isAuthExpiredReason]): it falls through below to the
+            // honest FAILED write with reason FORBIDDEN.
             if (probe != null && isAuthExpiredReason(reason)) {
                 val running = transition(row, DownloadStatus.RUNNING) ?: return id
                 enterRefreshingLink(running)
@@ -2835,24 +2912,26 @@ class EngineImpl(
             "NeoDM/download",
             "Resume requested id=$id status=${row.status} durableBytes=${row.downloadedBytes} partLen=${if (resumePart.exists()) resumePart.length() else 0} workersPresent=${workers.containsKey(id)}",
         )
-        // B-1 (phone verdict #3, 2026-12-04): a second manual resume of
-        // a REFRESHING_LINK row must re-drive the refresh, never silently
-        // no-op against the already-running await (runWorker's
-        // REFRESHING_LINK branch returns at once when an await exists).
-        // Cancel the in-flight await — the row is removed from
-        // refreshJobs first so the fresh await below can register — and
-        // wait briefly for the old refresher to unwind (its finally
-        // cleans the session up) and for the winding-down worker's handle
-        // to clear, like resumeAfterRefresh: startWorker's putIfAbsent
-        // would otherwise drop the new worker against the stale handle.
-        // A stuck refresher is cut off after 5 s either way; the old
-        // job's finally removes by id, so it cannot disturb the fresh
-        // await. When no await is running (orphaned REFRESHING_LINK
-        // row) this is a no-op and startWorker launches one fresh.
+        // B-1 (phone verdict #3, 2026-12-04) as amended by the build-13
+        // phone verdict (2026-12-11): a resume tap while the refresh
+        // await is already running must NOT cancel it and re-drive a
+        // fresh refresh. The old re-drive opened a NEW visible referer
+        // tab on every tap (the log's tabs 5, 7, 9 — one tab per tap, on
+        // top of the tabs the refresh-enters opened), and the user saw
+        // nothing happen. The await is already doing the work, and it is
+        // bounded by refreshTimeoutMs — a stuck refresher fails the row
+        // honestly on timeout instead of stranding it. The tap only
+        // tells the user so: the UI toasts "Refreshing link — please
+        // wait" from the row state (see NeoViewModel.resume). When no
+        // await is running (orphaned REFRESHING_LINK row) this is a
+        // no-op and startWorker below launches one fresh.
         if (row.status == DownloadStatus.REFRESHING_LINK) {
-            refreshJobs.remove(id)?.let { staleAwait ->
-                staleAwait.cancel()
-                withTimeoutOrNull(5_000) { staleAwait.join() }
+            if (refreshJobs.containsKey(id)) {
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Resume during refresh id=$id await already running, not re-driving",
+                )
+                return
             }
             clearStaleWorkerHandle(id)
         }
@@ -2956,26 +3035,21 @@ class EngineImpl(
             return // No-op on terminal rows (a retry after FAILED is a fresh enqueue).
         }
         if (row.status == DownloadStatus.RUNNING || row.status == DownloadStatus.PROBING) return
-        // CI-fix-35 (forceStart follow-up to B-1): a second force
-        // start of a REFRESHING_LINK row must re-drive the refresh,
-        // never silently no-op against the already-running await
-        // (runWorker's REFRESHING_LINK branch returns at once when an
-        // await exists) — the same strand shape resume() had before
-        // B-1. Cancel the in-flight await — the row is removed from
-        // refreshJobs first so the fresh await below can register —
-        // and wait briefly for the old refresher to unwind (its
-        // finally cleans the session up) and for the winding-down
-        // worker's handle to clear, like resumeAfterRefresh:
-        // startWorker's putIfAbsent would otherwise drop the new
-        // worker against the stale handle. A stuck refresher is cut
-        // off after 5 s either way; the old job's finally removes by
-        // id, so it cannot disturb the fresh await. When no await is
-        // running (orphaned REFRESHING_LINK row) this is a no-op and
-        // startWorker launches one fresh.
+        // CI-fix-35 (forceStart follow-up to B-1), as amended by the
+        // build-13 phone verdict (2026-12-11): same as resume() — a
+        // force start while the refresh await is already running must
+        // NOT cancel it and re-drive a fresh refresh (the old re-drive
+        // opened a new visible referer tab per tap). The await is
+        // already doing the work and is bounded by refreshTimeoutMs.
+        // When no await is running (orphaned REFRESHING_LINK row) this
+        // is a no-op and startWorker launches one fresh.
         if (row.status == DownloadStatus.REFRESHING_LINK) {
-            refreshJobs.remove(id)?.let { staleAwait ->
-                staleAwait.cancel()
-                withTimeoutOrNull(5_000) { staleAwait.join() }
+            if (refreshJobs.containsKey(id)) {
+                healLog.logDiagnostic(
+                    "NeoDM/download",
+                    "Force start during refresh id=$id await already running, not re-driving",
+                )
+                return
             }
             clearStaleWorkerHandle(id)
         }
@@ -4028,9 +4102,11 @@ class EngineImpl(
                 // Safe resume: re-probe and compare validators before any byte is written.
                 val reprobe = probeFor(currentRow.finalUrl ?: currentRow.url, credentialFor(currentRow), proxyConfigFor(currentRow), row = currentRow)
                 if (reprobe.failureReason != null) {
-                    // Phase 2.4 (T020): a 403/410 on the resume re-probe is
+                    // Phase 2.4 (T020): a 410 on the resume re-probe is
                     // AUTH_EXPIRED — refresh flow, unless the link was just
                     // refreshed (FR-010: a fresh URL dead on first use fails).
+                    // A 403 is NOT expired (build-13 phone verdict,
+                    // 2026-12-11 — see [isAuthExpiredReason]).
                     if (isAuthExpiredReason(reprobe.failureReason)) {
                         if (refreshedIds.contains(id)) {
                             failRow(currentRow, "LINK_EXPIRED")
@@ -4430,9 +4506,10 @@ class EngineImpl(
                         return finalizeNetworkWait(currentRow, handle, NetworkWaitReason.CAPTIVE_PORTAL)
                     }
                     // Phase 2.4 (T020/FR-006): the resume re-probe answered
-                    // 403/410 — auth/expired, refresh flow (unless the
-                    // link was just refreshed: fresh URL dead on first use
-                    // is a failed refresh, FR-010).
+                    // 410 — auth/expired, refresh flow (unless the link
+                    // was just refreshed: fresh URL dead on first use is
+                    // a failed refresh, FR-010). A 403 never reaches here
+                    // as AuthExpired (build-13 phone verdict, 2026-12-11).
                     is ReprobeDecision.AuthExpired -> {
                         enterRefreshingLink(currentRow)
                         return
@@ -6730,9 +6807,12 @@ class EngineImpl(
         awaitHostGate(row.finalUrl ?: row.url)
         val reprobe = probeFor(row.finalUrl ?: row.url, credentialFor(row), proxyConfigFor(row), row = row)
         if (reprobe.failureReason != null) {
-            // Phase 2.4 (T020/FR-006): a 403/410 on the re-probe is
+            // Phase 2.4 (T020/FR-006): a 410 on the re-probe is
             // AUTH_EXPIRED — refresh flow, unless the link was just
             // refreshed (FR-010: a fresh URL dead on first use fails).
+            // A 403 is NOT expired (build-13 phone verdict, 2026-12-11
+            // — see [isAuthExpiredReason]) and falls through to the
+            // honest failure below.
             if (isAuthExpiredReason(reprobe.failureReason)) {
                 return if (refreshedIds.contains(row.id)) {
                     ReprobeDecision.Terminal("LINK_EXPIRED")
@@ -7024,9 +7104,21 @@ class EngineImpl(
         if (waitMs > 0) delayMs(waitMs)
     }
 
-    /** A probe failure reason that means auth/expired (403/410), never a retryable failure. */
+    /**
+     * Build-13 phone verdict (2026-12-11): ONLY a 410 (LINK_EXPIRED)
+     * means an expired link on the probe. A 403 (FORBIDDEN) is NOT
+     * expiry — video CDNs reject a foreign Referer as anti-hotlink
+     * (the twimg case: the URL is valid for a week, the Referer was
+     * the poison), and treating it as expired stranded the row in a
+     * 5-minute REFRESHING_LINK that could never fix the headers. A 403
+     * now falls through to [handleProbeFailure] → Terminal
+     * ("FORBIDDEN") → [failRow] with an honest reason. The
+     * segment-level 403 keeps its evidence rule ([classifyFailure]:
+     * host-limit vs expired vs forbidden) — this change is the probe
+     * path only.
+     */
     private fun isAuthExpiredReason(reason: String?): Boolean =
-        reason == "FORBIDDEN" || reason == "LINK_EXPIRED"
+        reason == "LINK_EXPIRED"
 
     /**
      * T026 (contract §3): the supervisor-level `REFRESHING_LINK`
@@ -9636,6 +9728,30 @@ class EngineImpl(
                     engineSettings.chargingOnlyDownloads.collect { chargingOnlyEnabled = it }
                 }
             }
+            // Build-13 phone verdict (2026-12-11): seed the three
+            // policy flags from the settings store BEFORE reconcile
+            // starts anything. The fields default permissive
+            // (wifiOnlyGlobal=false, allowMeteredGlobal=true) while
+            // the setting default is Wi-Fi-only ON (S12) — and the
+            // policy observers launch only AFTER reconcile, so a
+            // republished/promoted start in that window could
+            // transfer on cellular against Wi-Fi-only ON. `.first()`
+            // returns immediately on the StateFlow-backed fakes and
+            // promptly on the DataStore flows; a read failure keeps
+            // the defaults and is logged (the observers below still
+            // pick the live values up).
+            if (engineSettings != null) {
+                runCatching {
+                    wifiOnlyGlobal = engineSettings.wifiOnlyGlobal.first()
+                    allowMeteredGlobal = engineSettings.allowMeteredGlobal.first()
+                    stopOnRoaming = engineSettings.stopOnRoaming.first()
+                }.onFailure {
+                    healLog.log(
+                        "core-engine", "POLICY_SEED_FAILED", "REPORTED",
+                        it.message ?: it.javaClass.simpleName,
+                    )
+                }
+            }
             try {
                 // Phase 2.12 (T086): the Doctor owns startup when one is
                 // wired (an explicit [doctor] from tests, or one built
@@ -9777,7 +9893,29 @@ class EngineImpl(
                     if (engineSettings != null) {
                         scope.launch {
                             engineSettings.wifiOnlyGlobal.collect {
+                                val wasWifiOnly = wifiOnlyGlobal
                                 wifiOnlyGlobal = it
+                                // Build-13 phone verdict (2026-12-11):
+                                // a row created while Wi-Fi-only was ON
+                                // carries the editor's snapshot of the
+                                // global in its own `wifiOnly` flag, so
+                                // flipping the global OFF never
+                                // un-parked it — the OR in
+                                // evaluateNetworkPolicy kept waiting on
+                                // the stale row flag, and only remove +
+                                // re-add started it. On the ON→OFF flip,
+                                // clear the flag on the rows parked with
+                                // WIFI_ONLY (the repair for snapshotted
+                                // rows; the editor no longer snapshots,
+                                // so a `wifiOnly=true` after this fix is
+                                // an explicit choice — and the global
+                                // flip is the user saying "mobile data is
+                                // allowed now", which wins). Then
+                                // re-evaluate as before: the cleared rows
+                                // schedule their staggered resume.
+                                if (wasWifiOnly && !it) {
+                                    clearSnapshottedWifiOnlyFlags()
+                                }
                                 reevaluateNetworkPolicy(mergedSnapshot())
                             }
                         }
