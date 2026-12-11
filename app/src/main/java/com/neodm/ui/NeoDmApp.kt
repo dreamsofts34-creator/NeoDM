@@ -11,8 +11,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -230,7 +233,24 @@ fun NeoDmApp(
                 SubPage.AdBlocker -> AdBlockerSettingsScreen(state, onBack = { state.subPage = null })
                 null -> Unit
             }
-            if (state.menuOpen) BrowserMenu(state, onItemClick)
+            // Lane G4: the overflow menu fades + scales in from the
+            // top-right (150/200 ms, Chrome's menu timing) and out
+            // over 100/150 ms. The AnimatedVisibility keeps the menu
+            // composed while it closes — a bare `if (menuOpen)` would
+            // cut the exit short.
+            AnimatedVisibility(
+                visible = state.menuOpen,
+                enter = fadeIn(tween(150)) + scaleIn(
+                    tween(200), initialScale = 0.98f,
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f),
+                ),
+                exit = fadeOut(tween(100)) + scaleOut(
+                    tween(150), targetScale = 0.98f,
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f),
+                ),
+            ) {
+                BrowserMenu(state, onItemClick)
+            }
             // Spec 013 (Phase A): the QR scanner (full-screen overlay)
             // and the shortcut editor (bottom sheet) live here, above
             // the browser, so they open from the omnibox / the "Add"
@@ -251,6 +271,9 @@ fun NeoDmApp(
             // sheet from a long-press on a tab card).
             if (state.bookmarksOpen) BookmarksScreen(state)
             if (state.historyOpen) HistoryScreen(state)
+            // Lane G4: the Reading list screen (the menu's "Reading
+            // list" row) — saved-for-later pages, newest first.
+            if (state.readingListOpen) ReadingListScreen(state)
             if (state.sitePermissionsOpen) SitePermissionsScreen(state)
             if (state.groupPickerOpen) {
                 AnimatedVisibility(

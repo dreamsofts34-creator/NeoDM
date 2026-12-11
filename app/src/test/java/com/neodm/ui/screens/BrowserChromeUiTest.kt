@@ -58,7 +58,7 @@ class BrowserChromeUiTest {
     @get:Rule
     val ruleChain: RuleChain = RuleChain.outerRule(ComponentActivityRule()).around(composeRule)
 
-    /** An NTP state: one fresh tab + one 8-day-old tab, two history entries. */
+    /** An NTP state: one fresh tab + one 15-day-old tab, three history entries. */
     private fun ntpState(): NeoState {
         val state = NeoState()
         // NeoState() pre-seeds three demo tabs (ids 1–3) — clear
@@ -70,52 +70,54 @@ class BrowserChromeUiTest {
                 BrowserTab(
                     id = 2, title = "Example", engineTabId = "11",
                     url = "https://example.com",
-                    lastUsedAt = System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000,
+                    lastUsedAt = System.currentTimeMillis() - 15L * 24 * 60 * 60 * 1000,
                 ),
             ),
         )
         state.setCurrentTab("10", null)
         // Session history (the omnibox ranks from it) + the persisted
-        // history (the Discover feed reads it).
+        // history (the Discover feed reads it). harryflix and Second
+        // page share the example.com host (one Most Visited tile);
+        // Wikipedia is the second distinct host.
         state.recordVisit("https://example.com/harryflix", "harryflix")
         state.recordVisit("https://example.com/second", "Second page")
+        state.recordVisit("https://www.wikipedia.org/", "Wikipedia")
         state.setHistory(state.history.toList())
         return state
     }
 
     @Test
-    fun `NTP has logo, one search bar and exactly four shortcuts, nothing else (round-1 simplification, F-04)`() {
+    fun `NTP is Chrome-like - fakebox, Incognito chip, history-derived Most Visited tiles, no logo or fixed shortcuts (Lane G4)`() {
         val state = ntpState()
         composeRule.setContent { BrowserScreen(state) }
 
-        // Logo: the orange "N" mark + "NeoDM" wordmark + tagline.
-        // The mark is the logo — the top row carries no avatar (F-14).
-        composeRule.onNodeWithText("N").assertIsDisplayed()
-        composeRule.onNodeWithText("NeoDM").assertIsDisplayed()
-        composeRule.onNodeWithText("Browser & download manager").assertIsDisplayed()
-        // ONE search bar: the "Search or enter URL" placeholder,
-        // exactly once (the top row carries no omnibox on the NTP).
-        composeRule.onNodeWithText("Search or enter URL").assertIsDisplayed()
-        composeRule.onAllNodesWithText("Search or enter URL").assertCountEquals(1)
-        // Exactly 4 shortcuts in one static row — no scroll, no
-        // "Add" tile, no fifth tile hiding off-screen.
-        composeRule.onNodeWithText("YouTube").assertIsDisplayed()
-        composeRule.onNodeWithText("GitHub").assertIsDisplayed()
+        // The toolbar IS the omnibox: the fakebox pill (engine mark +
+        // "Search Google or type URL" + mic + Lens) — no logo, no
+        // hero search bar.
+        composeRule.onNodeWithText("Search Google or type URL").assertIsDisplayed()
+        composeRule.onNodeWithText("NeoDM").assertDoesNotExist()
+        composeRule.onNodeWithText("Browser & download manager").assertDoesNotExist()
+        composeRule.onNodeWithText("Search or enter URL").assertDoesNotExist()
+        // Chrome 141 one-tap Incognito chip below the toolbar.
+        composeRule.onNodeWithText("Incognito").assertIsDisplayed()
+        // Most Visited tiles come from real history — one per host:
+        // Wikipedia + Second page (example.com); harryflix is the
+        // older visit to the same host as Second page, so it tiles
+        // under it and never renders as its own tile.
         composeRule.onNodeWithText("Wikipedia").assertIsDisplayed()
-        composeRule.onNodeWithText("Downloads").assertIsDisplayed()
+        composeRule.onNodeWithText("Second page").assertIsDisplayed()
+        // No fixed shortcuts, no "Add" tile, no Downloads tile.
+        composeRule.onNodeWithText("YouTube").assertDoesNotExist()
+        composeRule.onNodeWithText("GitHub").assertDoesNotExist()
+        composeRule.onNodeWithText("Downloads").assertDoesNotExist()
         composeRule.onNodeWithText("Add").assertDoesNotExist()
-        composeRule.onNodeWithText("SourceForge").assertDoesNotExist()
-        // The Incognito pill is gone (F-20) — the "AI Mode" pill went
-        // with the NIA strip (spec 025, owner decision) and must not
-        // come back; no "Page grabber" on the NTP either.
+        // No Discover feed yet (nothing loaded — the feed hides until
+        // real articles resolve); no "AI Mode", no "Page grabber".
+        composeRule.onNodeWithText("Discover").assertDoesNotExist()
         composeRule.onNodeWithText("AI Mode").assertDoesNotExist()
-        composeRule.onNodeWithText("Incognito").assertDoesNotExist()
         composeRule.onNodeWithText("Page grabber").assertDoesNotExist()
-        // No Discover feed: the real history never renders on the
-        // NTP now — it lives in the History screen.
-        composeRule.onNodeWithText("harryflix").assertDoesNotExist()
-        // The old standalone "n" mark is gone entirely.
-        composeRule.onNodeWithText("n").assertDoesNotExist()
+        // "Customize Chrome" pill bottom-right.
+        composeRule.onNodeWithText("Customize Chrome").assertIsDisplayed()
     }
 
     @Test
@@ -182,10 +184,14 @@ class BrowserChromeUiTest {
         state.tabsOpen = true
         composeRule.setContent { BrowserScreen(state) }
 
-        composeRule.onNodeWithText("Search your tabs").assertIsDisplayed()
-        composeRule.onNodeWithText("(1) inactive items").assertIsDisplayed()
+        // G4 renamed the placeholder to "Search tabs".
+        composeRule.onNodeWithText("Search tabs").assertIsDisplayed()
         composeRule.onNodeWithText("New tab").assertIsDisplayed()
-        // The 8-day-old tab is hidden until the group expands.
+        // The inactive row sits below the fold on the 320x470
+        // harness viewport — scroll the grid to it first.
+        composeRule.onNodeWithTag("tab-switcher-grid").performScrollToIndex(1)
+        composeRule.onNodeWithText("(1) inactive items").assertIsDisplayed()
+        // The 15-day-old tab is hidden until the group expands.
         composeRule.onNodeWithText("Example").assertDoesNotExist()
         composeRule.onNode(hasText("(1) inactive items") and hasClickAction()).performClick()
         // The expanded card is below the fold and a lazy grid does
@@ -219,6 +225,9 @@ class BrowserChromeUiTest {
         // The switcher itself is untouched: tabs and the inactive
         // group still render.
         composeRule.onNodeWithText("New tab").assertIsDisplayed()
+        // The inactive row sits below the fold on the 320x470
+        // harness viewport — scroll the grid to it first.
+        composeRule.onNodeWithTag("tab-switcher-grid").performScrollToIndex(1)
         composeRule.onNodeWithText("(1) inactive items").assertIsDisplayed()
     }
 
@@ -267,6 +276,14 @@ class BrowserChromeUiTest {
         state.tabsOpen = true
         composeRule.setContent { BrowserScreen(state) }
 
+        // The switcher opens on the Normal segment (the current tab
+        // is normal), so the incognito card is hidden until its
+        // segment is selected.
+        composeRule.onNodeWithText("Private").assertDoesNotExist()
+        // The NTP also renders an "Incognito" chip, so the bare text
+        // matches two nodes — the switcher segment is the one whose
+        // merged semantics carry both the label and its live count.
+        composeRule.onNode(hasText("Incognito") and hasText("1")).performClick()
         composeRule.onNodeWithText("Private").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Incognito tab").assertIsDisplayed()
     }
@@ -523,17 +540,17 @@ class BrowserChromeUiTest {
     }
 
     @Test
-    fun `shortcuts are exactly four in one static row, no scroll, no snap (round-1 simplification, F-04)`() {
+    fun `Most Visited tiles are history-derived, one per host, no fixed shortcuts (Lane G4)`() {
         val state = ntpState()
         composeRule.setContent { BrowserScreen(state) }
-        // Exactly the four approved shortcuts, all visible at once —
-        // the scrolling carousel, its snap-to-tile logic and the
-        // "Add" tile are gone, so there is nothing to scroll, no
-        // fifth tile, and no mid-tile rest to measure.
-        composeRule.onNodeWithText("YouTube").assertIsDisplayed()
-        composeRule.onNodeWithText("GitHub").assertIsDisplayed()
+        // One tile per host from real history — Wikipedia + Second
+        // page (example.com). No fixed shortcut row, no "Add" tile,
+        // no fifth tile hiding off-screen.
         composeRule.onNodeWithText("Wikipedia").assertIsDisplayed()
-        composeRule.onNodeWithText("Downloads").assertIsDisplayed()
+        composeRule.onNodeWithText("Second page").assertIsDisplayed()
+        composeRule.onNodeWithText("YouTube").assertDoesNotExist()
+        composeRule.onNodeWithText("GitHub").assertDoesNotExist()
+        composeRule.onNodeWithText("Downloads").assertDoesNotExist()
         composeRule.onNodeWithText("Add").assertDoesNotExist()
         composeRule.onNodeWithText("SourceForge").assertDoesNotExist()
         composeRule.onNodeWithText("F-Droid").assertDoesNotExist()
@@ -541,17 +558,20 @@ class BrowserChromeUiTest {
         composeRule.onNodeWithText("Mozilla").assertDoesNotExist()
         composeRule.onNodeWithText("Ubuntu").assertDoesNotExist()
         composeRule.onNodeWithTag("shortcutRow").assertDoesNotExist()
+        // Long-press a tile removes it (Chrome's Remove); the other
+        // tile stays.
+        composeRule.onNodeWithText("Wikipedia").performTouchInput { longClick() }
+        composeRule.onNodeWithText("Wikipedia").assertDoesNotExist()
+        composeRule.onNodeWithText("Second page").assertIsDisplayed()
     }
 
     @Test
-    fun `omnibox tap puts the cursor at the end and typing appends, the X clears for a fresh query (Chrome-style)`() {
-        // The old select-all behaviour (CI-fix-31, S-11) was replaced
-        // with the Chrome-style one: tapping the bar puts the cursor
-        // at the END and scrolls to the end, so no selection handle
-        // appears. Typing appends at the end, never mid-string — and
-        // a fresh query starts from the X, which clears the field.
-        // The 150 ms end-cursor re-apply (the tap-up cursor placement
-        // overwrites the focus-gain move) is kept in cursor form.
+    fun `omnibox tap blanks the field and shows the current page as the page row, the X clears for a fresh query (Lane G4)`() {
+        // Lane G4 (approved preview): tapping the bar BLANKS the
+        // field — the current URL moves below, into the page row of
+        // the attached card — and typing starts a fresh query, never
+        // appends to the URL. The old cursor-at-end behaviour
+        // (Lane C) is gone.
         val state = ntpState()
         state.pageUrl = "https://example.com/"
         composeRule.setContent { BrowserScreen(state) }
@@ -559,13 +579,20 @@ class BrowserChromeUiTest {
         val field = composeRule.onNode(hasSetTextAction())
         field.assertTextEquals("https://example.com/")
         field.performClick()
-        // The delayed end-cursor re-apply must land before typing:
-        // the test clock does not advance suspended delays on its own.
-        composeRule.mainClock.advanceTimeBy(200L)
         composeRule.waitForIdle()
+        // The field is blank (the placeholder shows) and the card
+        // shows the current page as its page row.
+        composeRule.onNodeWithText("Search or type a URL").assertIsDisplayed()
+        composeRule.onNodeWithTag("omnibox-page-row").assertIsDisplayed()
+        // Typing starts fresh — it never appends to the URL.
         field.performTextInput("wikipedia.org")
         composeRule.waitForIdle()
-        field.assertTextEquals("https://example.com/wikipedia.org")
+        field.assertTextEquals("wikipedia.org")
+        // The pencil (Edit) fills the field with the page row's URL
+        // again — here the Wikipedia match's URL.
+        composeRule.onNodeWithContentDescription("Edit address").performClick()
+        composeRule.waitForIdle()
+        field.assertTextEquals("https://www.wikipedia.org/")
         // The X clears the field so a fresh query can be typed.
         // (assertTextEquals("") cannot prove this: the placeholder
         // merges into the field's semantics Text, so the assertion

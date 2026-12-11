@@ -1638,6 +1638,113 @@ class NeoState(private val engine: NeoEngine? = null) {
         bridge.openTab(entry.url, incognito = true)
     }
 
+    // ---- Most Visited tiles (Lane G4 — Chrome NTP) ----
+    /**
+     * Hosts the user removed from the NTP Most Visited row (long-press
+     * → Remove). In-memory for this lane; persistence is a follow-up
+     * (the same hook pattern as history/bookmarks when a store lands).
+     */
+    val removedMostVisitedHosts = mutableStateListOf<String>()
+
+    /** One Most Visited tile: the first visit to a host, newest first. */
+    data class MostVisitedTile(val url: String, val title: String, val host: String)
+
+    /**
+     * Chrome's Most Visited: derived from real history — one tile per
+     * host (the newest visit to it), newest first, capped at [limit].
+     * Removed hosts stay removed. Search-result pages tile under
+     * their engine host, as Chrome tiles past queries.
+     */
+    fun mostVisitedTiles(limit: Int = 8): List<MostVisitedTile> {
+        val seen = LinkedHashSet<String>()
+        val out = ArrayList<MostVisitedTile>()
+        for (entry in history) {
+            if (out.size >= limit) break
+            val host = hostOf(entry.url) ?: continue
+            if (host in seen || host in removedMostVisitedHosts) continue
+            seen += host
+            out += MostVisitedTile(entry.url, entry.title.ifBlank { host }, host)
+        }
+        return out
+    }
+
+    /** Long-press → Remove on a Most Visited tile. */
+    fun removeMostVisitedTile(host: String) {
+        if (host !in removedMostVisitedHosts) removedMostVisitedHosts += host
+    }
+
+    // ---- Discover feed (Lane G4 — Chrome NTP) ----
+    /** The NTP Discover feed toggle (Customize Chrome sheet). Default ON. */
+    var discoverFeedEnabled by mutableStateOf(true)
+
+    /** The NTP Most Visited toggle (Customize Chrome sheet). Default ON. */
+    var mostVisitedEnabled by mutableStateOf(true)
+
+    /** Discover articles for the NTP feed (empty = not loaded yet). */
+    val discoverArticles = mutableStateListOf<DiscoverArticle>()
+
+    /** True once a Discover fetch has resolved (success or failure). */
+    var discoverLoaded by mutableStateOf(false)
+        private set
+
+    /**
+     * Loads the Discover feed once (Google News RSS, device locale).
+     * A failure resolves to an empty list — the NTP hides the section,
+     * exactly like Chrome with the feed off. [fetcher] is injectable
+     * for tests; production uses [DiscoverFeed.fetchTopStories].
+     */
+    suspend fun loadDiscoverFeed(
+        fetcher: suspend () -> List<DiscoverArticle> = { DiscoverFeed.fetchTopStories() },
+    ) {
+        if (discoverLoaded) return
+        val articles = runCatching { fetcher() }.getOrDefault(emptyList())
+        discoverArticles.clear()
+        discoverArticles.addAll(articles.take(10))
+        discoverLoaded = true
+    }
+
+    // ---- Reading list (Lane G4 — Chrome menu) ----
+    /** Saved-for-later pages (persisted by the coordinator via ReadingListStore). */
+    val readingList = mutableStateListOf<com.dreamsofts.neodm.neo.ReadingListEntry>()
+
+    /** True while the Reading list screen overlay is open. */
+    var readingListOpen by mutableStateOf(false)
+
+    /** Persists the reading list through the coordinator hook (no-op when unset). */
+    var onReadingListChange: ((List<com.dreamsofts.neodm.neo.ReadingListEntry>) -> Unit)? = null
+
+    /** Loads the persisted reading list (called once by the coordinator at startup). */
+    fun setReadingList(list: List<com.dreamsofts.neodm.neo.ReadingListEntry>) {
+        readingList.clear()
+        readingList.addAll(list)
+    }
+
+    /** True when the URL is already saved for later. */
+    fun isInReadingList(url: String?): Boolean {
+        val clean = url?.trim().orEmpty()
+        return clean.isNotEmpty() && readingList.any { it.url == clean }
+    }
+
+    /** Saves the current page for later; false when there is no page or it is already saved. */
+    fun addCurrentToReadingList(): Boolean {
+        val url = pageUrl?.trim().orEmpty()
+        if (url.isEmpty() || url == "about:blank") return false
+        if (isInReadingList(url)) return false
+        val title = tabs.firstOrNull { it.url == url }?.title
+            ?.takeIf { it.isNotBlank() && it != "New tab" }
+            ?: hostOf(url) ?: url
+        readingList.add(0, com.dreamsofts.neodm.neo.ReadingListEntry(url, title, System.currentTimeMillis()))
+        onReadingListChange?.invoke(readingList.toList())
+        return true
+    }
+
+    /** Removes a saved page (the Reading list screen's delete). */
+    fun removeReadingListEntry(url: String) {
+        if (readingList.removeAll { it.url == url }) {
+            onReadingListChange?.invoke(readingList.toList())
+        }
+    }
+
     /** Spec 025 UX-02: copies a history entry's link to the clipboard. */
     fun copyHistoryLink(entry: com.dreamsofts.neodm.neo.HistoryEntry) {
         val bridge = browserBridge

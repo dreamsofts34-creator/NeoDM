@@ -88,20 +88,13 @@ class BrowserEdgeStateTest {
         val url = "https://example.com/series"
         val state = pageState(url)
         setBrowserContent(state)
-        // Focus selects the whole URL; typing replaces it. The
-        // clearance does not rely on the focus select-all having
-        // run — the typed text must be exactly the query either way.
+        // Lane G4: focus blanks the field — the query is typed
+        // fresh (the old focus-select-all + clearance flow is gone).
+        // Scoped to the editable field: the attached suggestions
+        // card's page + search rows also contain the URL text.
         val field = composeRule.onNodeWithText(url)
         field.assertIsDisplayed()
         field.performClick()
-        // The focus recomposes the bar (dropdown opens), which
-        // replaces the field's semantics node — re-fetch it before
-        // editing, or the cached handle is stale. After the
-        // clearance the field is empty, so the input step finds it
-        // by its set-text action instead of by its old text.
-        // Scoped to the editable field: the attached suggestions
-        // card's page + search rows also contain the URL text.
-        composeRule.onNode(hasSetTextAction() and hasText(url)).performTextClearance()
         composeRule.onNode(hasSetTextAction()).performTextInput("example query")
         composeRule.onNode(hasSetTextAction() and hasText("example query")).assertIsDisplayed()
         rotate(state)

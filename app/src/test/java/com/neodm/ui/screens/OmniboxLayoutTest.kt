@@ -12,9 +12,11 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyPress
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import com.dreamsofts.neodm.ComponentActivityRule
 import com.neodm.ui.model.BrowserTab
@@ -72,11 +74,12 @@ class OmniboxLayoutTest {
         composeRule.setContent {
             Box(Modifier.width(360.dp).fillMaxHeight()) { BrowserScreen(state) }
         }
-        // Scope to the editable field: after the tap the attached
-        // card opens and the URL also appears in the page row (title
-        // + URL) and the search row, so a bare text lookup matches
-        // three nodes and the focus assertion fails on ambiguity.
-        val field = composeRule.onNode(hasSetTextAction() and hasText(url))
+        // Scope to the editable field by its test tag: after the tap
+        // the field blanks (Chrome tap-blank) and the URL also
+        // appears in the page row (title + URL) and the search row,
+        // so a bare text lookup matches three nodes and a
+        // hasText(url) matcher goes stale once the field blanks.
+        val field = composeRule.onNodeWithTag("omnibox-field")
         field.assertIsDisplayed()
         field.assertHasClickAction()
         field.performClick()
@@ -98,49 +101,39 @@ class OmniboxLayoutTest {
     }
 
     @Test
-    fun `ntp search bar shows its placeholder on a fresh state (sim run 4)`() {
-        // Sim run 4 regression: the placeholder lived as a sibling
-        // behind the field, and Compose's accessibility layer pruned
-        // it (fully covered by the transparent field), so Maestro /
-        // UiAutomator could not find the placeholder on the NTP even
-        // though it rendered. A fresh NeoState() (no tabs, pageUrl
-        // == null) is the NTP state: isPage=false, so the hero is the
-        // dedicated 52dp search bar ("Search or enter URL", round-1
-        // simplification) — its placeholder lives in the field's
-        // decorationBox, the same framework-blessed pattern, so this
-        // test still guards the regression. This test would have
-        // caught it: the other tests here are all page-variant.
+    fun `ntp fakebox shows its placeholder on a fresh state (Lane G4)`() {
+        // Lane G4: the NTP toolbar IS the omnibox — the fakebox pill
+        // ("Search Google or type URL", round-1's "Search or enter
+        // URL" hero bar is gone). A fresh NeoState() (no tabs,
+        // pageUrl == null) is the NTP state. The placeholder lives
+        // in the fakebox's Text (a display pill, not a field) — the
+        // sim run 4 regression (a pruned sibling placeholder) cannot
+        // recur here because there is no field on the NTP until the
+        // fakebox is tapped.
         val state = NeoState()
         composeRule.setContent {
             Box(Modifier.width(360.dp).fillMaxHeight()) { BrowserScreen(state) }
         }
-        composeRule.onNodeWithText("Search or enter URL").assertIsDisplayed()
+        composeRule.onNodeWithText("Search Google or type URL").assertIsDisplayed()
+        composeRule.onNodeWithText("Search or enter URL").assertDoesNotExist()
     }
 
     @Test
-    fun `placeholder returns after tap then double erase to empty (sim run 3 S07)`() {
-        // Run 3 beat 2: tap the short example.com URL, double-erase
-        // to empty with the history dropdown open — the field was
-        // provably empty (blank-query history rows rendering, pill
-        // visually empty), yet no placeholder composed for 17 s. The
-        // placeholder must come back whenever the field is blank.
-        // Rendered with the Back button (canGoBack) showing, so the
-        // pill is squeezed to the run-3 width; the recorded visits
-        // keep the dropdown open on the blank query, as in the run.
-        // Sim run 5 S07 (FIXED, round-1 simplification): this test
-        // now ALSO runs at the collapse configuration — canGoBack =
-        // true AND currentPageBlockedCount > 0 (blocked content),
-        // the exact state that failed in run 5. Before the fix the
-        // pill measured 126 dp while lock + shield + gaps + padding
-        // took 134 dp, so the field measured 0 px and the placeholder
-        // had nowhere to render (proven by probe: field bounds
-        // 0,0,0,0). The fix (Home and Forward gone from the page
-        // toolbar entirely; the shield out of the pill — a dot on the
-        // lock now; omnibox weight 1f + a 48 dp floor) leaves the
-        // field ~112 dp wide at 320 dp, so the placeholder must be
-        // displayed after the double erase. The harness viewport is
-        // 320 px effective (Robolectric's 320x470 display clips the
-        // 360 dp box), which is exactly the collapsing width.
+    fun `placeholder returns after tap blanks the field and the query is erased (Lane G4)`() {
+        // Lane G4: tapping the omnibox blanks the field at once (the
+        // old cursor-at-end + double-erase flow is gone) — the
+        // placeholder must show immediately after the tap, and again
+        // after a typed query is erased to empty. Rendered with the
+        // run-3 collapse configuration — canGoBack = true AND
+        // currentPageBlockedCount > 0 — the exact state that failed
+        // in run 5 (the pill measured 126 dp while lock + shield +
+        // gaps + padding took 134 dp). The fix (Back gone from the
+        // page toolbar entirely; the shield out of the pill — a dot
+        // on the lock now; omnibox weight 1f + a 48 dp floor) leaves
+        // the field room at 320 dp, so the placeholder must be
+        // displayed after the erase. The harness viewport is 320 px
+        // effective (Robolectric's 320x470 display clips the 360 dp
+        // box), which is exactly the collapsing width.
         val url = "https://example.com/"
         val state = pageState(url)
         state.canGoBack = true
@@ -156,16 +149,19 @@ class OmniboxLayoutTest {
         }
         val field = composeRule.onNode(hasSetTextAction())
         composeRule.onNodeWithText(url).assertIsDisplayed()
-        // Centre tap: focus + cursor to the end, like Maestro's tap.
+        // Centre tap: focus blanks the field (Lane G4) — the
+        // placeholder shows at once, no erase needed.
         field.performClick()
         field.assertIsFocused()
-        // Let the 150 ms end-cursor re-apply fire before the first
-        // erase, as in the run (the tap settled ~1.8 s before it).
-        composeRule.mainClock.advanceTimeBy(500)
-        // Double erase, 64 key presses each — the run-3 beat-2
-        // sequence (eraseText: 64 twice). A press is a down + up pair
-        // of hardware DEL keys, like Maestro sends. The presses
-        // delete from the end; the rest are no-ops on the empty field.
+        composeRule.onNodeWithText("Search or type a URL").assertIsDisplayed()
+        // Type a query, then erase it all — the placeholder comes
+        // back. Double erase, 64 key presses each — the run-3
+        // beat-2 sequence (eraseText: 64 twice). A press is a down
+        // + up pair of hardware DEL keys, like Maestro sends. The
+        // presses delete from the end; the rest are no-ops on the
+        // empty field.
+        field.performTextInput("example")
+        composeRule.onNode(hasSetTextAction() and hasText("example")).assertIsDisplayed()
         fun backspace() {
             field.performKeyPress(KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DEL)))
             field.performKeyPress(KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DEL)))

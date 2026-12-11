@@ -1,6 +1,7 @@
 package com.neodm.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -239,13 +240,16 @@ private fun formatVsBytes(bytes: Long): String = when {
 }
 
 /**
- * The floating Videos chip (Lane F): bottom-end of the page area,
- * visible only while the current tab has detected videos. One tap
- * opens the picker. The chip is the picker entry — the 8-item menu
- * and the 4-control toolbar stay untouched by design.
+ * The floating Videos chip (Lane F; Lane G4 restyle): bottom-end of
+ * the page area, visible only while the current tab has detected
+ * videos. One tap opens the picker. Chrome-parity restyle (approved
+ * preview): the pill is NEUTRAL, not orange — dark #35363A with a
+ * faint white border, light #202124, video icon #8AB4F8. It is the
+ * one NeoDM-only element in the browser, kept but restyled.
  */
 @Composable
 fun VsVideosChip(state: NeoState, modifier: Modifier = Modifier) {
+    val c = Neo.colors
     val count = state.vsVideos.size
     if (count == 0) return
     Box(
@@ -253,15 +257,21 @@ fun VsVideosChip(state: NeoState, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.BottomEnd,
     ) {
         Row(
-            Modifier.clip(RoundedCornerShape(22.dp)).background(Neo.colors.pri)
+            Modifier.height(42.dp).clip(RoundedCornerShape(21.dp))
+                .background(if (c.isDark) c.card else Color(0xFF202124))
+                .then(
+                    if (c.isDark) Modifier.border(
+                        1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(21.dp),
+                    ) else Modifier,
+                )
                 .clickable { state.openVsPicker() }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Ico(NeoIcon.Play, size = 16.dp, tint = Color.White, description = null)
-            Text("Videos", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text("$count", color = Color.White, style = mono(12f, Color.White))
+            Ico(NeoIcon.Play, size = 16.dp, tint = Color(0xFF8AB4F8), description = null)
+            Text("Videos", color = c.onPanel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text("$count", color = c.onPanel, style = mono(12f, c.onPanel))
         }
     }
 }

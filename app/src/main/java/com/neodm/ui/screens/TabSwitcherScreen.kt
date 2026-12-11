@@ -18,19 +18,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,7 +38,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -51,10 +53,11 @@ import com.neodm.ui.components.Ico
 import com.neodm.ui.components.NeoIcon
 import com.neodm.ui.model.BrowserTab
 import com.neodm.ui.model.NeoState
+import com.neodm.ui.theme.ChromeTheme
 import com.neodm.ui.theme.Neo
 
-/** Inactivity window (spec 018 §3): a tab not shown in the last 7 days is inactive. */
-const val INACTIVE_AFTER_MS: Long = 7L * 24 * 60 * 60 * 1000
+/** Inactivity window (spec 018 §3; Lane G4 Chrome parity): a tab not shown in the last 14 days is inactive. */
+const val INACTIVE_AFTER_MS: Long = 14L * 24 * 60 * 60 * 1000
 
 /**
  * A tab is inactive when it has not been the shown tab in the last
@@ -91,28 +94,49 @@ fun filterTabs(tabs: List<BrowserTab>, query: String): List<BrowserTab> {
 
 /**
  * The grid tab switcher (spec 018 §3 / spec 019 §4 — Chrome's grid,
- * screenshot 315749). It replaces the drawer: a full-screen surface
- * over the browser, not an overlay. Header ("+" new tab, tab-count
- * chip with the grid/list toggle, menu), "Search your tabs", the
- * inactive-items group, and a 2-column grid of tab cards with live
- * previews. Back closes it (NeoDmApp's BackHandler sets
- * `tabsOpen = false`). Selecting a card switches to that tab and
- * closes the switcher; the X closes the tab (and its cached
- * preview, via the host).
+ * Lane G4 Chrome parity). A full-screen surface over the browser:
+ * "Search tabs" pinned at the top, "+ New Tab" pill + the
+ * Normal/Incognito segmented toggle below it, then a 2-column grid
+ * of tab cards with live previews (Chrome's grid only — the list
+ * view is gone). Inactive tabs (not opened in 14+ days) sit in a
+ * collapsed section at 62% opacity. Cards swipe sideways to close
+ * (Chrome) and reflow with animateItem. Back closes it (NeoDmApp's
+ * BackHandler sets `tabsOpen = false`). Selecting a card switches
+ * to that tab and closes the switcher; the X closes the tab (and
+ * its cached preview, via the host).
  */
 @Composable
 fun TabSwitcherScreen(state: NeoState, modifier: Modifier = Modifier) {
+    ChromeTheme {
+        TabSwitcherScreenChrome(state, modifier)
+    }
+}
+
+@Composable
+private fun TabSwitcherScreenChrome(state: NeoState, modifier: Modifier = Modifier) {
     val c = Neo.colors
     var query by remember { mutableStateOf("") }
-    var listView by remember { mutableStateOf(false) }
+    // The Normal/Incognito segment (Chrome): each segment shows its
+    // own tabs. The current tab's mode is the initial segment, so
+    // the switcher opens on the tabs the user is actually using.
+    var incognitoSelected by remember {
+        mutableStateOf(state.currentBrowserTab?.isIncognito == true)
+    }
     var inactiveExpanded by remember { mutableStateOf(false) }
     // Spec 021 A-15: the switcher's own menu (Close all tabs) — the
     // header Dots used to open the browser menu over the switcher,
     // which shows page actions, not tab actions.
     var showMenu by remember { mutableStateOf(false) }
     val now = System.currentTimeMillis()
-    val (activeTabs, inactiveTabs) = remember(state.tabs.toList(), query, now) {
-        partitionTabs(filterTabs(state.tabs, query), now)
+    val normalCount = state.tabs.count { !it.isIncognito }
+    val incognitoCount = state.tabs.count { it.isIncognito }
+    // The toggle filters by mode first, then the search query, then
+    // the active/inactive split — each segment shows its own tabs.
+    val modeTabs = remember(state.tabs.toList(), incognitoSelected) {
+        state.tabs.filter { it.isIncognito == incognitoSelected }
+    }
+    val (activeTabs, inactiveTabs) = remember(modeTabs, query, now) {
+        partitionTabs(filterTabs(modeTabs, query), now)
     }
     // Group sections (spec 021 A-09): groups with at least one active
     // (filtered) tab render first — a header + the group's cards —
@@ -132,35 +156,70 @@ fun TabSwitcherScreen(state: NeoState, modifier: Modifier = Modifier) {
         modifier.fillMaxSize().background(c.bg).statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        // Header: "+" (new tab), the count chip + grid/list toggle,
-        // the overflow menu — Chrome's switcher header.
+        // "Search tabs" — pinned at the top, filters the grid live
+        // by title or URL (Chrome 133).
         Row(
-            Modifier.fillMaxWidth().padding(bottom = 14.dp),
+            Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(23.dp))
+                .background(c.card).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(c.pri)
+            Ico(NeoIcon.Search, size = 20.dp, tint = c.mute)
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                ),
+                modifier = Modifier.weight(1f),
+                decorationBox = { inner ->
+                    if (query.isEmpty()) {
+                        Text(
+                            "Search tabs", color = c.mute, fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium, maxLines = 1,
+                        )
+                    }
+                    inner()
+                },
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        // "+ New Tab" pill + the Normal/Incognito segmented toggle
+        // + the switcher's own menu (Close all tabs).
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.height(38.dp).clip(RoundedCornerShape(19.dp)).background(c.card)
                     .clickable {
                         state.addTab(announce = true)
                         state.tabsOpen = false
-                    },
-                contentAlignment = Alignment.Center,
-            ) { Ico(NeoIcon.Plus, size = 24.dp, tint = Color.White, description = "Add new tab") }
-            Spacer(Modifier.width(12.dp))
-            Row(
-                Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(c.card)
-                    .padding(start = 16.dp, end = 6.dp),
+                    }
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    "${state.tabs.size}", fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1,
+                Ico(NeoIcon.Plus, size = 18.dp, tint = c.ink, description = null)
+                Text("New Tab", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+            // The Normal/Incognito segmented toggle (Chrome): the
+            // active segment is the card colour with a shadow, with
+            // a live count chip.
+            Row(
+                Modifier.height(38.dp).clip(RoundedCornerShape(19.dp)).background(c.tone)
+                    .padding(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SwitcherSegment(
+                    label = "Normal", count = normalCount, selected = !incognitoSelected,
+                    onClick = { incognitoSelected = false },
                 )
-                IconBtn(
-                    if (listView) NeoIcon.Grid else NeoIcon.List,
-                    if (listView) "Grid view" else "List view",
-                    onClick = { listView = !listView },
+                SwitcherSegment(
+                    label = "Incognito", count = incognitoCount, selected = incognitoSelected,
+                    onClick = { incognitoSelected = true },
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -189,138 +248,164 @@ fun TabSwitcherScreen(state: NeoState, modifier: Modifier = Modifier) {
                 }
             }
         }
-        // "Search your tabs" — filters the grid live by title or URL.
-        Row(
-            Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(26.dp))
-                .background(c.card).padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Ico(NeoIcon.Search, size = 20.dp, tint = c.mute)
-            BasicTextField(
-                value = query,
-                onValueChange = { query = it },
-                singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                ),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner ->
-                    if (query.isEmpty()) {
-                        Text(
-                            "Search your tabs", color = c.mute, fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium, maxLines = 1,
-                        )
-                    }
-                    inner()
-                },
-            )
-        }
         Spacer(Modifier.height(14.dp))
-        if (state.tabs.isEmpty()) {
+        if (modeTabs.isEmpty()) {
+            // The empty segment — Chrome's incognito empty state
+            // (or "No tabs open" when there are no tabs at all).
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No tabs open", color = c.mute, fontSize = 15.sp)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (incognitoSelected) {
+                        Ico(NeoIcon.Ghost, size = 48.dp, tint = c.mute, description = "No incognito tabs")
+                        Text(
+                            "No incognito tabs", color = c.ink, fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+                        )
+                        Text(
+                            "Tabs you open in Incognito won't appear here.",
+                            color = c.mute, fontSize = 14.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(bottom = 20.dp),
+                        )
+                        Row(
+                            Modifier.height(40.dp).clip(RoundedCornerShape(20.dp)).background(c.pri)
+                                .clickable {
+                                    state.openIncognitoTab()
+                                    state.tabsOpen = false
+                                }
+                                .padding(horizontal = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "New incognito tab", color = Color.White, fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    } else {
+                        Text("No tabs open", color = c.mute, fontSize = 15.sp)
+                    }
+                }
             }
             return
         }
-        if (listView) {
-            LazyColumn(
-                Modifier.fillMaxWidth().weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                for (group in groupSections) {
-                    val groupTabs = groupedActive[group.id]!!
-                    item(key = "group-${group.id}") {
-                        GroupHeader(
-                            state = state,
-                            group = group,
-                            count = groupTabs.size,
-                            expanded = group.id !in collapsedGroups,
-                            onToggle = {
-                                collapsedGroups = if (group.id in collapsedGroups) {
-                                    collapsedGroups - group.id
-                                } else {
-                                    collapsedGroups + group.id
-                                }
-                            },
-                        )
-                    }
-                    if (group.id !in collapsedGroups) {
-                        items(groupTabs, key = { it.id }) { tab ->
-                            TabRow(state, tab)
-                        }
-                    }
+        if (activeTabs.isEmpty() && inactiveTabs.isEmpty()) {
+            // The query filtered everything out.
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No matching tabs", color = c.mute, fontSize = 15.sp)
+            }
+            return
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxWidth().weight(1f)
+                .testTag("tab-switcher-grid"),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            for (group in groupSections) {
+                val groupTabs = groupedActive[group.id]!!
+                item(span = { GridItemSpan(2) }, key = "group-${group.id}") {
+                    GroupHeader(
+                        state = state,
+                        group = group,
+                        count = groupTabs.size,
+                        expanded = group.id !in collapsedGroups,
+                        onToggle = {
+                            collapsedGroups = if (group.id in collapsedGroups) {
+                                collapsedGroups - group.id
+                            } else {
+                                collapsedGroups + group.id
+                            }
+                        },
+                    )
                 }
-                items(ungroupedActive, key = { it.id }) { tab ->
-                    TabRow(state, tab)
-                }
-                if (inactiveTabs.isNotEmpty()) {
-                    item(key = "inactive-row") {
-                        InactiveRow(
-                            count = inactiveTabs.size,
-                            expanded = inactiveExpanded,
-                            onToggle = { inactiveExpanded = !inactiveExpanded },
-                        )
-                    }
-                    if (inactiveExpanded) {
-                        items(inactiveTabs, key = { it.id }) { tab ->
-                            TabRow(state, tab)
-                        }
+                if (group.id !in collapsedGroups) {
+                    items(groupTabs, key = { it.id }) { tab ->
+                        DismissableTabCard(state, tab, Modifier.animateItem())
                     }
                 }
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxWidth().weight(1f)
-                    .testTag("tab-switcher-grid"),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                for (group in groupSections) {
-                    val groupTabs = groupedActive[group.id]!!
-                    item(span = { GridItemSpan(2) }, key = "group-${group.id}") {
-                        GroupHeader(
-                            state = state,
-                            group = group,
-                            count = groupTabs.size,
-                            expanded = group.id !in collapsedGroups,
-                            onToggle = {
-                                collapsedGroups = if (group.id in collapsedGroups) {
-                                    collapsedGroups - group.id
-                                } else {
-                                    collapsedGroups + group.id
-                                }
-                            },
-                        )
-                    }
-                    if (group.id !in collapsedGroups) {
-                        items(groupTabs, key = { it.id }) { tab ->
-                            TabCard(state, tab)
-                        }
-                    }
+            items(ungroupedActive, key = { it.id }) { tab ->
+                DismissableTabCard(state, tab, Modifier.animateItem())
+            }
+            if (inactiveTabs.isNotEmpty()) {
+                item(span = { GridItemSpan(2) }, key = "inactive-row") {
+                    InactiveRow(
+                        count = inactiveTabs.size,
+                        expanded = inactiveExpanded,
+                        onToggle = { inactiveExpanded = !inactiveExpanded },
+                    )
                 }
-                items(ungroupedActive, key = { it.id }) { tab ->
-                    TabCard(state, tab)
-                }
-                if (inactiveTabs.isNotEmpty()) {
-                    item(span = { GridItemSpan(2) }, key = "inactive-row") {
-                        InactiveRow(
-                            count = inactiveTabs.size,
-                            expanded = inactiveExpanded,
-                            onToggle = { inactiveExpanded = !inactiveExpanded },
-                        )
-                    }
-                    if (inactiveExpanded) {
-                        items(inactiveTabs, key = { it.id }) { tab ->
-                            TabCard(state, tab)
+                if (inactiveExpanded) {
+                    items(inactiveTabs, key = { it.id }) { tab ->
+                        // Inactive cards render at 62% opacity (preview).
+                        Box(Modifier.animateItem().alpha(0.62f)) {
+                            DismissableTabCard(state, tab)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** One segment of the Normal/Incognito toggle: label + live count chip. The active segment is the card colour with a shadow. */
+@Composable
+private fun SwitcherSegment(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+    val c = Neo.colors
+    Row(
+        Modifier
+            .then(if (selected) Modifier.shadow(2.dp, RoundedCornerShape(16.dp)) else Modifier)
+            .background(if (selected) c.card else Color.Transparent, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            label, fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) c.ink else c.mute,
+        )
+        Text("$count", fontSize = 12.sp, color = c.mute)
+    }
+}
+
+/**
+ * One tab card that swipes sideways to close (Chrome): either
+ * direction dismisses, the card reflows with animateItem, and the
+ * close runs once. The card itself is unchanged (tap switches,
+ * long-press opens the group picker, X closes).
+ */
+@Composable
+private fun DismissableTabCard(state: NeoState, tab: BrowserTab, modifier: Modifier = Modifier) {
+    val c = Neo.colors
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value != SwipeToDismissBoxValue.Settled) {
+                state.closeTab(tab.id)
+                true
+            } else {
+                false
+            }
+        },
+    )
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier,
+        backgroundContent = {
+            Box(
+                Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)).background(c.tone),
+                contentAlignment = Alignment.Center,
+            ) {
+                Ico(NeoIcon.Trash, size = 24.dp, tint = c.mute, description = null)
+            }
+        },
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = true,
+    ) {
+        TabCard(state, tab)
     }
 }
 
@@ -371,7 +456,7 @@ private fun InactiveRow(count: Int, expanded: Boolean, onToggle: () -> Unit) {
                 fontWeight = FontWeight.SemiBold, maxLines = 1,
             )
             Text(
-                "Unused or duplicate tabs and groups", color = c.mute, fontSize = 13.sp,
+                "Not opened in 14+ days", color = c.mute, fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -395,9 +480,9 @@ private fun TabCard(state: NeoState, tab: BrowserTab) {
     val titleColor = if (tab.isIncognito) c.onPanel else c.ink
     val iconTint = if (tab.isIncognito) c.onPanel else c.mute
     val cardModifier = Modifier.fillMaxWidth()
-        .clip(RoundedCornerShape(20.dp))
+        .clip(RoundedCornerShape(18.dp))
         .background(cardBg)
-        .then(if (isCurrent) Modifier.border(2.dp, c.pri, RoundedCornerShape(20.dp)) else Modifier)
+        .then(if (isCurrent) Modifier.border(2.dp, c.pri, RoundedCornerShape(18.dp)) else Modifier)
         // Tap switches to the tab; long-press opens the tab menu
         // (spec 021 A-09: move to group / duplicate / close).
         .combinedClickable(
@@ -432,7 +517,7 @@ private fun TabCard(state: NeoState, tab: BrowserTab) {
             Image(
                 preview, contentDescription = null,
                 modifier = Modifier.fillMaxWidth().aspectRatio(0.62f)
-                    .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)),
+                    .clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)),
                 contentScale = ContentScale.Crop,
             )
         } else {
@@ -440,7 +525,7 @@ private fun TabCard(state: NeoState, tab: BrowserTab) {
             // background, never a fake screenshot.
             Box(
                 Modifier.fillMaxWidth().aspectRatio(0.62f)
-                    .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
+                    .clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
                     .background(c.tone),
                 contentAlignment = Alignment.Center,
             ) {
@@ -461,45 +546,5 @@ private fun TabCard(state: NeoState, tab: BrowserTab) {
                 }
             }
         }
-    }
-}
-
-/** One tab row (list view): favicon, title + URL, close X. */
-@Composable
-private fun TabRow(state: NeoState, tab: BrowserTab) {    val c = Neo.colors
-    val isCurrent = state.currentTabEngineId == tab.engineTabId
-    val favicon = tab.engineTabId?.let { state.tabFavicons[it] }
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.card)
-            .then(if (isCurrent) Modifier.border(2.dp, c.pri, RoundedCornerShape(16.dp)) else Modifier)
-            // Tap switches to the tab; long-press opens the tab menu
-            // (spec 021 A-09: move to group / duplicate / close).
-            .combinedClickable(
-                onClick = { state.switchTab(tab.id) },
-                onLongClick = { tab.engineTabId?.let { state.openGroupPicker(it) } },
-            )
-            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (favicon != null) {
-            Image(
-                favicon, contentDescription = null,
-                modifier = Modifier.size(28.dp).clip(RoundedCornerShape(7.dp)),
-            )
-        } else {
-            Ico(NeoIcon.Globe, size = 24.dp, tint = c.mute)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                tab.title.ifBlank { "New tab" }, color = c.ink, fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                tab.url.orEmpty().ifBlank { "New tab" }, color = c.mute, fontSize = 12.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconBtn(NeoIcon.Close, "Close tab", onClick = { state.closeTab(tab.id) }, tint = c.mute)
     }
 }

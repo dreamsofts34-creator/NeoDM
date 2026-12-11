@@ -1,8 +1,16 @@
 package com.neodm.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -23,7 +30,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +53,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collect
 import com.dreamsofts.neodm.browser.Suggestion
 import com.dreamsofts.neodm.browser.SuggestionKind
 import com.dreamsofts.neodm.browser.looksLikeUrl
@@ -55,12 +62,14 @@ import com.neodm.ui.components.Ico
 import com.neodm.ui.components.NeoIcon
 import com.neodm.ui.model.NeoState
 import com.neodm.ui.model.SearchEngines
+import com.neodm.ui.theme.ChromeRedDark
+import com.neodm.ui.theme.ChromeRedLight
+import com.neodm.ui.theme.ChromeTheme
 import com.neodm.ui.theme.Neo
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -146,53 +155,41 @@ object GoogleSuggest {
 }
 
 /**
- * Chrome-style omnibox colours (approved preview
- * neodm-omnibox-chrome-style-preview): the suggestion URL's
- * red-brown, the card divider, and the caret red. The bar and
- * card themselves reuse the theme card colour (near-white,
- * matching the preview's white on the cream background).
- */
-private val TokenUrlRed = Color(0xFFA63A2E)
-private val TokenDivider = Color(0xFFF3E3DB)
-private val TokenCaret = Color(0xFFB3261E)
-
-/**
  * The real omnibox (spec 013, Phase A; Chrome shape per spec 018 §2
- * / spec 019 §4) — one editable address bar for the browser home AND
- * the page view (same component, Chrome-like).
+ * / spec 019 §4, Lane G4 Chrome parity) — one editable address bar
+ * for the browser home AND the page view (same component, Chrome-like).
  *
- * Tap focuses in place (the bar never navigates away to a separate
- * "search page"), the keyboard opens, the text is selected, typing
- * filters suggestions inline, and Enter/Go resolves the input with
- * `SearchEngines.resolveInput` and navigates the CURRENT tab. A URL
- * loads directly; other text searches with the configured engine.
+ * Chrome's search-ready omnibox (approved preview
+ * `chrome-parity-browser-preview`): tapping the bar BLANKS the field
+ * — the current URL moves below, into the page row of the attached
+ * suggestions card — and the user types a fresh query. Losing focus
+ * without submitting restores the URL. The old cursor-at-end
+ * behaviour (Lane C) is gone: a blank field is what the owner
+ * approved in the preview, and it is also what his Chrome does.
  *
- * Home variant: the engine mark ("G" for Google, the engine's
- * initial otherwise — the old "n" mark duplicated the NTP avatar's
- * "N") + the "Search <Engine> or type URL" placeholder + mic +
- * Lens/scan. Page variant: the lock icon (site info) + the live page
- * URL (editable) — NOTHING else in the pill (spec 020: the bookmark
- * star, mic and reload moved to the overflow menu; four 44dp icons
- * starved the field to zero width on phone widths, so no URL and no
- * placeholder showed and the field never focused).
+ * Bar variants: unfocused home = engine mark ("G" for Google, the
+ * engine's initial otherwise) + "Search <Engine> or type URL" +
+ * mic + Lens/scan; unfocused page = lock (or "Not secure" warning)
+ * + the live page URL, nothing else in the pill (spec 020); focused
+ * page = globe + text + X; focused home (NTP) = "+" new-tab button
+ * at the left (Chromium's NTP plus button) + text + X + Lens.
  *
- * The dropdown (Chrome-style, per the approved omnibox preview)
- * is ONE continuous card attached directly under the bar while
- * focused — never a floating pill. With text typed it holds the
- * page suggestion first (globe, bold title, URL below in red,
- * Share / Copy / Edit actions), a thin divider, then the typed
- * query as a search row (magnifier, full text wrapping over two
- * lines); further history matches and engine completions follow
- * in the same card. With an empty query it shows the most recent
- * pages instead of nothing. There is no "Text you copied" row:
- * pasting is the keyboard's job, and the clipboard is never read.
+ * The dropdown is ONE continuous card attached directly under the
+ * bar while focused (preview: 22dp radius, 9dp gap) — never a
+ * floating pill, never a clipboard row (the clipboard is never
+ * read). While typing it holds the page suggestion first (globe,
+ * bold title, URL below in Chrome red, Share / Copy / Edit),
+ * a divider, then the typed query as a search row; further history
+ * matches and engine completions follow in the same card. With an
+ * empty query it shows the current page as the page row on a page
+ * (edit mode: + the full URL as a search row), and on the NTP the
+ * top recent page as the page row, then the Most Visited tiles row,
+ * then a "Recent searches" heading over the recent pages.
  *
- * Edit mode (focused): the bar is globe + text + X only — no
- * lock, no engine mark, no mic/scan inside the bar (those live
- * outside it, in the toolbar). Tapping the bar puts the cursor at
- * the end with the text scrolled to the end; the text is never
- * select-all, so no selection handle appears. The X clears the
- * field so a fresh query can be typed.
+ * The bar is 46dp, a full pill (preview), in the Chrome omnibox
+ * tone (#303134 dark / #F1F3F4 light); the card is the Chrome card
+ * colour. The card fades + expands in (150/200 ms, Chrome's menu
+ * timing) and fades + shrinks out.
  */
 @Composable
 fun OmniboxBar(
@@ -200,12 +197,33 @@ fun OmniboxBar(
     modifier: Modifier = Modifier,
     showLock: Boolean = false,
     onScan: () -> Unit = { state.qrScannerOpen = true },
+    /** Focus the field as soon as it composes (the NTP fakebox hands over to the real bar). */
+    autoFocus: Boolean = false,
+    /** Re-request focus when this changes (the NTP handover bumps it after swallowing a settle blur). */
+    refocusTick: Int = 0,
+    /** Focus changes, so a parent (the NTP fakebox) can swap back when focus is lost. */
+    onFocusChange: (Boolean) -> Unit = {},
+) {
+    ChromeTheme {
+        OmniboxBarChrome(state, modifier, showLock, onScan, autoFocus, onFocusChange, refocusTick)
+    }
+}
+
+@Composable
+private fun OmniboxBarChrome(
+    state: NeoState,
+    modifier: Modifier = Modifier,
+    showLock: Boolean = false,
+    onScan: () -> Unit = { state.qrScannerOpen = true },
+    autoFocus: Boolean = false,
+    onFocusChange: (Boolean) -> Unit = {},
+    refocusTick: Int = 0,
 ) {
     val c = Neo.colors
-    val shape = RoundedCornerShape(22.dp)
+    val urlRed = if (c.isDark) ChromeRedDark else ChromeRedLight
+    val shape = RoundedCornerShape(999.dp)
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
     // The live URL (page) or empty (home). Re-synced when the page URL
     // changes while the field is NOT focused (a navigation must not
     // clobber text the user is typing).
@@ -218,10 +236,18 @@ fun OmniboxBar(
     // URL) always wins; a re-composition with the SAME URL (rotation /
     // process-death restore) must not clobber text the user typed. Without
     // this, the effect below resets the restored typed query to the URL.
-    var lastSyncedUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    // Seeded with the current page URL (not null): after a rotation the
+    // restored value is the URL either way, so the effect below cannot
+    // mistake a restore for a navigation and clobber typed text.
+    var lastSyncedUrl by rememberSaveable { mutableStateOf(state.pageUrl.orEmpty()) }
     var suggestions by remember { mutableStateOf(state.omniboxSuggestions("")) }
     var networkSuggestions by remember { mutableStateOf(emptyList<String>()) }
     val isGoogle = state.searchEngineId.equals("google", ignoreCase = true)
+    // Lane G4: on a page the field shows the URL; on the NTP it is
+    // empty. `isPage` is the page-ness of the bar, not the toolbar's
+    // `showLock` alone — the NTP fakebox hands over with
+    // showLock=false and no page URL.
+    val isPage = state.pageUrl != null
 
     LaunchedEffect(state.pageUrl) {
         val url = state.pageUrl.orEmpty()
@@ -229,6 +255,40 @@ fun OmniboxBar(
             field = TextFieldValue(url)
         }
         lastSyncedUrl = url
+    }
+
+    // Chrome tap-blank (Lane G4, gate fix): tapping the bar while it
+    // still shows the synced URL blanks it at once, so a fresh query
+    // can be typed. This is a second path beside onFocusChanged —
+    // the tap's press is delivered even when the focus event that
+    // follows it is late or lost (Robolectric's touch focus is
+    // unreliable); on a real device both paths run and are
+    // idempotent. It only blanks when the field still shows the
+    // synced URL — never text the user typed (a tap in typed text
+    // just places the cursor).
+    val fieldInteractionSource = remember { MutableInteractionSource() }
+    LaunchedEffect(fieldInteractionSource) {
+        fieldInteractionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Press) {
+                val url = state.pageUrl
+                if (url != null && field.text == url) {
+                    field = TextFieldValue("")
+                    suggestions = emptyList()
+                    networkSuggestions = emptyList()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(autoFocus) {
+        if (autoFocus) focusRequester.requestFocus()
+    }
+
+    // Handover refocus (Lane G4 gate fix): the NTP fakebox bumps
+    // refocusTick when it swallows a settle blur, so the field ends
+    // up focused instead of stranded open-but-unfocused.
+    LaunchedEffect(refocusTick) {
+        if (refocusTick > 0) focusRequester.requestFocus()
     }
 
     // Network suggestions (spec 021 B-10), debounced: a new
@@ -275,14 +335,15 @@ fun OmniboxBar(
     // The attached card shows while focused when there is anything
     // to show: with typed text the page + search rows always render
     // (even with no history match), with an empty query only when
-    // recent pages or completions exist.
+    // recent pages or completions exist — or on a page, where the
+    // current page itself is the first row.
     val dropdownOpen = focused &&
-        (query.isNotEmpty() || historyRows.isNotEmpty() || networkSuggestions.isNotEmpty())
+        (query.isNotEmpty() || historyRows.isNotEmpty() || networkSuggestions.isNotEmpty() || isPage)
 
     Column(modifier = modifier) {
         Row(
-            Modifier.fillMaxWidth().height(58.dp).shadow(2.dp, shape).clip(shape)
-                .background(c.card)
+            Modifier.fillMaxWidth().height(46.dp).shadow(2.dp, shape).clip(shape)
+                .background(c.tone)
                 .padding(start = 14.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             // Sim run 5 S07: 8 dp gaps on the page variant — with
@@ -292,10 +353,22 @@ fun OmniboxBar(
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(if (showLock) 8.dp else 12.dp),
         ) {
             if (focused) {
-                // Chrome-style edit mode (approved preview): the bar
-                // is globe + text + X only — lock, engine mark, mic
-                // and scan all stay out of the bar while editing.
-                Ico(NeoIcon.Globe, size = 26.dp, tint = c.ink, description = "Address")
+                if (isPage) {
+                    // Chrome-style edit mode (approved preview): the
+                    // bar is globe + text + X only — lock, engine
+                    // mark, mic and scan all stay out of the bar
+                    // while editing.
+                    Ico(NeoIcon.Globe, size = 26.dp, tint = c.ink, description = "Address")
+                } else {
+                    // The NTP plus button (Chromium's NTP plus
+                    // button, preview state 2): a new tab, at the
+                    // left of the focused omnibox.
+                    IconBtn(
+                        NeoIcon.Plus, "New tab",
+                        onClick = { state.addTab(announce = true) },
+                        tint = c.ink, size = 40.dp,
+                    )
+                }
             } else if (showLock) {
                 // Round-1 simplification (F-01): the shield left the
                 // pill — it is a small dot on the lock icon now (the
@@ -370,9 +443,13 @@ fun OmniboxBar(
                     field = it
                     suggestions = if (it.text.isBlank()) emptyList() else state.omniboxSuggestions(it.text)
                 },
+                // The tap-blank path above (PressInteraction) observes
+                // presses through this source; it does not intercept
+                // them — the field still focuses and places the cursor.
+                interactionSource = fieldInteractionSource,
                 singleLine = true,
                 textStyle = TextStyle(color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                cursorBrush = SolidColor(TokenCaret),
+                cursorBrush = SolidColor(c.pri),
                 // E2E run 3 (F08b): a URL field must never let the IME
                 // mutate what was typed — autocapitalize turned
                 // "pdf.pdf" into "PDF.pdf" and the case-sensitive host
@@ -387,44 +464,37 @@ fun OmniboxBar(
                 ),
                 keyboardActions = KeyboardActions(onGo = { submit(field.text) }),
                 modifier = Modifier.weight(1f)
+                    .testTag("omnibox-field")
                     .focusRequester(focusRequester)
                     .onFocusChanged { focusState ->
-                        focused = focusState.isFocused
-                        if (focusState.isFocused) {
-                            // Chrome-style edit mode (approved
-                            // preview): the cursor goes to the END
-                            // and the field scrolls to the end — the
-                            // text is never select-all, so no
-                            // selection handle appears under the bar.
-                            field = field.copy(selection = TextRange(field.text.length))
-                            // CI-fix-31 (S-11), kept in cursor form:
-                            // the tap that gains focus ALSO places the
-                            // cursor where it lands (on tap-up, after
-                            // onFocusChanged runs) — run 5 proved the
-                            // immediate cursor move above is
-                            // overwritten: a centre tap left the cursor
-                            // after "https://" and inputText inserted
-                            // mid-string ("https://https//www.wikipedia
-                            // .orgexample.com/"). Re-apply the end
-                            // cursor once the tap has settled. The
-                            // text-unchanged guard keeps a fast
-                            // typist's keystrokes intact: typing
-                            // appends at the end, so the guard only
-                            // skips when the user already started
-                            // typing or erasing.
-                            val textAtFocus = field.text
-                            scope.launch {
-                                delay(150)
-                                if (focused && field.text.isNotEmpty() && field.text == textAtFocus) {
-                                    field = field.copy(selection = TextRange(field.text.length))
-                                }
-                            }
+                        val nowFocused = focusState.isFocused
+                        focused = nowFocused
+                        onFocusChange(nowFocused)
+                        if (nowFocused) {
+                            // Lane G4 (approved preview): the field
+                            // goes BLANK on focus — the current URL
+                            // moves below, into the page row of the
+                            // attached card — and the user types a
+                            // fresh query. The old cursor-at-end
+                            // behaviour (Lane C) is gone.
                             if (field.text.isNotBlank()) {
-                                suggestions = state.omniboxSuggestions(field.text)
+                                field = TextFieldValue("")
+                                suggestions = emptyList()
+                                networkSuggestions = emptyList()
                             }
                         } else {
                             suggestions = emptyList()
                             networkSuggestions = emptyList()
+                            // Focus lost without submitting: the URL
+                            // comes back, so the bar never sits blank
+                            // on a page. Only when the field is BLANK
+                            // — restoring unconditionally clobbers
+                            // typed text when the focused field is
+                            // disposed (rotation) and the blur fires
+                            // on the way out (spec 022 E-2).
+                            if (state.pageUrl != null && field.text.isBlank()) {
+                                field = TextFieldValue(state.pageUrl.orEmpty())
+                            }
                         }
                     },
                 decorationBox = { inner ->
@@ -456,6 +526,12 @@ fun OmniboxBar(
                         tint = c.ink, size = 42.dp,
                     )
                 }
+                // The focused NTP omnibox keeps Lens at the right
+                // (preview state 2); the page variant keeps nothing
+                // else in the pill.
+                if (!isPage) {
+                    IconBtn(NeoIcon.Scan, "Scan QR code", onClick = onScan)
+                }
             } else if (!showLock) {
                 // The mic (spec 015, §4 — Chrome's voice search):
                 // the system voice recognizer, its result submitted
@@ -469,151 +545,265 @@ fun OmniboxBar(
             // widths. They are in the overflow menu now (Chrome's
             // placement); the pill is lock + URL only.
         }
-        if (dropdownOpen) {
-            // ONE continuous card attached under the bar (9dp gap,
-            // 22dp radius — the approved preview): the page row, one
-            // divider, then the search row. No floating pill, no
-            // clipboard row — the clipboard is never read.
-            Spacer(Modifier.height(9.dp))
-            Column(
-                Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(22.dp))
-                    .clip(RoundedCornerShape(22.dp)).background(c.card)
-                    .padding(vertical = 6.dp)
-                    .testTag("omnibox-suggestions-card"),
-            ) {
-                if (query.isNotEmpty()) {
-                    // 1. The page suggestion — the top history /
-                    // bookmark match, or the typed text itself when
-                    // nothing matches (title and URL mirror the bar,
-                    // as in the preview). Row tap navigates; the
-                    // Share / Copy / Edit actions never trigger it.
-                    val pageSuggestion = historyRows.firstOrNull()
-                    val pageTitle = pageSuggestion?.title?.ifBlank { pageSuggestion.url } ?: query
-                    val pageUrl = pageSuggestion?.url ?: query
-                    Row(
-                        Modifier.fillMaxWidth().testTag("omnibox-page-row").clickable {
-                            focusManager.clearFocus()
-                            suggestions = emptyList()
-                            networkSuggestions = emptyList()
-                            if (pageSuggestion != null) state.openUrl(pageUrl) else submit(query)
-                        }.padding(start = 14.dp, end = 10.dp, top = 15.dp, bottom = 15.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
-                    ) {
-                        Ico(NeoIcon.Globe, size = 28.dp, tint = c.mute)
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                pageTitle, color = c.ink, fontSize = 16.5.sp,
-                                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        // ONE continuous card attached under the bar (9dp gap,
+        // 22dp radius — the approved preview). Chrome's menu timing:
+        // fades in over 150 ms and expands over 200 ms; out over
+        // 100/150 ms. No floating pill, no clipboard row — the
+        // clipboard is never read.
+        AnimatedVisibility(
+            visible = dropdownOpen,
+            enter = fadeIn(tween(150)) + expandVertically(tween(200)),
+            exit = fadeOut(tween(100)) + shrinkVertically(tween(150)),
+        ) {
+            Column {
+                Spacer(Modifier.height(9.dp))
+                Column(
+                    Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(22.dp)).background(c.card)
+                        .padding(vertical = 6.dp)
+                        .testTag("omnibox-suggestions-card"),
+                ) {
+                    if (query.isNotEmpty()) {
+                        // 1. The page suggestion — the top history /
+                        // bookmark match, or the typed text itself when
+                        // nothing matches (title and URL mirror the bar,
+                        // as in the preview). Row tap navigates; the
+                        // Share / Copy / Edit actions never trigger it.
+                        val pageSuggestion = historyRows.firstOrNull()
+                        val pageTitle = pageSuggestion?.title?.ifBlank { pageSuggestion.url } ?: query
+                        val pageUrl = pageSuggestion?.url ?: query
+                        OmniboxPageRow(
+                            title = pageTitle, url = pageUrl, state = state, urlRed = urlRed,
+                            onOpen = {
+                                focusManager.clearFocus()
+                                suggestions = emptyList()
+                                networkSuggestions = emptyList()
+                                if (pageSuggestion != null) state.openUrl(pageUrl) else submit(query)
+                            },
+                            onEdit = { editUrl ->
+                                field = TextFieldValue(editUrl, selection = TextRange(editUrl.length))
+                                suggestions = state.omniboxSuggestions(editUrl)
+                            },
+                        )
+                        // The card's only divider — inset from the text
+                        // column (preview spec: 60dp).
+                        Box(
+                            Modifier.fillMaxWidth().height(1.dp)
+                                .padding(start = 60.dp).background(c.line),
+                        )
+                        // 2. The typed query as a search row — magnifier,
+                        // full text wrapping over two lines, no ellipsis.
+                        OmniboxSearchRow(query = query, onSubmit = { submit(query) })
+                    } else if (isPage) {
+                        // Edit mode, empty query (preview state 4):
+                        // the current page as the page row, then the
+                        // full URL as a search row, then the recent
+                        // pages. No tiles, no "Recent searches"
+                        // heading — those belong to the NTP.
+                        val pageUrl = state.pageUrl.orEmpty()
+                        val pageTitle = state.currentBrowserTab?.title
+                            ?.takeIf { it.isNotBlank() && it != "New tab" }
+                            ?: pageUrl
+                        OmniboxPageRow(
+                            title = pageTitle, url = pageUrl, state = state, urlRed = urlRed,
+                            onOpen = {
+                                focusManager.clearFocus()
+                                suggestions = emptyList()
+                                networkSuggestions = emptyList()
+                            },
+                            onEdit = { editUrl ->
+                                field = TextFieldValue(editUrl, selection = TextRange(editUrl.length))
+                                suggestions = state.omniboxSuggestions(editUrl)
+                            },
+                        )
+                        Box(
+                            Modifier.fillMaxWidth().height(1.dp)
+                                .padding(start = 60.dp).background(c.line),
+                        )
+                        OmniboxSearchRow(query = pageUrl, onSubmit = { submit(pageUrl) })
+                    } else {
+                        // Focused NTP, empty query (preview state 2):
+                        // the top recent page as the page row, then
+                        // the Most Visited tiles, then the "Recent
+                        // searches" heading over the recent pages.
+                        val top = historyRows.firstOrNull()
+                        if (top != null) {
+                            OmniboxPageRow(
+                                title = top.title.ifBlank { top.url }, url = top.url,
+                                state = state, urlRed = urlRed,
+                                onOpen = {
+                                    focusManager.clearFocus()
+                                    suggestions = emptyList()
+                                    networkSuggestions = emptyList()
+                                    state.openUrl(top.url)
+                                },
+                                onEdit = { editUrl ->
+                                    field = TextFieldValue(editUrl, selection = TextRange(editUrl.length))
+                                    suggestions = state.omniboxSuggestions(editUrl)
+                                },
                             )
-                            Text(
-                                pageUrl, color = TokenUrlRed, fontSize = 15.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 3.dp),
+                            Box(
+                                Modifier.fillMaxWidth().height(1.dp)
+                                    .padding(start = 60.dp).background(c.line),
                             )
                         }
-                        // Actions only for a real URL (never for a
-                        // search phrase): Share, Copy, Edit, in that
-                        // order, 42dp targets, no gaps between them
-                        // so the title keeps its room.
-                        if (looksLikeUrl(pageUrl)) {
-                            Row {
-                                IconBtn(
-                                    NeoIcon.Share, "Share link",
-                                    onClick = { state.sharePageLink(pageUrl, pageTitle) },
-                                    tint = c.ink, size = 42.dp,
-                                )
-                                IconBtn(
-                                    NeoIcon.Copy, "Copy link",
-                                    onClick = { state.copyPageLink(pageUrl) },
-                                    tint = c.ink, size = 42.dp,
-                                )
-                                IconBtn(
-                                    NeoIcon.Edit, "Edit address",
-                                    onClick = {
-                                        focusRequester.requestFocus()
-                                        field = field.copy(selection = TextRange(field.text.length))
-                                    },
-                                    tint = c.ink, size = 42.dp,
+                        if (state.mostVisitedEnabled) {
+                            val tiles = state.mostVisitedTiles()
+                            if (tiles.isNotEmpty()) {
+                                MostVisitedTilesRow(state = state, tiles = tiles)
+                                Box(
+                                    Modifier.fillMaxWidth().height(1.dp)
+                                        .padding(start = 60.dp).background(c.line),
                                 )
                             }
                         }
-                    }
-                    // The card's only divider — inset from the text
-                    // column (preview spec: 60dp).
-                    Box(
-                        Modifier.fillMaxWidth().height(1.dp)
-                            .padding(start = 60.dp).background(TokenDivider),
-                    )
-                    // 2. The typed query as a search row — magnifier,
-                    // full text wrapping over two lines, no ellipsis.
-                    Row(
-                        Modifier.fillMaxWidth().testTag("omnibox-search-row").clickable { submit(query) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
-                    ) {
-                        Ico(NeoIcon.Search, size = 24.dp, tint = c.mute)
-                        Text(
-                            query, color = c.ink, fontSize = 16.5.sp,
-                            fontWeight = FontWeight.Medium, lineHeight = 23.sp,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-                // 3. History rows — row tap navigates, the ↖ arrow
-                // fills the query into the omnibox. While typing,
-                // the top match already showed as the page row, so
-                // it is skipped here; with an empty query all recent
-                // pages show.
-                val plainRows = if (query.isNotEmpty()) historyRows.drop(1) else historyRows
-                for (suggestion in plainRows) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable {
-                            focusManager.clearFocus()
-                            suggestions = emptyList()
-                            networkSuggestions = emptyList()
-                            state.openUrl(suggestion.url)
-                        }.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
-                    ) {
-                        Ico(
-                            if (suggestion.kind == SuggestionKind.HISTORY) NeoIcon.History else NeoIcon.Star,
-                            size = 18.dp, tint = c.mute,
-                        )
-                        Column(Modifier.weight(1f)) {
+                        if (historyRows.isNotEmpty()) {
                             Text(
-                                suggestion.title, color = c.ink, fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                suggestion.url, color = c.mute, fontSize = 12.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                "Recent searches", color = c.mute, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
                             )
                         }
-                        IconBtn(
-                            NeoIcon.ArrowUpLeft, "Fill query",
-                            onClick = { fill(suggestion.title) }, tint = c.mute,
-                        )
                     }
-                }
-                // 4. Engine completions — tapping one searches for it.
-                for (completion in networkSuggestions) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { submit(completion) }
-                            .padding(horizontal = 16.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
-                    ) {
-                        Ico(NeoIcon.Search, size = 18.dp, tint = c.mute)
-                        Text(
-                            completion, color = c.ink, fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
+                    // 3. History rows — row tap navigates, the ↖ arrow
+                    // fills the query into the omnibox. While typing,
+                    // the top match already showed as the page row, so
+                    // it is skipped here; with an empty query on the
+                    // NTP the top recent page is the page row, so it
+                    // is skipped here too; on a page the current page
+                    // row is the live URL, so all recent pages show.
+                    val plainRows = when {
+                        query.isNotEmpty() -> historyRows.drop(1)
+                        !isPage -> historyRows.drop(1)
+                        else -> historyRows
+                    }
+                    for (suggestion in plainRows) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                focusManager.clearFocus()
+                                suggestions = emptyList()
+                                networkSuggestions = emptyList()
+                                state.openUrl(suggestion.url)
+                            }.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                        ) {
+                            Ico(
+                                if (suggestion.kind == SuggestionKind.HISTORY) NeoIcon.History else NeoIcon.Star,
+                                size = 18.dp, tint = c.mute,
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    suggestion.title, color = c.ink, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    suggestion.url, color = c.mute, fontSize = 12.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconBtn(
+                                NeoIcon.ArrowUpLeft, "Fill query",
+                                onClick = { fill(suggestion.title) }, tint = c.mute,
+                            )
+                        }
+                    }
+                    // 4. Engine completions — tapping one searches for it.
+                    for (completion in networkSuggestions) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { submit(completion) }
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                        ) {
+                            Ico(NeoIcon.Search, size = 18.dp, tint = c.mute)
+                            Text(
+                                completion, color = c.ink, fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * The page row (globe, bold title, Chrome-red URL, Share / Copy /
+ * Edit) — the first row of the attached card. Row tap navigates
+ * (or, on the current-page row, just closes); the actions never
+ * trigger the row. Edit fills the field with the row's URL so it
+ * can be edited (Chrome's pencil).
+ */
+@Composable
+private fun OmniboxPageRow(
+    title: String,
+    url: String,
+    state: NeoState,
+    urlRed: Color,
+    onOpen: () -> Unit,
+    onEdit: (String) -> Unit,
+) {
+    val c = Neo.colors
+    Row(
+        Modifier.fillMaxWidth().testTag("omnibox-page-row").clickable(onClick = onOpen)
+            .padding(start = 14.dp, end = 10.dp, top = 15.dp, bottom = 15.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+    ) {
+        Ico(NeoIcon.Globe, size = 28.dp, tint = c.mute)
+        Column(Modifier.weight(1f)) {
+            Text(
+                title, color = c.ink, fontSize = 16.5.sp,
+                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                url, color = urlRed, fontSize = 15.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+        // Actions only for a real URL (never for a search phrase):
+        // Share, Copy, Edit, in that order, 42dp targets, no gaps
+        // between them so the title keeps its room.
+        if (looksLikeUrl(url)) {
+            Row {
+                IconBtn(
+                    NeoIcon.Share, "Share link",
+                    onClick = { state.sharePageLink(url, title) },
+                    tint = c.ink, size = 42.dp,
+                )
+                IconBtn(
+                    NeoIcon.Copy, "Copy link",
+                    onClick = { state.copyPageLink(url) },
+                    tint = c.ink, size = 42.dp,
+                )
+                IconBtn(
+                    NeoIcon.Edit, "Edit address",
+                    onClick = { onEdit(url) },
+                    tint = c.ink, size = 42.dp,
+                )
+            }
+        }
+    }
+}
+
+/** The typed query (or full URL) as a search row — magnifier, full text wrapping over two lines. */
+@Composable
+private fun OmniboxSearchRow(query: String, onSubmit: () -> Unit) {
+    val c = Neo.colors
+    Row(
+        Modifier.fillMaxWidth().testTag("omnibox-search-row").clickable(onClick = onSubmit)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+    ) {
+        Ico(NeoIcon.Search, size = 24.dp, tint = c.mute)
+        Text(
+            query, color = c.ink, fontSize = 16.5.sp,
+            fontWeight = FontWeight.Medium, lineHeight = 23.sp,
+            modifier = Modifier.weight(1f),
+        )
     }
 }

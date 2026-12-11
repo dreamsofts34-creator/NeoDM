@@ -748,3 +748,32 @@ private fun LibraryRow(
         trailing?.invoke()
     }
 }
+
+/**
+ * The Reading list screen (Lane G4 — Chrome's "Reading list"):
+ * pages saved for later from the menu, newest first. Tap opens the
+ * page; the trash removes it. The empty state says so honestly.
+ */
+@Composable
+fun ReadingListScreen(state: NeoState) {
+    LibraryScreen(
+        title = "Reading list",
+        icon = NeoIcon.Bookmark,
+        onClose = { state.readingListOpen = false },
+        isEmpty = state.readingList.isEmpty(),
+        emptyText = "Nothing saved yet",
+        emptyHint = "Pages you save for later will show up here.",
+    ) {
+        items(state.readingList, key = { it.url }) { entry ->
+            LibraryRow(
+                title = entry.title,
+                url = entry.url,
+                onOpen = {
+                    state.readingListOpen = false
+                    state.openUrl(entry.url)
+                },
+                onDelete = { state.removeReadingListEntry(entry.url) },
+            )
+        }
+    }
+}

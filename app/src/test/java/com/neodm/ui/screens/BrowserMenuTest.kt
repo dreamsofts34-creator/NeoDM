@@ -4,8 +4,10 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.dreamsofts.neodm.ComponentActivityRule
 import com.neodm.ui.model.BrowserTab
 import com.neodm.ui.model.DlStatus
@@ -20,11 +22,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Overflow-menu tests (round-1 simplification, F-02): the menu is
- * exactly 8 items in 3 divider-separated groups — New tab, New
- * incognito tab / Downloads, Bookmarks, History / Desktop site,
- * Find in page, Settings. The old 24-item wall (Bookmark this page,
- * Voice search, the Reload row, Share, …) is gone.
+ * Overflow-menu tests (Lane G4 — Chrome's menu, classic list
+ * variant): the icon row (Forward, Bookmark, Download page, Page
+ * info, Reload) over the full item list — New tab, New incognito
+ * tab / History, Downloads, Bookmarks, Recent tabs, Share, Add to
+ * reading list, Reading list / Desktop site, Find in page,
+ * Settings. The old 24-item wall (Voice search, Copy link, the
+ * grabber, Clear browsing data, …) stays gone.
  */
 @RunWith(RobolectricTestRunner::class)
 class BrowserMenuTest {
@@ -45,21 +49,32 @@ class BrowserMenuTest {
     }
 
     @Test
-    fun `menu has exactly the eight approved items and none of the removed ones`() {
+    fun `menu has the Chrome icon row and the full item list, and none of the removed ones`() {
         val state = pageState("https://example.com/series")
         composeRule.setContent { BrowserMenu(state) }
-        // All eight rows — group 1 opens tabs, group 2 goes places,
-        // group 3 acts on the page / the app.
+        // The icon row (Chromium's main_menu.xml): Forward (disabled
+        // — nothing to go forward to), Bookmark, Download page, Page
+        // info, Reload. They are icons, so they are found by
+        // description, not text.
+        listOf("Forward", "Bookmark this page", "Download page", "Page info", "Reload")
+            .forEach { composeRule.onNodeWithContentDescription(it).assertIsDisplayed() }
+        // All twelve rows, in Chrome's order — group 1 opens tabs,
+        // group 2 goes places, group 3 acts on the page / the app.
         listOf(
             "New tab", "New incognito tab",
-            "Downloads", "Bookmarks", "History",
+            "History", "Downloads", "Bookmarks", "Recent tabs", "Share",
+            "Add to reading list", "Reading list",
             "Desktop site", "Find in page", "Settings",
-        ).forEach { composeRule.onNodeWithText(it).assertIsDisplayed() }
-        // The old wall is gone: no share row, no bookmark-this-page,
-        // no voice search, no reload row, no grabber, no clear-data.
+        ).forEach {
+            // The menu is taller than the 320x470 harness viewport —
+            // scroll each row into view first (a no-op for rows
+            // already visible).
+            composeRule.onNodeWithText(it).performScrollTo().assertIsDisplayed()
+        }
+        // The old wall is gone: no voice search, no copy-link row,
+        // no grabber, no clear-data, no recently-closed row.
         listOf(
-            "Bookmark this page", "Voice search", "Reload",
-            "Share", "Copy link", "Page grabber", "Grabber",
+            "Voice search", "Copy link", "Page grabber", "Grabber",
             "Page resources", "Clear browsing data",
             "Add tab to new group", "Recently closed", "Site info",
             "Add to Home screen", "Print", "Open in external browser",
@@ -89,9 +104,12 @@ class BrowserMenuTest {
         val state = pageState("https://example.com/series")
         assertFalse(state.desktopSite)
         composeRule.setContent { BrowserMenu(state) }
-        composeRule.onNodeWithText("Desktop site").performClick()
+        // The row sits below the fold on the 320x470 harness
+        // viewport — scroll it into view first, or the tap never
+        // lands and the flag never flips.
+        composeRule.onNodeWithText("Desktop site").performScrollTo().performClick()
         assertTrue(state.desktopSite)
-        composeRule.onNodeWithText("Desktop site").performClick()
+        composeRule.onNodeWithText("Desktop site").performScrollTo().performClick()
         assertFalse(state.desktopSite)
     }
 

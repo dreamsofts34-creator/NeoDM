@@ -16,10 +16,11 @@ class TabSwitcherLogicTest {
         BrowserTab(id = id, title = title, lastUsedAt = lastUsedAt)
 
     @Test
-    fun `a tab shown today is active, a tab shown 8 days ago is inactive`() {
+    fun `a tab shown today is active, a tab shown 15 days ago is inactive`() {
         assertFalse(isInactiveTab(tab(1, "Today", now), now))
         assertFalse(isInactiveTab(tab(2, "Six days", now - 6 * day), now))
-        assertTrue(isInactiveTab(tab(3, "Eight days", now - 8 * day), now))
+        assertFalse(isInactiveTab(tab(3, "Thirteen days", now - 13 * day), now))
+        assertTrue(isInactiveTab(tab(4, "Fifteen days", now - 15 * day), now))
     }
 
     @Test
@@ -31,8 +32,8 @@ class TabSwitcherLogicTest {
     fun `partition splits active from inactive, keeping order`() {
         val tabs = listOf(
             tab(1, "A", now),
-            tab(2, "B", now - 8 * day),
-            tab(3, "C", now - 9 * day),
+            tab(2, "B", now - 15 * day),
+            tab(3, "C", now - 16 * day),
             tab(4, "D", now - 2 * day),
         )
         val (active, inactive) = partitionTabs(tabs, now)

@@ -103,6 +103,7 @@ import com.dreamsofts.neodm.execution.ExactAlarmGuide
 import com.dreamsofts.neodm.execution.ScheduleDriver
 import com.dreamsofts.neodm.neo.BookmarkStore
 import com.dreamsofts.neodm.neo.HistoryStore
+import com.dreamsofts.neodm.neo.ReadingListStore
 import com.dreamsofts.neodm.neo.FulgurisBrowserHost
 import com.dreamsofts.neodm.neo.FulgurisBrowserPage
 import com.dreamsofts.neodm.neo.NeoSettingsSyncState
@@ -935,6 +936,14 @@ class MainActivity : FragmentActivity() {
                     }
                     neoState.onHistoryLimitChange = { limit ->
                         uiScope.launch { historyStore.saveLimit(limit) }
+                    }
+                }
+                // Lane G4: the reading list — the same hook pattern.
+                val readingListStore = remember { ReadingListStore(this@MainActivity) }
+                LaunchedEffect(readingListStore) {
+                    neoState.setReadingList(readingListStore.load())
+                    neoState.onReadingListChange = { list ->
+                        uiScope.launch { readingListStore.save(list) }
                     }
                 }
                 // Spec 019 (§4): the NTP shortcuts + Discover feed
