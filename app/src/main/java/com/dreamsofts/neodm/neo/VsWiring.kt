@@ -23,13 +23,25 @@ import com.dreamsofts.neodm.vsengine.VsVideo
  * forwards each report to the host, which feeds the tab's registry.
  * One method, no return value — the bridge never blocks the page.
  * Added to the tab's WebView in `FulgurisBrowserHost.onTabWebViewCreated`.
+ *
+ * Lane G1: a second method, `onPageFetchResult`, answers the in-page
+ * playlist fetch (`VsPageFetchTransport`) — the fallback that runs
+ * when the direct OkHttp fetch fails. It defaults to a no-op so other
+ * construction sites keep compiling.
  */
 class VsDomBridge(
     private val onMediaFound: (url: String, title: String?, poster: String?, formatHint: String) -> Unit,
+    private val onPageFetchResult: (requestId: String, ok: Boolean, body: String?) -> Unit = { _, _, _ -> },
 ) {
     @JavascriptInterface
     fun onMediaFound(url: String, title: String?, poster: String?, formatHint: String) {
         runCatching { onMediaFound(url, title, poster, formatHint) }
+    }
+
+    /** Lane G1: the in-page playlist fetch answers here (see `VsPageFetchTransport`). */
+    @JavascriptInterface
+    fun onPageFetchResult(requestId: String, ok: Boolean, body: String?) {
+        runCatching { onPageFetchResult(requestId, ok, body) }
     }
 }
 

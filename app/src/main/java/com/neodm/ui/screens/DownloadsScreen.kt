@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -437,22 +439,53 @@ fun ExtBadge(ext: String, active: Boolean) {
 /** The paused-segment gold (round 1 slim Downloads): orange active, gold paused, green done. */
 private val PausedGold = Color(0xFFC9A227)
 
-/** 8 segments = 8 connections. */
+/** 8 segments = 8 connections — when the engine reports no live parts. */
 @Composable
 private fun Segments(d: Download) {
     val c = Neo.colors
-    val progress by animateFloatAsState(d.progress, tween(1000), label = "progress")
+    val color = when (d.status) {
+        DlStatus.Running -> c.pri
+        DlStatus.Paused -> PausedGold
+        DlStatus.Done -> c.ok
+        DlStatus.Waiting -> c.mute
+    }
+    // Spec 025 G2 (§26, Lane G2 — 1DM's `DownloadInfo.percents`):
+    // the live per-part percents are the bar. One box per actual
+    // part, each filling by its own progress, so 8 parallel
+    // connections visibly fill together and a single stream shows
+    // exactly one box. Empty (no live worker — paused / done /
+    // waiting, playlist progress) keeps the aggregate 8-segment
+    // look below, unchanged.
+    val parts = d.perPartPercents.entries.sortedBy { it.key }
     Row(Modifier.fillMaxWidth().padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        repeat(8) { k ->
-            val fill = (progress / 12.5f - k).coerceIn(0f, 1f)
-            val color = when (d.status) {
-                DlStatus.Running -> c.pri
-                DlStatus.Paused -> PausedGold
-                DlStatus.Done -> c.ok
-                DlStatus.Waiting -> c.mute
+        if (parts.isNotEmpty()) {
+            parts.forEach { (index, percent) ->
+                key(index) {
+                    val fill by animateFloatAsState(percent.coerceIn(0f, 1f), tween(1000), label = "part-progress")
+                    Box(
+                        Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(2.dp)).background(c.line)
+                            .testTag("download-segment-$index"),
+                    ) {
+                        Box(
+                            Modifier.fillMaxHeight().fillMaxWidth(fill).background(color)
+                                .testTag("download-segment-fill-$index"),
+                        )
+                    }
+                }
             }
-            Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(2.dp)).background(c.line)) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(fill).background(color))
+        } else {
+            val progress by animateFloatAsState(d.progress, tween(1000), label = "progress")
+            repeat(8) { k ->
+                val fill = (progress / 12.5f - k).coerceIn(0f, 1f)
+                Box(
+                    Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(2.dp)).background(c.line)
+                        .testTag("download-segment-$k"),
+                ) {
+                    Box(
+                        Modifier.fillMaxHeight().fillMaxWidth(fill).background(color)
+                            .testTag("download-segment-fill-$k"),
+                    )
+                }
             }
         }
     }

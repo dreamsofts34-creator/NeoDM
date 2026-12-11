@@ -98,6 +98,7 @@ import com.dreamsofts.neodm.logging.WebViewSettingsSnapshot
 import com.dreamsofts.neodm.network.DownloadHttpClient
 import com.dreamsofts.neodm.vsengine.VS_SNIFFER_INJECTION_JS
 import com.dreamsofts.neodm.vsengine.VsCookieProvider
+import com.dreamsofts.neodm.vsengine.VsPageFetcher
 import com.dreamsofts.neodm.vsengine.VsRegistry
 import com.dreamsofts.neodm.vsengine.VsRequest
 import com.dreamsofts.neodm.vsengine.VsResolver
@@ -564,6 +565,8 @@ class FulgurisBrowserHost(
         var lastPageUrl: String? = null,
         /** The job feeding this tab's videos into state (current tab only). */
         var videosJob: Job? = null,
+        /** Lane G1: the tab's in-page playlist fetch transport (null = no WebView yet). */
+        val pageFetchTransport: VsPageFetchTransport? = null,
     )
 
     /** Tab id → its VS Engine wiring. */
@@ -2012,25 +2015,46 @@ class FulgurisBrowserHost(
     private fun wireVsForTab(tab: WebPageTab) {
         runCatching {
             val wiring = vsWiringByTab.getOrPut(tab.id) {
+                // Lane G1: the tab's in-page playlist fetch transport —
+                // the fallback when the direct OkHttp fetch fails (the
+                // 1DM model: the page's own fetch with the full session).
+                val pageFetchTransport = tab.webView?.let { VsPageFetchTransport(it) }
                 val sniffer = VsSnifferEngine(
                     okHttpClient = DownloadHttpClient.createProbeClient(),
                     cookieProvider = VsCookieProvider { url -> cookiesForTab(tab, url).orEmpty() },
+                    pageFetcher = pageFetchTransport ?: VsPageFetcher.NONE,
                 )
-                VsTabWiring(sniffer = sniffer, registry = VsRegistry(sniffer))
+                VsTabWiring(
+                    sniffer = sniffer,
+                    registry = VsRegistry(sniffer),
+                    pageFetchTransport = pageFetchTransport,
+                )
             }
             tab.webView?.addJavascriptInterface(
-                VsDomBridge { url, title, poster, formatHint ->
-                    hostScope.launch {
-                        runCatching {
-                            wiring.registry.onDomMedia(
-                                url = url,
-                                title = title ?: "",
-                                poster = poster,
-                                formatHint = formatHint,
-                            )
+                VsDomBridge(
+                    onMediaFound = { url, title, poster, formatHint ->
+                        hostScope.launch {
+                            runCatching {
+                                wiring.registry.onDomMedia(
+                                    url = url,
+                                    title = title ?: "",
+                                    poster = poster,
+                                    formatHint = formatHint,
+                                    // Lane G1: DOM-detected streams used
+                                    // to be probed with NO Referer and
+                                    // OkHttp's default User-Agent (a 403
+                                    // on referer/UA-gated hosts). Pass the
+                                    // tab URL + tab UA.
+                                    pageUrl = tab.url,
+                                    userAgent = tab.userAgent,
+                                )
+                            }
                         }
-                    }
-                },
+                    },
+                    onPageFetchResult = { requestId, ok, body ->
+                        wiring.pageFetchTransport?.complete(requestId, ok, body)
+                    },
+                ),
                 "VsSniffer",
             )
             tab.webPageClient.onRequestObserved = { request, pageUrl ->
@@ -2084,7 +2108,19 @@ class FulgurisBrowserHost(
         wiring.videosJob = hostScope.launch {
             runCatching {
                 wiring.registry.videos.collect { videos ->
-                    state.setVsVideos(VsDownloadMapping.visibleVideos(videos))
+                    val visible = VsDownloadMapping.visibleVideos(videos)
+                    // Lane G1 diagnostics: the build-11 phone log had NO
+                    // detection line at all — a silent sniffer looked
+                    // identical to a working one with no videos on the
+                    // page. Log the detection count per tab and whether
+                    // the chip shows, on every emission.
+                    NeoLog.i(
+                        LogTags.BROWSER,
+                        "VS videos tab=${tab.id} videos=${visible.size} " +
+                            "variants=${visible.sumOf { it.variants.size }} " +
+                            "chip=${if (visible.isEmpty()) "hide" else "show"}",
+                    )
+                    state.setVsVideos(visible)
                 }
             }
         }
@@ -2117,6 +2153,16 @@ class FulgurisBrowserHost(
             return
         }
         hostScope.launch {
+            // Lane G1 diagnostics: log the resolve start + outcome with
+            // the underlying reason. The build-11 log only had the
+            // generic failure line, which cannot distinguish a 403
+            // from a redirect from a timeout (the resolver now names
+            // the status / exception + host in the message).
+            NeoLog.i(
+                LogTags.BROWSER,
+                "VS resolve start: host=${NeoLog.hostOf(stream.url)} " +
+                    "format=${stream.format} quality=${stream.qualityLabel}",
+            )
             // VsResolver.resolve() already returns Result (it wraps its
             // body in runCatching), so no outer runCatching here — that
             // would double-wrap into Result<Result<…>> and the fold
@@ -2125,6 +2171,12 @@ class FulgurisBrowserHost(
             state.clearVsResolving()
             result.fold(
                 onSuccess = { resolved ->
+                    NeoLog.i(
+                        LogTags.BROWSER,
+                        "VS resolve ok: host=${NeoLog.hostOf(stream.url)} " +
+                            "kind=${resolved.transferKind} segments=${resolved.segments.size} " +
+                            "audioSegments=${resolved.audioSegments.size}",
+                    )
                     state.closeVsPicker()
                     when (resolved.transferKind) {
                         VsTransferKind.DIRECT -> {

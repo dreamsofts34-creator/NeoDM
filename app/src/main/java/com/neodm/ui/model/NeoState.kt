@@ -70,6 +70,16 @@ data class Download(
      * [NeoState.updateDownloads]); the download itself is unaffected.
      */
     val incognito: Boolean = false,
+    /**
+     * Spec 025 G2 (§26, Lane G2): the live per-part progress
+     * (part index → 0f..1f), 1DM's `DownloadInfo.percents` — the
+     * Downloads row's segment bar reads these when non-empty, so the
+     * number of boxes IS the actual connection count and the boxes
+     * fill in parallel. Empty = no live worker (paused / done /
+     * waiting rows, playlist progress) — the row then shows the
+     * aggregate 8-segment look instead; never fabricated.
+     */
+    val perPartPercents: Map<Int, Float> = emptyMap(),
 )
 
 /**

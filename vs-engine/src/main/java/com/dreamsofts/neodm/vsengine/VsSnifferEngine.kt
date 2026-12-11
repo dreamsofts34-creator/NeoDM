@@ -40,11 +40,34 @@ import java.util.Locale
  * SuperX (GPL-3.0) was used as BEHAVIOUR REFERENCE ONLY for this module
  * (verify-once-per-URL, master playlist wins over a direct file). No SuperX
  * code was copied — see `proof-vs-engine.md`.
+ *
+ * Lane G1 (2026-12-11): the playlist fetch ([fetchText]) follows the
+ * probe client's redirects itself and falls back to an in-page fetch
+ * ([VsPageFetcher]) — see [VsFetchResult]/[VsPageFetcher]. The probe
+ * client is built with `followRedirects(false)` on purpose (the
+ * download engine implements its own redirect loop), but this module
+ * never had one: any 3xx answer collapsed to `null` and the resolver
+ * reported the generic "Unable to fetch HLS playlist" for every
+ * redirecting variant playlist on the owner's phone (build 11).
  */
 class VsSnifferEngine(
     private val okHttpClient: OkHttpClient,
     private val blocklist: VsBlocklist = VsBlocklist.ALLOW_ALL,
     private val cookieProvider: VsCookieProvider = VsCookieProvider.NONE,
+    /**
+     * Optional in-page fallback fetch. When the direct OkHttp fetch fails,
+     * the playlist is re-fetched through the page itself
+     * (`fetch(url, {credentials:'include'})` via the JS bridge), which
+     * runs with the page's full session — the WebView's cookies
+     * (including HttpOnly), the page Referer, the page UA. This is the
+     * 1DM model: 1DM's JS layer reports the m3u8 URL *with the body
+     * already read in-page* (`handleM3u8Url(..., body, ...)` →
+     * `setM3u8(body, mime)`, 1dm-parity.md §3.1) instead of re-fetching
+     * it from native code with a bare client. Defaults to
+     * [VsPageFetcher.NONE] (no in-page fetch) — the module stays
+     * JVM-testable and Android-free.
+     */
+    private val pageFetcher: VsPageFetcher = VsPageFetcher.NONE,
 ) {
 
     enum class SniffConfidence {
@@ -402,7 +425,7 @@ class VsSnifferEngine(
         return null
     }
 
-    private fun parseHlsPlaylist(
+    private suspend fun parseHlsPlaylist(
         playlistUrl: String,
         title: String,
         pageUrl: String,
@@ -412,8 +435,13 @@ class VsSnifferEngine(
         extraHeaders: Map<String, String>,
         thumbnailUrl: String?,
     ): List<VsStream> {
-        val body = fetchText(playlistUrl, referer, userAgent, cookie, extraHeaders) ?: return emptyList()
+        val fetched = fetchText(playlistUrl, referer, userAgent, cookie, extraHeaders)
+        val body = (fetched as? VsFetchResult.Ok)?.body ?: return emptyList()
         if (!body.contains("#EXTM3U")) return emptyList()
+        // Relative variant/audio URLs resolve against the FINAL URL
+        // (after redirects), not the requested one — Lane G1: a
+        // redirecting variant's segments live on the edge host.
+        val playlistBaseUrl = fetched.finalUrl
 
         val hasDrm = body.contains("SAMPLE-AES", ignoreCase = true) ||
             body.contains("com.widevine", ignoreCase = true) ||
@@ -428,7 +456,7 @@ class VsSnifferEngine(
         for (line in lines) {
             if (line.startsWith("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO", ignoreCase = true)) {
                 val uriAttr = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1) ?: continue
-                val resolvedAudio = resolveUrl(playlistUrl, uriAttr)
+                val resolvedAudio = resolveUrl(playlistBaseUrl, uriAttr)
                 val groupId = Regex("""GROUP-ID="([^"]+)"""").find(line)?.groupValues?.get(1)
                 val isDefault = line.contains("DEFAULT=YES", ignoreCase = true)
                 if (groupId != null) {
@@ -452,7 +480,7 @@ class VsSnifferEngine(
                     val attrs = line.removePrefix("#EXT-X-STREAM-INF:")
                     val nextUrlLine = lines.drop(i + 1).firstOrNull { !it.startsWith("#") }
                     if (nextUrlLine != null) {
-                        val variantUrl = resolveUrl(playlistUrl, nextUrlLine)
+                        val variantUrl = resolveUrl(playlistBaseUrl, nextUrlLine)
                         val resolution = Regex("""RESOLUTION=(\d+x\d+)""").find(attrs)?.groupValues?.get(1).orEmpty()
                         val bandwidth = Regex("""BANDWIDTH=(\d+)""").find(attrs)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
                         val audioGroupId = Regex("""AUDIO="([^"]+)"""").find(attrs)?.groupValues?.get(1)
@@ -484,6 +512,7 @@ class VsSnifferEngine(
 
             if (variants.isNotEmpty()) {
                 val sampleMedia = fetchText(variants.first().url, referer, userAgent, cookie, extraHeaders)
+                    .let { it as? VsFetchResult.Ok }?.body
                 val durationSec = sampleMedia?.let { computeHlsDurationSeconds(it) } ?: -1L
                 return variants
                     .distinctBy { it.url }
@@ -503,9 +532,9 @@ class VsSnifferEngine(
         val durationSec = computeHlsDurationSeconds(body)
         return listOf(
             VsStream(
-                url = playlistUrl,
+                url = playlistBaseUrl,
                 title = title,
-                qualityLabel = guessQualityFromUrl(playlistUrl) ?: "HLS",
+                qualityLabel = guessQualityFromUrl(playlistBaseUrl) ?: "HLS",
                 format = VsFormat.HLS,
                 fileSizeBytes = -1L,
                 durationSec = durationSec,
@@ -528,7 +557,7 @@ class VsSnifferEngine(
      * unresolvable entry; the parser below resolves video representations
      * (with heights/bandwidths) and the companion audio representation.
      */
-    private fun parseDashManifest(
+    private suspend fun parseDashManifest(
         mpdUrl: String,
         title: String,
         pageUrl: String,
@@ -538,10 +567,12 @@ class VsSnifferEngine(
         extraHeaders: Map<String, String>,
         thumbnailUrl: String?,
     ): List<VsStream> {
-        val body = fetchText(mpdUrl, referer, userAgent, cookie, extraHeaders) ?: return emptyList()
+        val fetched = fetchText(mpdUrl, referer, userAgent, cookie, extraHeaders)
+        val body = (fetched as? VsFetchResult.Ok)?.body ?: return emptyList()
         if (!body.contains("<MPD", ignoreCase = true)) return emptyList()
         return VsDashParser.parseManifestText(
-            mpdUrl = mpdUrl,
+            // Relative BaseURLs resolve against the FINAL URL (Lane G1).
+            mpdUrl = fetched.finalUrl,
             manifestText = body,
             title = title,
             pageUrl = pageUrl,
@@ -578,21 +609,132 @@ class VsSnifferEngine(
         return builder.build()
     }
 
-    /** Fetches a playlist/manifest body (max 2 MB). Visible for [VsResolver]. */
-    fun fetchText(
+    /**
+     * Fetches a playlist/manifest body (max 2 MB). Visible for [VsResolver].
+     *
+     * Lane G1 (build-11 phone verdict): two defects lived here.
+     *
+     * 1. REDIRECTS WERE NEVER FOLLOWED. The probe client is built with
+     *    `followRedirects(false)` / `followSslRedirects(false)` — by
+     *    design, with the comment that "the probe and the worker
+     *    implement their own redirect loop" — but this function had no
+     *    loop: any 3xx answer returned `null` and the resolver reported
+     *    the generic "Unable to fetch HLS playlist". Detection still
+     *    worked (the master playlist the page itself requested returns
+     *    200), but every resolve failed because the variant media
+     *    playlist URL 302-redirects to a signed edge URL — the exact
+     *    7/7 failure pattern on the owner's phone. The loop below
+     *    follows 301/302/303/307/308 (max [MAX_FETCH_REDIRECT_HOPS]
+     *    hops, relative `Location` resolved against the current URL),
+     *    sends the previous URL as Referer on each hop, and strips
+     *    Cookie + Authorization when the hop changes host or downgrades
+     *    https → http (the download worker's rule, same as browsers).
+     *
+     * 2. A FAILURE HAD NO REASON. The old `String?` return collapsed
+     *    every failure (403, redirect, timeout, DNS) into `null`.
+     *    This now returns [VsFetchResult] so the resolver can report
+     *    the status / exception + host in the error message.
+     *
+     * Fallback: when the direct fetch fails, the playlist is re-fetched
+     * through the page itself ([pageFetcher] — the 1DM model, see
+     * [VsPageFetcher]), which runs with the page's full session. The
+     * returned [VsFetchResult.Ok.finalUrl] is the URL the body was
+     * actually fetched from — relative segment URLs resolve against
+     * it, not the requested URL (a redirecting variant's segments
+     * live on the edge host, not the master host).
+     */
+    suspend fun fetchText(
         url: String,
         referer: String,
         userAgent: String,
         cookie: String,
         extraHeaders: Map<String, String>,
-    ): String? {
+    ): VsFetchResult {
+        val direct = fetchTextDirect(url, referer, userAgent, cookie, extraHeaders)
+        if (direct is VsFetchResult.Ok) return direct
+        // In-page fallback only (never first): the page's own fetch
+        // follows redirects itself and carries the full session.
+        val viaPage = runCatching { pageFetcher.fetchText(url) }.getOrNull()
+        if (!viaPage.isNullOrBlank()) {
+            return VsFetchResult.Ok(viaPage.take(MAX_FETCH_TEXT_CHARS), url)
+        }
+        return direct
+    }
+
+    private fun fetchTextDirect(
+        url: String,
+        referer: String,
+        userAgent: String,
+        cookie: String,
+        extraHeaders: Map<String, String>,
+    ): VsFetchResult {
+        var currentUrl = url
+        var currentReferer = referer
+        var currentCookie = cookie
+        var currentExtraHeaders = extraHeaders
+        var hops = 0
+        while (true) {
+            when (val once = fetchTextOnce(currentUrl, currentReferer, userAgent, currentCookie, currentExtraHeaders)) {
+                is FetchOnceResult.Body -> return VsFetchResult.Ok(once.body, currentUrl)
+                is FetchOnceResult.Error -> return once.result
+                is FetchOnceResult.Redirect -> {
+                    if (hops >= MAX_FETCH_REDIRECT_HOPS) {
+                        return VsFetchResult.Failed(
+                            IllegalStateException("redirect loop after $MAX_FETCH_REDIRECT_HOPS hops"),
+                        )
+                    }
+                    val nextUrl = resolveUrl(currentUrl, once.location)
+                    val nextHost = runCatching { URI(nextUrl).host?.lowercase(Locale.ROOT) }.getOrNull()
+                    val currentHost = runCatching { URI(currentUrl).host?.lowercase(Locale.ROOT) }.getOrNull()
+                    val downgrade = runCatching {
+                        URI(nextUrl).scheme.equals("http", ignoreCase = true) &&
+                            URI(currentUrl).scheme.equals("https", ignoreCase = true)
+                    }.getOrDefault(false)
+                    if (nextHost != currentHost || downgrade) {
+                        // Cross-host (or downgrade) hop: never leak the
+                        // session to the new host — same rule as the
+                        // download worker and browsers.
+                        currentCookie = ""
+                        currentExtraHeaders = currentExtraHeaders.filterKeys {
+                            !it.equals("Authorization", ignoreCase = true)
+                        }
+                    }
+                    currentReferer = currentUrl
+                    currentUrl = nextUrl
+                    hops++
+                }
+            }
+        }
+    }
+
+    /** One hop of the redirect loop (no redirect handling here). */
+    private fun fetchTextOnce(
+        url: String,
+        referer: String,
+        userAgent: String,
+        cookie: String,
+        extraHeaders: Map<String, String>,
+    ): FetchOnceResult {
         return runCatching {
             val req = buildOkHttpRequest(url, referer, userAgent, cookie, extraHeaders)
             okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                resp.body?.string()?.take(2_000_000)
+                when {
+                    resp.isSuccessful -> FetchOnceResult.Body(
+                        resp.body?.string()?.take(MAX_FETCH_TEXT_CHARS).orEmpty(),
+                    )
+                    resp.code in REDIRECT_STATUS_CODES &&
+                        !resp.header("Location").isNullOrBlank() ->
+                        FetchOnceResult.Redirect(resp.header("Location")!!)
+                    else -> FetchOnceResult.Error(VsFetchResult.Http(resp.code))
+                }
             }
-        }.getOrNull()
+        }.getOrElse { FetchOnceResult.Error(VsFetchResult.Failed(it)) }
+    }
+
+    private sealed interface FetchOnceResult {
+        data class Body(val body: String) : FetchOnceResult
+        data class Redirect(val location: String) : FetchOnceResult
+        data class Error(val result: VsFetchResult) : FetchOnceResult
     }
 
     private fun buildExtraHeaders(rawHeaders: Map<String, String>): Map<String, String> {
@@ -677,6 +819,12 @@ class VsSnifferEngine(
     }
 
     companion object {
+        /** Max playlist/manifest body kept in memory (was a bare 2_000_000 literal). */
+        const val MAX_FETCH_TEXT_CHARS: Int = 2_000_000
+        /** Max redirects followed per fetch (the download worker allows 20; playlists are short). */
+        const val MAX_FETCH_REDIRECT_HOPS: Int = 10
+        private val REDIRECT_STATUS_CODES: Set<Int> = setOf(301, 302, 303, 307, 308)
+
         private val VIDEO_EXTENSIONS = listOf(
             ".mp4", ".m4v", ".webm", ".mkv", ".mov", ".3gp", ".flv", ".avi", ".ogv", ".m3u8", ".m3u", ".mpd",
         )

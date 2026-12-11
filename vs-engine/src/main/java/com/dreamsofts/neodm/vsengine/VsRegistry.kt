@@ -122,8 +122,21 @@ class VsRegistry(
      * Feeds one DOM/JS-bridge report into the sniffer (dynamically injected
      * `<video>`/`<source>`, inline player configs, fetch/XHR responses).
      * Same dedup and grouping as [onRequest].
+     *
+     * Lane G1: the bridge used to call this without the page URL or the
+     * tab UA, so DOM-detected streams were probed with NO Referer and
+     * OkHttp's default `User-Agent: okhttp/4.x` — a 403 on any
+     * referer/UA-gated host. The host now passes the tab URL + tab UA.
+     * Both default to "" so existing callers/tests keep compiling.
      */
-    suspend fun onDomMedia(url: String, title: String, poster: String?, formatHint: String) {
+    suspend fun onDomMedia(
+        url: String,
+        title: String,
+        poster: String?,
+        formatHint: String,
+        pageUrl: String = "",
+        userAgent: String = "",
+    ) {
         val hint = when (formatHint.uppercase()) {
             "HLS" -> VsFormat.HLS
             "DASH" -> VsFormat.DASH
@@ -152,8 +165,8 @@ class VsRegistry(
                 val streams = sniffer.probeUrl(
                     url = url,
                     pageTitle = title,
-                    pageUrl = "",
-                    userAgent = "",
+                    pageUrl = pageUrl,
+                    userAgent = userAgent,
                     thumbnailUrl = poster,
                     isHighConfidence = confidence == VsSnifferEngine.SniffConfidence.HIGH_CONFIDENCE,
                     knownFormatHint = hint,

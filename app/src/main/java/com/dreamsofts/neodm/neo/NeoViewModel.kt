@@ -515,6 +515,10 @@ private fun DownloadSummary.toUiDownload(): Download {
         // Spec 022 (S-4 / A-02): the incognito bit rides to the row so
         // the list can hide it once no incognito tab is open.
         incognito = incognito,
+        // Spec 025 G2 (§26, Lane G2): the live per-part percents ride
+        // to the row so the segment bar shows the actual parts
+        // filling in parallel instead of the aggregate look.
+        perPartPercents = perPartPercents,
         // Spec 025 Batch G1 (UX-14): the row's URL (copy / redownload
         // / refresh actions).
         url = url,

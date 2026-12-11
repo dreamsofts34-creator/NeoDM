@@ -906,6 +906,107 @@ class RetryHarnessTest {
         assertNoByteReadTwice(factory.reads, totalBytes)
     }
 
+    /**
+     * Lane G2 (build 12): on a Range-supporting host, 8 connections
+     * dispatch 8 workers on 8 ranges AND the live progress carries
+     * one percent per part — the Downloads row's segment bar reads
+     * these, so parallel fill is visible. The parallel path itself
+     * was already correct (Lane B proved 8 workers run); this test
+     * pins the engine half of the visualization contract: the
+     * per-part percents reach the progress events with one entry per
+     * live part, mid-flight.
+     */
+    @Test
+    fun `parallel download on a Range host emits one percent per part in progress events`() = runBlocking {
+        val totalBytes = 8L * 1024 * 1024
+        lateinit var factory: ScriptedCallFactory
+        factory = ScriptedCallFactory(totalBytes) { request, call, _ ->
+            factory.serve(request, call, slowMsPerChunk = 15)
+        }
+        start(
+            probeClientOverride = FakeProbeClient(probeResult(totalBytes)),
+            downloadClientOverride = factory,
+        )
+        val id = k().engine.enqueue(
+            EnqueueRequest("http://127.0.0.1/old/file.bin", requestedConnections = 8),
+        )
+        val (collected, collectJob) = collectEvents(id)
+        awaitStatus(id, DownloadStatus.COMPLETED)
+        collectJob.cancel()
+        val row = k().repository.get(id)!!
+        assertEquals(FakeHarness.deterministicSha256(totalBytes, 1), row.actualHash)
+        // 8 workers, 8 ranges: one Range start per MiB boundary.
+        val starts = factory.requests
+            .mapNotNull { it.range?.removePrefix("bytes=")?.substringBefore('-')?.trim()?.toLongOrNull() }
+            .toSet()
+        assertEquals(
+            "8 parallel workers ask for 8 distinct ranges, starts=$starts",
+            (0L until 8L).map { it * 1024 * 1024 }.toSet(), starts,
+        )
+        // A mid-flight snapshot carries all 8 parts, at least two of
+        // them part-filled — the bar can show 8 boxes filling
+        // together, not one box after another.
+        val progresses = collected.filterIsInstance<DownloadEvent.Progress>()
+        assertTrue("progress events were emitted", progresses.isNotEmpty())
+        val midFlight = progresses.firstOrNull { snapshot ->
+            snapshot.perPartPercents.size == 8 &&
+                snapshot.perPartPercents.keys == (0 until 8).toSet() &&
+                snapshot.perPartPercents.values.count { it > 0f && it < 1f } >= 2
+        }
+        assertNotNull(
+            "some progress snapshot carries 8 parts with ≥2 part-filled, got=${
+                progresses.map { it.perPartPercents }
+            }",
+            midFlight,
+        )
+        assertNoByteReadTwice(factory.reads, totalBytes)
+    }
+
+    /**
+     * Lane G2 (build 12): on a host that ignores Range, the engine
+     * streams the whole file once (the phone-log case, build 11 id=1
+     * — correct by design, unchanged) AND the single stream now
+     * reports its one part, so the row shows exactly one filling box
+     * instead of the aggregate 8-segment look.
+     */
+    @Test
+    fun `single-stream download on a NO_RANGE host reports its one part in progress events`() = runBlocking {
+        val totalBytes = 2L * 1024 * 1024
+        lateinit var factory: ScriptedCallFactory
+        factory = ScriptedCallFactory(totalBytes) { request, call, _ ->
+            factory.serve(request, call, slowMsPerChunk = 5)
+        }
+        start(
+            probeClientOverride = FakeProbeClient(probeResult(totalBytes).copy(rangeSupported = false)),
+            downloadClientOverride = factory,
+        )
+        val id = k().engine.enqueue(
+            EnqueueRequest("http://127.0.0.1/old/file.bin", requestedConnections = 8),
+        )
+        val (collected, collectJob) = collectEvents(id)
+        awaitStatus(id, DownloadStatus.COMPLETED)
+        collectJob.cancel()
+        val row = k().repository.get(id)!!
+        assertEquals(FakeHarness.deterministicSha256(totalBytes, 1), row.actualHash)
+        // Exactly one request, un-ranged: the host ignores Range, so
+        // the engine streams the whole file once.
+        assertEquals("a NO_RANGE host is fetched exactly once", 1, factory.requests.size)
+        assertTrue("the single request carries no Range header", factory.requests.all { it.range == null })
+        // The single stream reports its one part: exactly one entry
+        // (key 0), and the final emit is {0: 1f}.
+        val progresses = collected.filterIsInstance<DownloadEvent.Progress>()
+        assertTrue("progress events were emitted", progresses.isNotEmpty())
+        assertTrue(
+            "some progress event reports exactly one part, got=${progresses.map { it.perPartPercents }}",
+            progresses.any { it.perPartPercents.size == 1 && (it.perPartPercents[0] ?: -1f) in 0f..1f },
+        )
+        assertTrue(
+            "the final progress event reports the one part complete",
+            progresses.any { it.perPartPercents == mapOf(0 to 1f) },
+        )
+        assertNoByteReadTwice(factory.reads, totalBytes)
+    }
+
     @Test
     fun `a later stall after bytes flowed starts a new ladder episode`() = runBlocking {
         // The reuse rule must not swallow a genuinely new stall: the

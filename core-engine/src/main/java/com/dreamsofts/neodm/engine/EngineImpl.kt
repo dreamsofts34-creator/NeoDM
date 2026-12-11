@@ -7847,6 +7847,22 @@ class EngineImpl(
      * 8 KiB chunks; checkpoints happen on tier cadence (or every 4 MiB),
      * fsync-before-commit, never per buffer write.
      */
+    /**
+     * Spec 025 G2 (§26, Lane G2): the single-stream path's one part
+     * (1DM's `DownloadInfo.percents` with a single entry). A parallel
+     * download's parts come from the supervisor's segment table
+     * ([DownloadProgress.perPartPercents]); a single stream has
+     * exactly one part — segment 0, the whole file — so the Downloads
+     * row shows one filling box instead of the aggregate 8-segment
+     * look, and single-stream vs parallel is visible at a glance.
+     * Unknown total → empty (never a fabricated percent); the UI
+     * then keeps the aggregate fallback.
+     */
+    private fun singleStreamPercents(downloaded: Long, totalBytes: Long?): Map<Int, Float> {
+        if (totalBytes == null || totalBytes <= 0) return emptyMap()
+        return mapOf(0 to (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+    }
+
     private suspend fun downloadAttempt(
         row: DownloadEntity,
         offset: Long,
@@ -8290,7 +8306,13 @@ class EngineImpl(
                         if (now - progressAtMs >= deviceProfile.progressTickIntervalMs) {
                             val elapsed = (now - progressAtMs).coerceAtLeast(1)
                             val bps = (downloaded - progressBytes) * 1_000 / elapsed
-                            emit(id, DownloadEvent.Progress(downloaded, row.totalBytes, bps))
+                            emit(
+                                id,
+                                DownloadEvent.Progress(
+                                    downloaded, row.totalBytes, bps,
+                                    perPartPercents = singleStreamPercents(downloaded, row.totalBytes),
+                                ),
+                            )
                             progressBytes = downloaded
                             progressAtMs = now
                         }
@@ -8345,7 +8367,13 @@ class EngineImpl(
                         AttemptOutcome.Retryable("CHECKPOINT_FAILED", null, null)
                     }
                 }
-                emit(id, DownloadEvent.Progress(downloaded, row.totalBytes, 0))
+                emit(
+                    id,
+                    DownloadEvent.Progress(
+                        downloaded, row.totalBytes, 0,
+                        perPartPercents = singleStreamPercents(downloaded, row.totalBytes),
+                    ),
+                )
                 return AttemptOutcome.Downloaded(downloaded)
             }
         } finally {

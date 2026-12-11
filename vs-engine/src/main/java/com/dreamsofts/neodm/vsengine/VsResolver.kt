@@ -2,6 +2,7 @@ package com.dreamsofts.neodm.vsengine
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.URI
 
 /**
  * Resolves a picked [VsStream] into a [VsResolvedDownload] — the request
@@ -54,11 +55,36 @@ class VsResolver(
         )
     }
 
+    /**
+     * Lane G1: fetches one playlist/manifest and turns a failure into an
+     * error that names the underlying reason — the build-11 phone log
+     * only ever had the generic "Unable to fetch HLS playlist", which
+     * cannot distinguish a 403 from a redirect from a timeout. The
+     * message carries the HTTP status / transport exception + the host
+     * only, never the full URL (a playlist URL can carry a session
+     * token in its query).
+     */
+    private suspend fun fetchPlaylist(url: String, stream: VsStream, label: String): VsFetchResult.Ok {
+        return when (val result = sniffer.fetchText(url, stream.referer, stream.userAgent, stream.cookie, stream.extraHeaders)) {
+            is VsFetchResult.Ok -> result
+            is VsFetchResult.Http -> error("$label (HTTP ${result.status}, ${hostOf(url)})")
+            is VsFetchResult.Failed -> {
+                val cause = result.error
+                val detail = cause.message?.takeIf { it.isNotBlank() } ?: cause.javaClass.simpleName
+                error("$label (${cause.javaClass.simpleName}: $detail, ${hostOf(url)})")
+            }
+        }
+    }
+
+    /** Host only — never the path or query (a playlist URL can carry a session token). */
+    private fun hostOf(url: String): String =
+        runCatching { URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: "unknown host"
+
     // ---- HLS ----------------------------------------------------------------
 
     private suspend fun resolveHls(stream: VsStream): VsResolvedDownload {
-        val masterBody = sniffer.fetchText(stream.url, stream.referer, stream.userAgent, stream.cookie, stream.extraHeaders)
-            ?: error("Unable to fetch HLS playlist")
+        val master = fetchPlaylist(stream.url, stream, "Unable to fetch HLS playlist")
+        val masterBody = master.body
         if (masterBody.contains("SAMPLE-AES", ignoreCase = true) ||
             masterBody.contains("com.widevine", ignoreCase = true) ||
             masterBody.contains("com.apple.streamingkeydelivery", ignoreCase = true)
@@ -66,20 +92,25 @@ class VsResolver(
             error("DRM-protected HLS stream cannot be downloaded")
         }
         val (mediaUrl, audioUrl) = if (masterBody.contains("#EXT-X-STREAM-INF")) {
-            pickBestHlsVariant(stream.url, masterBody, stream.audioUrl)
+            // Relative variant URLs resolve against the FINAL master URL
+            // (Lane G1 — a redirecting master lives on another host).
+            pickBestHlsVariant(master.finalUrl, masterBody, stream.audioUrl)
         } else {
-            Pair(stream.url, stream.audioUrl)
+            Pair(master.finalUrl, stream.audioUrl)
         }
-        val mediaText = sniffer.fetchText(mediaUrl, stream.referer, stream.userAgent, stream.cookie, stream.extraHeaders)
-            ?: error("Unable to fetch HLS media playlist")
-        val videoTrack = parseHlsMediaPlaylist(mediaUrl, mediaText)
+        // The master body already IS the media playlist when the picked
+        // variant is the final master URL (single media playlist, or a
+        // redirect that landed on it) — do not fetch it twice.
+        val media = if (mediaUrl == master.finalUrl) master else fetchPlaylist(mediaUrl, stream, "Unable to fetch HLS media playlist")
+        val videoTrack = parseHlsMediaPlaylist(media.finalUrl, media.body)
         if (videoTrack.segments.isEmpty()) error("No downloadable segments found in HLS playlist")
         val audioTrack = audioUrl?.let { url ->
             runCatching {
                 sniffer.fetchText(url, stream.referer, stream.userAgent, stream.cookie, stream.extraHeaders)
-            }.getOrNull()?.takeIf { it.contains("#EXTM3U") }?.let { text ->
-                runCatching { parseHlsMediaPlaylist(url, text) }.getOrNull()
-            }
+            }.getOrNull()
+                ?.let { it as? VsFetchResult.Ok }
+                ?.takeIf { it.body.contains("#EXTM3U") }
+                ?.let { ok -> runCatching { parseHlsMediaPlaylist(ok.finalUrl, ok.body) }.getOrNull() }
         }
         val durationSec = videoTrack.segments.sumOf { (it.durationMs ?: 0L) } / 1000L
         return VsResolvedDownload(
@@ -254,9 +285,9 @@ class VsResolver(
     // ---- DASH ---------------------------------------------------------------
 
     private suspend fun resolveDash(stream: VsStream): VsResolvedDownload {
-        val body = sniffer.fetchText(stream.url, stream.referer, stream.userAgent, stream.cookie, stream.extraHeaders)
-            ?: error("Unable to fetch DASH manifest")
-        val manifest = VsDashParser.parseManifest(stream.url, body)
+        val fetched = fetchPlaylist(stream.url, stream, "Unable to fetch DASH manifest")
+        // Relative BaseURLs resolve against the FINAL manifest URL (Lane G1).
+        val manifest = VsDashParser.parseManifest(fetched.finalUrl, fetched.body)
             ?: error("Unable to parse DASH manifest")
         if (manifest.isDrmProtected) error("DRM-protected streams cannot be downloaded.")
         val picked = manifest.variants.firstOrNull {

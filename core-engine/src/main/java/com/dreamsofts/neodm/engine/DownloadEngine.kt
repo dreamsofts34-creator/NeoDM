@@ -438,9 +438,11 @@ sealed interface DownloadEvent {
         /**
          * Spec 025 G2 (§26): per-part percents (part index → 0f..1f),
          * 1DM's `DownloadInfo.percents`. The UI's 8-segment bar reads
-         * these; empty = unknown (single-stream emitters, playlist
-         * progress). Parts with an unknown length are omitted, never
-         * fabricated — see [PartPercents].
+         * these; empty = unknown (playlist progress, or a stream with
+         * no known total). A single stream reports its one part
+         * (index 0) — Lane G2 — so the row shows one filling box
+         * instead of the aggregate look. Parts with an unknown length
+         * are omitted, never fabricated — see [PartPercents].
          */
         val perPartPercents: Map<Int, Float> = emptyMap(),
     ) : DownloadEvent
