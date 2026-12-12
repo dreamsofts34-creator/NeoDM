@@ -1,10 +1,12 @@
 package com.dreamsofts.neodm.vsengine
 
+import java.io.IOException
+import java.net.URI
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.net.URI
 import java.util.Locale
 
 /**
@@ -993,6 +995,9 @@ class VsSnifferEngine(
      *    This now returns [VsFetchResult] so the resolver can report
      *    the status / exception + host in the error message.
      *
+     * B22: a direct fetch that dies on a transient IOException gets
+     * exactly one retry (see fetchTextDirect) before the fallback.
+     *
      * Fallback: when the direct fetch fails, the playlist is re-fetched
      * through the page itself ([pageFetcher] — the 1DM model, see
      * [VsPageFetcher]), which runs with the page's full session. The
@@ -1066,7 +1071,7 @@ class VsSnifferEngine(
         is VsFetchResult.Failed -> "failed-${result.error.javaClass.simpleName}"
     }
 
-    private fun fetchTextDirect(
+    private suspend fun fetchTextDirect(
         url: String,
         referer: String,
         userAgent: String,
@@ -1091,6 +1096,25 @@ class VsSnifferEngine(
             val retry = fetchWithRedirects(url, "", userAgent, "", extraHeaders)
             if (retry is VsFetchResult.Ok) return retry
             return first
+        }
+        // B22: one bounded retry on a transient transport failure.
+        // Phone log 2026-12-12 08:19:44-45: two probe fetches died
+        // with failed-IOException on cellular, then the same host
+        // answered a second later — a probe IOException means the
+        // video is not listed that round, so detection looked
+        // flaky. An IOException (reset, timeout, handshake abort)
+        // is not an answer; a fresh attempt usually lands. HTTP
+        // statuses are answers and never retry here (the 403
+        // strip-retry above is the one status exception), and a
+        // non-IOException failure (redirect loop, malformed URL)
+        // would fail identically. The retry runs BEFORE the
+        // in-page fallback in fetchText, carries the same session,
+        // and is bounded to exactly one extra attempt after a
+        // short delay so probe latency stays sane.
+        if (first is VsFetchResult.Failed && first.error is IOException) {
+            diagnostics.log("VS fetch host=${vsHostOf(url)} retry=transient-io")
+            delay(FETCH_RETRY_DELAY_MS)
+            return fetchWithRedirects(url, referer, userAgent, cookie, extraHeaders)
         }
         return first
     }
@@ -1290,6 +1314,13 @@ class VsSnifferEngine(
         const val MAX_FETCH_TEXT_CHARS: Int = 2_000_000
         /** Max redirects followed per fetch (the download worker allows 20; playlists are short). */
         const val MAX_FETCH_REDIRECT_HOPS: Int = 10
+        /**
+         * B22: pause before the one transient-IOException retry in
+         * fetchTextDirect. Short on purpose — probes fire per
+         * observed request and a long backoff would stall
+         * detection; long enough for a cellular radio to settle.
+         */
+        const val FETCH_RETRY_DELAY_MS: Long = 300L
         private val REDIRECT_STATUS_CODES: Set<Int> = setOf(301, 302, 303, 307, 308)
 
         private val VIDEO_EXTENSIONS = listOf(

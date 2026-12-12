@@ -37,10 +37,10 @@ import org.junit.Test
  * as final:
  *
  * - P0-ENG-4: the start-gate preflight (`runWorker`) and the playlist
- *   enqueue preflight failed the row terminally with OUT_OF_SPACE,
- *   and resume() is a no-op on FAILED rows — the download was
- *   unrecoverable in-app, all durable bytes lost. Both gates now
- *   pause (resumable) instead.
+ *   enqueue preflight failed the row terminally with OUT_OF_SPACE
+ *   instead of pausing — the download lost its auto-resume path
+ *   and its durable-byte head start. Both gates now pause
+ *   (resumable) instead.
  * - P1-ENG-8: the playlist run-time floor was a fixed 512 MiB even
  *   for a 5 MB clip. The floor now scales to the estimate when one
  *   exists (average DONE segment size × segment count), and the
@@ -450,10 +450,9 @@ class SpaceGateTest {
         assertEquals(DownloadStatus.FAILED, still.status)
         assertEquals("OUT_OF_SPACE", still.errorReason)
         assertEquals(2 * MiB, still.downloadedBytes)
-        // A manual resume is a no-op on a terminal row too.
-        k().engine.resume(id)
-        delay(500)
-        assertEquals(DownloadStatus.FAILED, k().repository.get(id)!!.status)
+        // B21: a MANUAL resume does retry a FAILED row (same row,
+        // durable state reused — FailedRowRetryTest); only the
+        // automatic path must leave it alone, proven above.
     }
 
     @Test

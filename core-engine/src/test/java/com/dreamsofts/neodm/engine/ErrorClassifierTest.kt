@@ -2,7 +2,12 @@ package com.dreamsofts.neodm.engine
 
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.security.cert.CertificateException
+import java.security.cert.CertPathValidatorException
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLProtocolException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -43,11 +48,62 @@ class ErrorClassifierTest {
     }
 
     @Test
-    fun `exceptions - timeouts and io retry, tls never retries`() {
+    fun `exceptions - timeouts and io retry, non-io never retries`() {
         assertEquals(FailureClass.RETRYABLE, ErrorClassifier.classifyException(SocketTimeoutException()))
         assertEquals(FailureClass.RETRYABLE, ErrorClassifier.classifyException(IOException("reset by peer")))
-        assertEquals(FailureClass.NEVER_RETRY, ErrorClassifier.classifyException(SSLException("bad cert")))
         assertEquals(FailureClass.NEVER_RETRY, ErrorClassifier.classifyException(IllegalStateException("bug")))
+    }
+
+    @Test
+    fun `tls certificate and hostname failures never retry`() {
+        assertEquals(
+            FailureClass.NEVER_RETRY,
+            ErrorClassifier.classifyException(
+                SSLPeerUnverifiedException("Hostname cdn.example.com not verified"),
+            ),
+        )
+        assertEquals(
+            FailureClass.NEVER_RETRY,
+            ErrorClassifier.classifyException(
+                SSLHandshakeException("certificate rejected").apply {
+                    initCause(CertificateException("self-signed certificate"))
+                },
+            ),
+        )
+        // Android/Conscrypt may wrap the validator failure below one
+        // or more intermediate causes; the whole chain is inspected.
+        assertEquals(
+            FailureClass.NEVER_RETRY,
+            ErrorClassifier.classifyException(
+                SSLHandshakeException("handshake failed").apply {
+                    initCause(
+                        IOException(
+                            "validation failed",
+                            CertPathValidatorException("Trust anchor for certification path not found"),
+                        ),
+                    )
+                },
+            ),
+        )
+    }
+
+    @Test
+    fun `transient tls transport failures retry with the TLS_ERROR reason`() {
+        val failures = listOf(
+            SSLHandshakeException("Connection closed by peer").apply {
+                initCause(IOException("Connection reset by peer"))
+            },
+            SSLException("Read error: I/O error during system call, Connection reset by peer"),
+            SSLProtocolException("protocol error"),
+        )
+        for (failure in failures) {
+            assertEquals(
+                "$failure must retry on a fresh connection",
+                FailureClass.RETRYABLE,
+                ErrorClassifier.classifyException(failure),
+            )
+            assertEquals("TLS_ERROR", ErrorClassifier.reasonForException(failure))
+        }
     }
 
     @Test

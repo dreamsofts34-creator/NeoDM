@@ -139,6 +139,69 @@ object DownloadHandoff {
     }
 
     /**
+     * B22: how long a suppression toast for one URL stays "recent".
+     * The WebView `DownloadListener` callback carries no user-gesture
+     * signal, so a deliberate tap and a listener re-fire (page reload,
+     * a page script re-triggering the download) arrive looking
+     * identical. The cooldown is the discriminator that does exist:
+     * re-fires arrive in a burst right after the hand-off the user
+     * already saw, while a fresh tap comes later. One toast per URL
+     * per cooldown window; bursts stay quiet.
+     */
+    const val SUPPRESSION_TOAST_COOLDOWN_MS: Long = 15_000L
+
+    /**
+     * B22: the user feedback for a suppressed hand-off, or null to
+     * stay silent. Before this, every suppression branch only logged
+     * — a tap on a video already in Downloads appeared to do
+     * absolutely nothing (owner symptom 2026-12-12: "fetch krta hai
+     * lekin download ni").
+     *
+     * - [HandoffSuppression.RestoredTabReload] and
+     *   [HandoffSuppression.None] never toast: a restore reload is
+     *   not a user action (toasting it would ambush the home screen
+     *   on launch, the S15 bug in toast form), and None is not a
+     *   suppression at all.
+     * - [HandoffSuppression.AlreadyDownloaded] toasts
+     *   "Already downloaded".
+     * - [HandoffSuppression.AlreadyRunning] toasts
+     *   "Already in downloads" — except when the only matching row
+     *   is a FAILED one ([onlyFailedDownload]): a failed row still
+     *   suppresses (B14 — a fresh editor would enqueue a duplicate;
+     *   B21 made the row's Play button resume the same row), so the
+     *   toast names the failure and where to resume it instead of
+     *   implying the download is progressing.
+     * - A toast for the same URL inside
+     *   [SUPPRESSION_TOAST_COOLDOWN_MS] of the last one is dropped
+     *   ([lastToastAtMs] is the host's per-URL record; null = never
+     *   toasted). A clock that moved backwards does not suppress.
+     */
+    fun suppressionToast(
+        suppression: HandoffSuppression,
+        onlyFailedDownload: Boolean,
+        lastToastAtMs: Long?,
+        nowMs: Long,
+    ): String? {
+        val message = when (suppression) {
+            HandoffSuppression.None,
+            HandoffSuppression.RestoredTabReload -> return null
+            HandoffSuppression.AlreadyDownloaded -> "Already downloaded"
+            HandoffSuppression.AlreadyRunning ->
+                if (onlyFailedDownload) {
+                    "This download failed — resume it from Downloads"
+                } else {
+                    "Already in downloads"
+                }
+        }
+        if (lastToastAtMs != null &&
+            nowMs - lastToastAtMs in 0 until SUPPRESSION_TOAST_COOLDOWN_MS
+        ) {
+            return null
+        }
+        return message
+    }
+
+    /**
      * The skip-editor decision (§9.1 `getSkipDownloadEditorOnBrowserDownload`).
      *
      * - blob / data-URI / service-worker downloads ALWAYS show the

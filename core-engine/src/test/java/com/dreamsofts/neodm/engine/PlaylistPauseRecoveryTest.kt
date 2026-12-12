@@ -149,6 +149,53 @@ class PlaylistPauseRecoveryTest {
         ): ByteArray? = null
     }
 
+    /**
+     * B21 early-termination source: segment 0 answers [terminalStatus]
+     * once both siblings are blocked inside their opens; the siblings
+     * then wait until their attempt cancel fires (or the coroutine
+     * cancel lands). A supervisor that waits for siblings would park
+     * this run for the full sibling delay.
+     */
+    private class EarlyTerminationSource(
+        private val terminalStatus: Int,
+    ) : PlaylistSegmentSource {
+        val siblingsEntered = AtomicInteger(0)
+        val siblingCancels = AtomicInteger(0)
+
+        override suspend fun openSegment(
+            row: DownloadEntity,
+            url: String,
+            range: LongRange?,
+            headers: Map<String, String>,
+            onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
+        ): TransportConnection {
+            if (url.endsWith("seg0.ts")) {
+                withTimeout(30_000) {
+                    while (siblingsEntered.get() < 2) delay(10)
+                }
+                return object : TransportConnection {
+                    override val status: Int = terminalStatus
+                    override fun header(name: String): String? = null
+                    override val body: InputStream = ByteArrayInputStream(ByteArray(0))
+                    override fun cancel() {}
+                    override fun close() {}
+                }
+            }
+            onAttemptStarted?.invoke(OpenAttemptHandle { siblingCancels.incrementAndGet() })
+            siblingsEntered.incrementAndGet()
+            // Blocked open: only the supervisor's early-termination
+            // cancel (attempt cancel + job cancel) ends this promptly.
+            delay(60_000)
+            throw IOException("sibling open was not cancelled")
+        }
+
+        override suspend fun fetchKey(
+            keyUri: String,
+            row: DownloadEntity,
+            onAttemptStarted: ((OpenAttemptHandle) -> Unit)?,
+        ): ByteArray? = null
+    }
+
     @Before
     fun setUp() {
         tempDir = Files.createTempDirectory("neodm-playlist-b10-test").toFile()
@@ -162,7 +209,10 @@ class PlaylistPauseRecoveryTest {
         tempDir.deleteRecursively()
     }
 
-    private fun buildDownloader(source: PlaylistSegmentSource): PlaylistDownloader {
+    private fun buildDownloader(
+        source: PlaylistSegmentSource,
+        stallWatchdogThresholdMs: Long = 300,
+    ): PlaylistDownloader {
         val profile = DeviceProfile(DeviceTier.MID, 2_000)
         return PlaylistDownloader(
             playlistDao = dao,
@@ -175,7 +225,7 @@ class PlaylistPauseRecoveryTest {
             // Same fast shape as PlaylistStallTest: a 300 ms watchdog
             // threshold and instant backoff keep the legs fast while
             // exercising the real watchdog path.
-            stallWatchdogThresholdMs = 300,
+            stallWatchdogThresholdMs = stallWatchdogThresholdMs,
             logDiagnostic = { tag, message -> logLines.add("$tag $message") },
             delayMs = {},
             random = { 0.0 },
@@ -283,6 +333,71 @@ class PlaylistPauseRecoveryTest {
             dao.countDone(1),
         )
     }
+
+    @Test
+    fun `a never-retry segment failure cancels blocked siblings and preserves DONE temps`() =
+        runBlocking {
+            val source = EarlyTerminationSource(terminalStatus = 404)
+            val downloader = buildDownloader(source, stallWatchdogThresholdMs = 30_000)
+            val row = seedRow(count = 4, maxRetries = 5)
+            // Segment 3 is already DONE from an earlier run; its temp
+            // and table state must survive the early termination.
+            val doneTemp = File(tempDir, "seg3.tmp")
+            doneTemp.writeBytes("DONE".toByteArray())
+            val doneSegment = dao.getSegments(1).first { it.segmentIndex == 3 }
+            dao.update(doneSegment.copy(state = SegmentState.DONE))
+
+            val startedAt = System.currentTimeMillis()
+            val outcome = withTimeout(30_000) { downloader.run(row) }
+            val elapsedMs = System.currentTimeMillis() - startedAt
+
+            assertTrue(
+                "the run must fail with the terminal segment, got $outcome",
+                outcome is PlaylistOutcome.Failed,
+            )
+            assertEquals("NOT_FOUND", (outcome as PlaylistOutcome.Failed).reason)
+            assertTrue(
+                "the run must end promptly, took ${elapsedMs}ms (not the 60 s sibling wait)",
+                elapsedMs < 9_000,
+            )
+            assertEquals(
+                "both blocked sibling opens must be cancelled",
+                2,
+                source.siblingCancels.get(),
+            )
+            assertEquals("the DONE segment stays DONE", 1, dao.countDone(1))
+            assertEquals("the DONE temp is preserved", "DONE", doneTemp.readText())
+            assertTrue(
+                "the early termination is named in the diagnostic log, got $logLines",
+                logLines.any { it.contains("Playlist early termination") },
+            )
+        }
+
+    @Test
+    fun `a link-expired segment cancels blocked siblings instead of waiting for them`() =
+        runBlocking {
+            val source = EarlyTerminationSource(terminalStatus = 410)
+            val downloader = buildDownloader(source, stallWatchdogThresholdMs = 30_000)
+            val row = seedRow(count = 3, maxRetries = 5)
+
+            val startedAt = System.currentTimeMillis()
+            val outcome = withTimeout(30_000) { downloader.run(row) }
+            val elapsedMs = System.currentTimeMillis() - startedAt
+
+            assertTrue(
+                "the run must surface LinkExpired for the refresh flow, got $outcome",
+                outcome is PlaylistOutcome.LinkExpired,
+            )
+            assertTrue(
+                "the run must end promptly, took ${elapsedMs}ms (not the 60 s sibling wait)",
+                elapsedMs < 9_000,
+            )
+            assertEquals(
+                "both blocked sibling opens must be cancelled",
+                2,
+                source.siblingCancels.get(),
+            )
+        }
 
     // ---- Engine legs ----
 

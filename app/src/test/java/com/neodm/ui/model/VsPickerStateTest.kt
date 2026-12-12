@@ -113,6 +113,40 @@ class VsPickerStateTest {
     }
 
     @Test
+    fun `a second variant pick while resolving is ignored (B22)`() {
+        // Two parallel resolves raced: the second editor silently
+        // replaced the first. One resolve at a time; the spinner
+        // is the feedback.
+        val (state, _) = stateWithEngine()
+        val stream = hlsVideo().variants[0]
+        val picks = mutableListOf<VsStream>()
+        state.onVsVariantPicked = { picks += it }
+        state.pickVsVariant(stream)
+        state.pickVsVariant(stream.copy(qualityLabel = "720p"))
+        assertEquals(1, picks.size)
+        assertEquals(stream, state.vsResolvingStream)
+        // After the resolve clears, picking works again.
+        state.clearVsResolving()
+        state.pickVsVariant(stream)
+        assertEquals(2, picks.size)
+    }
+
+    @Test
+    fun `picking a variant without a host hook toasts instead of spinning (B22)`() {
+        // No onVsVariantPicked wired: the old code marked the
+        // variant resolving and invoked nothing — the picker spun
+        // forever with no feedback.
+        val (state, _) = stateWithEngine()
+        state.onVsVariantPicked = null
+        state.pickVsVariant(hlsVideo().variants[0])
+        assertNull(state.vsResolvingStream)
+        assertEquals(
+            "Couldn't load this video — check your connection and try again",
+            state.toastMessage,
+        )
+    }
+
+    @Test
     fun `playlist editor confirm enqueues a PLAYLIST request`() {
         val (state, engine) = stateWithEngine()
         state.openDownloadEditorForPlaylist(playlistResolved())

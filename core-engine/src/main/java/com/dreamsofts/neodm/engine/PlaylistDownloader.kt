@@ -12,12 +12,14 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -514,13 +516,101 @@ class PlaylistDownloader(
                     }
                 }
                 try {
-                    pending.map { segment ->
-                        async {
-                            semaphore.withPermit {
-                                fetchSegmentWithRetry(row, segment, progress, inFlightCancels, hostLimitEvidenceRecorded)
+                    if (pending.isEmpty()) {
+                        emptyList()
+                    } else {
+                        // B21 (build-16 phone verdict): collect segment
+                        // outcomes in COMPLETION order, not segment
+                        // order. The first decisive terminal outcome
+                        // (Failed / LinkExpired) cancels the remaining
+                        // workers at once — the old segment-order await
+                        // let every sibling finish first, so a failure
+                        // decided in the first seconds surfaced only
+                        // after the whole playlist had transferred.
+                        // EpisodeExhausted deliberately does not stop
+                        // siblings: the run requeues either way, and
+                        // more DONE segments help that next run.
+                        val earlyTerminating = AtomicBoolean(false)
+                        val deferreds = pending.map { segment ->
+                            async {
+                                semaphore.withPermit {
+                                    fetchSegmentWithRetry(
+                                        row, segment, progress, inFlightCancels,
+                                        hostLimitEvidenceRecorded,
+                                    )
+                                }
                             }
                         }
-                    }.map { it.await() }
+                        // Completion notifications, not outcome sends:
+                        // a worker cancelled before its body ever runs
+                        // still completes its Deferred, so the
+                        // supervisor can never wait for an outcome
+                        // that will not be sent.
+                        val completions = Channel<Int>(pending.size)
+                        deferreds.forEachIndexed { index, deferred ->
+                            deferred.invokeOnCompletion { completions.trySend(index) }
+                        }
+                        val collected = mutableListOf<SegmentRunOutcome>()
+                        var decisive: SegmentRunOutcome? = null
+                        repeat(pending.size) {
+                            val index = completions.receive()
+                            val outcome = try {
+                                deferreds[index].await()
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                // A worker cancelled while waiting for
+                                // a semaphore permit (or before it
+                                // started) has no outcome of its own.
+                                // Name it from the host flags; when no
+                                // user/policy flag is set this is our
+                                // own early-termination cancel, and
+                                // the precedence below ignores the
+                                // synthetic Paused label in favour of
+                                // the decisive outcome.
+                                when {
+                                    host.isCancelled(id) -> SegmentRunOutcome.Cancelled
+                                    host.isPaused(id) -> SegmentRunOutcome.Paused()
+                                    host.isNetworkWait(id) -> SegmentRunOutcome.NetworkWait
+                                    earlyTerminating.get() -> SegmentRunOutcome.Paused()
+                                    else -> throw e
+                                }
+                            }
+                            collected += outcome
+                            if (decisive == null &&
+                                (outcome is SegmentRunOutcome.Failed ||
+                                    outcome is SegmentRunOutcome.LinkExpired)
+                            ) {
+                                decisive = outcome
+                                earlyTerminating.set(true)
+                                logDiagnostic(
+                                    "NeoDM/transfer",
+                                    "Playlist early termination id=$id outcome=$outcome, " +
+                                        "cancelling ${deferreds.count { it.isActive }} segment workers",
+                                )
+                                // Wake blocking opens/bodies first (a
+                                // coroutine cancel cannot interrupt a
+                                // blocking read), then cancel the jobs,
+                                // then sweep the cancel set again for
+                                // any open registered in between — only
+                                // the NEW entries, so each cancel fires
+                                // exactly once (B21 gate: the blind
+                                // second sweep double-fired every
+                                // cancel). DONE temps and DONE table
+                                // states are untouched — a resume
+                                // reuses them.
+                                val firstSweep = inFlightCancels.toList()
+                                firstSweep.forEach { runCatching { it() } }
+                                deferreds.forEach { it.cancel() }
+                                inFlightCancels.toList()
+                                    .filter { it !in firstSweep }
+                                    .forEach { runCatching { it() } }
+                            }
+                        }
+                        // Structured completion: no segment worker
+                        // outlives the supervisor, even one whose
+                        // outcome was already collected.
+                        deferreds.forEach { it.join() }
+                        collected
+                    }
                 } finally {
                     watchdogJob.cancel()
                 }
@@ -543,16 +633,34 @@ class PlaylistDownloader(
         // The first decisive outcome wins, in this precedence: a user
         // decision (cancel / pause / network park) beats a failure;
         // a link expiry beats a plain failure (the refresh flow owns
-        // it); an exhausted episode beats a failure (queue end, 2.4).
-        if (outcomes.any { it is SegmentRunOutcome.Cancelled }) {
+        // it); a plain failure beats an exhausted episode.
+        //
+        // B21: user/policy decisions are read from the HOST FLAGS,
+        // not from sibling outcome labels alone. Early termination
+        // cancels siblings, and a sibling cancelled by us surfaces
+        // as Paused (the fetch loop's no-flag default) — that label
+        // must never override the Failed / LinkExpired outcome that
+        // caused the cancellation. A Paused outcome carrying a
+        // reason (OUT_OF_SPACE) is a genuine gate decision, not a
+        // cancellation artifact, so it keeps its precedence. The
+        // label-only fallbacks after the decisive outcomes cover a
+        // run where every worker stopped without a decisive outcome
+        // and without a flag (defensive; the flag checks above are
+        // the normal path).
+        if (host.isCancelled(id) ||
+            (outcomes.any { it is SegmentRunOutcome.Cancelled } &&
+                outcomes.none {
+                    it is SegmentRunOutcome.Failed || it is SegmentRunOutcome.LinkExpired
+                })
+        ) {
             return PlaylistOutcome.Cancelled
         }
-        if (outcomes.any { it is SegmentRunOutcome.Paused }) {
-            val reason = outcomes.filterIsInstance<SegmentRunOutcome.Paused>()
-                .firstNotNullOfOrNull { it.reason }
-            return PlaylistOutcome.Paused(reason)
+        val pausedReason = outcomes.filterIsInstance<SegmentRunOutcome.Paused>()
+            .firstNotNullOfOrNull { it.reason }
+        if (host.isPaused(id) || pausedReason != null) {
+            return PlaylistOutcome.Paused(pausedReason)
         }
-        if (outcomes.any { it is SegmentRunOutcome.NetworkWait }) {
+        if (host.isNetworkWait(id)) {
             return PlaylistOutcome.NetworkWait(host.networkWaitReason(id))
         }
         if (outcomes.any { it is SegmentRunOutcome.LinkExpired }) {
@@ -560,6 +668,12 @@ class PlaylistDownloader(
         }
         val terminal = outcomes.filterIsInstance<SegmentRunOutcome.Failed>().firstOrNull()
         if (terminal != null) return PlaylistOutcome.Failed(terminal.reason)
+        if (outcomes.any { it is SegmentRunOutcome.Paused }) {
+            return PlaylistOutcome.Paused(pausedReason)
+        }
+        if (outcomes.any { it is SegmentRunOutcome.NetworkWait }) {
+            return PlaylistOutcome.NetworkWait(host.networkWaitReason(id))
+        }
         if (outcomes.any { it is SegmentRunOutcome.EpisodeExhausted }) {
             val reason = outcomes.filterIsInstance<SegmentRunOutcome.EpisodeExhausted>()
                 .first().reason

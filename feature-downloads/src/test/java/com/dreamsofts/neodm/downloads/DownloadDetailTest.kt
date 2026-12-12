@@ -320,7 +320,7 @@ class DownloadDetailTest {
     fun `failed row shows Retry and Remove, and Retry calls onRetry`() {
         // E2E run 3 (F09d): a FAILED row was a dead end — no action at
         // all (Resume only for PAUSED, Remove hidden for FAILED). The
-        // detail screen must offer Retry (fresh enqueue) + Remove.
+        // detail screen must offer Retry (B21: resumes the same row) + Remove.
         seedRow(
             status = DownloadStatus.FAILED,
             downloadedBytes = 0L,

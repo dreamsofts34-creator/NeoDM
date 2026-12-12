@@ -1,5 +1,6 @@
 package com.dreamsofts.neodm.vsengine
 
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -362,6 +363,103 @@ class VsResolveFetchTest {
 
         assertEquals(1, streams.size)
         assertEquals(VsFormat.MP4, streams[0].format)
+    }
+
+    // ---- B22: one transient-IOException retry on the probe fetch ----
+
+    @Test
+    fun `probe fetch retries once after a transient IOException (B22)`() = runBlocking {
+        // Phone log 2026-12-12 08:19:44-45: two probe fetches died
+        // with failed-IOException on cellular, then the same host
+        // answered. One bounded retry before the in-page fallback.
+        val transport = VsFakeTransport()
+        val url = "https://cdn.example.org/hls/master.m3u8"
+        transport.respond(url) { request ->
+            if (transport.requestCount(url) == 1) {
+                throw IOException("Connection reset")
+            }
+            transport.okResponse(request, mediaPlaylist, "application/vnd.apple.mpegurl")
+        }
+        val lines = mutableListOf<String>()
+        val sniffer = VsSnifferEngine(
+            transport.client(),
+            diagnostics = VsDiagnostics { lines += it },
+        )
+        val result = sniffer.fetchText(url, pageUrl, tabUa, "", emptyMap())
+        assertTrue(result is VsFetchResult.Ok)
+        assertEquals(mediaPlaylist, (result as VsFetchResult.Ok).body)
+        assertEquals(2, transport.requestCount(url))
+        // The retry decision is logged, host only — never the URL.
+        assertTrue(lines.any { it == "VS fetch host=cdn.example.org retry=transient-io" })
+    }
+
+    @Test
+    fun `probe fetch IOException twice still reaches the in-page fallback (B22)`() = runBlocking {
+        val transport = VsFakeTransport()
+        val url = "https://cdn.example.org/hls/master.m3u8"
+        transport.respond(url) { throw IOException("Connection reset") }
+        val pageFetchCalls = AtomicInteger(0)
+        val sniffer = VsSnifferEngine(
+            transport.client(),
+            pageFetcher = VsPageFetcher { fetchedUrl ->
+                pageFetchCalls.incrementAndGet()
+                PageFetchResult(mediaPlaylist, fetchedUrl)
+            },
+        )
+        val result = sniffer.fetchText(url, pageUrl, tabUa, "", emptyMap())
+        assertTrue(result is VsFetchResult.Ok)
+        // Exactly one retry (2 direct attempts), then the fallback.
+        assertEquals(2, transport.requestCount(url))
+        assertEquals(1, pageFetchCalls.get())
+    }
+
+    @Test
+    fun `probe fetch IOException twice without fallback fails honestly (B22)`() = runBlocking {
+        val transport = VsFakeTransport()
+        val url = "https://cdn.example.org/hls/master.m3u8"
+        transport.respond(url) { throw IOException("Connection reset") }
+        val sniffer = VsSnifferEngine(transport.client())
+        val result = sniffer.fetchText(url, pageUrl, tabUa, "", emptyMap())
+        assertTrue(result is VsFetchResult.Failed)
+        assertTrue((result as VsFetchResult.Failed).error is IOException)
+        assertEquals(2, transport.requestCount(url))
+    }
+
+    @Test
+    fun `probe fetch HTTP status never retries (B22)`() = runBlocking {
+        // A status is an answer, not a transient — 404 stays one
+        // attempt (the 403 strip-retry is the one status exception,
+        // covered above).
+        val transport = VsFakeTransport()
+        val url = "https://cdn.example.org/hls/missing.m3u8"
+        transport.errorStatus(url, 404)
+        val sniffer = VsSnifferEngine(transport.client())
+        val result = sniffer.fetchText(url, pageUrl, tabUa, "", emptyMap())
+        assertEquals(VsFetchResult.Http(404), result)
+        assertEquals(1, transport.requestCount(url))
+    }
+
+    @Test
+    fun `probe fetch with network disallowed never touches the network (B22 B3)`() = runBlocking {
+        // B3: a non-GET URL is store-only — the retry must not
+        // become a back door onto the network.
+        val transport = VsFakeTransport()
+        val url = "https://cdn.example.org/hls/master.m3u8"
+        transport.text(url, mediaPlaylist, "application/vnd.apple.mpegurl")
+        val pageFetchCalls = AtomicInteger(0)
+        val sniffer = VsSnifferEngine(
+            transport.client(),
+            pageFetcher = VsPageFetcher {
+                pageFetchCalls.incrementAndGet()
+                PageFetchResult(mediaPlaylist, it)
+            },
+        )
+        val result = sniffer.fetchText(
+            url, pageUrl, tabUa, "", emptyMap(), networkAllowed = false,
+        )
+        assertTrue(result is VsFetchResult.Failed)
+        assertEquals(0, transport.requestCount(url))
+        assertEquals(0, pageFetchCalls.get())
     }
 
     /** ftyp + moov(mvex), no mdat/moof — the shape of an fMP4 init segment. */

@@ -237,6 +237,14 @@ class FulgurisBrowserHost(
     val prefsStore = BrowserPrefsStore(appContext)
     private val tabStore = TabStore(appContext)
     private val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /**
+     * B22: when each URL last got a suppression toast (see
+     * [DownloadHandoff.suppressionToast]). Only touched from
+     * [resolveDownload], which runs on [hostScope] (Main), so a
+     * plain map is safe. Entries older than the cooldown are
+     * pruned on write.
+     */
+    private val suppressionToastAtByUrl = mutableMapOf<String, Long>()
     private val incognitoManager = IncognitoManager()
     private val tabPreviewStore = TabPreviewStore(application)
     private val faviconModel = FaviconModel(application)
@@ -2563,80 +2571,97 @@ class FulgurisBrowserHost(
             return
         }
         hostScope.launch {
-            // Lane G1 diagnostics: log the resolve start + outcome with
-            // the underlying reason. The build-11 log only had the
-            // generic failure line, which cannot distinguish a 403
-            // from a redirect from a timeout (the resolver now names
-            // the status / exception + host in the message).
-            NeoLog.i(
-                LogTags.BROWSER,
-                "VS resolve start: host=${NeoLog.hostOf(stream.url)} " +
-                    "format=${stream.format} quality=${stream.qualityLabel}",
-            )
-            // VsResolver.resolve() already returns Result (it wraps its
-            // body in runCatching), so no outer runCatching here — that
-            // would double-wrap into Result<Result<…>> and the fold
-            // below would see a Result instead of the resolved download.
-            val result = VsResolver(wiring.sniffer, vsDiagnostics).resolve(stream)
-            state.clearVsResolving()
-            result.fold(
-                onSuccess = { resolved ->
-                    NeoLog.i(
-                        LogTags.BROWSER,
-                        "VS resolve ok: host=${NeoLog.hostOf(stream.url)} " +
-                            "kind=${resolved.transferKind} segments=${resolved.segments.size} " +
-                            "audioSegments=${resolved.audioSegments.size}",
-                    )
-                    state.closeVsPicker()
-                    when (resolved.transferKind) {
-                        VsTransferKind.DIRECT -> {
-                            if (stream.isBlob) {
-                                // Compat batch: a blob video goes
-                                // through the existing blob editor
-                                // path — retain while open, and the
-                                // confirm reads the bytes out of the
-                                // page (the engine can never fetch a
-                                // blob: URL). The release on editor
-                                // close is already wired (see
-                                // onDownloadEditorClosed).
-                                VsDownloadMapping.toBlobEditorRequest(stream, resolved.fileName)?.let { request ->
-                                    retainBlobForEditor(stream.url)
-                                    state.openDownloadEditorForRequest(request)
-                                } ?: state.openDownloadEditorForLink(
-                                    url = stream.url,
-                                    mimeType = stream.mimeType,
-                                    sizeBytes = stream.fileSizeBytes.takeIf { it > 0 },
-                                )
-                                return@fold
-                            }
-                            // B4 (CP-403, P1-VS-1): the DIRECT target
-                            // carries the resolved session (ranked
-                            // referer, UA, cookies, additionalHeaders)
-                            // and the title — the old
-                            // openDownloadEditorForLink path re-derived
-                            // the referer from the current tab URL and
-                            // lost the title, and the
-                            // openDownloadEditorForAv branch carried no
-                            // session at all (its audio leg now rides
-                            // in the same target). The blob branch
-                            // above and the long-press path are
-                            // untouched.
-                            state.openDownloadEditorForDirect(resolved)
-                        }
-                        VsTransferKind.PLAYLIST -> state.openDownloadEditorForPlaylist(resolved)
-                    }
-                },
-                onFailure = { error ->
-                    NeoLog.w(LogTags.BROWSER, "VS resolve failed: ${error.message}")
-                    state.toast(
-                        if (error.message?.contains("DRM", ignoreCase = true) == true) {
-                            "This video is protected and can't be downloaded"
-                        } else {
-                            "Couldn't load this video — check your connection and try again"
-                        },
-                    )
-                },
-            )
+            try {
+              // Lane G1 diagnostics: log the resolve start + outcome with
+              // the underlying reason. The build-11 log only had the
+              // generic failure line, which cannot distinguish a 403
+              // from a redirect from a timeout (the resolver now names
+              // the status / exception + host in the message).
+              NeoLog.i(
+                  LogTags.BROWSER,
+                  "VS resolve start: host=${NeoLog.hostOf(stream.url)} " +
+                      "format=${stream.format} quality=${stream.qualityLabel}",
+              )
+              // VsResolver.resolve() already returns Result (it wraps its
+              // body in runCatching), so no outer runCatching here — that
+              // would double-wrap into Result<Result<…>> and the fold
+              // below would see a Result instead of the resolved download.
+              val result = VsResolver(wiring.sniffer, vsDiagnostics).resolve(stream)
+              state.clearVsResolving()
+              result.fold(
+                  onSuccess = { resolved ->
+                      NeoLog.i(
+                          LogTags.BROWSER,
+                          "VS resolve ok: host=${NeoLog.hostOf(stream.url)} " +
+                              "kind=${resolved.transferKind} segments=${resolved.segments.size} " +
+                              "audioSegments=${resolved.audioSegments.size}",
+                      )
+                      state.closeVsPicker()
+                      when (resolved.transferKind) {
+                          VsTransferKind.DIRECT -> {
+                              if (stream.isBlob) {
+                                  // Compat batch: a blob video goes
+                                  // through the existing blob editor
+                                  // path — retain while open, and the
+                                  // confirm reads the bytes out of the
+                                  // page (the engine can never fetch a
+                                  // blob: URL). The release on editor
+                                  // close is already wired (see
+                                  // onDownloadEditorClosed).
+                                  VsDownloadMapping.toBlobEditorRequest(stream, resolved.fileName)?.let { request ->
+                                      retainBlobForEditor(stream.url)
+                                      state.openDownloadEditorForRequest(request)
+                                  } ?: state.openDownloadEditorForLink(
+                                      url = stream.url,
+                                      mimeType = stream.mimeType,
+                                      sizeBytes = stream.fileSizeBytes.takeIf { it > 0 },
+                                  )
+                                  return@fold
+                              }
+                              // B4 (CP-403, P1-VS-1): the DIRECT target
+                              // carries the resolved session (ranked
+                              // referer, UA, cookies, additionalHeaders)
+                              // and the title — the old
+                              // openDownloadEditorForLink path re-derived
+                              // the referer from the current tab URL and
+                              // lost the title, and the
+                              // openDownloadEditorForAv branch carried no
+                              // session at all (its audio leg now rides
+                              // in the same target). The blob branch
+                              // above and the long-press path are
+                              // untouched.
+                              state.openDownloadEditorForDirect(resolved)
+                          }
+                          VsTransferKind.PLAYLIST -> state.openDownloadEditorForPlaylist(resolved)
+                      }
+                  },
+                  onFailure = { error ->
+                      NeoLog.w(LogTags.BROWSER, "VS resolve failed: ${error.message}")
+                      state.toast(
+                          if (error.message?.contains("DRM", ignoreCase = true) == true) {
+                              "This video is protected and can't be downloaded"
+                          } else {
+                              "Couldn't load this video — check your connection and try again"
+                          },
+                      )
+                  },
+              )
+            } catch (e: CancellationException) {
+                state.clearVsResolving()
+                throw e
+            } catch (e: Exception) {
+                // B22 (silence audit): VsResolver.resolve() returns a
+                // Result, but the editor open inside the fold (mapping,
+                // blob retain, state writes) could still throw — the
+                // picker had already closed and the resolving state was
+                // cleared, so the tap vanished with no editor, no row
+                // and no message (and an uncaught throw on hostScope).
+                // Name it like a resolve failure; the picker state is
+                // left as the fold left it.
+                state.clearVsResolving()
+                NeoLog.w(LogTags.BROWSER, "VS resolve/editor failed: ${e.message}")
+                state.toast("Couldn't load this video — check your connection and try again")
+            }
         }
     }
 
@@ -2973,6 +2998,32 @@ class FulgurisBrowserHost(
     }
 
     /**
+     * B22: tells the user why a suppressed hand-off did nothing —
+     * the branches used to only log, so a tap on a video already in
+     * Downloads looked like the app ignoring it. The copy and the
+     * per-URL cooldown live in [DownloadHandoff.suppressionToast]
+     * (pure, unit-tested); this records the toast time and shows it.
+     */
+    private fun toastSuppression(
+        suppression: DownloadHandoff.HandoffSuppression,
+        url: String,
+        onlyFailedDownload: Boolean,
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val message = DownloadHandoff.suppressionToast(
+            suppression = suppression,
+            onlyFailedDownload = onlyFailedDownload,
+            lastToastAtMs = suppressionToastAtByUrl[url],
+            nowMs = nowMs,
+        ) ?: return
+        suppressionToastAtByUrl.entries.removeAll {
+            nowMs - it.value >= DownloadHandoff.SUPPRESSION_TOAST_COOLDOWN_MS
+        }
+        suppressionToastAtByUrl[url] = nowMs
+        state.toast(message)
+    }
+
+    /**
      * Spec 025 Batch G1 (§9): the download hand-off — 1DM's
      * `onDownloadStartResolved` re-implemented in NeoDM's own code.
      * Order (the §9 checklist, line by line):
@@ -3081,25 +3132,43 @@ class FulgurisBrowserHost(
             // navigation already cleared the flag, so it proceeds.
             // A removed row is gone from the live list, so a
             // legitimately re-added URL proceeds (no match left).
-            when (DownloadHandoff.shouldSuppressHandoff(
+            // B22: the matching rows are read once — the suppression
+            // decision and its toast (below) must agree on which row
+            // blocked the hand-off. A FAILED row (UI status Paused +
+            // isFailed) still counts as live for suppression (B14: a
+            // fresh editor would duplicate it; B21 resumes it from
+            // its own Play button), but the toast names the failure.
+            val matchingDownloads = state.downloads.filter { it.url == request.url }
+            val suppression = DownloadHandoff.shouldSuppressHandoff(
                 isRestoredTabReload = tab?.restoredReloadPending == true,
-                hasCompletedDownload = state.downloads.any {
-                    it.status == DlStatus.Done && it.url == request.url
+                hasCompletedDownload = matchingDownloads.any {
+                    it.status == DlStatus.Done
                 },
-                hasLiveDownload = state.downloads.any {
-                    it.url == request.url && it.status != DlStatus.Done
+                hasLiveDownload = matchingDownloads.any {
+                    it.status != DlStatus.Done
                 },
-            )) {
+            )
+            when (suppression) {
                 DownloadHandoff.HandoffSuppression.RestoredTabReload -> {
+                    // Not a user action — stays silent (B22), and does
+                    // not arm the toast cooldown, so a genuine tap
+                    // right after launch still gets its feedback.
                     NeoLog.i(LogTags.BROWSER, "Download hand-off: restored-tab reload suppressed: ${NeoLog.sanitizeUrl(request.url)}")
                     return
                 }
                 DownloadHandoff.HandoffSuppression.AlreadyDownloaded -> {
                     NeoLog.i(LogTags.BROWSER, "Download hand-off: already downloaded, suppressed: ${NeoLog.sanitizeUrl(request.url)}")
+                    toastSuppression(suppression, request.url, onlyFailedDownload = false)
                     return
                 }
                 DownloadHandoff.HandoffSuppression.AlreadyRunning -> {
                     NeoLog.i(LogTags.BROWSER, "Download hand-off: already running, suppressed: ${NeoLog.sanitizeUrl(request.url)}")
+                    toastSuppression(
+                        suppression,
+                        request.url,
+                        onlyFailedDownload = matchingDownloads.any { it.isFailed } &&
+                            matchingDownloads.none { it.status != DlStatus.Done && !it.isFailed },
+                    )
                     return
                 }
                 DownloadHandoff.HandoffSuppression.None -> { /* proceed */ }

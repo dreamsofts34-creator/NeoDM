@@ -550,11 +550,21 @@ class DownloadsListViewModel(
      * (a plain redownload — same URL, same name, defaults). The
      * "with options" variant opens the add sheet pre-filled instead
      * (the screen navigates there).
+     *
+     * B21 (build-16 phone verdict): a playlist row is the exception
+     * — its URL is the manifest, so a fresh enqueue would download
+     * the `.m3u8` text as a plain file. Redownload resumes the same
+     * playlist row instead, reusing its DONE segments.
      */
     fun redownload(id: Long) {
         viewModelScope.launch {
             val row = rows.value.firstOrNull { it.id == id } ?: return@launch
             if (row.url.isBlank()) return@launch
+            val entity = runCatching { commands.get(id) }.getOrNull()
+            if (entity?.transferKind == TransferKind.PLAYLIST) {
+                commands.resume(id)
+                return@launch
+            }
             commands.add(
                 com.dreamsofts.neodm.engine.EnqueueRequest(
                     url = row.url,

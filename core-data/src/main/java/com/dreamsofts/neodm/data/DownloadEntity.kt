@@ -383,7 +383,7 @@ data class DownloadEntity(
      * Queue-level re-tries used (Phase 2.4, FR-011): an episode exhaustion
      * re-queues the download with `nextRetryAt = now + 30 s` and this
      * counter incremented; at 3 the next exhaustion is FAILED. Reset on
-     * success (COMPLETED) and on a manual retry (fresh enqueue); a user
+     * success (COMPLETED) and on a manual retry of a FAILED row; a user
      * `resume()` on a QUEUED re-try row bypasses the wait without
      * resetting it. Added in schema v2 (`MIGRATION_1_2`).
      */

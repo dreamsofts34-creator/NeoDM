@@ -270,6 +270,43 @@ class DownloadsListTest {
         assertEquals(before, after)
     }
 
+    /**
+     * B21 (build-16 phone verdict): the list's Redownload must never
+     * fresh-enqueue a playlist row — its URL is the manifest, so the
+     * old path downloaded the `.m3u8` text as a plain file. A
+     * playlist row resumes the same row; a direct row keeps the
+     * fresh-copy meaning.
+     */
+    @Test
+    fun redownloadResumesPlaylistRowsAndFreshEnqueuesDirectRows() = runTest {
+        val repo = FakeListRepository()
+        repo.addRow(
+            row(
+                "playlist.ts",
+                DownloadStatus.FAILED,
+                transferKind = TransferKind.PLAYLIST,
+            ),
+        )
+        repo.addRow(row("file.bin", DownloadStatus.COMPLETED))
+        val commands = FakeListCommands(repo.observeAll())
+        commands.entities[1L] = repo.get(1L)!!
+        commands.entities[2L] = repo.get(2L)!!
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        vm.rows.first { it.size == 2 }
+
+        vm.redownload(1L)
+        assertEquals(listOf(1L), commands.resumeCalls)
+        assertTrue(
+            "the manifest URL must never be fresh-enqueued",
+            commands.addCalls.isEmpty(),
+        )
+
+        vm.redownload(2L)
+        assertEquals(1, commands.addCalls.size)
+        assertEquals("https://example.com/file.bin", commands.addCalls.single().url)
+        assertEquals(listOf(1L), commands.resumeCalls)
+    }
+
     // ---- Spec 025 UX-15: the per-download scheduler (row menu) ----
 
     @Test
@@ -1139,6 +1176,8 @@ class DownloadsListTest {
         val addCalls = mutableListOf<EnqueueRequest>()
         /** Phase 6.4 (T044): resume calls, so the list's Refresh action is observable. */
         val resumeCalls = mutableListOf<Long>()
+        /** B21: stored rows by id, for the redownload kind check. */
+        val entities = mutableMapOf<Long, DownloadEntity>()
 
         override fun list(): Flow<List<DownloadSummary>> = summaries
 
@@ -1236,6 +1275,6 @@ class DownloadsListTest {
         var exportLinksResult: List<Pair<String, String>> = emptyList()
         override suspend fun replaceUrlAndResume(id: Long, newUrl: String, fileName: String, folder: String?, swPrepared: SwPreparedDrain?): Boolean = false
 
-        override suspend fun get(id: Long): com.dreamsofts.neodm.data.DownloadEntity? = null
+        override suspend fun get(id: Long): com.dreamsofts.neodm.data.DownloadEntity? = entities[id]
     }
 }

@@ -71,7 +71,14 @@ class NeoSettingsSyncTest {
         }
     }
 
-    private suspend fun awaitCondition(timeoutMs: Long = 10_000, check: suspend () -> Boolean) {
+    // 60 s, not 10 s (2026-12-12): every await here crosses real
+    // DataStore file IO plus two dispatcher hops. The correctness
+    // race is fixed by the single-threaded sync scope above; what
+    // remains is throughput variance on a loaded machine — the 10 s
+    // budget timed out under a local full-suite run (2,895 tests on
+    // 1.5 CPUs) while CI stayed green. The bound still catches a
+    // true hang; the assertions are unchanged.
+    private suspend fun awaitCondition(timeoutMs: Long = 60_000, check: suspend () -> Boolean) {
         withTimeout(timeoutMs) {
             while (!check()) delay(50)
         }

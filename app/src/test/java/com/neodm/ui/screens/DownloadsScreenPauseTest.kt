@@ -51,10 +51,12 @@ class DownloadsScreenPauseTest {
     private class RecordingEngine : NeoEngine {
         val pauseCalls = mutableListOf<Long>()
         val resumeCalls = mutableListOf<Long>()
+        val redownloadCalls = mutableListOf<Long>()
 
         override fun start(url: String) {}
         override fun pause(id: Long) { pauseCalls += id }
         override fun resume(id: Long) { resumeCalls += id }
+        override fun redownload(id: Long) { redownloadCalls += id }
     }
 
     private fun stateWithRow(engine: RecordingEngine, status: DlStatus): NeoState {
@@ -92,6 +94,34 @@ class DownloadsScreenPauseTest {
             .performTouchInput { click() }
 
         assertEquals(listOf(7L), engine.resumeCalls)
+    }
+
+    /**
+     * B21 (build-16 phone verdict): tapping play on a FAILED row
+     * used to redownload — a fresh enqueue that duplicated the row
+     * (and downloaded a playlist row's manifest as a plain file).
+     * It must resume the same row instead.
+     */
+    @Test
+    fun `real tap on a failed row action resumes the same row, never redownloads`() {
+        val engine = RecordingEngine()
+        val state = NeoState(engine = engine)
+        state.downloads.clear()
+        state.downloads.add(
+            Download(
+                7, "100Mb.dat", "DAT", 105f, 50f, DlStatus.Paused,
+                errorReason = "TLS_ERROR",
+                isFailed = true,
+            ),
+        )
+        state.batteryPromptDismissed = true
+        composeRule.setContent { DownloadsScreen(state) }
+
+        composeRule.onNodeWithContentDescription("Resume", useUnmergedTree = true)
+            .performTouchInput { click() }
+
+        assertEquals(listOf(7L), engine.resumeCalls)
+        assertEquals(emptyList<Long>(), engine.redownloadCalls)
     }
 
     /**

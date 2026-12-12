@@ -10,6 +10,7 @@ import com.dreamsofts.neodm.downloads.DownloadLinkExporter
 import com.dreamsofts.neodm.browser.DownloadRefresh
 import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.SwPreparedDrain
@@ -356,6 +357,20 @@ class NeoViewModel(
         viewModelScope.launch {
             val row = runCatching { downloadCommands.get(id) }.getOrNull() ?: run {
                 ui.toast("Download not found")
+                return@launch
+            }
+            // B21 (build-16 phone verdict): a playlist row's URL is
+            // its manifest — fresh-enqueueing it downloads the
+            // `.m3u8` text as a plain file (the 0 MB "Done"
+            // duplicates). Redownload on a playlist row resumes the
+            // same row instead, reusing its DONE segments. A direct
+            // file keeps the explicit-redownload meaning: a fresh
+            // copy as a new row.
+            if (row.transferKind == TransferKind.PLAYLIST) {
+                runCatching { downloadCommands.resume(id) }.onFailure {
+                    NeoLog.e(LogTags.DOWNLOAD, "Could not resume playlist $id: ${it.message}")
+                    ui.toast("Could not redownload")
+                }
                 return@launch
             }
             runCatching {

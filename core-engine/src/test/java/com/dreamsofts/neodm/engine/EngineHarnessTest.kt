@@ -2663,9 +2663,9 @@ class EngineHarnessTest {
         // NOTE (proof): FR-014's "continues from there" half is NOT
         // asserted here — the engine's designed behaviour for this hook
         // (locked in by EngineFaultTest) is fail-fast with WORKER_FAILED,
-        // and a FAILED row is terminal, so no resume can continue it.
-        // Continuing needs the Phase 2.12 heal ladder (recycle the
-        // worker); what 2.3 proves is the first half: no durable loss
+        // and no automatic resume continues a FAILED row (B21: only
+        // a manual retry does, on the same row). What 2.3 proves is
+        // the first half: no durable loss
         // and no crash. The pause-kill continuation IS proven by T013.
         assertDoubleReconcileIdempotent()
     }

@@ -31,7 +31,9 @@ import org.junit.Test
  * Fix 3) plus the both-sides-no-validator restart that keeps the
  * "never splice blindly" guard (CI-fix-38 round 2), durability
  * ordering (fsync before commit), checkpoint cadence by tier, and
- * resume no-ops on terminal rows. Runs against the embedded fake
+ * resume no-ops on COMPLETED/CANCELLED rows (B21: a FAILED row
+ * manual retry resumes the same row — see FailedRowRetryTest).
+ * Runs against the embedded fake
  * harness (or the real harness when `NEODM_HARNESS_BASE_URL` is set);
  * crafted PAUSED rows make each resume path deterministic instead of
  * racing a live pause.
@@ -687,16 +689,16 @@ class ResumeTest {
     }
 
     @Test
-    fun `resume on terminal rows is a no-op`() = runBlocking {
+    fun `resume on COMPLETED and CANCELLED rows is a no-op`() = runBlocking {
+        // B21 deliberate behavior change: this leg used to pin
+        // resume() as a no-op on FAILED too. A manual retry now
+        // resumes the same FAILED row (FailedRowRetryTest proves the
+        // playlist and direct shapes); COMPLETED and CANCELLED stay
+        // no-op.
         val doneId = kit.engine.enqueue(EnqueueRequest(server.url("range-ok")))
         awaitStatus(doneId, DownloadStatus.COMPLETED)
         kit.engine.resume(doneId)
         assertEquals(DownloadStatus.COMPLETED, kit.repository.get(doneId)!!.status)
-
-        val failedId = kit.engine.enqueue(EnqueueRequest(server.url("signed-url-expiry")))
-        awaitStatus(failedId, DownloadStatus.FAILED)
-        kit.engine.resume(failedId)
-        assertEquals(DownloadStatus.FAILED, kit.repository.get(failedId)!!.status)
 
         val cancelId = kit.engine.enqueue(EnqueueRequest(server.url("slow")))
         kit.engine.cancel(cancelId)

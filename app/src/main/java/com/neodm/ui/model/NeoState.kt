@@ -1284,8 +1284,25 @@ class NeoState(private val engine: NeoEngine? = null) {
 
     /** The user tapped a variant — hand it to the host for resolve → editor. */
     fun pickVsVariant(stream: VsStream) {
+        // B22 (silence audit): one resolve at a time. The picker
+        // only disables the resolving row, so a second variant tap
+        // used to start a parallel resolve whose editor silently
+        // replaced the first one's. The spinner on the resolving
+        // row is the feedback; the extra tap is ignored.
+        if (vsResolvingStream != null) return
+        val picked = onVsVariantPicked
+        if (picked == null) {
+            // B22 (silence audit): no host hook wired — the old code
+            // marked the variant resolving and invoked nothing, so
+            // the picker spun forever with no feedback. Clear the
+            // state and name the failure like the host's own
+            // wiring-missing toast.
+            vsResolvingStream = null
+            toast("Couldn't load this video — check your connection and try again")
+            return
+        }
         vsResolvingStream = stream
-        onVsVariantPicked?.invoke(stream)
+        picked(stream)
     }
 
     /** The resolve finished (editor open or failed) — clear the resolving state. */
@@ -3699,7 +3716,16 @@ class NeoState(private val engine: NeoEngine? = null) {
             // The editor closes on confirm (the callback releases the
             // blob the host retained while the editor was open).
             closeDownloadEditor()
-            if (blobRequest != null) onConfirmBlobDownload?.invoke(blobRequest, cleanName)
+            val confirmBlob = onConfirmBlobDownload
+            if (blobRequest != null && confirmBlob != null) {
+                confirmBlob(blobRequest, cleanName)
+            } else {
+                // B22 (silence audit): a blob target with no request
+                // or no host hook used to close the editor and drop
+                // the confirm without a word — the user tapped Start
+                // and nothing downloaded. Name the failure.
+                toast("Could not start download")
+            }
             return
         }
         if (target.refreshDownloadId != null) {
@@ -4359,14 +4385,13 @@ class NeoState(private val engine: NeoEngine? = null) {
         // in the next sim run; the engine call below is the next link.
         NeoLog.i(LogTags.DOWNLOAD, "Toggle download id=$id status=${d.status}")
         if (d.status == DlStatus.Done) return
-        // E2E run 3 (F09d): engine.resume() is a no-op on terminal rows,
-        // so a failed row's Play button did nothing. A retry after FAILED
-        // is a fresh enqueue — redownload() (NeoViewModel), a no-op in
-        // demo mode like the rest of this function.
-        if (d.isFailed) {
-            redownload(id)
-            return
-        }
+        // B21 (build-16 phone verdict): a failed row's Play button
+        // resumes the SAME row — engine.resume() prepares the FAILED
+        // row and restarts it by kind, reusing its part file /
+        // playlist segments. The old fresh-enqueue retry duplicated
+        // the row and downloaded a playlist row's manifest URL as a
+        // plain file. A failed row presents as Paused here, so it
+        // takes the resume arm below like any held row.
         val running = d.status == DlStatus.Running
         val current = engine
         if (current != null) {

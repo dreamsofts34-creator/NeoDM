@@ -636,6 +636,8 @@ class FulgurisBrowserHandoffTest {
         pump(1000)
         assertNull(state.downloadEditorTarget)
         assertTrue(engine.captures.isEmpty())
+        // B22: a restore reload is not a user action — no toast.
+        assertNull(state.toastMessage)
     }
 
     @Test
@@ -651,6 +653,8 @@ class FulgurisBrowserHandoffTest {
         pump(1000)
         assertNull(state.downloadEditorTarget)
         assertTrue(engine.captures.isEmpty())
+        // B22: the suppression names itself instead of silence.
+        assertEquals("Already downloaded", state.toastMessage)
     }
 
     // ---- B14 (CP-BRW-5 / P1-BRW-3): live-download dedup ----
@@ -670,6 +674,8 @@ class FulgurisBrowserHandoffTest {
         pump(1000)
         assertNull(state.downloadEditorTarget)
         assertTrue(engine.captures.isEmpty())
+        // B22: the suppression names itself instead of silence.
+        assertEquals("Already in downloads", state.toastMessage)
     }
 
     @Test
@@ -686,6 +692,8 @@ class FulgurisBrowserHandoffTest {
         pump(1000)
         assertNull(state.downloadEditorTarget)
         assertTrue(engine.captures.isEmpty())
+        // B22: the suppression names itself instead of silence.
+        assertEquals("Already in downloads", state.toastMessage)
     }
 
     @Test
@@ -702,6 +710,53 @@ class FulgurisBrowserHandoffTest {
         pump(1000)
         assertNull(state.downloadEditorTarget)
         assertTrue(engine.captures.isEmpty())
+        // B22: the suppression names itself instead of silence.
+        assertEquals("Already in downloads", state.toastMessage)
+    }
+
+    @Test
+    fun `failed download url is deduped with a resume toast (B22)`() {
+        // A FAILED row presents as Paused + isFailed. It still
+        // suppresses the hand-off (B14 — a fresh editor would
+        // duplicate it; B21 resumes it from its own Play button),
+        // but the toast names the failure instead of implying the
+        // download is progressing — or saying nothing at all.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        state.updateDownloads(
+            listOf(
+                Download(
+                    9, "pdf.pdf", "PDF", 0.4f, 42f, DlStatus.Paused,
+                    errorReason = "TLS_ERROR", isFailed = true, url = pdfUrl,
+                ),
+            ),
+        )
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+        assertEquals("This download failed — resume it from Downloads", state.toastMessage)
+    }
+
+    @Test
+    fun `repeated suppressed hand-off toasts once per cooldown (B22)`() {
+        // The DownloadListener carries no user-gesture signal, so a
+        // listener re-fire burst must not spam the toast — but the
+        // first suppression still names itself.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        state.updateDownloads(
+            listOf(Download(9, "pdf.pdf", "PDF", 0.4f, 42f, DlStatus.Running, url = pdfUrl)),
+        )
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertEquals("Already in downloads", state.toastMessage)
+        val toastKeyAfterFirst = state.toastKey
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+        assertEquals(toastKeyAfterFirst, state.toastKey)
     }
 
     @Test
@@ -736,6 +791,8 @@ class FulgurisBrowserHandoffTest {
         pump(1000)
         assertNull(state.downloadEditorTarget)
         assertTrue(engine.captures.isEmpty())
+        // B22: the suppression names itself instead of silence.
+        assertEquals("Already in downloads", state.toastMessage)
     }
 
     @Test

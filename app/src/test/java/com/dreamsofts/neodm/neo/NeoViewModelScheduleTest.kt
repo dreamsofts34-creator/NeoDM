@@ -6,6 +6,7 @@ import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModel
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.logging.NeoLog
@@ -284,12 +285,62 @@ class NeoViewModelScheduleTest {
         )
     }
 
+    // ---- B21: redownload is playlist-safe ----
+
+    @Test
+    fun `redownload of a playlist row resumes the same row and never enqueues the manifest`() = runTest {
+        val commands = ScheduleCommands()
+        commands.rows[7L] = DownloadEntity(
+            id = 7L,
+            url = "https://example.com/master.m3u8",
+            fileName = "playlist.ts",
+            partPath = "/tmp/7.part",
+            status = DownloadStatus.FAILED,
+            transferKind = TransferKind.PLAYLIST,
+            createdAt = 0L,
+            updatedAt = 0L,
+        )
+        val vm = viewModel(commands)
+
+        vm.redownload(7L)
+
+        assertEquals(listOf(7L), commands.resumeCalls)
+        assertTrue(
+            "the manifest URL must never be fresh-enqueued",
+            commands.addCalls.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `redownload of a direct row keeps fresh-copy semantics`() = runTest {
+        val commands = ScheduleCommands()
+        commands.rows[7L] = DownloadEntity(
+            id = 7L,
+            url = "https://example.com/file.bin",
+            fileName = "file.bin",
+            partPath = "/tmp/7.part",
+            status = DownloadStatus.COMPLETED,
+            transferKind = TransferKind.RANGE,
+            createdAt = 0L,
+            updatedAt = 0L,
+        )
+        val vm = viewModel(commands)
+
+        vm.redownload(7L)
+
+        assertEquals(1, commands.addCalls.size)
+        assertEquals("https://example.com/file.bin", commands.addCalls.single().url)
+        assertEquals("file.bin", commands.addCalls.single().fileNameOverride)
+        assertTrue(commands.resumeCalls.isEmpty())
+    }
+
     /** In-memory [DownloadCommands] — only the schedule store + start/resume recording. */
     private class ScheduleCommands : DownloadCommands {
         private val schedules = mutableMapOf<Long, DownloadScheduleEntity>()
         private val schedulesFlow = MutableStateFlow<List<DownloadScheduleEntity>>(emptyList())
         val addCalls = mutableListOf<EnqueueRequest>()
         val resumeCalls = mutableListOf<Long>()
+        val rows = mutableMapOf<Long, DownloadEntity>()
         var failSetSchedule = false
         var failPause = false
         var failResume = false
@@ -376,6 +427,6 @@ class NeoViewModelScheduleTest {
         ): Boolean = false
 
         override suspend fun scanMissingFiles(): Int = 0
-        override suspend fun get(id: Long): DownloadEntity? = null
+        override suspend fun get(id: Long): DownloadEntity? = rows[id]
     }
 }

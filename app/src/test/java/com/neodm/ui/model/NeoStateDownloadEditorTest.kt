@@ -1,6 +1,7 @@
 package com.neodm.ui.model
 
 import com.dreamsofts.neodm.browser.BrowserDownloadInfo
+import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
 import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.SwPreparedDrain
@@ -187,6 +188,32 @@ class NeoStateDownloadEditorTest {
         assertEquals("https://example.com/watch", request.referrer)
         assertEquals("NeoDM/1.0 (Linux; Android)", request.userAgent)
         assertEquals(SourceType.BROWSER, request.sourceType)
+    }
+
+    @Test
+    fun `blob editor confirm without a host hook toasts instead of dropping (B22)`() {
+        // A blob target whose confirm hook was never wired: the old
+        // code closed the editor and dropped the confirm silently —
+        // Start tapped, nothing downloaded, no message.
+        val (state, engine) = stateWithEngine()
+        state.onConfirmBlobDownload = null
+        state.openDownloadEditorForRequest(
+            BrowserDownloadRequest(
+                url = "blob:https://example.com/abc",
+                filename = "clip.mp4",
+                mimeType = "video/mp4",
+                contentLength = 1024L,
+                userAgent = "NeoDM/1.0 (Linux; Android)",
+                referer = "https://example.com/watch",
+                cookies = null,
+                isBlob = true,
+            ),
+        )
+        assertNotNull(state.downloadEditorTarget)
+        state.confirmDownloadEditor("clip.mp4", null, null)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+        assertEquals("Could not start download", state.toastMessage)
     }
 
     @Test

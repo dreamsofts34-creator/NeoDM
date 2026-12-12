@@ -43,8 +43,17 @@ import com.dreamsofts.neodm.data.DownloadStatus.WAITING_NETWORK
  * from PROBING.
  *
  * There is deliberately no PROBING → PAUSED row (pausing a download that
- * is not RUNNING is a no-op) and no FAILED → QUEUED row (FAILED is
- * terminal for that row; a manual retry is a fresh `enqueue`).
+ * is not RUNNING is a no-op) and no FAILED → QUEUED/RUNNING row.
+ *
+ * B21 (build-16 phone verdict): FAILED remains terminal for every
+ * automatic flow (recovery, promotion, auto-resume never revive it),
+ * but it has exactly one outgoing edge — FAILED → PAUSED, the manual
+ * retry hold. A user retry rests the SAME row at PAUSED with its
+ * failure state cleared, then the normal resume path starts it by
+ * kind, reusing the part file / playlist segment table. The old
+ * fresh-enqueue retry downloaded a playlist row's manifest URL as a
+ * plain file and duplicated the row. ERROR → PAUSED is the same
+ * manual-retry hold for a row stranded in ERROR with no worker.
  *
  * Phase 3.1 (FR-3.1-02, T006/Q2): QUEUED → PAUSED is the "Start later"
  * hold — the row rests PAUSED after the probe and is never auto-promoted
@@ -64,7 +73,7 @@ object DownloadStateMachine {
             FAILED, CANCELLED,
         ),
         PAUSED to setOf(RUNNING, WAITING_NETWORK, CANCELLED, FAILED),
-        ERROR to setOf(RETRY_WAIT, FAILED),
+        ERROR to setOf(RETRY_WAIT, PAUSED, FAILED),
         RETRY_WAIT to setOf(RUNNING, WAITING_NETWORK, PAUSED, CANCELLED, FAILED),
         VERIFYING to setOf(PUBLISHING, FAILED, CANCELLED),
         PUBLISHING to setOf(COMPLETED, FAILED, CANCELLED),
@@ -75,7 +84,7 @@ object DownloadStateMachine {
         WAITING_LIMIT to setOf(RUNNING, QUEUED, PAUSED, CANCELLED, FAILED),
         REFRESHING_LINK to setOf(RUNNING, FAILED, CANCELLED),
         COMPLETED to emptySet(),
-        FAILED to emptySet(),
+        FAILED to setOf(PAUSED),
         CANCELLED to emptySet(),
     )
 

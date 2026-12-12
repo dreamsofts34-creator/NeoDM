@@ -3149,15 +3149,68 @@ class EngineImpl(
         }
     }
 
+    /**
+     * B21 (build-16 phone verdict): prepares a FAILED (or stranded
+     * ERROR) row for a MANUAL retry on the same row. The old contract
+     * — resume() no-ops on FAILED and the UI fresh-enqueues from
+     * `row.url` — duplicated the row and, for a playlist row,
+     * downloaded the `.m3u8` manifest itself as a plain file while
+     * 430 DONE segments sat orphaned on disk.
+     *
+     * The row rests at PAUSED (the state machine's sole FAILED
+     * outgoing edge) with the failure state cleared, so the normal
+     * resume path below starts it by kind: PLAYLIST reuses the
+     * segment table (pending = non-DONE), STREAM/RANGE resumes from
+     * the part with its stored validators. Fields reset for a fresh
+     * episode: `errorReason`, `retryCount`, `queueRetryCount`,
+     * `nextRetryAt`, `retriedInSession`, `retryRequested`,
+     * `forceStopped`. Everything that names the download's identity
+     * or durable progress is untouched: URL/finalUrl, headers and
+     * credential refs, validators, `downloadedBytes`, part path,
+     * segment tables, and the `maxRetries` cap (configuration, not
+     * episode state). Automatic flows never call this — recovery,
+     * promotion, and auto-resume still treat FAILED as terminal.
+     *
+     * Returns the prepared row, the current row when a race already
+     * moved it out of FAILED/ERROR, or null when the row is gone.
+     */
+    private suspend fun prepareManualRetry(row: DownloadEntity): DownloadEntity? {
+        val current = repository.get(row.id) ?: return null
+        if (current.status != DownloadStatus.FAILED &&
+            current.status != DownloadStatus.ERROR
+        ) {
+            return current
+        }
+        val prepared = current.copy(
+            status = DownloadStatus.PAUSED,
+            errorReason = null,
+            retryCount = 0,
+            queueRetryCount = 0,
+            nextRetryAt = null,
+            retriedInSession = false,
+            retryRequested = false,
+            forceStopped = false,
+            updatedAt = nowMs(),
+        )
+        repository.update(prepared)
+        emit(row.id, DownloadEvent.StateChanged(DownloadStatus.PAUSED))
+        healLog.logDiagnostic(
+            "NeoDM/download",
+            "Manual retry prepared id=${row.id} was=${current.status} " +
+                "reason=${current.errorReason} kind=${current.transferKind} " +
+                "durableBytes=${current.downloadedBytes}",
+        )
+        return prepared
+    }
+
     override suspend fun resume(id: Long) {
         ready.await()
         requireDatabaseHealthy()
-        val row = repository.get(id) ?: return
+        var row = repository.get(id) ?: return
         if (row.status == DownloadStatus.COMPLETED ||
-            row.status == DownloadStatus.FAILED ||
             row.status == DownloadStatus.CANCELLED
         ) {
-            return // No-op on terminal rows (a retry after FAILED is a fresh enqueue).
+            return // No-op on completed/cancelled rows.
         }
         if (row.status == DownloadStatus.RUNNING || row.status == DownloadStatus.PROBING) return
         // CI-fix-38 (A3): the resume request, with the durable state
@@ -3167,6 +3220,27 @@ class EngineImpl(
             "NeoDM/download",
             "Resume requested id=$id status=${row.status} durableBytes=${row.downloadedBytes} partLen=${if (resumePart.exists()) resumePart.length() else 0} workersPresent=${workers.containsKey(id)}",
         )
+        // B21: a manual resume of a FAILED row retries the SAME row
+        // (see prepareManualRetry). The failing worker may still be
+        // winding down with its handle registered — clear the stale
+        // handle first, exactly like the PAUSED zombie below, or
+        // startWorker's putIfAbsent would drop the retry. A stranded
+        // ERROR row (no worker) takes the same hold; an ERROR row
+        // WITH a worker is mid-episode and the workers check below
+        // leaves it to that worker.
+        if (row.status == DownloadStatus.FAILED) {
+            if (workers.containsKey(id)) clearStaleWorkerHandle(id)
+            row = prepareManualRetry(row) ?: return
+            if (row.status == DownloadStatus.COMPLETED ||
+                row.status == DownloadStatus.CANCELLED ||
+                row.status == DownloadStatus.RUNNING ||
+                row.status == DownloadStatus.PROBING
+            ) {
+                return
+            }
+        } else if (row.status == DownloadStatus.ERROR && !workers.containsKey(id)) {
+            row = prepareManualRetry(row) ?: return
+        }
         // B-1 (phone verdict #3, 2026-12-04) as amended by the build-13
         // phone verdict (2026-12-11): a resume tap while the refresh
         // await is already running must NOT cancel it and re-drive a
@@ -3282,14 +3356,29 @@ class EngineImpl(
     override suspend fun forceStart(id: Long) {
         ready.await()
         requireDatabaseHealthy()
-        val row = repository.get(id) ?: return
+        var row = repository.get(id) ?: return
         if (row.status == DownloadStatus.COMPLETED ||
-            row.status == DownloadStatus.FAILED ||
             row.status == DownloadStatus.CANCELLED
         ) {
-            return // No-op on terminal rows (a retry after FAILED is a fresh enqueue).
+            return // No-op on completed/cancelled rows.
         }
         if (row.status == DownloadStatus.RUNNING || row.status == DownloadStatus.PROBING) return
+        // B21: a force start on a FAILED row is the same user intent
+        // as a manual retry — prepare the same row (see resume())
+        // instead of no-oping. A stranded ERROR row likewise.
+        if (row.status == DownloadStatus.FAILED) {
+            if (workers.containsKey(id)) clearStaleWorkerHandle(id)
+            row = prepareManualRetry(row) ?: return
+            if (row.status == DownloadStatus.COMPLETED ||
+                row.status == DownloadStatus.CANCELLED ||
+                row.status == DownloadStatus.RUNNING ||
+                row.status == DownloadStatus.PROBING
+            ) {
+                return
+            }
+        } else if (row.status == DownloadStatus.ERROR && !workers.containsKey(id)) {
+            row = prepareManualRetry(row) ?: return
+        }
         // CI-fix-35 (forceStart follow-up to B-1), as amended by the
         // build-13 phone verdict (2026-12-11): same as resume() — a
         // force start while the refresh await is already running must
@@ -10570,9 +10659,9 @@ class EngineImpl(
     /**
      * B7 (CP-ENG-6): a space gate that fires before any transfer
      * pauses the row instead of failing it. A full disk is transient
-     * by nature — failing terminally here made the download
-     * unrecoverable in-app (resume() is a no-op on FAILED rows) and
-     * threw away every durable byte. A paused row keeps its bytes
+     * by nature — failing here would strand the download until a
+     * manual retry and waste every durable byte's head start. A
+     * paused row keeps its bytes
      * and is re-driven by the 2.12 auto-resume when space returns
      * (see [resumeIfSpaceAvailableInternal]) or by a manual resume.
      * The write mirrors [pauseWithReason] minus the worker handle —

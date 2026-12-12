@@ -398,4 +398,111 @@ class DownloadHandoffTest {
             ),
         )
     }
+
+    // ---- B22: suppression feedback (no silent hand-off) ----
+
+    @Test
+    fun suppressionToastNamesAlreadyDownloadedAndAlreadyInDownloads() {
+        assertEquals(
+            "Already downloaded",
+            DownloadHandoff.suppressionToast(
+                DownloadHandoff.HandoffSuppression.AlreadyDownloaded,
+                onlyFailedDownload = false,
+                lastToastAtMs = null,
+                nowMs = 100_000L,
+            ),
+        )
+        assertEquals(
+            "Already in downloads",
+            DownloadHandoff.suppressionToast(
+                DownloadHandoff.HandoffSuppression.AlreadyRunning,
+                onlyFailedDownload = false,
+                lastToastAtMs = null,
+                nowMs = 100_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun suppressionToastNamesTheFailedRowWhenItIsTheOnlyMatch() {
+        // A failed row still suppresses (B14 duplicate guard; B21
+        // resumes it from its own Play button) — the toast must say
+        // so instead of implying the download is progressing.
+        assertEquals(
+            "This download failed — resume it from Downloads",
+            DownloadHandoff.suppressionToast(
+                DownloadHandoff.HandoffSuppression.AlreadyRunning,
+                onlyFailedDownload = true,
+                lastToastAtMs = null,
+                nowMs = 100_000L,
+            ),
+        )
+        // A Done row wins the suppression, so its toast wins too —
+        // the failed flag must not leak into that branch.
+        assertEquals(
+            "Already downloaded",
+            DownloadHandoff.suppressionToast(
+                DownloadHandoff.HandoffSuppression.AlreadyDownloaded,
+                onlyFailedDownload = true,
+                lastToastAtMs = null,
+                nowMs = 100_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun suppressionToastStaysSilentForRestoreReloadAndNone() {
+        // A restore reload is not a user action — toasting it would
+        // ambush the home screen on launch.
+        assertNull(
+            DownloadHandoff.suppressionToast(
+                DownloadHandoff.HandoffSuppression.RestoredTabReload,
+                onlyFailedDownload = false,
+                lastToastAtMs = null,
+                nowMs = 100_000L,
+            ),
+        )
+        assertNull(
+            DownloadHandoff.suppressionToast(
+                DownloadHandoff.HandoffSuppression.None,
+                onlyFailedDownload = false,
+                lastToastAtMs = null,
+                nowMs = 100_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun suppressionToastCooldownDropsBurstRefiresButNotAFreshTap() {
+        val cooldown = DownloadHandoff.SUPPRESSION_TOAST_COOLDOWN_MS
+        // Inside the window (a listener re-fire burst): silent.
+        assertNull(
+            DownloadHandoff.suppressionToast(
+                DownloadHandoff.HandoffSuppression.AlreadyRunning,
+                onlyFailedDownload = false,
+                lastToastAtMs = 100_000L,
+                nowMs = 100_000L + cooldown - 1,
+            ),
+        )
+        // At the boundary (a fresh tap later): the toast returns.
+        assertEquals(
+            "Already in downloads",
+            DownloadHandoff.suppressionToast(
+                DownloadHandoff.HandoffSuppression.AlreadyRunning,
+                onlyFailedDownload = false,
+                lastToastAtMs = 100_000L,
+                nowMs = 100_000L + cooldown,
+            ),
+        )
+        // A clock that moved backwards never suppresses feedback.
+        assertEquals(
+            "Already in downloads",
+            DownloadHandoff.suppressionToast(
+                DownloadHandoff.HandoffSuppression.AlreadyRunning,
+                onlyFailedDownload = false,
+                lastToastAtMs = 100_000L,
+                nowMs = 50_000L,
+            ),
+        )
+    }
 }

@@ -7,7 +7,10 @@ import com.dreamsofts.neodm.network.RetryAfter
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.math.pow
 
 /**
@@ -16,7 +19,12 @@ import kotlin.math.pow
  *
  * - Retryable: timeouts, resets, 408, 429, 5xx **except 507**.
  *   `Retry-After` honoured on 429 **and** 503, capped at 300 s.
- * - Never-retry: 400/401/403/404/405/410/413/415/422/451/507.
+ * - Never-retry: 400/401/403/404/405/410/413/415/422/451/507, plus
+ *   TLS certificate-validation and hostname-verification failures.
+ *   Other TLS failures (a handshake aborted or reset by the network,
+ *   a protocol/read error) are retryable transport failures: B21's
+ *   phone evidence had 430 sibling HLS segments succeed over TLS to
+ *   one host while one handshake died transiently on cellular.
  *   410 → FAILED `LINK_EXPIRED` (no `LinkRefresher` in Phase 1);
  *   507 is the *server-side* simulated full disk — local device disk-full
  *   (ENOSPC) is NOT a taxonomy class: it pauses with `OUT_OF_SPACE` per
@@ -73,9 +81,24 @@ object ErrorClassifier {
         else -> FailureClass.NEVER_RETRY
     }
 
-    /** Classifies a transport failure. TLS errors are never retried. */
+    /**
+     * Classifies a transport failure.
+     *
+     * B21 (build-16 phone verdict): TLS is split by cause, not by the
+     * broad [SSLException] type. A hostname mismatch
+     * ([SSLPeerUnverifiedException]) or a certificate-validation
+     * failure (a [CertificateException] anywhere in the cause chain,
+     * including CertPathValidatorException) cannot be fixed by trying
+     * the same connection again, so it never retries. Every other TLS
+     * failure is a transport failure on this connection (handshake
+     * aborted/reset, protocol error, read error) and retries on a
+     * fresh connection like any other reset.
+     */
     fun classifyException(e: Throwable): FailureClass = when (e) {
-        is SSLException -> FailureClass.NEVER_RETRY
+        is SSLPeerUnverifiedException -> FailureClass.NEVER_RETRY
+        is SSLException ->
+            if (hasCertificateFailure(e)) FailureClass.NEVER_RETRY
+            else FailureClass.RETRYABLE
         // Phase 2.9 (T049): a missing credential store cannot appear
         // mid-download — retrying would only burn the episode.
         is FtpCredentialException -> FailureClass.NEVER_RETRY
@@ -89,6 +112,26 @@ object ErrorClassifier {
         is InterruptedIOException,
         is IOException -> FailureClass.RETRYABLE
         else -> FailureClass.NEVER_RETRY
+    }
+
+    /**
+     * True when [e] or any cause is a certificate-validation failure.
+     * [CertPathValidatorException] is checked separately: it extends
+     * GeneralSecurityException, NOT [CertificateException], and
+     * Conscrypt can surface it directly in the chain (B21 gate caught
+     * the missing check — the nested shape classified RETRYABLE).
+     */
+    private fun hasCertificateFailure(e: Throwable): Boolean {
+        var current: Throwable? = e
+        while (current != null) {
+            if (current is CertificateException ||
+                current is CertPathValidatorException
+            ) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
     }
 
     /** Machine-readable reason for an HTTP status. */

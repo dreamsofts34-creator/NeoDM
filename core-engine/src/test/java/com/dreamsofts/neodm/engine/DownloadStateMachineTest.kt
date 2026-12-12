@@ -41,7 +41,10 @@ class DownloadStateMachineTest {
                 DownloadStatus.CANCELLED, DownloadStatus.FAILED,
             ),
             DownloadStatus.ERROR to setOf(
-                DownloadStatus.RETRY_WAIT, DownloadStatus.FAILED,
+                // B21: ERROR → PAUSED is the manual-retry hold for a
+                // row stranded in ERROR with no worker.
+                DownloadStatus.RETRY_WAIT, DownloadStatus.PAUSED,
+                DownloadStatus.FAILED,
             ),
             DownloadStatus.RETRY_WAIT to setOf(
                 // B-3 (2026-12-08): the pre-RUNNING network-gate park.
@@ -68,7 +71,10 @@ class DownloadStateMachineTest {
                 DownloadStatus.RUNNING, DownloadStatus.FAILED, DownloadStatus.CANCELLED,
             ),
             DownloadStatus.COMPLETED to emptySet(),
-            DownloadStatus.FAILED to emptySet(),
+            DownloadStatus.FAILED to setOf(
+                // B21: the sole outgoing edge — the manual-retry hold.
+                DownloadStatus.PAUSED,
+            ),
             DownloadStatus.CANCELLED to emptySet(),
         )
         assertEquals(expected, DownloadStateMachine.allowed)
@@ -128,14 +134,33 @@ class DownloadStateMachineTest {
     }
 
     @Test
-    fun `FAILED is terminal - no FAILED to QUEUED manual retry on the same row`() {
+    fun `FAILED retries only through the PAUSED manual-retry hold`() {
+        // B21: a manual retry rests the same row at PAUSED (failure
+        // state cleared by the engine), then the normal resume path
+        // starts it. No direct edge back into the queue or a worker,
+        // and FAILED stays terminal for automatic flows.
+        assertTrue(
+            DownloadStateMachine.canTransition(DownloadStatus.FAILED, DownloadStatus.PAUSED),
+        )
+        assertEquals(
+            DownloadStatus.PAUSED,
+            DownloadStateMachine.transition(DownloadStatus.FAILED, DownloadStatus.PAUSED),
+        )
         assertFalse(
             DownloadStateMachine.canTransition(DownloadStatus.FAILED, DownloadStatus.QUEUED),
+        )
+        assertFalse(
+            DownloadStateMachine.canTransition(DownloadStatus.FAILED, DownloadStatus.RUNNING),
         )
         assertTrue(DownloadStateMachine.isTerminal(DownloadStatus.FAILED))
         assertTrue(DownloadStateMachine.isTerminal(DownloadStatus.COMPLETED))
         assertTrue(DownloadStateMachine.isTerminal(DownloadStatus.CANCELLED))
         assertFalse(DownloadStateMachine.isTerminal(DownloadStatus.RUNNING))
+        // COMPLETED and CANCELLED have no outgoing edge at all.
+        for (to in DownloadStatus.entries) {
+            assertFalse(DownloadStateMachine.canTransition(DownloadStatus.COMPLETED, to))
+            assertFalse(DownloadStateMachine.canTransition(DownloadStatus.CANCELLED, to))
+        }
     }
 
     @Test
