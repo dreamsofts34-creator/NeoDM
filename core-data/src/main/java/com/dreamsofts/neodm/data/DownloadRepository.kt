@@ -3,6 +3,7 @@ package com.dreamsofts.neodm.data
 import androidx.room.withTransaction
 import com.dreamsofts.neodm.runtime.FaultHooks
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -157,6 +158,23 @@ interface DownloadRepository {
     suspend fun setNextRetryAt(id: Long, nextRetryAt: Long?, nowMs: Long)
     suspend fun insertSegment(segment: SegmentEntity): Long
     suspend fun getSegments(downloadId: Long): List<SegmentEntity>
+
+    /**
+     * B24: durable range-part rows for every download, in one flow.
+     * The Downloads card groups these by download id; a single flow
+     * avoids an N+1 query per visible row. The default is an empty
+     * list flow (not an empty flow) so existing fakes still let a
+     * `combine` emit, and so a repository without segment storage
+     * reports "no parts known" instead of hanging the list.
+     */
+    fun observeSegmentProgress(): Flow<List<SegmentEntity>> = flowOf(emptyList())
+
+    /**
+     * B24: playlist done/total segment tallies for every download,
+     * aggregated by the DAO. Same empty-list default contract as
+     * [observeSegmentProgress].
+     */
+    fun observePlaylistSegmentCounts(): Flow<List<PlaylistSegmentCounts>> = flowOf(emptyList())
     suspend fun updateSegment(segment: SegmentEntity)
 
     /**
@@ -379,6 +397,12 @@ class RoomDownloadRepository internal constructor(
 
     override suspend fun getSegments(downloadId: Long): List<SegmentEntity> =
         segments.getForDownload(downloadId)
+
+    override fun observeSegmentProgress(): Flow<List<SegmentEntity>> =
+        segments.observeAll()
+
+    override fun observePlaylistSegmentCounts(): Flow<List<PlaylistSegmentCounts>> =
+        db.playlistSegmentDao().observeCounts()
 
     override suspend fun updateSegment(segment: SegmentEntity) {
         DownloadValidation.validate(segment)

@@ -6,6 +6,7 @@ import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadScheduleEntity
 import com.dreamsofts.neodm.data.DownloadSort
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.engine.DownloadSummary
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.ProxyOverride
@@ -146,5 +147,37 @@ class NeoViewModelPerPartTest {
         assertEquals(2, vm.ui.downloads.size)
         assertEquals(100L, vm.ui.downloads.first { it.id == 7L }.totalBytes)
         assertNull(vm.ui.downloads.first { it.id == 8L }.totalBytes)
+    }
+
+    @Test
+    fun `B24 card data reaches the UI row`() = runTest {
+        // The approved card needs the exact engine status, transfer
+        // kind, durable parts, playlist tally, host, queue position
+        // and conversion marker — all from the summary, none dropped
+        // by toUiDownload.
+        val hls = summary(7, emptyMap()).copy(
+            status = DownloadStatus.QUEUED,
+            transferKind = TransferKind.PLAYLIST,
+            partProgress = listOf(1f, 0.5f),
+            playlistSegmentsDone = 386,
+            playlistSegmentsTotal = 431,
+            conversionNeeded = true,
+            host = "cdn.example.com",
+            queuePosition = 2,
+            updatedAt = 1_700_000_000_000L,
+        )
+        val vm = NeoViewModel(FakeCommands(listOf(hls)), null, null)
+
+        assertEquals(1, vm.ui.downloads.size)
+        val row = vm.ui.downloads[0]
+        assertEquals(DownloadStatus.QUEUED, row.engineStatus)
+        assertEquals(TransferKind.PLAYLIST, row.transferKind)
+        assertEquals(listOf(1f, 0.5f), row.partProgress)
+        assertEquals(386, row.playlistSegmentsDone)
+        assertEquals(431, row.playlistSegmentsTotal)
+        assertEquals(true, row.conversionNeeded)
+        assertEquals("cdn.example.com", row.host)
+        assertEquals(2, row.queuePosition)
+        assertEquals(1_700_000_000_000L, row.updatedAt)
     }
 }

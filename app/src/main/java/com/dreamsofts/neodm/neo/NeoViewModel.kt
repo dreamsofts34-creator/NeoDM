@@ -559,6 +559,18 @@ private fun DownloadSummary.toUiDownload(): Download {
         // Spec 025 Batch G1 (UX-14): the row's URL (copy / redownload
         // / refresh actions).
         url = url,
+        // B24: the card's exact state + progress shape + tallies.
+        // Every value rides the summary (engine observeAll groups
+        // the segment/playlist flows once) — no extra read path.
+        engineStatus = status,
+        transferKind = transferKind,
+        partProgress = partProgress,
+        playlistSegmentsDone = playlistSegmentsDone,
+        playlistSegmentsTotal = playlistSegmentsTotal,
+        conversionNeeded = conversionNeeded,
+        host = host,
+        queuePosition = queuePosition,
+        updatedAt = updatedAt,
     )
 }
 

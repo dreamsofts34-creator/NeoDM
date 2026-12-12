@@ -60,6 +60,10 @@ class DownloadsScreenSegmentsTest {
         state.downloads.add(
             Download(
                 7, "100Mb.dat", "DAT", 105f, progress, status,
+                // B24: the card derives percentage/fill from real
+                // bytes, so the fixture carries them too.
+                downloadedBytes = (progress * 1_000_000f).toLong(),
+                totalBytes = 100_000_000L,
                 perPartPercents = perPartPercents,
                 isParallel = isParallel,
             ),
@@ -168,17 +172,23 @@ class DownloadsScreenSegmentsTest {
     }
 
     @Test
-    fun `a single-threaded download with an unknown total leaves the straight bar empty`() {
+    fun `a single-threaded download with an unknown total shows no fake percentage`() {
         composeRule.setContent {
-            // progress 0 with an unknown total (sizeMb 0): the bar
-            // must stay empty, never a fabricated fill.
+            // B24 approved design: an unknown total shows an
+            // indeterminate bar, an em dash instead of a percentage,
+            // and "size unknown" — never a fabricated fill or %.
             val state = stateWithRow(progress = 0f, perPartPercents = emptyMap(), isParallel = false)
-            state.downloads[0] = state.downloads[0].copy(sizeMb = 0f)
+            state.downloads[0] = state.downloads[0].copy(
+                sizeMb = 0f,
+                downloadedBytes = 12_000_000L,
+                totalBytes = null,
+            )
             DownloadsScreen(state)
         }
         composeRule.onNodeWithText("100Mb.dat").assertIsDisplayed()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("download-progress-bar", useUnmergedTree = true).assertIsDisplayed()
-        assertEquals("unknown total means no fill", 0f, straightFillRatio(), 0.15f)
+        composeRule.onNodeWithText("—").assertIsDisplayed()
+        composeRule.onNodeWithText("size unknown", substring = true).assertIsDisplayed()
     }
 }

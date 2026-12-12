@@ -121,4 +121,42 @@ class RemuxTest {
             remux.selected,
         )
     }
+
+    // ---- B23 (2026-12-12): the API-29 MediaMuxer codec table ----
+
+    @Test
+    fun `mpeg4 video and amr audio are holdable on api 29`() {
+        // Official MediaMuxer codec table: MPEG-4 video, H.263,
+        // AMR-NB and AMR-WB mux into MP4 since API 16.
+        assertTrue(
+            RemuxPlanner.plan(
+                listOf(video("video/mp4v-es"), audio("audio/3gpp")),
+            ) is RemuxPlan.Remux,
+        )
+        assertTrue(
+            RemuxPlanner.plan(
+                listOf(video("video/3gpp"), audio("audio/amr-wb")),
+            ) is RemuxPlan.Remux,
+        )
+    }
+
+    @Test
+    fun `ac3 and eac3 refuse because the muxer rejects them on api 29`() {
+        // MP4 could carry them; MediaMuxer.addTrack cannot (not in
+        // the official table) — they wait for the FFmpeg pass.
+        for (mime in listOf("audio/ac3", "audio/eac3")) {
+            val plan = RemuxPlanner.plan(listOf(video("video/avc"), audio(mime)))
+            val kept = plan as RemuxPlan.KeepOriginal
+            assertEquals("CODEC_NOT_HELD: $mime", kept.reason)
+        }
+    }
+
+    @Test
+    fun `av1 refuses because muxer support starts at api 34`() {
+        val plan = RemuxPlanner.plan(
+            listOf(video("video/av01"), audio("audio/mp4a-latm")),
+        )
+        val kept = plan as RemuxPlan.KeepOriginal
+        assertEquals("CODEC_NOT_HELD: video/av01", kept.reason)
+    }
 }

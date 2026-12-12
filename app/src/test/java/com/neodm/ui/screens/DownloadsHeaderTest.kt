@@ -64,7 +64,7 @@ class DownloadsHeaderTest {
             Box(Modifier.width(width.dp).fillMaxHeight()) { DownloadsScreen(state) }
         }
         val title = composeRule.onNodeWithText("Downloads").fetchSemanticsNode()
-        val count = composeRule.onNodeWithText("6 files").fetchSemanticsNode()
+        val count = composeRule.onNodeWithText("6 files", substring = true).fetchSemanticsNode()
         val search = composeRule.onNodeWithContentDescription("Search downloads")
             .fetchSemanticsNode()
         val spacerPx = with(composeRule.density) { 6.dp.toPx() }
@@ -96,7 +96,7 @@ class DownloadsHeaderTest {
         // like the glyphs themselves.
         // The count must still be there, and the three header actions
         // stay reachable.
-        composeRule.onNodeWithText("6 files").assertIsDisplayed()
+        composeRule.onNodeWithText("6 files", substring = true).assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Search downloads").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("More").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Add link").assertIsDisplayed()

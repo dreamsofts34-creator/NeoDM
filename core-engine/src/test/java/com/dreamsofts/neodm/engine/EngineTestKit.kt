@@ -8,6 +8,7 @@ import com.dreamsofts.neodm.data.HostHistoryDao
 import com.dreamsofts.neodm.data.HostHistoryEntity
 import com.dreamsofts.neodm.data.HlsAesKey
 import com.dreamsofts.neodm.data.HlsAesKeyStore
+import com.dreamsofts.neodm.data.PlaylistSegmentCounts
 import com.dreamsofts.neodm.data.PlaylistSegmentDao
 import com.dreamsofts.neodm.data.PlaylistSegmentEntity
 import com.dreamsofts.neodm.data.SegmentEntity
@@ -48,7 +49,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import okhttp3.Call
 import okhttp3.OkHttpClient
 
@@ -666,6 +669,18 @@ class InMemoryPlaylistSegmentDao : PlaylistSegmentDao {
 
     override suspend fun countDone(downloadId: Long): Int =
         rows.values.count { it.downloadId == downloadId && it.state == SegmentState.DONE }
+
+    // B24: grouped counts for the Downloads card; a snapshot flow is
+    // enough for tests (the Room DAO re-emits on table change).
+    override fun observeCounts(): Flow<List<PlaylistSegmentCounts>> = flowOf(
+        rows.values.groupBy { it.downloadId }.map { (downloadId, segments) ->
+            PlaylistSegmentCounts(
+                downloadId = downloadId,
+                doneCount = segments.count { it.state == SegmentState.DONE },
+                totalCount = segments.size,
+            )
+        },
+    )
 
     override suspend fun update(segment: PlaylistSegmentEntity) {
         rows[segment.downloadId to segment.segmentIndex] = segment

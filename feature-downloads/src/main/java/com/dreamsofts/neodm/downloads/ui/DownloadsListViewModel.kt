@@ -134,6 +134,37 @@ class DownloadsListViewModel(
          * carries the same flag, so either one showing it counts.
          */
         val fileMissing: Boolean = false,
+        /**
+         * B23 (2026-12-12): the published file still needs
+         * conversion (the HLS remux kept the original container) —
+         * the row says "Conversion pending" next to its size, so a
+         * kept-original is visible instead of silent.
+         */
+        val conversionNeeded: Boolean = false,
+        /**
+         * B24: the stored transfer kind — the card chooses parts
+         * (RANGE), segment ticks (PLAYLIST) or one bar (STREAM)
+         * from this, never from a boolean guess.
+         */
+        val transferKind: TransferKind = TransferKind.STREAM,
+        /**
+         * B24: durable per-part fractions (segment-index order)
+         * from the summary's grouped segment flow — a paused or
+         * failed multithreaded row keeps each part where it
+         * stopped. Live [perPartPercents] win while running.
+         */
+        val partProgress: List<Float> = emptyList(),
+        /** B24: live per-part percents from the worker handle. */
+        val perPartPercents: Map<Int, Float> = emptyMap(),
+        /** B24: playlist segment tally for the tick strip + exact count. */
+        val playlistSegmentsDone: Int = 0,
+        val playlistSegmentsTotal: Int = 0,
+        /** B24: display host for the card sub-line; empty when unknown. */
+        val host: String = "",
+        /** B24: 1-based queue position while QUEUED; null otherwise. */
+        val queuePosition: Int? = null,
+        /** B24: last update (epoch ms) — a done card dates itself from it. */
+        val updatedAt: Long = 0L,
     ) {
         /** True when this row is the "Link expired" state (§10). */
         val linkExpired: Boolean get() = errorReason == "LINK_EXPIRED" && status == DownloadStatus.FAILED
@@ -260,6 +291,21 @@ class DownloadsListViewModel(
                 errorReason = summary?.errorReason,
                 hidden = entity.hidden,
                 fileMissing = entity.fileMissing || summary?.fileMissing == true,
+                conversionNeeded = entity.conversionNeeded,
+                // B24 card data. Kind/host/date are durable row
+                // facts (entity); parts/tallies/queue position ride
+                // the summary, whose observeAll groups the segment
+                // + playlist-count flows once for every row — the
+                // list opens no per-row query.
+                transferKind = entity.transferKind,
+                partProgress = summary?.partProgress ?: emptyList(),
+                perPartPercents = summary?.perPartPercents ?: emptyMap(),
+                playlistSegmentsDone = summary?.playlistSegmentsDone ?: 0,
+                playlistSegmentsTotal = summary?.playlistSegmentsTotal ?: 0,
+                host = summary?.host?.takeIf { it.isNotBlank() }
+                    ?: com.dreamsofts.neodm.downloads.downloadCardHost(entity.finalUrl ?: entity.url),
+                queuePosition = summary?.queuePosition,
+                updatedAt = entity.updatedAt,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -487,6 +533,19 @@ class DownloadsListViewModel(
             if (index < 0 || index >= current.lastIndex) return@launch
             commands.swapPriority(id, current[index + 1].id)
         }
+    }
+
+    /** B24 fixed rail: pauses one row (running / waiting states). */
+    fun pause(id: Long) {
+        viewModelScope.launch { commands.pause(id) }
+    }
+
+    /**
+     * B24 fixed rail: resumes one row. A FAILED row resumes the
+     * SAME row through the engine (B21) — never a fresh enqueue.
+     */
+    fun resume(id: Long) {
+        viewModelScope.launch { commands.resume(id) }
     }
 
     /** Spec 025 UX-14: starts a download now, bypassing the queue cap. */

@@ -630,4 +630,34 @@ data class DownloadSummary(
      * the summary is the UI row's data (the entity holds it).
      */
     val url: String = "",
+    /**
+     * B24: the stored transfer kind. The card chooses its progress
+     * shape from this (parts for RANGE, segment ticks for PLAYLIST,
+     * one bar for STREAM) instead of guessing from booleans. The
+     * default is STREAM: an unknown kind must never fake parts.
+     */
+    val transferKind: TransferKind = TransferKind.STREAM,
+    /**
+     * B24: durable per-part fractions (0f..1f, segment-index order)
+     * from the segment table. Unlike [perPartPercents] (live worker
+     * only), these survive pause/failure, so a held multithreaded
+     * row still shows each part exactly where it stopped. Empty
+     * when the row has no segment table yet.
+     */
+    val partProgress: List<Float> = emptyList(),
+    /** B24: finished playlist segments (0 for non-playlist rows). */
+    val playlistSegmentsDone: Int = 0,
+    /** B24: total playlist segments (0 when not a playlist / not parsed yet). */
+    val playlistSegmentsTotal: Int = 0,
+    /** B24: B23's kept-original marker — the card says "Conversion pending". */
+    val conversionNeeded: Boolean = false,
+    /** B24: display host from the final/original URL; empty when unparseable. */
+    val host: String = "",
+    /**
+     * B24: 1-based position among QUEUED rows in the same queue
+     * (promotion order), null when the row is not queued.
+     */
+    val queuePosition: Int? = null,
+    /** B24: last row update (epoch ms); a done card dates itself from this. */
+    val updatedAt: Long = 0L,
 )

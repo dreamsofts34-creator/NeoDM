@@ -19,6 +19,15 @@ interface SegmentDao {
     @Query("SELECT * FROM segments WHERE downloadId = :downloadId ORDER BY segmentIndex ASC")
     fun observeForDownload(downloadId: Long): Flow<List<SegmentEntity>>
 
+    /**
+     * B24: every range part in one flow for the Downloads cards.
+     * Parts are bounded by downloads x connections and checkpoint
+     * writes already refresh the list, so one grouped flow avoids
+     * opening a query per visible row.
+     */
+    @Query("SELECT * FROM segments ORDER BY downloadId ASC, segmentIndex ASC")
+    fun observeAll(): Flow<List<SegmentEntity>>
+
     @Query("SELECT * FROM segments WHERE downloadId = :downloadId ORDER BY segmentIndex ASC")
     suspend fun getForDownload(downloadId: Long): List<SegmentEntity>
 

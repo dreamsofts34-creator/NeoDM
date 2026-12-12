@@ -237,11 +237,17 @@ sealed interface PlaylistOutcome {
      * row `conversionNeeded` for the FFmpeg pass, exactly like the
      * direct-download A/V refusal. False for video-only downloads
      * (no audio leg exists) and when the pair muxed.
+     * [keptExtension] (B23, 2026-12-12) is the sniffed honest
+     * extension of a kept original (`.ts` / `.mp4`), so the engine
+     * publishes it under a name that does not lie and marks the
+     * row `conversionNeeded` on ANY kept original — conversion
+     * failure is never silent again.
      */
     data class AllDone(
         val remuxed: Boolean = false,
         val remuxReason: String? = null,
         val audioLegPending: Boolean = false,
+        val keptExtension: String? = null,
     ) : PlaylistOutcome
 
     /**
@@ -755,7 +761,19 @@ class PlaylistDownloader(
         val partFile = File(row.partPath)
         val audioFile = File(ResumeStore.audioLegPath(row.partPath))
         val hasAudioLeg = audioFile.exists() && audioFile.length() > 0L
-        val step = remuxStep ?: return PlaylistOutcome.AllDone(audioLegPending = hasAudioLeg)
+        // B23 (2026-12-12): conversion start/finish are logged with
+        // the row id — the build-17 verdict was a conversion that
+        // silently never happened, with no line anywhere.
+        logDiagnostic(
+            "NeoDM/remux",
+            "Playlist remux start id=${row.id} audioLeg=$hasAudioLeg" +
+                " bytes=${if (partFile.exists()) partFile.length() else -1}",
+        )
+        val step = remuxStep ?: return PlaylistOutcome.AllDone(
+            remuxed = false,
+            remuxReason = "REMUX_UNAVAILABLE",
+            audioLegPending = hasAudioLeg,
+        )
         step.onProgress = remuxProgressEmitter(row, doneBytes, totalSegments)
         host.emit(row.id, DownloadEvent.Remuxing)
         if (!hasAudioLeg) {
@@ -764,6 +782,7 @@ class PlaylistDownloader(
                 is RemuxResult.KeptOriginal -> PlaylistOutcome.AllDone(
                     remuxed = false,
                     remuxReason = remuxed.reason,
+                    keptExtension = remuxed.keptExtension,
                 )
                 is RemuxResult.NeedsSpace -> PlaylistOutcome.Paused("OUT_OF_SPACE")
                 is RemuxResult.Paused -> PlaylistOutcome.Paused()
@@ -779,6 +798,7 @@ class PlaylistDownloader(
                 remuxed = false,
                 remuxReason = remuxed.reason,
                 audioLegPending = true,
+                keptExtension = remuxed.keptExtension,
             )
             is RemuxResult.NeedsSpace -> PlaylistOutcome.Paused("OUT_OF_SPACE")
             is RemuxResult.Paused -> PlaylistOutcome.Paused()

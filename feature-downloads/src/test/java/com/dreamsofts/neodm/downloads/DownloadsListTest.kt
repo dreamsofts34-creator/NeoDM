@@ -624,6 +624,42 @@ class DownloadsListTest {
         assertEquals(false, other.linkExpired)
     }
 
+    @Test
+    fun cardDataReachesRowUi() = runTest {
+        // B24: kind, durable parts, playlist tally, host and queue
+        // position must reach RowUi — the card renders from these.
+        val repo = FakeListRepository()
+        repo.addRow(
+            row(
+                "episode.mp4", DownloadStatus.QUEUED,
+                createdAt = 1000, transferKind = TransferKind.PLAYLIST,
+            ),
+        )
+        val commands = FakeListCommands(repo.observeAll())
+        commands.summaries.value = listOf(
+            DownloadSummary(
+                id = 1, fileName = "episode.mp4", status = DownloadStatus.QUEUED,
+                downloadedBytes = 0, totalBytes = null,
+                transferKind = TransferKind.PLAYLIST,
+                partProgress = listOf(1f, 0.5f),
+                playlistSegmentsDone = 386,
+                playlistSegmentsTotal = 431,
+                host = "cdn.example.com",
+                queuePosition = 2,
+                updatedAt = 1234L,
+            ),
+        )
+        val vm = viewModel(commands, AddDownloadTest.FakeQueueRepository())
+        val rowUi = vm.rows.first { it.size == 1 }.single()
+        assertEquals(TransferKind.PLAYLIST, rowUi.transferKind)
+        assertEquals(listOf(1f, 0.5f), rowUi.partProgress)
+        assertEquals(386, rowUi.playlistSegmentsDone)
+        assertEquals(431, rowUi.playlistSegmentsTotal)
+        assertEquals("cdn.example.com", rowUi.host)
+        assertEquals(2, rowUi.queuePosition)
+        assertEquals(1000L, rowUi.updatedAt)
+    }
+
     // ---- Spec 025 §26 (`hidden`): the list exclusion + "Show hidden" ----
 
     @Test
@@ -874,17 +910,21 @@ class DownloadsListTest {
         }
         composeRule.onNodeWithText("movie.mp4").assertIsDisplayed()
         composeRule.onNodeWithText("MP4").assertIsDisplayed()
-        composeRule.onNodeWithText("953.7 MB / 1.9 GB").assertIsDisplayed()
-        composeRule.onNodeWithText("Downloading").assertIsDisplayed()
-        composeRule.onAllNodesWithText("1.0 MB/s").assertCountEquals(2)
-        composeRule.onAllNodesWithText("1.0 MB/s")[0].assertIsDisplayed()
-        composeRule.onAllNodesWithText("1.0 MB/s")[1].assertIsDisplayed()
+        // B24 card: size + speed + ETA share one meta line, the
+        // state word sits under the percentage, and the fixed rail
+        // carries PAUSE / OPEN labels.
+        composeRule.onNodeWithText("953.7 MB / 1.9 GB", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("RUNNING").assertIsDisplayed()
+        composeRule.onNodeWithText("50%", substring = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("1.0 MB/s", substring = true).assertCountEquals(2)
         composeRule.onNodeWithTag("segments-4", useUnmergedTree = true).assertIsDisplayed()
+        // One fixed rail per card — running and done alike.
+        composeRule.onAllNodesWithTag("download-action-rail", useUnmergedTree = true)
+            .assertCountEquals(2)
         composeRule.onAllNodesWithText("Resume: No", substring = true).assertCountEquals(0)
         composeRule.onNodeWithText("setup.zip").assertIsDisplayed()
-        composeRule.onAllNodesWithText("Done").assertCountEquals(2)
-        composeRule.onAllNodesWithText("Done")[0].assertIsDisplayed()
-        composeRule.onAllNodesWithText("Done")[1].assertIsDisplayed()
+        composeRule.onNodeWithText("DONE").assertIsDisplayed()
+        composeRule.onNodeWithText("OPEN").assertIsDisplayed()
         assertTrue(commands.addCalls.isEmpty())
     }
 
@@ -927,7 +967,7 @@ class DownloadsListTest {
             )
         }
         composeRule.onNodeWithText("stream.bin").assertIsDisplayed()
-        composeRule.onNodeWithText("953.7 MB / 1.9 GB · Resume: No").assertIsDisplayed()
+        composeRule.onNodeWithText("953.7 MB / 1.9 GB · Resume: No", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("progress-bar", useUnmergedTree = true).assertIsDisplayed()
         // 50% would be segments-4 on a parallel row — no segment
         // boxes at all on a single-threaded row.

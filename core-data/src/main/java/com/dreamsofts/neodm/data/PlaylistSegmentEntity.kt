@@ -8,6 +8,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
 
 /**
  * One segment of a playlist download (Phase 5.3, FR-518, data-model
@@ -48,6 +49,17 @@ data class PlaylistSegmentEntity(
     val durationMs: Long? = null,
 )
 
+/**
+ * B24: one playlist row's segment tally for the Downloads card.
+ * Room fills this projection from [PlaylistSegmentDao.observeCounts];
+ * the list never loads hundreds of segment rows just to count them.
+ */
+data class PlaylistSegmentCounts(
+    val downloadId: Long,
+    val doneCount: Int,
+    val totalCount: Int,
+)
+
 /** `playlist_segments` access (Phase 5.3). */
 @Dao
 interface PlaylistSegmentDao {
@@ -60,6 +72,15 @@ interface PlaylistSegmentDao {
 
     @Query("SELECT COUNT(*) FROM playlist_segments WHERE downloadId = :downloadId AND state = 'DONE'")
     suspend fun countDone(downloadId: Long): Int
+
+    /** B24: done/total tallies for every playlist row, aggregated in SQL. */
+    @Query(
+        "SELECT downloadId, " +
+            "SUM(CASE WHEN state = 'DONE' THEN 1 ELSE 0 END) AS doneCount, " +
+            "COUNT(*) AS totalCount " +
+            "FROM playlist_segments GROUP BY downloadId",
+    )
+    fun observeCounts(): Flow<List<PlaylistSegmentCounts>>
 
     @Update
     suspend fun update(segment: PlaylistSegmentEntity)

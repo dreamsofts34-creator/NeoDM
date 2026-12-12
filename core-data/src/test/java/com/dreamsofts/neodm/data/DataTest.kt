@@ -360,6 +360,10 @@ class DataTest {
         override fun observeForDownload(downloadId: Long): Flow<List<SegmentEntity>> =
             throw UnsupportedOperationException()
 
+        // B24: grouped parts flow for the Downloads card.
+        override fun observeAll(): Flow<List<SegmentEntity>> =
+            kotlinx.coroutines.flow.flowOf(rows.values.sortedBy { it.segmentIndex })
+
         override suspend fun updateState(id: Long, state: SegmentState): Unit =
             throw UnsupportedOperationException()
 

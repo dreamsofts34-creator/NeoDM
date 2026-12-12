@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.downloads.DownloadCardAction
 import com.dreamsofts.neodm.downloads.R
 import com.dreamsofts.neodm.downloads.di.ListBranch
 import com.dreamsofts.neodm.downloads.di.ListFilter
@@ -241,7 +243,11 @@ fun DownloadsListScreen(
                 EmptyListPanel(branch = branch, filter = filter)
             } else {
                 val items = listItems(rows, queueNames, branch == ListBranch.QUEUES)
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     items(
                         items = items,
                         key = { item ->
@@ -262,9 +268,23 @@ fun DownloadsListScreen(
                                 name = item.name,
                                 count = item.count,
                             )
-                            is ListItem.Row -> DownloadRow(
+                            is ListItem.Row -> DownloadListCard(
                                 row = item.row,
+                                modifier = Modifier.animateItem(),
                                 onClick = { onDownloadClick(item.row.id) },
+                                onPrimary = { action ->
+                                    when (action) {
+                                        DownloadCardAction.Pause ->
+                                            viewModel.pause(item.row.id)
+                                        DownloadCardAction.Resume,
+                                        DownloadCardAction.Retry,
+                                        -> viewModel.resume(item.row.id)
+                                        DownloadCardAction.Start ->
+                                            viewModel.forceStart(item.row.id)
+                                        DownloadCardAction.Open ->
+                                            onDownloadClick(item.row.id)
+                                    }
+                                },
                                 onRefresh = { viewModel.refresh(item.row.id) },
                                 onRedownload = { viewModel.redownload(item.row.id) },
                                 onSchedule = { viewModel.openScheduleDialog(item.row) },
@@ -432,270 +452,6 @@ private fun NotificationReasonRow(
     }
 }
 
-@Composable
-private fun DownloadRow(
-    row: DownloadsListViewModel.RowUi,
-    onClick: () -> Unit,
-    onRefresh: () -> Unit,
-    /** Spec 025 §26 (`fileMissing`): re-downloads a row whose published file is gone. */
-    onRedownload: () -> Unit,
-    /** Spec 025 UX-15: the row menu's "Schedule…" (every row). */
-    onSchedule: () -> Unit,
-    /** Spec 025 UX-16: the row menu's "Decrypt file…" (finished rows). */
-    onDecrypt: () -> Unit,
-    /** Spec 025 UX-16: the row menu's merge actions (finished rows; force = merge with gaps). */
-    onMerge: (Boolean) -> Unit,
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-    val fraction = row.totalBytes
-        ?.takeIf { it > 0 }
-        ?.let { row.downloadedBytes.toDouble() / it }
-    val filled = fraction?.let { (it * 8).roundToInt().coerceIn(0, 8) } ?: 0
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = row.extension.uppercase().take(4).ifEmpty { "—" },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = row.fileName,
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = statusText(row.status),
-                    style = MaterialTheme.typography.bodyMedium,
-                    // FR-3.2-04: a finished row reads "Done" in green
-                    // (design-tokens.md `ok` #1E8E5A — not primary,
-                    // which is the orange).
-                    color = if (row.status == DownloadStatus.COMPLETED) {
-                        Color(0xFF1E8E5A)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                // Spec 025 UX-15: the "Scheduled" indicator — the row
-                // has a scheduler row (enabled or not).
-                if (row.scheduled) {
-                    Text(
-                        text = "Scheduled",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("scheduled-indicator"),
-                    )
-                }
-                // Spec 025 §26 (`hidden`): the marker — shown only
-                // while "Show hidden" is on, so a hidden row can be
-                // told apart from a visible one in the same list.
-                if (row.hidden) {
-                    Text(
-                        text = "Hidden",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("hidden-indicator"),
-                    )
-                }
-                // Spec 025 §26 (`fileMissing`): the published file
-                // was deleted outside the app — the row says so in
-                // the error colour with a Re-download action (the
-                // plain redownload — same URL, same name), not a
-                // generic error.
-                if (row.fileMissing) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.testTag("file-missing-indicator"),
-                    ) {
-                        Text(
-                            text = "File missing",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRedownload) {
-                            Text(text = "Re-download")
-                        }
-                    }
-                }
-                // Phase 6.4 (T044, FR-647): the link-health indicator.
-                // HEALTHY shows nothing (no noise for a live link);
-                // DEAD warns in the error colour with a Refresh action
-                // (the 2.4 refresh path — offered, never automatic);
-                // UNKNOWN reads "could not check"; NOT_CHECKED reads
-                // "not checked — single-use link".
-                val health = row.health
-                if (health != null && health.verdict != LinkHealthVerdict.HEALTHY) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.testTag("health-indicator"),
-                    ) {
-                        Text(
-                            text = health.reason,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (health.verdict == LinkHealthVerdict.DEAD) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (health.refreshAvailable) {
-                            TextButton(onClick = onRefresh) {
-                                Text(text = "Refresh")
-                            }
-                        }
-                    }
-                }
-            }
-            // Build 14 phone verdict, improvement 1 (2026-12-11):
-            // a download whose host does not support resume says so
-            // next to its size, like 1DM ("Resume: No").
-            val bytesText = monoBytes(row.downloadedBytes, row.totalBytes)
-            Text(
-                text = if (row.resumeSupported) bytesText else "$bytesText · Resume: No",
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = FontFamily.Monospace,
-            )
-            // Spec 025 UX-15/16: the per-row menu — Schedule… on
-            // every row; the file ops on finished rows only (they
-            // need a published file to operate on).
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = "Row actions",
-                    )
-                }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Schedule…") },
-                        onClick = {
-                            menuExpanded = false
-                            onSchedule()
-                        },
-                    )
-                    if (row.status == DownloadStatus.COMPLETED) {
-                        DropdownMenuItem(
-                            text = { Text("Decrypt file…") },
-                            onClick = {
-                                menuExpanded = false
-                                onDecrypt()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Merge split files") },
-                            onClick = {
-                                menuExpanded = false
-                                onMerge(false)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Force-merge") },
-                            onClick = {
-                                menuExpanded = false
-                                onMerge(true)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        // Build 14 phone verdict, improvement 2 (2026-12-11): the
-        // 8-segment bar is only for a genuinely parallel download.
-        // A single-threaded download shows one straight bar with the
-        // real aggregate progress — 8 boxes would fake 8 connections
-        // that never existed. An unknown total leaves the bar empty.
-        if (row.isParallel) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-                    .testTag("segments-$filled"),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                repeat(8) { index ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(
-                                if (index < filled) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            ),
-                    )
-                }
-            }
-        } else {
-            val progressFraction = fraction?.toFloat()?.coerceIn(0f, 1f) ?: 0f
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .testTag("progress-bar"),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progressFraction)
-                        .height(4.dp)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .testTag("progress-fill"),
-                )
-            }
-        }
-        if (row.status == DownloadStatus.RUNNING && row.bytesPerSecond > 0) {
-            Text(
-                text = "${formatFileSize(row.bytesPerSecond)}/s",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        // Build 14 phone verdict, Bug 1 (2026-12-11): while the
-        // server ignores Range, a resume re-reads the durable prefix
-        // from byte 0 — the bar cannot move until the skip finishes,
-        // so the row says so with live numbers instead of looking
-        // dead at 0.0 MB/s. The byte count above stays at the durable
-        // bytes (the truth); this line is the skip, not progress.
-        if (row.status == DownloadStatus.RUNNING && row.skipTotalBytes > 0) {
-            Text(
-                text = "Resuming… ${formatFileSize(row.skippedBytes)} / ${formatFileSize(row.skipTotalBytes)}",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
-}
-
-/** The engine-reported status, as display text — never an invented stage. */
 internal fun statusText(status: DownloadStatus): String = when (status) {
     DownloadStatus.QUEUED -> "Queued"
     DownloadStatus.PROBING -> "Checking"

@@ -2,12 +2,9 @@ package com.neodm.ui.screens
 
 import android.content.Intent
 import android.os.Build
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,7 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -82,12 +78,13 @@ fun DownloadsScreen(
     Box(modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 30.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 30.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
                 Header(
                     count = state.downloads.size,
+                    aggregateSpeed = state.aggregateSpeed,
                     onSearch = { searchOpen = !searchOpen },
                     onAdd = { state.openAddSheet() },
                     onMenu = { menuExpanded = true },
@@ -132,10 +129,12 @@ fun DownloadsScreen(
                 }
             } else {
                 items(visible, key = { it.id }) { d ->
-                    DownloadRow(
+                    DownloadCard(
                         d = d,
                         speed = state.effectiveSpeed(d),
+                        modifier = Modifier.animateItem(),
                         onAction = { state.toggleDownload(d.id) },
+                        onStartNow = { state.forceStartDownload(d.id) },
                         onDownloadClick = { onDownloadClick(d.id) },
                         onLongPress = { menuFor = d },
                         onRefreshLink = { state.refreshLinkManually(d.id) },
@@ -257,7 +256,7 @@ private fun nextSort(sort: DownloadListSort): DownloadListSort = when (sort) {
 }
 
 @Composable
-private fun Header(count: Int, onSearch: () -> Unit, onAdd: () -> Unit, onMenu: () -> Unit) {
+private fun Header(count: Int, aggregateSpeed: Float, onSearch: () -> Unit, onAdd: () -> Unit, onMenu: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -273,9 +272,17 @@ private fun Header(count: Int, onSearch: () -> Unit, onAdd: () -> Unit, onMenu: 
         Column(Modifier.weight(1f)) {
             ScreenTitle("Downloads", fontSize = 28.sp)
             Text(
-                "$count file${if (count == 1) "" else "s"}",
-                style = mono(12f, Neo.colors.mute),
+                buildString {
+                    append("$count file${if (count == 1) "" else "s"}")
+                    if (aggregateSpeed > 0f) {
+                        append(" · ")
+                        append(formatSpeed(aggregateSpeed))
+                        append(" MB/s")
+                    }
+                },
+                style = mono(12f, if (aggregateSpeed > 0f) Neo.colors.pri else Neo.colors.mute),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Box(
@@ -332,133 +339,6 @@ private fun FilterTabs(selected: DlFilter, onSelect: (DlFilter) -> Unit) {
 }
 
 @Composable
-private fun DownloadRow(
-    d: Download,
-    speed: Float,
-    onAction: () -> Unit,
-    onDownloadClick: () -> Unit = {},
-    onLongPress: () -> Unit = {},
-    onRefreshLink: () -> Unit = {},
-) {
-    val c = Neo.colors
-    val running = d.status == DlStatus.Running
-    val done = d.status == DlStatus.Done
-    // Spec 025 Batch G1 (§10): a failed row whose link expired shows
-    // "Link expired" + a Refresh action (the manual refresh opens
-    // the referer tab with the row's DownloadInfo attached).
-    val linkExpired = d.isFailed && d.errorReason == "LINK_EXPIRED"
-    val label = when {
-        linkExpired -> "Link expired"
-        d.status == DlStatus.Running -> formatSpeed(speed) + " MB/s"
-        // Beta Bug 3: a failed row says it failed (with the engine's
-        // real reason); a plain pause stays "Paused". A waiting row
-        // shows its real wait reason, never the fixed "Waiting for
-        // Wi-Fi" — ROAMING, no network and Wi-Fi-only are different
-        // waits and the user must be able to tell them apart.
-        d.status == DlStatus.Paused -> if (d.isFailed) "Failed: " + failureReasonText(d.errorReason) else "Paused"
-        d.status == DlStatus.Waiting -> waitReasonText(d.errorReason)
-        done -> "Done"
-        else -> ""
-    }
-    // Round 1 slim Downloads: the row is a card; a tap IS
-    // Pause/Resume (Open on a completed row) — the detail screen
-    // moved into the row menu ("Details"); long-press is the menu.
-    // The circular action beside the row does the same primary
-    // action (Pause on active, Resume on paused, Open on done).
-    // Sim run 3 (S01/S03): the action sits BESIDE the clickable
-    // row instead of inside it, so its clickable is the only
-    // clickable at that point.
-    val doPrimary: () -> Unit = { if (done) onDownloadClick() else onAction() }
-    Column(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(c.card)
-            .border(1.dp, c.line, RoundedCornerShape(18.dp))
-            .padding(horizontal = 13.dp, vertical = 12.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                Modifier.weight(1f)
-                    .combinedClickable(onClick = doPrimary, onLongClick = onLongPress),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                ExtBadge(d.ext, active = running)
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            d.name, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    Segments(d)
-                    // Build 14 phone verdict, improvement 1
-                    // (2026-12-11): a download whose host does not
-                    // support resume says so next to its size, like
-                    // 1DM ("Resume: No"). Resumable rows stay clean.
-                    // B1 (P1-BRW-1): the size text lives in
-                    // downloadSizeText (NeoState.kt) — an unknown
-                    // total shows only the bytes that have arrived,
-                    // never "0 MB / 12 MB".
-                    val sizeText = downloadSizeText(d)
-                    WrapBetween(Modifier.fillMaxWidth().padding(top = 7.dp)) {
-                        Text(
-                            if (d.resumeSupported) sizeText else "$sizeText · Resume: No",
-                            style = mono(11.5f, c.mute), maxLines = 1,
-                        )
-                        Text(
-                            label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = mono(11.5f, if (done) c.ok else if (running) c.ink else c.mute, FontWeight.Bold),
-                        )
-                    }
-                    if (linkExpired) {
-                        TextButton(onClick = onRefreshLink) {
-                            Text("Refresh link", color = c.pri, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    // Build 14 phone verdict, Bug 1 (2026-12-11):
-                    // while the server ignores Range, a resume
-                    // re-reads the durable prefix from byte 0 — the
-                    // bar cannot move until the skip finishes, so the
-                    // row says so with live numbers instead of looking
-                    // dead at 0.0 MB/s. The byte count above stays at
-                    // the durable bytes (the truth); this line is the
-                    // skip, not progress.
-                    if (running && d.skipTotalBytes > 0) {
-                        Text(
-                            "Resuming… " + formatSize(d.skippedBytes / 1_000_000f) + " / " + formatSize(d.skipTotalBytes / 1_000_000f),
-                            style = mono(11.5f, c.mute), maxLines = 1,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                }
-            }
-            val actionIcon = when (d.status) {
-                DlStatus.Running -> NeoIcon.Pause
-                DlStatus.Done -> NeoIcon.ExternalLink
-                else -> NeoIcon.Play
-            }
-            Box(
-                Modifier.size(36.dp).clip(CircleShape)
-                    .background(c.bg)
-                    .border(1.dp, c.line, CircleShape)
-                    .clickable(onClick = doPrimary),
-                contentAlignment = Alignment.Center,
-            ) {
-                Ico(
-                    actionIcon, size = 18.dp, tint = c.ink,
-                    description = if (running) "Pause" else if (done) "Open" else "Resume",
-                )
-            }
-        }
-    }
-}
-
-@Composable
 fun ExtBadge(ext: String, active: Boolean) {
     val c = Neo.colors
     Box(
@@ -467,101 +347,6 @@ fun ExtBadge(ext: String, active: Boolean) {
             .border(1.5.dp, if (active) c.ink else c.line, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center,
     ) { Text(ext, style = mono(11f, if (active) c.ink else c.mute, FontWeight.Bold)) }
-}
-
-/** The paused-segment gold (round 1 slim Downloads): orange active, gold paused, green done. */
-private val PausedGold = Color(0xFFC9A227)
-
-/** 8 segments = 8 connections — for a genuinely parallel download with no live parts; a single-threaded download shows one straight bar. */
-@Composable
-private fun Segments(d: Download) {
-    val c = Neo.colors
-    val color = when (d.status) {
-        DlStatus.Running -> c.pri
-        DlStatus.Paused -> PausedGold
-        DlStatus.Done -> c.ok
-        DlStatus.Waiting -> c.mute
-    }
-    // Spec 025 G2 (§26, Lane G2 — 1DM's `DownloadInfo.percents`):
-    // the live per-part percents are the bar. One box per actual
-    // part, each filling by its own progress, so 8 parallel
-    // connections visibly fill together and a single stream shows
-    // exactly one box. Empty (no live worker — paused / done /
-    // waiting, playlist progress) keeps the aggregate 8-segment
-    // look for a genuinely parallel download; a single-threaded
-    // download shows one straight bar instead (build 14 phone
-    // verdict, improvement 2) — the 8-box look would fake 8
-    // connections that never existed.
-    val parts = d.perPartPercents.entries.sortedBy { it.key }
-    Row(Modifier.fillMaxWidth().padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        if (parts.isNotEmpty()) {
-            parts.forEach { (index, percent) ->
-                key(index) {
-                    val fill by animateFloatAsState(percent.coerceIn(0f, 1f), tween(1000), label = "part-progress")
-                    Box(
-                        Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(2.dp)).background(c.line)
-                            .testTag("download-segment-$index"),
-                    ) {
-                        Box(
-                            Modifier.fillMaxHeight().fillMaxWidth(fill).background(color)
-                                .testTag("download-segment-fill-$index"),
-                        )
-                    }
-                }
-            }
-        } else if (d.isParallel) {
-            // No live worker on a genuinely parallel download
-            // (paused / done / waiting): the aggregate 8-segment
-            // look, unchanged — the download really did split.
-            val progress by animateFloatAsState(d.progress, tween(1000), label = "progress")
-            repeat(8) { k ->
-                val fill = (progress / 12.5f - k).coerceIn(0f, 1f)
-                Box(
-                    Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(2.dp)).background(c.line)
-                        .testTag("download-segment-$k"),
-                ) {
-                    Box(
-                        Modifier.fillMaxHeight().fillMaxWidth(fill).background(color)
-                            .testTag("download-segment-fill-$k"),
-                    )
-                }
-            }
-        } else {
-            // Build 14 phone verdict, improvement 2 (2026-12-11):
-            // a single-threaded download shows ONE straight bar
-            // with the real aggregate progress — the 8-segment look
-            // would fake 8 connections that never existed. An
-            // unknown total leaves the bar empty, never a fabricated
-            // fill.
-            val progress by animateFloatAsState(d.progress / 100f, tween(1000), label = "progress")
-            Box(
-                Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(2.dp)).background(c.line)
-                    .testTag("download-progress-bar"),
-            ) {
-                Box(
-                    Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).background(color)
-                        .testTag("download-progress-fill"),
-                )
-            }
-        }
-    }
-}
-
-/** Do items ek line mein (left aur right). Jagah kam ho to doosra neeche aa jata hai, text kat'ta nahi. */
-@Composable
-private fun WrapBetween(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Layout(content, modifier) { measurables, constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val first = measurables[0].measure(loose)
-        val second = measurables[1].measure(loose)
-        val width = constraints.maxWidth
-        val oneLine = first.width + second.width + 6.dp.roundToPx() <= width
-        val height = if (oneLine) maxOf(first.height, second.height) else first.height + second.height
-        layout(width, height) {
-            first.placeRelative(0, 0)
-            second.placeRelative(width - second.width, if (oneLine) 0 else first.height)
-        }
-    }
 }
 
 /** The row menu (round 1: 6 actions, in order). */

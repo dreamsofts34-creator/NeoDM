@@ -549,6 +549,15 @@ class PlaylistStateTest {
             "ZERO",
             java.io.File(java.net.URI(row.publishedUri!!)).readText(),
         )
+        // B23: a kept original is never silent — the row carries
+        // the conversion marker and the persisted reason, even
+        // without an audio leg (before B23 only the pair refusal
+        // was marked).
+        assertTrue("kept original must mark conversion needed", row.conversionNeeded)
+        assertTrue(
+            "the reason must persist on the row",
+            row.extraMessage?.startsWith("Conversion pending: UNSUPPORTED_CONTAINER") == true,
+        )
     }
 
     @Test

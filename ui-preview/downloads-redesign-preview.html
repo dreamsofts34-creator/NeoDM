@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NeoDM — Downloads redesign preview</title>
+<style>
+  /* ============ NeoDM tokens (docs/UI-DESIGN.md) ============ */
+  :root{
+    --bg:#F5F1EA; --card:#FFFDF8; --ink:#15110F; --ink-2:#6B6259; --ink-3:#A79C8F;
+    --line:#E9E1D4; --orange:#F2501B; --orange-2:#FF8A3D; --ok:#1E8E5A; --ok-2:#35B57A;
+    --dark:#12100E;
+    --amber:#B97A0E; --amber-2:#E0A83C; --amber-card:#FBF3DF; --amber-line:#EBD9AC;
+    --rose:#C23325; --rose-2:#E4573D; --rose-card:#FBEAE6; --rose-line:#F0C4BA;
+    --run-line:#F3C9B8; --track:#EFE7D9;
+    --wash-run:rgba(242,80,27,.09); --wash-paused:rgba(185,122,14,.15);
+    --wash-failed:rgba(194,51,37,.13); --wash-done:rgba(30,142,90,.09);
+    --wash-queued:rgba(138,127,112,.09);
+    --hi:rgba(255,255,255,.65);
+    --tile-video:#F2501B; --tile-video-2:#B92F08;
+    --tile-archive:#C98A12; --tile-archive-2:#8F5E05;
+    --tile-audio:#7C4DBE; --tile-audio-2:#4E2A86;
+    --tile-doc:#2563EB; --tile-doc-2:#173E96;
+    --tile-app:#1E8E5A; --tile-app-2:#0F5C39;
+    --tile-file:#8A7F70; --tile-file-2:#5D5346;
+    --font:"Geist",-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:"Geist Mono",ui-monospace,"SF Mono","Roboto Mono",Consolas,monospace;
+    --r-card:18px; --r-tile:11px; --r-pill:999px;
+    --rail-w:54px;              /* fixed action rail — same on every card */
+    --fab:44px;                 /* fixed primary button — same size, every state */
+    --shadow:0 1px 1px rgba(21,17,15,.04),0 2px 6px -2px rgba(21,17,15,.07),0 14px 30px -18px rgba(21,17,15,.22);
+    --ease:cubic-bezier(.22,1,.36,1);
+  }
+  [data-theme="dark"]{
+    --bg:#12100E; --card:#1D1915; --ink:#F5EFE6; --ink-2:#B4A894; --ink-3:#7E7466;
+    --line:#2E2822; --amber:#E0A83C; --amber-card:#2A2111; --amber-line:#4A3A17;
+    --rose:#F0766A; --rose-card:#2E1815; --rose-line:#52251F;
+    --run-line:#5A3120; --track:#2C2620;
+    --wash-run:rgba(242,80,27,.15); --wash-paused:rgba(224,168,60,.13);
+    --wash-failed:rgba(240,118,106,.13); --wash-done:rgba(53,181,122,.12);
+    --wash-queued:rgba(180,168,148,.09);
+    --hi:rgba(255,255,255,.07);
+    --shadow:0 1px 1px rgba(0,0,0,.35),0 2px 8px -2px rgba(0,0,0,.4),0 16px 34px -18px rgba(0,0,0,.8);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{overflow-x:clip}
+  body{
+    font-family:var(--font);background:var(--bg);color:var(--ink);
+    -webkit-font-smoothing:antialiased;min-height:100dvh;
+    transition:background .3s ease,color .3s ease;
+  }
+  button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
+  button:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+
+  /* ============ Preview chrome (not part of the app) ============ */
+  .chrome{max-width:430px;margin:0 auto;padding:12px 16px 2px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .chrome p{font-size:12px;color:var(--ink-2);line-height:1.4}
+  .chrome b{color:var(--ink)}
+  .theme-btn{flex:none;font-size:12px;font-weight:600;padding:7px 13px;border-radius:var(--r-pill);background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
+
+  /* ============ Phone ============ */
+  .phone{max-width:430px;margin:0 auto;padding:6px 12px 88px}
+  .app-head{display:flex;align-items:flex-end;justify-content:space-between;padding:8px 4px 10px}
+  .app-head h1{font-size:26px;font-weight:750;letter-spacing:-.02em;line-height:1}
+  .agg{display:flex;align-items:center;gap:6px;background:var(--dark);color:#F5EFE6;padding:6px 11px;border-radius:var(--r-pill);font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:12px;font-weight:600}
+  [data-theme="dark"] .agg{background:var(--orange);color:#FFF7F2}
+  .agg .dot{width:6px;height:6px;border-radius:50%;background:#3ED97E;animation:pulse 1.6s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+  .chips{display:flex;gap:6px;padding:0 2px 12px;overflow-x:auto;scrollbar-width:none}
+  .chips::-webkit-scrollbar{display:none}
+  .chip{flex:none;font-size:12.5px;font-weight:600;padding:6px 13px;border-radius:var(--r-pill);background:var(--card);border:1px solid var(--line);color:var(--ink-2)}
+  .chip.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .chip .n{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:11px;opacity:.65;margin-left:4px}
+
+  /* ============ Card ============
+     Two zones, always: content column (flex, truncates) + fixed
+     action rail (54px, reserved in every state). Nothing else is
+     positioned over the card, so nothing can overlap. */
+  .list{display:flex;flex-direction:column;gap:8px}
+  .card{
+    position:relative;overflow:hidden;
+    display:flex;align-items:stretch;gap:10px;
+    border:1px solid var(--line);border-radius:var(--r-card);
+    background:linear-gradient(100deg,var(--wash,transparent) 0%,transparent 44%),var(--card);
+    box-shadow:var(--shadow),inset 0 1px 0 var(--hi);
+    padding:10px 10px 10px 15px;
+    animation:rise .5s var(--ease) both;animation-delay:calc(var(--i,0)*55ms);
+  }
+  @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+  /* signature 1: inset signal spine in the state colour */
+  .card::before{
+    content:"";position:absolute;left:6px;top:11px;bottom:11px;width:3px;border-radius:3px;
+    background:var(--spine,var(--line));
+  }
+  .card.running{--wash:var(--wash-run);--spine:var(--orange);border-color:var(--run-line)}
+  .card.paused{--wash:var(--wash-paused);--spine:var(--amber);background:linear-gradient(100deg,var(--wash) 0%,transparent 50%),var(--amber-card);border-color:var(--amber-line)}
+  .card.failed{--wash:var(--wash-failed);--spine:var(--rose);background:linear-gradient(100deg,var(--wash) 0%,transparent 50%),var(--rose-card);border-color:var(--rose-line)}
+  .card.done{--wash:var(--wash-done);--spine:var(--ok)}
+  .card.queued{--wash:var(--wash-queued);--spine:var(--ink-3)}
+  .card.queued .body{opacity:.75}
+
+  .body{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center}
+
+  /* ============ Fixed action rail ============
+     The primary button lives here and nowhere else: same corner,
+     same 44px circle, same label slot, every card, every state.
+     The rail width is reserved whether the card is running,
+     paused, failed, queued or done — text truncates before it. */
+  .rail{
+    flex:none;width:var(--rail-w);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+    border-left:1px solid var(--line);
+    margin:-10px -10px -10px 0;padding:10px 5px;
+  }
+  .fab{
+    flex:none;width:var(--fab);height:var(--fab);border-radius:50%;
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 4px 10px -4px rgba(21,17,15,.35),inset 0 1px 0 rgba(255,255,255,.25);
+    transition:transform .15s var(--ease),background-color .2s ease,color .2s ease;
+    -webkit-tap-highlight-color:transparent;
+  }
+  .fab:active{transform:scale(.92)}
+  .fab svg{width:18px;height:18px;display:block}
+  .fab-label{
+    font-size:8.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;
+    line-height:1;color:var(--ink-2);white-space:nowrap;
+  }
+  .card.running .fab{background:var(--ink);color:var(--bg)}
+  .card.paused  .fab{background:linear-gradient(145deg,var(--amber-2),var(--amber));color:#FFF9EC}
+  .card.failed  .fab{background:linear-gradient(145deg,var(--rose-2),var(--rose));color:#FFF5F2}
+  .card.queued  .fab{background:transparent;border:1.5px solid var(--ink-3);color:var(--ink-2);box-shadow:none}
+  .card.done    .fab{background:rgba(30,142,90,.13);color:var(--ok);box-shadow:none}
+  .card.paused  .fab-label{color:var(--amber)}
+  .card.failed  .fab-label{color:var(--rose)}
+  .card.done    .fab-label{color:var(--ok)}
+
+  /* ============ Title row ============ */
+  .row-top{display:flex;align-items:center;gap:9px}
+  .tile{
+    flex:none;width:38px;height:38px;border-radius:var(--r-tile);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+    color:#FFF9F2;font-family:var(--mono);font-weight:700;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -8px 14px rgba(0,0,0,.16);
+  }
+  .tile .ext{font-size:11px;letter-spacing:.03em;line-height:1}
+  .tile .kind{font-size:7px;font-weight:600;letter-spacing:.16em;opacity:.78;line-height:1}
+  .tile.video{background:linear-gradient(145deg,var(--tile-video),var(--tile-video-2))}
+  .tile.archive{background:linear-gradient(145deg,var(--tile-archive),var(--tile-archive-2))}
+  .tile.audio{background:linear-gradient(145deg,var(--tile-audio),var(--tile-audio-2))}
+  .tile.doc{background:linear-gradient(145deg,var(--tile-doc),var(--tile-doc-2))}
+  .tile.app{background:linear-gradient(145deg,var(--tile-app),var(--tile-app-2))}
+  .tile.file{background:linear-gradient(145deg,var(--tile-file),var(--tile-file-2))}
+
+  .title-wrap{flex:1;min-width:0}
+  .title{font-size:14px;font-weight:650;letter-spacing:-.01em;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sub{font-size:11px;color:var(--ink-2);margin-top:1px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sub .host{font-family:var(--mono);font-size:10.5px}
+
+  .pct{flex:none;text-align:right;min-width:46px}
+  .pct .v{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:18px;font-weight:750;letter-spacing:-.03em;line-height:1}
+  .pct .v small{font-size:11px;color:var(--ink-3);font-weight:600}
+  .pct .s{font-size:9.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin-top:3px;line-height:1}
+  .running .pct .s{color:var(--orange)} .paused .pct .s{color:var(--amber)}
+  .failed .pct .s{color:var(--rose)} .done .pct .s{color:var(--ok)} .queued .pct .s{color:var(--ink-3)}
+
+  /* ============ Progress — signature 2: notched parts / film ticks ============ */
+  .prog{margin-top:8px}
+  .parts{display:flex;gap:2px;height:10px}
+  .part{flex:1;background:var(--track);position:relative;overflow:hidden;
+    clip-path:polygon(0 0,calc(100% - 3px) 0,100% 100%,3px 100%)}
+  .part:first-child{clip-path:polygon(0 0,calc(100% - 3px) 0,100% 100%,0 100%)}
+  .part:last-child{clip-path:polygon(0 0,100% 0,100% 100%,3px 100%)}
+  .part i{position:absolute;inset:0;transform-origin:left;transition:transform .65s var(--ease);
+    background:linear-gradient(90deg,var(--orange),var(--orange-2))}
+  .part.full i{background:linear-gradient(90deg,var(--ok),var(--ok-2))}
+  .paused .part i{background:linear-gradient(90deg,var(--amber),var(--amber-2))}
+  .paused .part.full i{background:linear-gradient(90deg,var(--ok),var(--ok-2))}
+
+  .ticks{display:flex;gap:1.5px;height:10px}
+  .tick{flex:1;background:var(--track);border-radius:1.5px;position:relative;overflow:hidden}
+  .tick i{position:absolute;inset:0;transform-origin:left;transition:transform .65s var(--ease);
+    background:linear-gradient(90deg,var(--orange),var(--orange-2))}
+  .tick.done i{background:linear-gradient(90deg,var(--ok),var(--ok-2))}
+  .failed .tick i{background:linear-gradient(90deg,var(--rose),var(--rose-2))}
+  .failed .tick.done i{background:linear-gradient(90deg,var(--ok),var(--ok-2))}
+
+  .bar{height:10px;background:var(--track);border-radius:5px;overflow:hidden;position:relative}
+  .bar i{position:absolute;inset:0;transform-origin:left;transition:transform .65s var(--ease);
+    background:linear-gradient(90deg,var(--orange),var(--orange-2));border-radius:5px}
+  .bar.indet i{transform:none;width:38%;left:0;
+    background:linear-gradient(90deg,transparent,var(--orange) 30%,var(--orange-2) 70%,transparent);
+    animation:slide 1.5s ease-in-out infinite}
+  @keyframes slide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
+  .bar.done i{background:linear-gradient(90deg,var(--ok),var(--ok-2))}
+  .queued .bar i{background:var(--ink-3)}
+
+  /* ============ Meta — one line, truncates before the rail ============ */
+  .meta{
+    display:flex;align-items:center;gap:5px;flex-wrap:nowrap;margin-top:7px;min-height:16px;
+    font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:11.5px;color:var(--ink-2);
+    white-space:nowrap;overflow:hidden;
+  }
+  .meta .sep{color:var(--ink-3);flex:none}
+  .meta .speed{color:var(--orange);font-weight:700;flex:none}
+  .meta .seg{font-weight:700;color:var(--ink);flex:none}
+  .meta .reason{color:var(--rose);font-weight:600;font-family:var(--font);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .meta .dim{overflow:hidden;text-overflow:ellipsis;min-width:0}
+
+  /* ============ Bottom nav (app context) ============ */
+  .nav{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;z-index:5;display:flex;gap:4px;background:var(--dark);border-radius:var(--r-pill);padding:5px;box-shadow:0 14px 34px -10px rgba(18,16,14,.5)}
+  [data-theme="dark"] .nav{background:#2A241E;border:1px solid var(--line)}
+  .nav button{padding:8px 16px;border-radius:var(--r-pill);font-size:12.5px;font-weight:600;color:#B4A894;display:flex;align-items:center;gap:6px}
+  .nav button.on{background:var(--orange);color:#FFF7F2}
+  .nav .bdg{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:10px;font-weight:700;background:rgba(255,255,255,.22);padding:1px 6px;border-radius:var(--r-pill)}
+
+  .notes{max-width:430px;margin:0 auto;padding:4px 18px 40px;font-size:12.5px;line-height:1.6;color:var(--ink-2)}
+  .notes h2{font-size:13.5px;color:var(--ink);margin:12px 0 5px}
+  .notes li{margin-left:17px;margin-bottom:2px}
+
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation:none!important;transition:none!important}
+  }
+</style>
+</head>
+<body>
+
+<div class="chrome">
+  <p><b>Downloads redesign — preview, round 3.</b><br>Fixed button rail, clean cards. Tap a button — it never moves.</p>
+  <button class="theme-btn" id="themeBtn" type="button">Dark</button>
+</div>
+
+<div class="phone">
+  <div class="app-head">
+    <h1>Downloads</h1>
+    <div class="agg"><span class="dot"></span><span id="aggSpeed">13.7 MB/s</span></div>
+  </div>
+
+  <div class="chips">
+    <button class="chip on" type="button">All<span class="n">7</span></button>
+    <button class="chip" type="button">Running<span class="n">3</span></button>
+    <button class="chip" type="button">Paused<span class="n">1</span></button>
+    <button class="chip" type="button">Done<span class="n">1</span></button>
+  </div>
+
+  <div class="list" id="list"></div>
+</div>
+
+<nav class="nav" aria-label="App">
+  <button type="button">Browser</button>
+  <button type="button" class="on">Downloads<span class="bdg">3</span></button>
+  <button type="button">Settings</button>
+</nav>
+
+<div class="notes">
+  <h2>What changed in round 3</h2>
+  <ul>
+    <li><b>One fixed button place:</b> every card ends in the same 54px action rail with the same 44px round button and label — Pause, Resume, Retry, Start, Open. Same corner, same size, every state. The thumb never hunts.</li>
+    <li><b>Zero overlap:</b> the ghost percentage watermark and speed sparkline are gone. Nothing is layered over text or controls; title and meta truncate before the rail, even at 360px.</li>
+    <li><b>Cleaner:</b> two signature elements only — the state spine + colour wash, and the notched parts / film-strip progress. Everything else is quiet.</li>
+    <li><b>Buttons work in this preview:</b> tap Pause/Resume/Retry/Start and the card changes state in place — the button stays exactly where it was.</li>
+    <li>Cancel / delete / more stay off the card (long-press + detail screen), so the card keeps one clear action.</li>
+  </ul>
+</div>
+
+<script>
+"use strict";
+const MB = 1024*1024, GB = 1024*MB;
+const fmt = b => b >= GB ? (b/GB).toFixed(2)+" GB" : b >= MB ? Math.round(b/MB)+" MB" : Math.round(b/1024)+" KB";
+const fmtSpeed = b => (b/MB).toFixed(1)+" MB/s";
+const fmtEta = s => !isFinite(s) ? "" : s < 60 ? Math.ceil(s)+"s left" : Math.floor(s/60)+"m "+String(Math.round(s%60)).padStart(2,"0")+"s left";
+
+/* Primary action per state — icon + label, always in the rail. */
+const ICONS = {
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>',
+  play:  '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13c0 .8.9 1.3 1.6.9l10-6.5c.6-.4.6-1.4 0-1.8l-10-6.5c-.7-.4-1.6.1-1.6.9z"/></svg>',
+  retry: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v4h-4"/></svg>',
+  open:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4L11 13"/><path d="M19 13.5V19a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 19V7a1.5 1.5 0 0 1 1.5-1.5H11"/></svg>',
+};
+const ACTIONS = {
+  running: { icon:"pause", label:"Pause"  },
+  paused:  { icon:"play",  label:"Resume" },
+  failed:  { icon:"retry", label:"Retry"  },
+  queued:  { icon:"play",  label:"Start"  },
+  done:    { icon:"open",  label:"Open"   },
+};
+
+/* Sample rows — shapes mirror the real row model (status, bytes,
+   total, speed, extension) + parts / segment counts. */
+const rows = [
+  { id:"range", state:"running", ext:"MKV", kind:"VIDEO", tile:"video",
+    title:"Dune.Part.Two.2024.1080p.WEB-DL.x265.mkv", host:"cdn.fileshare.net",
+    total:2.10*GB, done:1.24*GB, speed:8.4*MB, cap:9.5*MB,
+    parts:[1,1,1,1,.86,.62,.41,.18] },
+  { id:"hls", state:"running", ext:"MP4", kind:"VIDEO", tile:"video",
+    title:"Ertugrul Ghazi — Season 1 Episode 1 (360P)", host:"cdn5.urduflix.pk",
+    total:209*MB, done:187*MB, speed:3.1*MB, cap:3.8*MB,
+    segDone:386, segTotal:431 },
+  { id:"stream", state:"running", ext:"ZIP", kind:"ARCHIVE", tile:"archive",
+    title:"ubuntu-24.04-desktop-backup.zip", host:"mirror.example.org",
+    total:null, done:412*MB, speed:2.2*MB, cap:2.6*MB },
+  { id:"paused", state:"paused", ext:"PDF", kind:"DOC", tile:"doc",
+    title:"Android-Internals-Reference.pdf", host:"books.example.com",
+    total:148*MB, done:96*MB, speed:0, cap:4.2*MB,
+    parts:[1,1,.74,.30] },
+  { id:"failed", state:"failed", ext:"MP4", kind:"VIDEO", tile:"video",
+    title:"Ibn-i-Sina — Episode 12 (480P)", host:"cdn5.urduflix.pk",
+    total:264*MB, done:253*MB, speed:0, cap:3.4*MB,
+    segDone:412, segTotal:431, reason:"Connection lost — finished segments kept" },
+  { id:"queued", state:"queued", ext:"APK", kind:"APP", tile:"app",
+    title:"NeoDM-1.0.0-beta.6-build17.apk", host:"muse.ai",
+    total:9.2*MB, done:0, speed:0, cap:5.5*MB, queuePos:1 },
+  { id:"done", state:"done", ext:"MP3", kind:"AUDIO", tile:"audio",
+    title:"Lo-Fi-Chill-Mix-Vol-4.mp3", host:"audio.example.net",
+    total:38*MB, done:38*MB, speed:0, cap:0, when:"Today, 9:41 AM" },
+];
+
+const list = document.getElementById("list");
+const els = {};
+
+function pctOf(r){ return r.total ? Math.min(100, r.done/r.total*100) : null; }
+
+function pctHtml(r){
+  const pct = pctOf(r);
+  if (r.state === "done")   return `<div class="v">100<small>%</small></div><div class="s">Done</div>`;
+  if (r.state === "queued") return `<div class="v">—</div><div class="s">Queued</div>`;
+  if (pct === null)         return `<div class="v">—</div><div class="s">Running</div>`;
+  return `<div class="v"><span data-pct>${pct.toFixed(0)}</span><small>%</small></div><div class="s">${r.state}</div>`;
+}
+
+function progHtml(r){
+  if (r.parts) {
+    return `<div class="parts" role="img" aria-label="${r.parts.length} parts">` +
+      r.parts.map(p=>`<div class="part${p>=1?" full":""}"><i style="transform:scaleX(${p})"></i></div>`).join("") + `</div>`;
+  }
+  if (r.segTotal) {
+    const TICKS = 44, filled = r.segDone/r.segTotal*TICKS;
+    let ticks = "";
+    for (let j=0;j<TICKS;j++){
+      const f = Math.max(0, Math.min(1, filled-j));
+      ticks += `<div class="tick${f>=1?" done":""}"><i style="transform:scaleX(${f})"></i></div>`;
+    }
+    return `<div class="ticks" role="img" aria-label="${r.segDone} of ${r.segTotal} segments">${ticks}</div>`;
+  }
+  if (r.state === "done") return `<div class="bar done"><i style="transform:scaleX(1)"></i></div>`;
+  if (r.total === null && r.state === "running") return `<div class="bar indet"><i></i></div>`;
+  const pct = pctOf(r);
+  return `<div class="bar"><i data-bar style="transform:scaleX(${pct? pct/100 : 0})"></i></div>`;
+}
+
+function metaHtml(r){
+  const size = r.total ? `${fmt(r.done)} / ${fmt(r.total)}` : `${fmt(r.done)} downloaded`;
+  if (r.state === "running"){
+    let h = `<span class="dim">${size}</span><span class="sep">·</span>` +
+            `<span class="speed">${fmtSpeed(r.speed)}</span>`;
+    if (r.segTotal) h += `<span class="sep">·</span><span class="seg">${r.segDone}/${r.segTotal} seg</span>`;
+    if (r.parts)    h += `<span class="sep">·</span><span class="dim">${r.parts.length} parts</span>`;
+    if (r.total && r.speed > 0) h += `<span class="sep">·</span><span class="dim">${fmtEta((r.total-r.done)/r.speed)}</span>`;
+    if (!r.total)   h += `<span class="sep">·</span><span class="dim">size unknown</span>`;
+    return h;
+  }
+  if (r.state === "paused")
+    return `<span class="dim">${size}</span>` +
+           (r.parts ? `<span class="sep">·</span><span class="dim">${r.parts.length} parts</span>` : "") +
+           (r.segTotal ? `<span class="sep">·</span><span class="seg">${r.segDone}/${r.segTotal} seg</span>` : "");
+  if (r.state === "failed")
+    return `<span class="seg">${r.segDone}/${r.segTotal} seg</span><span class="sep">·</span>` +
+           `<span class="reason" title="${r.reason}">${r.reason}</span>`;
+  if (r.state === "queued")
+    return `<span class="dim">${fmt(r.total)}</span><span class="sep">·</span><span class="dim">Waiting · #${r.queuePos}</span>`;
+  return `<span class="dim">${fmt(r.total)}</span><span class="sep">·</span><span class="dim">${r.when}</span>`;
+}
+
+function buildCard(r, i){
+  const card = document.createElement("article");
+  card.className = "card " + r.state;
+  card.style.setProperty("--i", i);
+  card.innerHTML = `
+    <div class="body">
+      <div class="row-top">
+        <div class="tile ${r.tile}"><span class="ext">${r.ext}</span><span class="kind">${r.kind}</span></div>
+        <div class="title-wrap">
+          <div class="title">${r.title}</div>
+          <div class="sub"><span class="host">${r.host}</span></div>
+        </div>
+        <div class="pct" data-pctwrap>${pctHtml(r)}</div>
+      </div>
+      <div class="prog" data-prog>${progHtml(r)}</div>
+      <div class="meta" data-meta></div>
+    </div>
+    <div class="rail">
+      <button class="fab" type="button" data-fab></button>
+      <span class="fab-label" data-fablabel></span>
+    </div>`;
+  list.appendChild(card);
+  els[r.id] = {
+    card,
+    meta: card.querySelector("[data-meta]"),
+    pctWrap: card.querySelector("[data-pctwrap]"),
+    prog: card.querySelector("[data-prog]"),
+    fab: card.querySelector("[data-fab]"),
+    fabLabel: card.querySelector("[data-fablabel]"),
+  };
+  els[r.id].fab.addEventListener("click", () => onAction(r));
+  syncAction(r);
+}
+
+function syncAction(r){
+  const e = els[r.id], a = ACTIONS[r.state];
+  e.fab.innerHTML = ICONS[a.icon];
+  e.fab.setAttribute("aria-label", a.label + " " + r.title);
+  e.fabLabel.textContent = a.label;
+}
+
+function setState(r, state){
+  r.state = state;
+  const e = els[r.id];
+  e.card.className = "card " + state;
+  e.pctWrap.innerHTML = pctHtml(r);
+  e.prog.innerHTML = progHtml(r);
+  syncAction(r);
+  render(r);
+  renderAgg();
+}
+
+function onAction(r){
+  if (r.state === "running"){ r.speed = 0; setState(r, "paused"); }
+  else if (r.state === "paused" || r.state === "failed" || r.state === "queued"){
+    r.speed = r.cap * 0.7;
+    setState(r, "running");
+  }
+  /* done: Open — no-op in preview */
+}
+
+function render(r){
+  const e = els[r.id];
+  e.meta.innerHTML = metaHtml(r);
+  const pctEl = e.pctWrap.querySelector("[data-pct]");
+  if (pctEl) pctEl.textContent = pctOf(r).toFixed(0);
+  if (r.parts){
+    const fills = e.prog.querySelectorAll(".part i"), cells = e.prog.querySelectorAll(".part");
+    r.parts.forEach((p,i)=>{
+      if (fills[i]) fills[i].style.transform = `scaleX(${p})`;
+      if (cells[i]) cells[i].classList.toggle("full", p >= 1);
+    });
+  }
+  if (r.segTotal){
+    const ticks = e.prog.querySelectorAll(".tick i"), cells = e.prog.querySelectorAll(".tick");
+    if (ticks.length){
+      const filled = r.segDone/r.segTotal*ticks.length;
+      ticks.forEach((t,i)=>{
+        const f = Math.max(0, Math.min(1, filled-i));
+        t.style.transform = `scaleX(${f})`;
+        cells[i].classList.toggle("done", f >= 1);
+      });
+    }
+  }
+  const bar = e.prog.querySelector("[data-bar]");
+  if (bar && r.total) bar.style.transform = `scaleX(${Math.min(1, r.done/r.total)})`;
+}
+
+function renderAgg(){
+  const agg = rows.reduce((s,r) => s + (r.state === "running" ? r.speed : 0), 0);
+  document.getElementById("aggSpeed").textContent = fmtSpeed(agg);
+}
+
+rows.forEach((r,i) => { buildCard(r,i); render(r); });
+renderAgg();
+
+/* Live feel: running rows advance, speeds breathe. Sample data only.
+   The button is never re-created — only text and fills update. */
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+if (!reduced){
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now(), dt = (now-last)/1000; last = now;
+    rows.forEach(r => {
+      if (r.state !== "running") return;
+      r.speed *= 0.92 + Math.random()*0.16;
+      r.speed = Math.max(0.6*MB, Math.min(r.cap, r.speed));
+      if (r.total) r.done = Math.min(r.total*0.995, r.done + r.speed*dt);
+      else r.done += r.speed*dt;
+      if (r.parts){
+        const each = r.total / r.parts.length;
+        r.parts = r.parts.map((p,i) => {
+          if (p >= 1) return 1;
+          return Math.min(1, p + r.speed*dt/each * (0.5 + (i%3)*0.45));
+        });
+        if (r.parts.every(p => p >= 1) && r.id === "range"){
+          r.parts = [1,1,1,1,.86,.62,.41,.18]; r.done = 1.24*GB;
+        }
+      }
+      if (r.segTotal){
+        r.segDone = Math.min(r.segTotal-1, r.segDone + (Math.random() < .55 ? 1 : 0));
+      }
+      render(r);
+    });
+    renderAgg();
+  }, 700);
+}
+
+/* Theme toggle */
+const btn = document.getElementById("themeBtn");
+btn.addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme !== "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  btn.textContent = dark ? "Light" : "Dark";
+});
+</script>
+</body>
+</html>

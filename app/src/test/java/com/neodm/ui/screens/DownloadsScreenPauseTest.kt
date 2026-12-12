@@ -117,7 +117,9 @@ class DownloadsScreenPauseTest {
         state.batteryPromptDismissed = true
         composeRule.setContent { DownloadsScreen(state) }
 
-        composeRule.onNodeWithContentDescription("Resume", useUnmergedTree = true)
+        // B24 card: the failed row's fixed-rail action is Retry —
+        // same-row resume underneath (B21), never a redownload.
+        composeRule.onNodeWithContentDescription("Retry", useUnmergedTree = true)
             .performTouchInput { click() }
 
         assertEquals(listOf(7L), engine.resumeCalls)

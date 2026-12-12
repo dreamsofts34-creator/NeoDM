@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.dreamsofts.neodm.browser.DownloadHandoff
 import com.dreamsofts.neodm.browser.adblock.AdBlockController
 import com.dreamsofts.neodm.data.DownloadScheduleEntity
+import com.dreamsofts.neodm.data.DownloadStatus
 import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.data.TransferKind
 import com.dreamsofts.neodm.downloads.ui.DownloadsListViewModel
@@ -116,6 +117,33 @@ data class Download(
      * Default false: unknown means straight, never faked parallel.
      */
     val isParallel: Boolean = false,
+    /**
+     * B24: the engine's exact status. [status] collapses fourteen
+     * engine states into four UI buckets; the card needs the exact
+     * one to tell queued from waiting, failed from paused, and
+     * cancelled from both. Null in demo/preview rows — the card
+     * then derives its state from [status] + [isFailed].
+     */
+    val engineStatus: DownloadStatus? = null,
+    /** B24: stored transfer kind — chooses parts / ticks / plain bar. */
+    val transferKind: TransferKind = TransferKind.STREAM,
+    /**
+     * B24: durable per-part fractions from the segment table, so a
+     * paused/failed multithreaded row keeps each part where it
+     * stopped. Live [perPartPercents] win while running.
+     */
+    val partProgress: List<Float> = emptyList(),
+    /** B24: playlist segment tally for the tick strip + exact count. */
+    val playlistSegmentsDone: Int = 0,
+    val playlistSegmentsTotal: Int = 0,
+    /** B24: B23 kept-original marker — the card says "Conversion pending". */
+    val conversionNeeded: Boolean = false,
+    /** B24: display host for the card sub-line; empty when unknown. */
+    val host: String = "",
+    /** B24: 1-based queue position while QUEUED; null otherwise. */
+    val queuePosition: Int? = null,
+    /** B24: last update (epoch ms) — a done card dates itself from it. */
+    val updatedAt: Long = 0L,
 )
 
 /**

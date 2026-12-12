@@ -87,6 +87,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -3529,7 +3530,18 @@ class EngineImpl(
     }
 
     override fun observeAll(): Flow<List<DownloadSummary>> =
-        repository.observeAll().map { rows ->
+        combine(
+            repository.observeAll(),
+            repository.observeSegmentProgress(),
+            repository.observePlaylistSegmentCounts(),
+        ) { rows, segmentRows, playlistCounts ->
+            // B24: one grouped segment flow + one SQL tally flow feed
+            // every card. Grouping here (once per emission) keeps the
+            // list free of per-row queries; playlist rows never load
+            // their hundreds of segment entities just for a count.
+            val partsByDownload = segmentRows.groupBy { it.downloadId }
+            val countsByDownload = playlistCounts.associateBy { it.downloadId }
+            val queuePositions = summaryQueuePositions(rows)
             rows.map {
                 DownloadSummary(
                     id = it.id,
@@ -3571,6 +3583,22 @@ class EngineImpl(
                     isStream = it.isStream,
                     hidden = it.hidden,
                     fileMissing = it.fileMissing,
+                    // B24 card data: kind chooses the progress shape;
+                    // durable parts survive pause/failure; playlist
+                    // tallies drive the tick strip + exact count;
+                    // conversion/host/queue position/date complete
+                    // the approved card without another read path.
+                    transferKind = it.transferKind,
+                    partProgress = summaryPartProgress(
+                        partsByDownload[it.id].orEmpty(),
+                        it.totalBytes,
+                    ),
+                    playlistSegmentsDone = countsByDownload[it.id]?.doneCount ?: 0,
+                    playlistSegmentsTotal = countsByDownload[it.id]?.totalCount ?: 0,
+                    conversionNeeded = it.conversionNeeded,
+                    host = HostWaitRegistry.hostOf(it.finalUrl ?: it.url).orEmpty(),
+                    queuePosition = queuePositions[it.id],
+                    updatedAt = it.updatedAt,
                 )
             }
         }
@@ -4175,21 +4203,55 @@ class EngineImpl(
                     if (currentRow != null) finalizePause(currentRow, handle)
                     return
                 }
-                // B8 (CP-AUDIO): the pair remux was refused (or no
-                // remux step was wired) with an audio leg on disk —
-                // the video leg publishes as-is and the row carries
-                // the FFmpeg marker, exactly like publishStep's
-                // direct-path refusal branch below. Without this the
-                // audio leg would be orphaned: a video-only publish
-                // with no record that audio exists. The flag is set
-                // BEFORE the publish, so the row the observer sees
-                // at COMPLETED already carries it.
-                if (outcome.audioLegPending) {
-                    repository.get(row.id)?.let { latest ->
+                // B8 (CP-AUDIO) + B23 (2026-12-12): ANY kept
+                // original — pair refusal, single-file refusal, or
+                // no remux step wired — publishes as-is and the row
+                // carries the conversion marker, exactly like
+                // publishStep's direct-path refusal branch below.
+                // Before B23 only the audio-leg-pending case was
+                // marked, so a failed TS→MP4 conversion published a
+                // raw TS join named `.mp4` with no record anywhere
+                // (the build-17 verdict). The published name is
+                // made honest from the sniffed container, the
+                // reason persists in `extraMessage`, and the flags
+                // are set BEFORE the publish, so the row the
+                // observer sees at COMPLETED already carries them.
+                // A successful remux clears any marker an earlier
+                // attempt left.
+                repository.get(row.id)?.let { latest ->
+                    if (!outcome.remuxed) {
+                        val honestName = outcome.keptExtension?.let { ext ->
+                            RemuxContainerSniff.honestFileName(latest.fileName, ext)
+                        } ?: latest.fileName
+                        val honestMime = when (outcome.keptExtension) {
+                            ".ts" -> "video/mp2t"
+                            ".mp4" -> "video/mp4"
+                            else -> latest.mimeType
+                        }
                         repository.update(
                             latest.copy(
                                 conversionNeeded = true,
                                 ffmpegConcatRequired = true,
+                                extraMessage = "Conversion pending: " +
+                                    (outcome.remuxReason ?: "REMUX_KEPT_ORIGINAL"),
+                                fileName = honestName,
+                                mimeType = honestMime,
+                                updatedAt = nowMs(),
+                            ),
+                        )
+                        healLog.logDiagnostic(
+                            "NeoDM/remux",
+                            "Playlist conversion kept-original id=${row.id}" +
+                                " reason=${outcome.remuxReason}" +
+                                " keptExtension=${outcome.keptExtension ?: "unknown"}" +
+                                " publishName=$honestName",
+                        )
+                    } else if (latest.conversionNeeded) {
+                        repository.update(
+                            latest.copy(
+                                conversionNeeded = false,
+                                ffmpegConcatRequired = false,
+                                extraMessage = null,
                                 updatedAt = nowMs(),
                             ),
                         )
@@ -4253,6 +4315,8 @@ class EngineImpl(
                 availableBytes = { dir -> spacePreflight.availableBytes(dir) },
                 isPaused = { handle.pauseRequested },
                 isCancelled = { handle.cancelRequested },
+                // B23: remux start/finish lines reach the NeoLog export.
+                logDiagnostic = healLog::logDiagnostic,
             ),
             nowMs = nowMs,
             delayMs = delayMs,
@@ -10167,6 +10231,8 @@ class EngineImpl(
                 availableBytes = { dir -> spacePreflight.availableBytes(dir) },
                 isPaused = { handle.pauseRequested },
                 isCancelled = { handle.cancelRequested },
+                // B23: remux start/finish lines reach the NeoLog export.
+                logDiagnostic = healLog::logDiagnostic,
             )
             val remuxRow = current
             val remuxStartMs = nowMs()
@@ -10193,16 +10259,51 @@ class EngineImpl(
             when (val muxed = remuxStep.remuxPair(partFile, audioFile)) {
                 RemuxResult.Remuxed -> {
                     runCatching { audioFile.delete() }
+                    // B23: a successful mux clears any conversion
+                    // marker an earlier attempt left on the row.
+                    repository.get(current.id)?.let { latest ->
+                        if (latest.conversionNeeded) {
+                            repository.update(
+                                latest.copy(
+                                    conversionNeeded = false,
+                                    ffmpegConcatRequired = false,
+                                    extraMessage = null,
+                                    updatedAt = nowMs(),
+                                ),
+                            )
+                        }
+                    }
                     current = repository.get(current.id) ?: return
                 }
                 is RemuxResult.KeptOriginal -> {
+                    // B23: the reason persists and the published
+                    // name is honest about the kept container — a
+                    // kept TS leg never publishes as `.mp4`.
                     val latest = repository.get(current.id) ?: return
+                    val honestName = muxed.keptExtension?.let { ext ->
+                        RemuxContainerSniff.honestFileName(latest.fileName, ext)
+                    } ?: latest.fileName
+                    val honestMime = when (muxed.keptExtension) {
+                        ".ts" -> "video/mp2t"
+                        ".mp4" -> "video/mp4"
+                        else -> latest.mimeType
+                    }
                     repository.update(
                         latest.copy(
                             conversionNeeded = true,
                             ffmpegConcatRequired = true,
+                            extraMessage = "Conversion pending: ${muxed.reason}",
+                            fileName = honestName,
+                            mimeType = honestMime,
                             updatedAt = nowMs(),
                         ),
+                    )
+                    healLog.logDiagnostic(
+                        "NeoDM/remux",
+                        "Pair conversion kept-original id=${current.id}" +
+                            " reason=${muxed.reason}" +
+                            " keptExtension=${muxed.keptExtension ?: "unknown"}" +
+                            " publishName=$honestName",
                     )
                     current = repository.get(current.id) ?: return
                 }
@@ -11200,4 +11301,53 @@ class EngineImpl(
          */
         const val DISK_FULL_RESUME_MARGIN_MIN_BYTES: Long = 64L * 1024 * 1024
     }
+}
+
+/**
+ * B24: durable part fractions for one summary, segment-index order.
+ * A DONE part reads 1f even when its length is unknown; an open-ended
+ * part uses the row total for its length; a part with no computable
+ * length reads 0f (its bytes still count in the aggregate, and the
+ * card never invents a fill). Pure — unit-tested.
+ */
+internal fun summaryPartProgress(
+    segments: List<SegmentEntity>,
+    totalBytes: Long?,
+): List<Float> = segments.sortedBy { it.segmentIndex }.map { segment ->
+    if (segment.state == SegmentState.DONE) {
+        1f
+    } else {
+        val endByte = segment.endByte
+        val length = when {
+            endByte != null -> endByte - segment.startByte + 1
+            totalBytes != null -> totalBytes - segment.startByte
+            else -> null
+        }
+        if (length == null || length <= 0L) {
+            0f
+        } else {
+            (segment.downloadedBytes.coerceIn(0L, length).toFloat() / length.toFloat())
+                .coerceIn(0f, 1f)
+        }
+    }
+}
+
+/**
+ * B24: 1-based QUEUED positions per queue, in promotion order
+ * (priority descending, then oldest first, then id for stability).
+ * Non-queued rows are absent. Pure — unit-tested.
+ */
+internal fun summaryQueuePositions(rows: List<DownloadEntity>): Map<Long, Int> {
+    val positions = mutableMapOf<Long, Int>()
+    rows.filter { it.status == DownloadStatus.QUEUED }
+        .groupBy { it.queueId }
+        .values
+        .forEach { queued ->
+            queued.sortedWith(
+                compareByDescending<DownloadEntity> { it.priority }
+                    .thenBy { it.createdAt }
+                    .thenBy { it.id },
+            ).forEachIndexed { index, row -> positions[row.id] = index + 1 }
+        }
+    return positions
 }
