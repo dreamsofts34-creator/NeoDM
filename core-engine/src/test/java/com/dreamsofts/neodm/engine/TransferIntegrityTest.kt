@@ -280,14 +280,27 @@ class TransferIntegrityTest {
         // empty" is wrong for a parallel download — segment 0
         // (offset 0) legitimately streams a CR-less 206 (fresh path,
         // Content-Range irrelevant per the map's must-not-change
-        // list), so exactly one segment (1 MiB) lands — measured
-        // 1,048,576 bytes in the gate. Every other segment returns
+        // list), so its slice lands. Every other segment returns
         // before streaming and restarts boundedly. The proof of "no
-        // splice" is that the part holds exactly the first segment
-        // and nothing else.
+        // splice" is that the part holds segment 0's slice and
+        // nothing else.
+        // CI fix 2026-12-12 (build-17 CI): B19 fail-fast cancels
+        // segment 0 mid-stream when a sibling goes Terminal, so the
+        // landed slice is segment 0's checkpointed prefix — up to
+        // 1 MiB, not exactly 1 MiB (CI observed 1,007,616 bytes;
+        // locally segment 0 usually wins the race and lands the
+        // full MiB). The invariant is the bound + accounting
+        // agreement, not the exact length.
         val partFile = File(k().partDir, "$id.part")
-        assertEquals("only the offset-0 segment may have landed", 1L * 1024 * 1024, partFile.length())
-        assertEquals("downloadedBytes must agree with the part", 1L * 1024 * 1024, row.downloadedBytes)
+        assertTrue(
+            "segment 0 must have streamed, part=${partFile.length()}",
+            partFile.length() > 0,
+        )
+        assertTrue(
+            "only the offset-0 segment may have landed, part=${partFile.length()}",
+            partFile.length() <= 1L * 1024 * 1024,
+        )
+        assertEquals("downloadedBytes must agree with the part", partFile.length(), row.downloadedBytes)
     }
 
     // ---- (c) P2-ENG-1: unknown-total EOF with a late Content-Length ----
