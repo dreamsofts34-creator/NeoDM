@@ -989,6 +989,14 @@ private class FakeDownloadRepository : DownloadRepository {
 
     override suspend fun setSpeedLimitBytesPerSec(id: Long, bytesPerSec: Long?, nowMs: Long) = Unit
 
+    // CI gate (2026-12-12): the B10 DONE-bytes persist added this
+    // single-column write to the interface; this fake mirrors its
+    // write-through siblings (setStatus/setPriority) exactly.
+    override suspend fun setDownloadedBytes(id: Long, downloadedBytes: Long, nowMs: Long) {
+        rows[id]?.let { rows[id] = it.copy(downloadedBytes = downloadedBytes, updatedAt = nowMs) }
+        refresh()
+    }
+
     override suspend fun setPriority(id: Long, priority: Int, nowMs: Long) {
         rows[id]?.let { rows[id] = it.copy(priority = priority, updatedAt = nowMs) }
         refresh()
