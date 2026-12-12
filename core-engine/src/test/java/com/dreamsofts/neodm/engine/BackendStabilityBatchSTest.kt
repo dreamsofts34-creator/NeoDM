@@ -408,13 +408,31 @@ class BackendStabilityBatchSTest {
          * claimed determinism, the gate proved otherwise). The
          * assertion and the scenario are unchanged; only the flip's
          * landing point is deterministic now.
+         *
+         * CI-fix 2026-12-12 (CI run 48913574459, the B-10 flake's
+         * root cause at last): the runSingleStream arm above was
+         * still too wide. publishStep re-reads the row at entry, so
+         * the post-transfer read never needed to flip — and every
+         * OTHER runSingleStream-frame read after the final
+         * checkpoint (the loop-top read, the retry arm's read after
+         * a post-completion Retryable outcome — a stall/reset after
+         * the last byte under CI load) flipped the row BEFORE
+         * publishStep was entered. The B-10 short-circuit then
+         * declined (segment table not all DONE at that instant),
+         * the worker re-entered downloadAttempt, observed the
+         * PAUSED row, returned Paused, and finalizePause stranded
+         * PAUSED with errorReason=null — publishStep never ran.
+         * The flip now fires ONLY inside publishStep (whose entry
+         * reads always run on the worker thread: the delegate's
+         * get() never suspends, so the physical stack is exact),
+         * landing deterministically before the VERIFYING
+         * transition. A pause landing before publishStep is a
+         * normal user pause (silent PAUSED is correct product
+         * behaviour); only the mid-publish strand is loud.
          */
         private fun atPublishBoundary(): Boolean {
             val stack = Thread.currentThread().stackTrace
-            if (stack.any { it.methodName == "downloadAttempt" }) return false
-            return stack.any {
-                it.methodName == "publishStep" || it.methodName == "runSingleStream"
-            }
+            return stack.any { it.methodName == "publishStep" }
         }
     }
 
