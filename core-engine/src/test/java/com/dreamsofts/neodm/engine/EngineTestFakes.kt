@@ -287,6 +287,14 @@ class FakeEngineSettings(
         searchSuggestEnabledState.value = enabled
     }
 
+    // B20 (CP-BRW-4, P1-BRW-7): Most Visited — default ON, Chrome
+    // parity, same as DataStoreEngineSettings.
+    private val mostVisitedEnabledState = MutableStateFlow(true)
+    override val mostVisitedEnabled: Flow<Boolean> = mostVisitedEnabledState
+    override suspend fun setMostVisitedEnabled(enabled: Boolean) {
+        mostVisitedEnabledState.value = enabled
+    }
+
     private val httpsOnlyModeState = MutableStateFlow(false)
     override val httpsOnlyMode: Flow<Boolean> = httpsOnlyModeState
     override suspend fun setHttpsOnlyMode(enabled: Boolean) {
@@ -822,6 +830,14 @@ class InMemoryRepository(
         }
     }
 
+    override suspend fun setDownloadedBytes(id: Long, downloadedBytes: Long, nowMs: Long) {
+        synchronized(lock) {
+            val row = downloads[id] ?: return
+            downloads[id] = row.copy(downloadedBytes = downloadedBytes, updatedAt = nowMs)
+            refresh()
+        }
+    }
+
     override suspend fun setStatus(id: Long, status: DownloadStatus, nowMs: Long) {
         synchronized(lock) {
             val row = downloads[id] ?: return
@@ -1031,6 +1047,7 @@ class FakePublisher(
         expectedHash: String?,
         onPendingEntry: (suspend (String) -> Unit)?,
         relativePath: String,
+        onProgress: ((copiedBytes: Long, totalBytes: Long?) -> Unit)?,
     ): PublishResult {
         // Phase 3.2 (T024): the fake's root IS the `Download/` folder,
         // so the default path stays flat (every pre-3.2 assertion that
@@ -1046,7 +1063,15 @@ class FakePublisher(
         try {
             val hashes = outFile.outputStream().use { out ->
                 partFile.inputStream().use { input ->
-                    PublishStream.copyWithHashes(input, out, totalBytes, expectedHash, bufferPool)
+                    // B16 (CP-ENG-3, P2-ENG-2): the publish progress
+                    // hook rides the same single pass as the real
+                    // publisher (see PublishStream.copyWithHashes).
+                    PublishStream.copyWithHashes(
+                        input, out, totalBytes, expectedHash, bufferPool,
+                        onProgress = onProgress?.let { progress ->
+                            { copied: Long -> progress(copied, totalBytes) }
+                        },
+                    )
                 }
             }
             failWith?.let { throw PublishException(it) }

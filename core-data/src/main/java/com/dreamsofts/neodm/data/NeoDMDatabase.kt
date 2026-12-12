@@ -60,7 +60,7 @@ class Converters {
  */
 @Database(
     entities = [DownloadEntity::class, SegmentEntity::class, HealLogEntity::class, HostHistoryEntity::class, PlaylistSegmentEntity::class, SiteRuleEntity::class, QueueEntity::class, CategoryEntity::class, DownloadMirrorEntity::class, DownloadTagEntity::class, DownloadsFtsEntity::class, HashIndexEntity::class, ResumeRecord::class, DownloadScheduleEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)

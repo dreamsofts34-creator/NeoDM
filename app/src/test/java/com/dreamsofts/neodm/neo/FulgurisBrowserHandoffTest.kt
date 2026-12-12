@@ -17,6 +17,7 @@ import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.RefreshedLink
 import com.dreamsofts.neodm.engine.SwPreparedDrain
+import com.dreamsofts.neodm.fulguris.adblock.PopupHandling
 import com.dreamsofts.neodm.fulguris.download.BrowserDownloadRequest
 import com.dreamsofts.neodm.fulguris.sw.ServiceWorkerDownloadBridge
 import com.dreamsofts.neodm.fulguris.sw.SwBridgeDeps
@@ -27,7 +28,9 @@ import com.neodm.ui.model.DlStatus
 import com.neodm.ui.model.Download
 import com.neodm.ui.model.NeoEngine
 import com.neodm.ui.model.NeoState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -650,6 +653,137 @@ class FulgurisBrowserHandoffTest {
         assertTrue(engine.captures.isEmpty())
     }
 
+    // ---- B14 (CP-BRW-5 / P1-BRW-3): live-download dedup ----
+
+    @Test
+    fun `running download url is deduped (B14 CP-BRW-5)`() {
+        // The build-15 trigger: the vcloud.my page keeps its
+        // download button live after the hand-off — one more tap
+        // (or a reload re-firing the listener) must not enqueue
+        // a second row for the download that is already Running.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        state.updateDownloads(
+            listOf(Download(9, "pdf.pdf", "PDF", 0.4f, 42f, DlStatus.Running, url = pdfUrl)),
+        )
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+    }
+
+    @Test
+    fun `paused download url is deduped (B14 CP-BRW-5)`() {
+        // Same as Running: a Paused row is still the user's
+        // download — the hand-off must not start a second one
+        // (resume lives on the row, not on a re-tap).
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        state.updateDownloads(
+            listOf(Download(9, "pdf.pdf", "PDF", 0.4f, 42f, DlStatus.Paused, url = pdfUrl)),
+        )
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+    }
+
+    @Test
+    fun `waiting download url is deduped (B14 CP-BRW-5)`() {
+        // Queued and not yet started is still live — checkCheap
+        // says "any status — RUNNING and QUEUED included", and
+        // the row will start on its own.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        state.updateDownloads(
+            listOf(Download(9, "pdf.pdf", "PDF", 0.4f, 0f, DlStatus.Waiting, url = pdfUrl)),
+        )
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+    }
+
+    @Test
+    fun `direct start enqueues without a live row (B14 CP-BRW-5 control)`() {
+        // Control for the direct-start dedup leg below: with the
+        // editor skipped globally and NO live row, the hand-off
+        // direct-starts (one capture, no editor) — so the empty
+        // capture in the dedup leg is the suppression, not the
+        // harness failing to direct-start.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        state.skipDownloadEditorGlobal = true
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertEquals(1, engine.captures.size)
+        assertEquals(pdfUrl, engine.captures[0].url)
+    }
+
+    @Test
+    fun `running download url is deduped on direct start (B14 CP-BRW-5)`() {
+        // The suppression runs before the skip-editor decision,
+        // so a live row blocks the direct start too — not just
+        // the editor.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        state.skipDownloadEditorGlobal = true
+        state.updateDownloads(
+            listOf(Download(9, "pdf.pdf", "PDF", 0.4f, 42f, DlStatus.Running, url = pdfUrl)),
+        )
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+    }
+
+    @Test
+    fun `refresh session for the same url still proceeds with a live row (B14 CP-BRW-5)`() {
+        // The refresh session is checked FIRST and must keep
+        // winning: a live row for the fresh URL does not suppress
+        // the refresh capture — the MANUAL editor opens with the
+        // refresh row id, exactly as without the live row.
+        val (state, host, _, _, bridge, platform, _, _) = hostWithRefresh(auto = false)
+        val freshUrl = "https://example.com/clip.mp4?sig=new"
+        state.updateDownloads(
+            listOf(Download(9, "clip.mp4", "MP4", 0.4f, 42f, DlStatus.Running, url = freshUrl)),
+        )
+        host.onDownloadRequested(downloadRequest(freshUrl))
+        pump(300)
+        assertTrue(platform.evaluateScripts.any { it.contains("\"prepare\"") })
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(readyJson(preparedId, freshUrl))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(freshUrl, target!!.url)
+        assertEquals(7L, target.refreshDownloadId)
+    }
+
+    @Test
+    fun `re-add after removal still proceeds (B14 CP-BRW-5)`() {
+        // A removed row is gone from the live list, so the same
+        // URL is a genuine fresh navigation again: the first
+        // hand-off is suppressed, the second (after removal)
+        // opens the editor.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab()
+        state.updateDownloads(
+            listOf(Download(9, "pdf.pdf", "PDF", 0.4f, 42f, DlStatus.Running, url = pdfUrl)),
+        )
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+        state.updateDownloads(emptyList())
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(pdfUrl, target!!.url)
+    }
+
     @Test
     fun `fresh navigation to a direct file still opens the editor (sim S15)`() {
         // The control: the same PDF URL reached from a page that
@@ -1263,6 +1397,90 @@ class FulgurisBrowserHandoffTest {
     }
 
     @Test
+    fun `site-info Pop-ups off after Always allow really blocks (B17 P1-BRW-6)`() {
+        val (state, host, parentId) = hostWithParentTab()
+        val countBefore = state.tabs.size
+        // Block, then "Always allow": the exception persists and a
+        // later pop-up opens freely.
+        assertFalse(createWindow(host, parentId, isUserGesture = false))
+        state.allowBlockedPopupForSite()
+        assertEquals(countBefore + 1, state.tabs.size)
+        assertTrue(createWindow(host, parentId, isUserGesture = false))
+        assertEquals(countBefore + 2, state.tabs.size)
+        // The Site-info sheet's Pop-ups row OFF — the exact copy
+        // the fixed row emits (tri-state BLOCK + boolean false) —
+        // through the same onSiteSettingsChanged seam the sheet
+        // uses. Before B17 the row wrote only popupsAllowed=false
+        // and the pop-up kept opening while the sheet showed off.
+        // The copy sets both pop-up fields, so a store read that
+        // lands before the async persist cannot skew the test.
+        val settings = runBlocking { host.siteSettingsFor("example.com") }
+        state.onSiteSettingsChanged?.invoke(
+            "example.com",
+            settings.copy(popupsAllowed = false, popupHandling = PopupHandling.BLOCK.siteValue),
+        )
+        assertFalse(createWindow(host, parentId, isUserGesture = false))
+        assertEquals(countBefore + 2, state.tabs.size)
+        assertEquals("example.com", state.blockedPopupDomain)
+    }
+
+    @Test
+    fun `site-info extra extension persists and maps to the VS capture settings for that host (B20 P2-BRW-1)`() {
+        val (state, host, _) = hostWithParentTab()
+        // The exact copy the fixed Site-info rows emit: the extra
+        // extension + its gate toggle + the per-site skip-editor
+        // flag, through the same onSiteSettingsChanged seam the
+        // sheet uses. Before B20 no screen wrote these fields at
+        // all, so a site needing an extra extension captured could
+        // not be fixed in-app.
+        val settings = runBlocking { host.siteSettingsFor("example.com") }
+        state.onSiteSettingsChanged?.invoke(
+            "example.com",
+            settings.copy(
+                additionalResourceSniffing = true,
+                additionalFileExtensions = "m2ts",
+                skipDownloadEditor = true,
+            ),
+        )
+        // Gate-proven (B20): the seam persists fire-and-forget on
+        // hostScope (Dispatchers.Main.immediate), and under
+        // Robolectric the main looper is paused — the persist never
+        // runs until the looper is idled. B17's test never reads
+        // the store after the seam, so it never needed this; this
+        // test polls the store, so it does. Idling once flushes
+        // the launch; the DataStore edit itself runs on its own
+        // scope and the poll below waits for it.
+        shadowOf(Looper.getMainLooper()).idle()
+        // The persist is fire-and-forget (hostScope.launch), so
+        // poll until the store read shows the edit — never a fixed
+        // sleep, and a missing persist fails by timeout, loudly.
+        // The persist bounces back to Main after each suspension
+        // (DataStore read, then edit), so the looper is idled on
+        // every poll iteration — a single idle() only starts the
+        // launch; its resumptions would sit queued forever.
+        val back = runBlocking {
+            withTimeout(10_000) {
+                var read = host.siteSettingsFor("example.com")
+                while (read.additionalFileExtensions != "m2ts") {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    delay(50)
+                    read = host.siteSettingsFor("example.com")
+                }
+                read
+            }
+        }
+        assertEquals("m2ts", back.additionalFileExtensions)
+        assertTrue(back.additionalResourceSniffing)
+        assertTrue(back.skipDownloadEditor)
+        // The host's per-tab capture settings are this same
+        // mapping (`vsCaptureSettingsFor` = store read + mapping):
+        // the edited extension reaches the VS Engine for this host.
+        val mapped = VsDownloadMapping.siteSettingsToVsCaptureSettings(back)
+        assertEquals(listOf("m2ts"), mapped.additionalFileExtensions)
+        assertTrue(mapped.additionalResourceSniffing)
+    }
+
+    @Test
     fun `two blocked pop-ups queue FIFO and acting on one surfaces the next (spec 025 Gap 13, R-3)`() {
         val (state, host, parentId) = hostWithParentTab()
         val countBefore = state.tabs.size
@@ -1575,5 +1793,159 @@ class FulgurisBrowserHandoffTest {
             foregroundId.toString(),
             state.tabs.first { it.engineTabId == foregroundId.toString() }.engineTabId,
         )
+    }
+
+    // ---- B15 (CP-BRW-2 tab hygiene) ----
+
+    @Test
+    fun `popup chain of two taps leaves the parent and the latest hop, closing the middle tab (B15 CP-BRW-2)`() {
+        // The build-15 chain: every tap opened a NEW foreground tab
+        // (tabs 3-7 in 8 minutes). The chain rule collapses it: a
+        // popup opened FROM a machine-opened tab closes its opener
+        // behind it, so N taps leave at most the current tab plus
+        // the user's explicit tabs. The explicit parent is never
+        // closed by this rule.
+        val (state, host, parentId) = hostWithParentTab()
+        // Gate fix 2026-12-12: the fixture starts with TWO tabs
+        // (the host's home tab plus the parent), not one — the
+        // original absolute counts (2 after the first tap) failed
+        // before the chain rule even ran. Count relative to the
+        // fixture, as the B-09/FIFO legs already do.
+        val countBefore = state.tabs.size
+        assertTrue(createWindow(host, parentId, isUserGesture = true))
+        assertEquals(countBefore + 1, state.tabs.size)
+        val hopId = host.currentTabId!!
+        assertNotEquals(parentId, hopId)
+        assertTrue(state.tabs.any { it.engineTabId == parentId.toString() })
+        // Second tap, on the hop tab itself: the new tab opens and
+        // the hop closes behind it — the count stays countBefore + 1.
+        assertTrue(createWindow(host, hopId, isUserGesture = true))
+        val latestId = host.currentTabId!!
+        assertNotEquals(hopId, latestId)
+        assertEquals(countBefore + 1, state.tabs.size)
+        assertTrue(state.tabs.any { it.engineTabId == parentId.toString() })
+        assertFalse(state.tabs.any { it.engineTabId == hopId.toString() })
+        assertTrue(state.tabs.any { it.engineTabId == latestId.toString() })
+        assertEquals(latestId, host.currentTabId)
+    }
+
+    @Test
+    fun `file-url tab closes after the editor confirm owns the download (B15 CP-BRW-2)`() {
+        // The build-15 case: tab 7 was the bare R2 file URL and
+        // stayed open after the 20:52:20 hand-off. Once the editor
+        // confirm owns the download, the bare file-URL tab has
+        // served its purpose and closes. The editor still opens
+        // first (the typed-URL leg guards that); the close happens
+        // only on confirm.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab(parentUrl = pdfUrl)
+        val fileTabId = host.currentTabId!!
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(pdfUrl, target!!.url)
+        state.confirmDownloadEditor("pdf.pdf", null, null)
+        assertEquals(1, engine.captures.size)
+        assertNull(state.downloadEditorTarget)
+        pump(500)
+        assertFalse(state.tabs.any { it.engineTabId == fileTabId.toString() })
+    }
+
+    @Test
+    fun `file-url tab closes after a direct start owns the download (B15 CP-BRW-2)`() {
+        // Same rule, no editor: with the editor skipped globally the
+        // direct start owns the download at once, so the file-URL
+        // tab closes right after the start.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab(parentUrl = pdfUrl)
+        val fileTabId = host.currentTabId!!
+        state.skipDownloadEditorGlobal = true
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNull(state.downloadEditorTarget)
+        assertEquals(1, engine.captures.size)
+        pump(500)
+        assertFalse(state.tabs.any { it.engineTabId == fileTabId.toString() })
+    }
+
+    @Test
+    fun `file-url tab stays when the editor is dismissed (B15 CP-BRW-2)`() {
+        // A dismiss owns nothing: the user may still want the tab
+        // (re-tap, or just the page), so the pending close is
+        // dropped without closing.
+        val pdfUrl = "https://www.pdf995.com/samples/pdf.pdf"
+        val (state, host, engine) = hostWithEngineTab(parentUrl = pdfUrl)
+        val fileTabId = host.currentTabId!!
+        host.onDownloadRequested(downloadRequest(pdfUrl))
+        pump(1000)
+        assertNotNull(state.downloadEditorTarget)
+        state.closeDownloadEditor()
+        assertNull(state.downloadEditorTarget)
+        assertTrue(engine.captures.isEmpty())
+        pump(500)
+        assertTrue(state.tabs.any { it.engineTabId == fileTabId.toString() })
+    }
+
+    @Test
+    fun `refresh tab is never closed by the file-tab rule (B15 CP-BRW-2)`() {
+        // The refresh tab is the capture surface: a refresh capture
+        // returns before the file-tab rule is even reached, so the
+        // MANUAL editor opens and the tab is still there. (The
+        // refresh flow's own close-on-no-capture / drain-end close
+        // is untouched — this leg stops at the editor opening.)
+        val (state, host, _, _, bridge, platform, tabId, _) = hostWithRefresh(auto = false)
+        val freshUrl = "https://example.com/clip.mp4?sig=new"
+        host.onDownloadRequested(downloadRequest(freshUrl))
+        pump(300)
+        assertTrue(platform.evaluateScripts.any { it.contains("\"prepare\"") })
+        val preparedId = prepareIdFrom(platform)
+        bridge.receiveText(readyJson(preparedId, freshUrl))
+        pump(1000)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals(freshUrl, target!!.url)
+        assertEquals(7L, target.refreshDownloadId)
+        assertTrue(state.tabs.any { it.engineTabId == tabId.toString() })
+    }
+
+    @Test
+    fun `many-tabs hint fires when the count reaches the threshold and not below it (B15 CP-BRW-2)`() {
+        // Warning only, never a cap: below the threshold nothing
+        // changes; reaching it surfaces the hint once; opening
+        // further tabs does not re-fire. The seam sets the
+        // threshold to two above the fixture count instead of
+        // opening 15 real tabs. (Gate fix 2026-12-12: the fixture
+        // starts with TWO tabs — the host's home tab plus the
+        // parent — so the original absolute `assertEquals(1, …)`
+        // failed before any tab was opened.)
+        val (state, host, _) = hostWithEngineTab()
+        val countBefore = state.tabs.size
+        host.manyTabsWarningThreshold = countBefore + 2
+        assertEquals(countBefore, state.tabs.size)
+        assertNull(state.toastMessage)
+        host.openTab("https://example.com/a", false)
+        assertEquals(countBefore + 1, state.tabs.size)
+        assertNull(state.toastMessage)
+        host.openTab("https://example.com/b", false)
+        assertEquals(countBefore + 2, state.tabs.size)
+        assertEquals("Many tabs open (${countBefore + 2} tabs)", state.toastMessage)
+        host.openTab("https://example.com/c", false)
+        assertEquals(countBefore + 3, state.tabs.size)
+        assertEquals("Many tabs open (${countBefore + 2} tabs)", state.toastMessage)
+    }
+
+    @Test
+    fun `many-tabs crossing is edge-triggered (B15 CP-BRW-2)`() {
+        // The pure predicate behind the hint: only a below-to-at-or-
+        // above move fires. Staying above, or dropping back below,
+        // does not.
+        val (_, host, _) = hostWithEngineTab()
+        host.manyTabsWarningThreshold = 3
+        assertTrue(host.manyTabsHintCrossed(2, 3))
+        assertTrue(host.manyTabsHintCrossed(0, 3))
+        assertFalse(host.manyTabsHintCrossed(3, 4))
+        assertFalse(host.manyTabsHintCrossed(1, 2))
+        assertFalse(host.manyTabsHintCrossed(4, 3))
     }
 }

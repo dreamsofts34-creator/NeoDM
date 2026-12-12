@@ -159,6 +159,111 @@ class TwimgRefererHarnessTest {
     }
 
     @Test
+    fun `a transfer 403 on a Referer is strip-retried once and the single-stream download completes (B4 CP-403)`() = runBlocking {
+        // Fake-harness-only scenario: the real harness has no
+        // `transfer-forbidden-with-referer` route.
+        assumeTrue(!isRealHarness())
+        val refreshCalls = AtomicInteger(0)
+        val gate = CompletableDeferred<RefreshedLink?>()
+        start(linkRefresher = LinkRefresher { refreshCalls.incrementAndGet(); gate.await() })
+        val logBefore = srv().log().size
+        val id = k().engine.enqueue(
+            EnqueueRequest(srv().url("transfer-forbidden-with-referer"), referrer = pageUrl),
+        )
+        awaitCompleted(id)
+        assertEquals("a transfer 403 with a fixed header set must never refresh", 0, refreshCalls.get())
+        // The proof in the log: the probe (Range 0-0) passes with the
+        // Referer; the transfer 403s once on it, and the strip retry
+        // without it succeeds — exactly one 403 in the log, and no
+        // 5-minute refresh await.
+        val requests = srv().log().drop(logBefore)
+            .filter { it.path.endsWith("/transfer-forbidden-with-referer/file.bin") }
+            .filter { !it.path.startsWith("/__harness/") }
+        assertTrue("requests must be logged", requests.isNotEmpty())
+        val failures = requests.filter { it.status == 403 }
+        assertEquals("exactly one 403 in the log", 1, failures.size)
+        assertEquals(pageUrl, failures[0].referer)
+        val after403 = requests.dropWhile { it != failures[0] }.drop(1)
+        assertTrue("requests must follow the 403", after403.isNotEmpty())
+        assertTrue(
+            "every request after the 403 must carry no Referer: $after403",
+            after403.all { it.referer == null },
+        )
+        assertTrue(
+            "every request after the 403 must succeed: $after403",
+            after403.all { it.status in 200..299 },
+        )
+    }
+
+    @Test
+    fun `a transfer 403 on a Referer is strip-retried on every parallel segment and the download completes (B4 CP-403)`() = runBlocking {
+        assumeTrue(!isRealHarness())
+        val refreshCalls = AtomicInteger(0)
+        val gate = CompletableDeferred<RefreshedLink?>()
+        start(
+            size = 8L * 1024 * 1024,
+            linkRefresher = LinkRefresher { refreshCalls.incrementAndGet(); gate.await() },
+        )
+        val logBefore = srv().log().size
+        val id = k().engine.enqueue(
+            EnqueueRequest(srv().url("transfer-forbidden-with-referer"), referrer = pageUrl),
+        )
+        awaitCompleted(id)
+        assertEquals("a transfer 403 with a fixed header set must never refresh", 0, refreshCalls.get())
+        val requests = srv().log().drop(logBefore)
+            .filter { it.path.endsWith("/transfer-forbidden-with-referer/file.bin") }
+            .filter { !it.path.startsWith("/__harness/") }
+        assertTrue("requests must be logged", requests.isNotEmpty())
+        val failures = requests.filter { it.status == 403 }
+        assertTrue("at least one segment must 403 first, got $requests", failures.isNotEmpty())
+        assertTrue(
+            "every 403 must carry the Referer (a stripped request never 403s here): $failures",
+            failures.all { it.referer == pageUrl },
+        )
+        assertTrue(
+            "at least one stripped request must succeed: $requests",
+            requests.any { it.referer == null && it.status in 200..299 },
+        )
+    }
+
+    @Test
+    fun `a transfer 403 that stands after the strip retry still reaches the refresh flow (B4 CP-403)`() = runBlocking {
+        assumeTrue(!isRealHarness())
+        val refreshCalls = AtomicInteger(0)
+        val gate = CompletableDeferred<RefreshedLink?>()
+        start(linkRefresher = LinkRefresher { refreshCalls.incrementAndGet(); gate.await() })
+        val id = k().engine.enqueue(
+            EnqueueRequest(srv().url("transfer-forbidden-always"), referrer = pageUrl),
+        )
+        // The refresher blocks: had the row failed honestly it would
+        // reach FAILED; reaching REFRESHING_LINK proves the genuinely
+        // expired link still enters the refresh flow, as today.
+        awaitStatus(id, DownloadStatus.REFRESHING_LINK)
+        assertEquals("a genuinely expired link must call the refresher once", 1, refreshCalls.get())
+        val row = k().repository.get(id)!!
+        assertEquals("LINK_EXPIRED", row.errorReason)
+    }
+
+    @Test
+    fun `a parallel transfer 403 that stands after the strip retry still reaches the refresh flow (B4 CP-403)`() = runBlocking {
+        assumeTrue(!isRealHarness())
+        val refreshCalls = AtomicInteger(0)
+        val gate = CompletableDeferred<RefreshedLink?>()
+        start(
+            size = 8L * 1024 * 1024,
+            linkRefresher = LinkRefresher { refreshCalls.incrementAndGet(); gate.await() },
+        )
+        val id = k().engine.enqueue(
+            EnqueueRequest(srv().url("transfer-forbidden-always"), referrer = pageUrl),
+        )
+        awaitStatus(id, DownloadStatus.REFRESHING_LINK)
+        assertTrue(
+            "a genuinely expired link must call the refresher, got ${refreshCalls.get()}",
+            refreshCalls.get() >= 1,
+        )
+    }
+
+    @Test
     fun `a 403 on a VS download fails honestly and never enters REFRESHING_LINK`() = runBlocking {
         // The refresher blocks: had the row entered REFRESHING_LINK it
         // would park there (the gate never resolves) and never reach

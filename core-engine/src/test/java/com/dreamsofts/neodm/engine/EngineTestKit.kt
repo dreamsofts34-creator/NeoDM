@@ -78,6 +78,15 @@ class EngineTestKit(
     var probeClientOverride: ProbeClient? = null,
     var downloadClientOverride: Call.Factory? = null,
     /**
+     * B16 (CP-ENG-3) test seam: the publisher for the main [engine]
+     * (null = the kit's [FakePublisher]). The publish-progress leg
+     * passes a throttled publisher here so the publish takes long
+     * enough for Progress ticks to arrive mid-publish.
+     * [engineWithRecordingWriter] keeps the fake (it is not the
+     * publish-progress leg's engine).
+     */
+    var publisherOverride: Publisher? = null,
+    /**
      * CI-fix-30 (F09) test seam: the browser UA fallback provider.
      * Null = the engine's default (no fallback — the old behaviour).
      */
@@ -282,8 +291,16 @@ class EngineTestKit(
         healthBus = healthBus,
         healLog = healLog,
         spacePreflight = spacePreflight,
-        publisher = publisher,
-        recovery = Recovery(repository, partDir, deletePending = { uri -> publisher.deletePending(uri) }),
+        publisher = publisherOverride ?: publisher,
+        recovery = Recovery(
+            repository,
+            partDir,
+            deletePending = { uri -> publisher.deletePending(uri) },
+            // B10 (CP-ENG-2): the playlist-aware clamp + republish
+            // test read the kit's in-memory `playlist_segments`
+            // table (the same DAO the engine's coordinator uses).
+            playlistSegmentDao = playlistSegmentDao,
+        ),
         linkRefresher = linkRefresher,
         executionHost = executionHost,
         faultHooks = faultHooks,
@@ -339,7 +356,14 @@ class EngineTestKit(
         healLog = healLog,
         spacePreflight = spacePreflight,
         publisher = publisher,
-        recovery = Recovery(repository, partDir, deletePending = { uri -> publisher.deletePending(uri) }),
+        recovery = Recovery(
+            repository,
+            partDir,
+            deletePending = { uri -> publisher.deletePending(uri) },
+            // B10 (CP-ENG-2): as above — the recording-writer engine
+            // gets the same playlist-aware Recovery.
+            playlistSegmentDao = playlistSegmentDao,
+        ),
         linkRefresher = linkRefresher,
         executionHost = executionHost,
         faultHooks = faultHooks,

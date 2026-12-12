@@ -267,6 +267,11 @@ abstract class EngineModule {
                 repository = repository,
                 partDir = partDir,
                 deletePending = { uri -> publisher.deletePending(uri) },
+                // B10 (CP-ENG-2): the playlist-aware clamp + republish
+                // test read the `playlist_segments` table through this
+                // DAO (the same DAO the engine passes to its playlist
+                // coordinator below).
+                playlistSegmentDao = db.playlistSegmentDao(),
             )
             // Phase 2.9: FTP/FTPS behind the Transport interface. The
             // store is absent until Phase 3.6, so production FTP is

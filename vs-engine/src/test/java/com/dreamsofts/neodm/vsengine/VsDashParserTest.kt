@@ -115,4 +115,59 @@ class VsDashParserTest {
         assertNull(VsDashParser.parseManifest(base, ""))
         assertNull(VsDashParser.parseManifest(base, "not xml at all"))
     }
+
+    @Test
+    fun `live timeline r=-1 returns the MAX_SEGMENTS budget instead of zero segments`() {
+        val manifest = VsDashParser.parseManifest(base, VsDashFixtures.LIVE_TIMELINE_MPD)
+        assertNotNull(manifest)
+        manifest!!
+        assertEquals(1, manifest.variants.size)
+        // The run is bounded at the 2000-segment cap: 2000 segments
+        // at 2 s each, times 0, 2000, …, 3,998,000 ms.
+        assertEquals(VsDashParser.MAX_SEGMENTS_PER_REPRESENTATION, manifest.variants[0].segmentUrls.size)
+        assertEquals("https://cdn.example.org/dash/chunk-0.m4s", manifest.variants[0].segmentUrls[0])
+        assertEquals("https://cdn.example.org/dash/chunk-3998000.m4s", manifest.variants[0].segmentUrls[1999])
+        assertEquals("https://cdn.example.org/dash/init.m4s", manifest.variants[0].initUrl)
+    }
+
+    @Test
+    fun `multi-period manifest keeps only the longest period variants`() {
+        val manifest = VsDashParser.parseManifest(base, VsDashFixtures.MULTI_PERIOD_MPD)
+        assertNotNull(manifest)
+        manifest!!
+        assertEquals(1, manifest.variants.size)
+        assertEquals("v720main", manifest.variants[0].representationId)
+        assertEquals(63, manifest.variants[0].segmentUrls.size)
+        assertTrue(manifest.variants[0].segmentUrls.all { it.startsWith("https://main.example.org/") })
+        assertEquals("https://main.example.org/main-seg-1.m4s", manifest.variants[0].segmentUrls[0])
+        assertEquals("https://main.example.org/main-seg-63.m4s", manifest.variants[0].segmentUrls[62])
+        assertEquals("https://main.example.org/init-main.m4s", manifest.variants[0].initUrl)
+    }
+
+    @Test
+    fun `multi-period length falls back to timeline runs without Period durations`() {
+        val manifest = VsDashParser.parseManifest(base, VsDashFixtures.MULTI_PERIOD_TIMELINE_MPD)
+        assertNotNull(manifest)
+        manifest!!
+        assertEquals(1, manifest.variants.size)
+        assertEquals("v720main", manifest.variants[0].representationId)
+        assertEquals(60, manifest.variants[0].segmentUrls.size)
+        assertTrue(manifest.variants[0].segmentUrls.all { it.startsWith("https://main.example.org/") })
+        assertEquals("https://main.example.org/main-chunk-0.m4s", manifest.variants[0].segmentUrls[0])
+        assertEquals("https://main.example.org/main-chunk-590000.m4s", manifest.variants[0].segmentUrls[59])
+    }
+
+    @Test
+    fun `SegmentList on the AdaptationSet resolves`() {
+        val manifest = VsDashParser.parseManifest(base, VsDashFixtures.SEGMENT_LIST_ON_SET_MPD)
+        assertNotNull(manifest)
+        manifest!!
+        assertEquals(1, manifest.variants.size)
+        assertEquals("v480", manifest.variants[0].representationId)
+        assertEquals(listOf(
+            "https://cdn.example.org/dash/seg-v480-1.m4s",
+            "https://cdn.example.org/dash/seg-v480-2.m4s",
+        ), manifest.variants[0].segmentUrls)
+        assertEquals("https://cdn.example.org/dash/init-v480.m4s", manifest.variants[0].initUrl)
+    }
 }

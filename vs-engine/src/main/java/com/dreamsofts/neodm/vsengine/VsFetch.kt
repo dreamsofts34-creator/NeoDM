@@ -37,14 +37,33 @@ sealed interface VsFetchResult {
  * fails. A null return means the in-page fetch failed too (CORS, CSP,
  * timeout, dead WebView) — the direct failure reason stands.
  *
+ * B11 (CP-VS-6, P1-4): the result carries the FINAL URL after
+ * redirects ([PageFetchResult.finalUrl]) — the page's `fetch()` follows
+ * redirects itself, and relative segment/key/init URLs resolve against
+ * the host the body actually came from, not the requested URL (the
+ * exact class Lane G1 fixed for the direct fetch). A blank final URL
+ * means "same as requested" — the sniffer falls back to the requested
+ * URL then.
+ *
  * Fresh code written for NeoDM (the interface is ours; the app's
  * implementation is `VsPageFetchTransport` in `:app`).
  */
 fun interface VsPageFetcher {
-    suspend fun fetchText(url: String): String?
+    suspend fun fetchText(url: String): PageFetchResult?
 
     companion object {
         /** No in-page fetch. Used by tests and by hosts without a WebView. */
         val NONE: VsPageFetcher = VsPageFetcher { null }
     }
 }
+
+/**
+ * B11 (CP-VS-6, P1-4): one in-page fetch result — the body plus the
+ * URL it was actually fetched from. The page's `fetch()` follows
+ * redirects, so [finalUrl] is the edge host after a redirect chain,
+ * not the requested URL.
+ */
+data class PageFetchResult(
+    val body: String,
+    val finalUrl: String,
+)

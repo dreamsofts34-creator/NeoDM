@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
@@ -101,6 +102,7 @@ import com.dreamsofts.neodm.vsengine.InMemoryVsMediaBodyStore
 import com.dreamsofts.neodm.vsengine.VS_SNIFFER_INJECTION_JS
 import com.dreamsofts.neodm.vsengine.VsCaptureSettings
 import com.dreamsofts.neodm.vsengine.VsCookieProvider
+import com.dreamsofts.neodm.vsengine.VsDiagnostics
 import com.dreamsofts.neodm.vsengine.VsPageFetcher
 import com.dreamsofts.neodm.vsengine.VsRegistry
 import com.dreamsofts.neodm.vsengine.VsRequest
@@ -119,6 +121,8 @@ import com.neodm.ui.model.NeoState
 import com.neodm.ui.model.PermissionRequestInfo
 import com.neodm.ui.model.extensionOf
 import com.neodm.ui.model.hostOf
+import com.neodm.ui.model.isDailyCapReached
+import com.neodm.ui.model.shouldBlockRoamingStart
 import com.neodm.ui.theme.ThemeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -377,6 +381,17 @@ class FulgurisBrowserHost(
                 }
                 editorSwPrepared = null
             }
+            // B15 (CP-BRW-2): the file-URL tab closes only on a
+            // confirm — the hand-off owns the download now, so the
+            // bare file-URL tab has served its purpose. A dismiss
+            // clears the pending record without closing: the user
+            // may still want the tab (re-tap, or just the page).
+            // The record is cleared either way — a later hand-off
+            // records its own.
+            if (state.lastEditorCloseWasConfirm) {
+                pendingFileTabClose?.let { closeTabById(it.tabId.toString()) }
+            }
+            pendingFileTabClose = null
         }
         // Lane F (VS Engine): the picker hands a tapped variant to
         // the host, which resolves it and opens the download editor.
@@ -415,6 +430,19 @@ class FulgurisBrowserHost(
      * production path never leaves this var set.
      */
     var blobMetadataReader: (suspend (WebPageTab?, String) -> DownloadHandoff.BlobMetadata?)? = null
+
+    /**
+     * B18 (CP-VS-7, P2-VS-2): the poster loader for the picker's
+     * 40 dp tiles — the production [OkHttpVsPosterLoader], or a
+     * fake in tests. Set on the host (like [blobMetadataReader]);
+     * the sheet asks through `state.requestVsPoster` and the
+     * activity wires the hook to [loadVsPoster].
+     */
+    var vsPosterLoader: VsPosterLoader = OkHttpVsPosterLoader()
+
+    /** Loads a video poster through [vsPosterLoader] (IO thread, null on any failure). */
+    suspend fun loadVsPoster(url: String, referer: String?, userAgent: String?): ImageBitmap? =
+        withContext(Dispatchers.IO) { vsPosterLoader.load(url, referer, userAgent) }
 
     /** The blob URL the editor retained (null = none). */
     private var editorBlobUrl: String? = null
@@ -574,6 +602,15 @@ class FulgurisBrowserHost(
 
     /** Tab id → its VS Engine wiring. */
     private val vsWiringByTab = mutableMapOf<Int, VsTabWiring>()
+
+    /**
+     * B1 (CP-VS-5): the VS Engine's diagnostic sink — one line per
+     * probe outcome + one per drop reason, written into NeoLog under
+     * the `browser` tag with the `VS ` prefix the verdict lane
+     * already parses. The three existing host log lines are untouched;
+     * this only feeds the engine's own sink.
+     */
+    private val vsDiagnostics = VsDiagnostics { message -> NeoLog.i(LogTags.BROWSER, message) }
 
     /** The current tab's SSL state (recorded; the lock UI reads the URL scheme today). */
     private var currentSslState: SslState = SslState.None
@@ -991,6 +1028,18 @@ class FulgurisBrowserHost(
 
         /** Recently closed is capped (the core's stack has no cap). */
         const val MAX_RECENTLY_CLOSED: Int = 25
+
+        /**
+         * Spec 025 B15 (CP-BRW-2, P2-BRW-2): the many-tabs warning
+         * threshold — opening the Nth tab surfaces a "many tabs open"
+         * hint (warning only, never a cap). 15 sits well above the
+         * 8-tab pile-up in the build-15 log and well below Chrome's
+         * 100-tab ":D" — a normal handful never trips it, a runaway
+         * shortener chain does. One constant to change if the owner
+         * wants a different threshold; [manyTabsWarningThreshold] is
+         * the test seam over it.
+         */
+        const val MANY_TABS_WARNING_THRESHOLD: Int = 15
     }
 
     // ---- FulgurisHost ----
@@ -1808,16 +1857,17 @@ class FulgurisBrowserHost(
      * `popupsAllowed` exceptions keep working); the resolved default
      * is BLOCK. The domain comes from the OPENER tab, not the
      * current one — after a pop-up opens, the current tab is the
-     * (blank) pop-up itself.
+     * (blank) pop-up itself. B17 (CP-BRW-3): the resolution lives in
+     * [PopupPolicy.resolveWithLegacyBoolean], shared with the
+     * site-info sheet's Pop-ups row so both read the same rule.
      */
     private fun popupPolicyFor(domain: String): PopupHandling {
         if (domain.isBlank()) return PopupPolicy.GLOBAL_DEFAULT
         val siteSettings = domainSettings.siteSettings(domain)
-        val sitePolicy = PopupHandling.fromSiteValue(siteSettings.popupHandling)
-        if (sitePolicy == PopupHandling.DEFAULT && siteSettings.popupsAllowed) {
-            return PopupHandling.ALLOW
-        }
-        return PopupPolicy.resolve(sitePolicy)
+        return PopupPolicy.resolveWithLegacyBoolean(
+            PopupHandling.fromSiteValue(siteSettings.popupHandling),
+            siteSettings.popupsAllowed,
+        )
     }
 
     /**
@@ -1867,7 +1917,9 @@ class FulgurisBrowserHost(
                 }
                 return true
             }
-            return openPopupTab(resultMsg)
+            // B15 (CP-BRW-2): the chain rule's opener is the tab
+            // whose page requested the window — not the current tab.
+            return openPopupTab(resultMsg, openerId = opener.id)
         }
         // Refused: a blocked pop-up is offered back instead of a
         // toast. The transport message is held (it can only be sent
@@ -1898,10 +1950,78 @@ class FulgurisBrowserHost(
     internal var popupTabFactory: ((Message) -> WebPageTab)? = null
 
     /**
+     * Spec 025 B15 (CP-BRW-2): the engine ids of tabs the machine
+     * opened through [openPopupTab] — the popup chain's hops. A tab
+     * opened by the user (new-tab button, link menu, typed URL) is
+     * never in here, so the chain rule can never close an explicit
+     * tab. Pruned in [deleteTabAt] when the tab closes.
+     */
+    private val popupTabIds = mutableSetOf<Int>()
+
+    /**
+     * Spec 025 B15 (CP-BRW-2): the file-URL tab a hand-off is
+     * waiting on — the tab whose URL is the file URL, recorded when
+     * the hand-off proceeds to the editor / direct start. Closed
+     * once the hand-off owns the download (editor confirm, or a
+     * direct start that was neither held nor dropped); cleared
+     * without closing on a dismiss, a held start, or a dropped
+     * start. Null = no hand-off is waiting on a tab.
+     */
+    private var pendingFileTabClose: PendingFileTabClose? = null
+
+    /** A tab waiting to close once its hand-off owns the download. */
+    private data class PendingFileTabClose(val tabId: Int, val url: String)
+
+    /**
+     * Spec 025 B15 (CP-BRW-2): the many-tabs warning threshold for
+     * this host — the test seam over
+     * [MANY_TABS_WARNING_THRESHOLD] (same pattern as
+     * [popupTabFactory]): a test sets a small value instead of
+     * opening 15 real tabs. Production never changes it.
+     */
+    internal var manyTabsWarningThreshold: Int = MANY_TABS_WARNING_THRESHOLD
+
+    /**
+     * Spec 025 B15 (CP-BRW-2): the tab count the last
+     * [syncTabsToState] saw — the many-tabs hint is edge-triggered
+     * (it fires only when the count crosses the threshold upward),
+     * so a switch or a close above the threshold does not re-toast.
+     */
+    private var lastTabCountForManyTabsHint: Int = 0
+
+    /**
+     * Spec 025 B15 (CP-BRW-2): the many-tabs crossing — true only
+     * when the count moves from below the threshold to at or above
+     * it. At-or-above to further-above does not re-fire, and
+     * dropping back below does not fire either.
+     */
+    internal fun manyTabsHintCrossed(previousCount: Int, newCount: Int): Boolean =
+        newCount >= manyTabsWarningThreshold && previousCount < manyTabsWarningThreshold
+
+    /**
      * Opens the tab for a pop-up transport (spec 021 B-09 — the
      * gesture path and the blocked pop-up's "Show" share it).
+     *
+     * [openerId] is the tab whose page requested the window — the
+     * [onCreateWindow] opener. It is NOT the current tab: a queued
+     * pop-up ("Show" / "Always allow" / ask-open confirm) is opened
+     * by an explicit user action on the snackbar, not by a tap on
+     * the page the user is reading, so those paths pass null and
+     * never chain-close. (B15 gate fix 2026-12-12: the first version
+     * captured `currentTab()` as the opener. After a "Show" the
+     * current tab IS the popup just opened, so the next queued
+     * pop-up closed the tab the user had just been shown — the
+     * blocked-popup FIFO, B-09, and ask-open-queue tests each lost
+     * a tab. The requesting tab is the only honest opener.)
      */
-    private fun openPopupTab(resultMsg: Message): Boolean {
+    private fun openPopupTab(resultMsg: Message, openerId: Int? = null): Boolean {
+        // B15 (CP-BRW-2): the chain rule — a popup opened FROM a
+        // machine-opened tab closes its opener behind it, so a chain
+        // of N taps leaves at most the current tab plus the user's
+        // explicit tabs. The opener is the requesting tab (the
+        // onCreateWindow opener), never the current tab, and an
+        // explicit opener is never touched.
+        val openerWasPopup = openerId != null && openerId in popupTabIds
         val tab = try {
             popupTabFactory?.invoke(resultMsg)
                 // After the parent, like Chrome — not at the end.
@@ -1916,6 +2036,7 @@ class FulgurisBrowserHost(
             state.showTabCreateFailed(formatTabCreateFailureDetail(e))
             return false
         }
+        popupTabIds.add(tab.id)
         // The destination URL has not landed yet (spec 020): the
         // transport stays pending until the tab's view is hosted, so
         // the UI shows the tab's page (not the NTP) while it is in
@@ -1926,6 +2047,19 @@ class FulgurisBrowserHost(
         NeoLog.i(LogTags.BROWSER, "Pop-up tab ${tab.id} opened — destination pending")
         // Switch to the new tab (the §4.4 target=_blank flow).
         tabsManager.tabChanged(tabsManager.indexOfTab(tab), false, false)
+        if (openerWasPopup) {
+            // The opener was a hop, not a tab the user chose: the
+            // user just moved forward to the new tab, so the hop
+            // closes behind them. Guarded: the opener must still be
+            // open and must not be the current tab anymore (the
+            // switch above already moved on).
+            val opener = tabsManager.allTabs.firstOrNull { it.id == openerId }
+            val openerPosition = if (opener != null) tabsManager.indexOfTab(opener) else -1
+            if (opener != null && openerPosition >= 0 && opener != currentTab()) {
+                NeoLog.i(LogTags.BROWSER, "Popup chain: closed hop tab ${opener.id}, kept ${tab.id}")
+                deleteTabAt(openerPosition)
+            }
+        }
         return true
     }
 
@@ -2050,6 +2184,8 @@ class FulgurisBrowserHost(
                     // settings at wiring time (re-applied on every
                     // navigation in startVsPage).
                     initialCaptureSettings = vsCaptureSettingsFor(tab),
+                    // B1 (CP-VS-5): the diagnostic sink.
+                    diagnostics = vsDiagnostics,
                 )
                 VsTabWiring(
                     sniffer = sniffer,
@@ -2060,6 +2196,8 @@ class FulgurisBrowserHost(
                         interceptRecords = TabInterceptRecords(tab),
                         mediaBodyStore = mediaBodyStore,
                         initialCaptureSettings = vsCaptureSettingsFor(tab),
+                        // B1 (CP-VS-5): the diagnostic sink.
+                        diagnostics = vsDiagnostics,
                     ),
                     pageFetchTransport = pageFetchTransport,
                 )
@@ -2085,8 +2223,8 @@ class FulgurisBrowserHost(
                             }
                         }
                     },
-                    onPageFetchResult = { requestId, ok, body ->
-                        wiring.pageFetchTransport?.complete(requestId, ok, body)
+                    onPageFetchResult = { requestId, ok, body, finalUrl ->
+                        wiring.pageFetchTransport?.complete(requestId, ok, body, finalUrl)
                     },
                     onMediaBody = { url, body, mime ->
                         // Step 4: the page's fetch/XHR hooks read a
@@ -2143,6 +2281,10 @@ class FulgurisBrowserHost(
                                 // pipeline's step-9 primary signal;
                                 // modern WebViews always stamp it).
                                 isSubdocument = isSubdocumentRequest(request),
+                                // B3 (CP-VS-1, P1-VS-11): the request
+                                // method — a POST-only manifest is
+                                // never probed with GET.
+                                method = request.method,
                             ),
                         )
                     }
@@ -2172,6 +2314,24 @@ class FulgurisBrowserHost(
         val settings = vsCaptureSettingsFor(tab)
         wiring.sniffer.updateCaptureSettings(settings)
         wiring.registry.updateCaptureSettings(settings)
+    }
+
+    /**
+     * B2 (CP-VS-4, P1-VS-10): synchronous half of
+     * [applyVsCaptureSettings] — assigns the tab's current per-site
+     * settings into its sniffer + registry on the calling thread,
+     * before [VsRegistry.startPage] runs. The sniffer's setter is
+     * already a plain assignment; the registry's
+     * [VsRegistry.setCaptureSettings] is the same. The capture-OFF
+     * group clear that [VsRegistry.updateCaptureSettings] does is not
+     * needed here: [VsRegistry.startPage] clears the groups
+     * immediately after.
+     */
+    private fun applyVsCaptureSettingsSync(tab: WebPageTab) {
+        val wiring = vsWiringByTab[tab.id] ?: return
+        val settings = vsCaptureSettingsFor(tab)
+        wiring.sniffer.updateCaptureSettings(settings)
+        wiring.registry.setCaptureSettings(settings)
     }
 
     /**
@@ -2246,7 +2406,15 @@ class FulgurisBrowserHost(
         SwProbeRouter.requestObserver = { request ->
             hostScope.launch {
                 runCatching {
-                    val tab = currentTab() ?: return@launch
+                    // B2 (CP-VS-4, P2-VS-11): route by the SW
+                    // request's Referer when it names a tab; the
+                    // current tab otherwise (see swTabIdForReferer).
+                    val referer = request.requestHeaders.entries
+                        .firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+                        ?.value.orEmpty()
+                    val tab = swTabIdForReferer(referer)
+                        ?.let { id -> tabsManager.allTabs.firstOrNull { it.id == id } }
+                        ?: currentTab() ?: return@launch
                     vsWiringByTab[tab.id]?.registry?.onRequest(
                         VsRequest(
                             url = request.url.toString(),
@@ -2255,11 +2423,39 @@ class FulgurisBrowserHost(
                             pageTitle = tab.title,
                             userAgent = tab.userAgent,
                             isSubdocument = isSubdocumentRequest(request),
+                            // B3 (CP-VS-1, P1-VS-11): the request
+                            // method — a POST-only manifest is never
+                            // probed with GET.
+                            method = request.method,
                         ),
                     )
                 }
             }
         }
+    }
+
+    /**
+     * B2 (CP-VS-4, P2-VS-11): the tab a ServiceWorker fetch belongs
+     * to, by the request's Referer — the SW client carries no tab id,
+     * so the Referer is the only attribution signal. Exact page-URL
+     * match first, then same-host match against the page each tab's
+     * registry was last started for. Null when the platform gives no
+     * usable signal (no Referer, or no tab matches) — the caller
+     * falls back to the current tab, so a background tab's SW fetch
+     * can surface in the foreground tab's picker (recorded as rare
+     * and harmless by the universal batch). Internal for tests.
+     */
+    internal fun swTabIdForReferer(referer: String): Int? {
+        if (referer.isBlank()) return null
+        vsWiringByTab.entries.firstOrNull { it.value.lastPageUrl == referer }?.let { return it.key }
+        val refererHost = runCatching { Uri.parse(referer).host?.lowercase() }.getOrNull()
+            ?: return null
+        return vsWiringByTab.entries.firstOrNull { (_, wiring) ->
+            val pageHost = runCatching {
+                Uri.parse(wiring.lastPageUrl ?: "").host?.lowercase()
+            }.getOrNull()
+            pageHost != null && pageHost == refererHost
+        }?.key
     }
 
     /**
@@ -2273,11 +2469,15 @@ class FulgurisBrowserHost(
         val url = tab.url
         if (url.isBlank() || url == wiring.lastPageUrl) return
         wiring.lastPageUrl = url
+        // B2 (CP-VS-4, P1-VS-10): the new page's settings apply
+        // SYNCHRONOUSLY, before startPage runs — the lookup is a
+        // cheap in-memory read (vsCaptureSettingsFor does no I/O),
+        // and any subresource intercept observed after this returns
+        // is classified under the new page's settings, not the
+        // previous site's.
+        applyVsCaptureSettingsSync(tab)
         hostScope.launch {
             runCatching {
-                // Compat batch: the new page's site settings reach
-                // the sniffer + registry before any detection runs.
-                applyVsCaptureSettings(tab)
                 wiring.registry.startPage(url, tab.title)
             }
         }
@@ -2330,6 +2530,15 @@ class FulgurisBrowserHost(
         val wiring = vsWiringByTab[tab.id]
         val settings = wiring?.sniffer?.captureSettings ?: VsCaptureSettings()
         if (!settings.captureEnabled) return
+        // B11 (CP-VS-6, P1-7): forget the script's `seen` set before
+        // the re-scan below, so URLs rejected under the old
+        // additional lists are re-reported under the new ones. The
+        // call is a no-op on first install (`__vsClearSeen` is only
+        // defined by the injected script). Clearing the whole set
+        // is safe: the registry still holds published videos' keys,
+        // so their re-reports are silent no-ops — only
+        // registry-cleared rejected keys re-probe.
+        runCatching { view.evaluateJavascript("window.__vsClearSeen && window.__vsClearSeen();", null) }
         // The script is safe to inject repeatedly (re-injection just
         // re-scans) and hooks fetch/XHR + MutationObserver, so videos
         // loaded after the finish are caught as well.
@@ -2368,7 +2577,7 @@ class FulgurisBrowserHost(
             // body in runCatching), so no outer runCatching here — that
             // would double-wrap into Result<Result<…>> and the fold
             // below would see a Result instead of the resolved download.
-            val result = VsResolver(wiring.sniffer).resolve(stream)
+            val result = VsResolver(wiring.sniffer, vsDiagnostics).resolve(stream)
             state.clearVsResolving()
             result.fold(
                 onSuccess = { resolved ->
@@ -2400,22 +2609,19 @@ class FulgurisBrowserHost(
                                 )
                                 return@fold
                             }
-                            val audio = stream.audioUrl?.takeIf { it.isNotBlank() }
-                            if (audio != null) {
-                                state.openDownloadEditorForAv(
-                                    videoUrl = stream.url,
-                                    audioUrl = audio,
-                                    fileName = resolved.fileName,
-                                    mimeType = stream.mimeType,
-                                    sizeBytes = stream.fileSizeBytes.takeIf { it > 0 },
-                                )
-                            } else {
-                                state.openDownloadEditorForLink(
-                                    url = stream.url,
-                                    mimeType = stream.mimeType,
-                                    sizeBytes = stream.fileSizeBytes.takeIf { it > 0 },
-                                )
-                            }
+                            // B4 (CP-403, P1-VS-1): the DIRECT target
+                            // carries the resolved session (ranked
+                            // referer, UA, cookies, additionalHeaders)
+                            // and the title — the old
+                            // openDownloadEditorForLink path re-derived
+                            // the referer from the current tab URL and
+                            // lost the title, and the
+                            // openDownloadEditorForAv branch carried no
+                            // session at all (its audio leg now rides
+                            // in the same target). The blob branch
+                            // above and the long-press path are
+                            // untouched.
+                            state.openDownloadEditorForDirect(resolved)
                         }
                         VsTransferKind.PLAYLIST -> state.openDownloadEditorForPlaylist(resolved)
                     }
@@ -2858,21 +3064,30 @@ class FulgurisBrowserHost(
             // (the tab was restored from a saved session and has
             // had no user navigation since — the session restore
             // re-fires the listener on launch) and for a URL that
-            // already has a completed download (dedup). Before the
-            // SW prepare, so a suppressed hand-off consumes no
-            // Prepared; the refresh session above still wins. The
-            // restore signal is the tab's `restoredReloadPending`
-            // flag — NOT `referer == url`: the run-1 signal
-            // suppressed every fresh direct download, because a
-            // typed file URL commits in the tab before the
-            // listener fires. A genuine fresh navigation (typed
-            // URL, link click, bookmark) has a fresh tab, or a
-            // tab whose first user navigation already cleared the
-            // flag, so it proceeds.
+            // already has a completed download (dedup). B14
+            // (CP-BRW-5 / P1-BRW-3): also for a URL that already
+            // has a LIVE download — Running, Paused or Waiting
+            // (a re-tap, or a page reload re-firing the listener,
+            // after the hand-off would enqueue a second row for
+            // the same file). Before the SW prepare, so a
+            // suppressed hand-off consumes no Prepared; the
+            // refresh session above still wins. The restore signal
+            // is the tab's `restoredReloadPending` flag — NOT
+            // `referer == url`: the run-1 signal suppressed every
+            // fresh direct download, because a typed file URL
+            // commits in the tab before the listener fires. A
+            // genuine fresh navigation (typed URL, link click,
+            // bookmark) has a fresh tab, or a tab whose first user
+            // navigation already cleared the flag, so it proceeds.
+            // A removed row is gone from the live list, so a
+            // legitimately re-added URL proceeds (no match left).
             when (DownloadHandoff.shouldSuppressHandoff(
                 isRestoredTabReload = tab?.restoredReloadPending == true,
                 hasCompletedDownload = state.downloads.any {
                     it.status == DlStatus.Done && it.url == request.url
+                },
+                hasLiveDownload = state.downloads.any {
+                    it.url == request.url && it.status != DlStatus.Done
                 },
             )) {
                 DownloadHandoff.HandoffSuppression.RestoredTabReload -> {
@@ -2881,6 +3096,10 @@ class FulgurisBrowserHost(
                 }
                 DownloadHandoff.HandoffSuppression.AlreadyDownloaded -> {
                     NeoLog.i(LogTags.BROWSER, "Download hand-off: already downloaded, suppressed: ${NeoLog.sanitizeUrl(request.url)}")
+                    return
+                }
+                DownloadHandoff.HandoffSuppression.AlreadyRunning -> {
+                    NeoLog.i(LogTags.BROWSER, "Download hand-off: already running, suppressed: ${NeoLog.sanitizeUrl(request.url)}")
                     return
                 }
                 DownloadHandoff.HandoffSuppression.None -> { /* proceed */ }
@@ -2973,16 +3192,53 @@ class FulgurisBrowserHost(
                 perSiteSkip = perSiteSkip,
                 globalSkipEditor = state.skipDownloadEditorGlobal,
             )
+            // B15 (CP-BRW-2): the file-URL tab — the hand-off came
+            // from a tab whose URL IS the file URL (the bare R2 tab
+            // in the build-15 log: tab 7 stayed open after the
+            // 20:52:20 hand-off). It closes once the hand-off owns
+            // the download, never before. Never a refresh tab (its
+            // tab is the capture surface — refresh captures return
+            // before this point anyway; the check is belt-and-braces)
+            // and never when the hand-off carries an SW Prepared
+            // (the tab's bridge serves the drain — closing the tab
+            // would kill the stream; see RefreshSwDrain).
+            val fileTab = tab?.takeIf {
+                it.url == request.url &&
+                    it.id.toString() !in refreshAttachments &&
+                    prepared == null
+            }
             when (skipDecision) {
                 DownloadHandoff.SkipDecision.ShowEditor -> {
                     NeoLog.i(LogTags.BROWSER, "Download hand-off: editor for ${NeoLog.sanitizeUrl(request.url)}")
                     handedOff = true
+                    fileTab?.let { pendingFileTabClose = PendingFileTabClose(it.id, request.url) }
                     openEditor(info)
                 }
                 DownloadHandoff.SkipDecision.DirectStart -> {
                     NeoLog.i(LogTags.BROWSER, "Download hand-off: direct start for ${NeoLog.sanitizeUrl(request.url)}")
                     handedOff = true
+                    fileTab?.let { pendingFileTabClose = PendingFileTabClose(it.id, request.url) }
+                    // The start gates may hold or drop the request
+                    // (warn / storage hold it, roaming / cap drop
+                    // it) — the tab closes only when the engine
+                    // actually owns the download. The drop
+                    // predicates are evaluated BEFORE the call, at
+                    // the same instant the gates see them; a held or
+                    // dropped start clears the pending record and
+                    // the tab stays (a warn-held start keeps it
+                    // until the user confirms — there is no host
+                    // hook on the warn confirm, so that tab is a
+                    // documented residual, see the proof note).
+                    val wouldDropStart = shouldBlockRoamingStart(state.stopOnRoaming, state.isRoaming) ||
+                        isDailyCapReached(state.dailyCapUsedBytes, state.dailyCapBytes)
                     state.directStartDownload(info)
+                    val pending = pendingFileTabClose
+                    pendingFileTabClose = null
+                    if (pending != null && !wouldDropStart &&
+                        state.pendingWarnCapture == null && state.pendingStorageCapture == null
+                    ) {
+                        closeTabById(pending.tabId.toString())
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -4487,6 +4743,20 @@ class FulgurisBrowserHost(
         if (state.tabs.isEmpty()) {
             state.tabs.add(BrowserTab(nextLocalId++, "New tab"))
         }
+        // B15 (CP-BRW-2, P2-BRW-2): the many-tabs pressure signal —
+        // warning only, never a cap. It fires once, when the count
+        // crosses the threshold upward (a switch or a close above
+        // the threshold does not re-toast); dropping back below and
+        // crossing again fires again. The toast is the existing
+        // transient signal for tab pressure (onMaxTabReached toasts
+        // the same way); the switcher's count button already shows
+        // the number, so no new banner is added here.
+        val tabCount = state.tabs.size
+        if (manyTabsHintCrossed(lastTabCountForManyTabsHint, tabCount)) {
+            NeoLog.i(LogTags.BROWSER, "Many tabs open: $tabCount tabs")
+            state.toast("Many tabs open ($tabCount tabs)")
+        }
+        lastTabCountForManyTabsHint = tabCount
         state.setCurrentTab(currentTabId?.toString(), currentTab()?.userAgent)
         // Prune the thumbnail guard's memory for tabs that are gone.
         lastThumbnailUrlByTab.keys.retainAll(uiTabs.mapNotNull { it.engineTabId?.toIntOrNull() }.toSet())
@@ -4542,6 +4812,11 @@ class FulgurisBrowserHost(
         // dies with it, and a crashed current tab takes its card
         // (and the one-card guard) with it.
         crashRetries.remove(tab.id)
+        // B15 (CP-BRW-2): the tab is gone — drop its chain membership
+        // and any file-tab close waiting on it, so neither can ever
+        // fire for a tab id that no longer exists.
+        popupTabIds.remove(tab.id)
+        if (pendingFileTabClose?.tabId == tab.id) pendingFileTabClose = null
         if (tab == currentTab()) clearCrashCard()
         val wasIncognito = tab.isIncognito
         // A blank tab has nothing to reopen — it never enters
@@ -4562,6 +4837,12 @@ class FulgurisBrowserHost(
         // videos for a closed tab).
         vsWiringByTab.remove(tab.id)?.let { wiring ->
             wiring.videosJob?.cancel()
+            // B2 (CP-VS-4, P2-VS-11): the tab is gone — cancel the
+            // registry's probe scope so in-flight probes stop
+            // instead of running on and merging into the detached
+            // registry. The clear below still runs (it is launched
+            // on hostScope, not the registry's scope).
+            wiring.registry.cancelScope()
             hostScope.launch { runCatching { wiring.registry.clear() } }
         }
         // Spec 025 Batch G1 (§10): a closed tab ends its refresh

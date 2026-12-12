@@ -2,6 +2,7 @@ package com.dreamsofts.neodm.vsengine
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -90,6 +91,113 @@ class VsResolverTest {
         assertEquals("https://cdn.example.org/hls/a0.ts", resolved.audioSegments[0].url)
         assertEquals("https://cdn.example.org/hls/ainit.mp4", resolved.audioSegments[0].initSegmentRef)
         assertEquals(20L, resolved.durationSec)
+    }
+
+    @Test
+    fun `HLS audio playlist 403 carries an audio-failure signal and still resolves the video (B8 P1-VS-9)`() = runBlocking {
+        val transport = VsFakeTransport()
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",URI="https://cdn.example.org/hls/audio.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,AUDIO="aac"
+            https://cdn.example.org/hls/1080p.m3u8
+        """.trimIndent()
+        val videoMedia = """
+            #EXTM3U
+            #EXT-X-MAP:URI="https://cdn.example.org/hls/init.mp4"
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/v0.ts
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/v1.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        transport.text("https://cdn.example.org/hls/master.m3u8", master, "application/vnd.apple.mpegurl")
+        transport.text("https://cdn.example.org/hls/1080p.m3u8", videoMedia, "application/vnd.apple.mpegurl")
+        transport.errorStatus("https://cdn.example.org/hls/audio.m3u8", 403)
+
+        val resolved = resolver(transport).resolve(
+            stream("https://cdn.example.org/hls/master.m3u8", VsFormat.HLS),
+        ).getOrThrow()
+
+        // The video resolves (a watchable file), the audio is empty,
+        // and the failure is signalled — never a silent mute file.
+        assertEquals(2, resolved.segments.size)
+        assertTrue(resolved.audioSegments.isEmpty())
+        assertTrue(resolved.audioFetchFailed)
+    }
+
+    @Test
+    fun `HLS variant with no audio track resolves with no audio warning (B8 P1-VS-9)`() = runBlocking {
+        val transport = VsFakeTransport()
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080
+            https://cdn.example.org/hls/1080p.m3u8
+        """.trimIndent()
+        val videoMedia = """
+            #EXTM3U
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/v0.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        transport.text("https://cdn.example.org/hls/master.m3u8", master, "application/vnd.apple.mpegurl")
+        transport.text("https://cdn.example.org/hls/1080p.m3u8", videoMedia, "application/vnd.apple.mpegurl")
+
+        val resolved = resolver(transport).resolve(
+            stream("https://cdn.example.org/hls/master.m3u8", VsFormat.HLS),
+        ).getOrThrow()
+
+        assertEquals(1, resolved.segments.size)
+        assertTrue(resolved.audioSegments.isEmpty())
+        assertFalse("a video-only variant is a clean resolve, never a warning", resolved.audioFetchFailed)
+    }
+
+    @Test
+    fun `HLS master with en and ur audio groups exposes both and picking ur resolves ur segments (B8 P2-VS-4)`() = runBlocking {
+        val transport = VsFakeTransport()
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="en",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="https://cdn.example.org/hls/audio-en.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="ur",NAME="Urdu",LANGUAGE="ur",URI="https://cdn.example.org/hls/audio-ur.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,AUDIO="en"
+            https://cdn.example.org/hls/1080p.m3u8
+        """.trimIndent()
+        val videoMedia = """
+            #EXTM3U
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/v0.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val audioEn = """
+            #EXTM3U
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/e0.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val audioUr = """
+            #EXTM3U
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/u0.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        transport.text("https://cdn.example.org/hls/master.m3u8", master, "application/vnd.apple.mpegurl")
+        transport.text("https://cdn.example.org/hls/1080p.m3u8", videoMedia, "application/vnd.apple.mpegurl")
+        transport.text("https://cdn.example.org/hls/audio-en.m3u8", audioEn, "application/vnd.apple.mpegurl")
+        transport.text("https://cdn.example.org/hls/audio-ur.m3u8", audioUr, "application/vnd.apple.mpegurl")
+
+        // Picking "ur": the picker swaps the variant's audioUrl to the
+        // ur playlist before resolve (the options themselves are
+        // proven at the probe level, in VsRegistryTest).
+        val resolved = resolver(transport).resolve(
+            stream("https://cdn.example.org/hls/master.m3u8", VsFormat.HLS) {
+                copy(audioUrl = "https://cdn.example.org/hls/audio-ur.m3u8")
+            },
+        ).getOrThrow()
+
+        assertEquals(1, resolved.segments.size)
+        assertEquals(1, resolved.audioSegments.size)
+        assertEquals("https://cdn.example.org/hls/u0.ts", resolved.audioSegments[0].url)
+        assertFalse(resolved.audioFetchFailed)
     }
 
     @Test
@@ -211,6 +319,28 @@ class VsResolverTest {
     }
 
     @Test
+    fun `DASH resolve picks the main period representation`() = runBlocking {
+        val transport = VsFakeTransport()
+        transport.text("https://cdn.example.org/dash/manifest.mpd", VsDashFixtures.MULTI_PERIOD_MPD, "application/dash+xml")
+
+        val resolved = resolver(transport).resolve(
+            stream("https://cdn.example.org/dash/manifest.mpd", VsFormat.DASH) {
+                copy(resolution = "x720")
+            },
+        ).getOrThrow()
+
+        assertEquals(VsTransferKind.PLAYLIST, resolved.transferKind)
+        // Both periods carry a 720p rep; the resolved segments must
+        // all come from the main (longest, 600 s) period, never the
+        // 30 s ad period — the old flat list picked the ad's.
+        assertEquals(63, resolved.segments.size)
+        assertTrue(resolved.segments.all { it.url.startsWith("https://main.example.org/") })
+        assertEquals("https://main.example.org/main-seg-1.m4s", resolved.segments[0].url)
+        assertEquals("https://main.example.org/main-seg-63.m4s", resolved.segments[62].url)
+        assertEquals("https://main.example.org/init-main.m4s", resolved.segments[0].initSegmentRef)
+    }
+
+    @Test
     fun `DRM streams fail to resolve`() = runBlocking {
         val transport = VsFakeTransport()
         transport.text("https://cdn.example.org/dash/manifest.mpd", VsDashFixtures.DRM_MPD, "application/dash+xml")
@@ -248,5 +378,57 @@ class VsResolverTest {
         assertEquals("00000000000000000000000000000001", track.segments[0].keyIvHex)
         assertNull(track.segments[1].keyUri)
         assertNull(track.segments[1].keyIvHex)
+    }
+
+    // -- B18 (CP-VS-7, P2-VS-3): resolve-time liveness -------------------------
+
+    @Test
+    fun `live HLS media playlist resolves isLive with the snapshot segment count (B18 P2-VS-3)`() = runBlocking {
+        val transport = VsFakeTransport()
+        val liveMedia = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:10
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/v0.ts
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/v1.ts
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/v2.ts
+        """.trimIndent()
+        transport.text("https://cdn.example.org/hls/live.m3u8", liveMedia, "application/vnd.apple.mpegurl")
+        val resolved = resolver(transport).resolve(
+            stream("https://cdn.example.org/hls/live.m3u8", VsFormat.HLS),
+        ).getOrThrow()
+
+        // No #EXT-X-ENDLIST: the event is still live. The resolve
+        // takes the current window as-is — 3 segments, the snapshot
+        // — and says so, instead of presenting a partial file as
+        // complete. No re-fetch in a loop: one parse, one resolve.
+        assertTrue(resolved.isLive)
+        assertEquals(VsTransferKind.PLAYLIST, resolved.transferKind)
+        assertEquals(3, resolved.segments.size)
+        assertEquals("https://cdn.example.org/hls/v0.ts", resolved.segments[0].url)
+        assertEquals("https://cdn.example.org/hls/v2.ts", resolved.segments[2].url)
+    }
+
+    @Test
+    fun `VOD HLS media playlist resolves with isLive false (B18 P2-VS-3)`() = runBlocking {
+        val transport = VsFakeTransport()
+        val vodMedia = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:10
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/v0.ts
+            #EXTINF:10.0,
+            https://cdn.example.org/hls/v1.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        transport.text("https://cdn.example.org/hls/vod.m3u8", vodMedia, "application/vnd.apple.mpegurl")
+        val resolved = resolver(transport).resolve(
+            stream("https://cdn.example.org/hls/vod.m3u8", VsFormat.HLS),
+        ).getOrThrow()
+
+        assertFalse(resolved.isLive)
+        assertEquals(2, resolved.segments.size)
     }
 }

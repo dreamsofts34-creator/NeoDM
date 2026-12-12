@@ -104,7 +104,7 @@ fun SettingsScreen(
         ) {
             NeoSwitch(
                 !state.pauseOnMobile,
-                Modifier.clip(CircleShape).clickable { state.applyPauseOnMobile(!state.pauseOnMobile) },
+                Modifier.clip(CircleShape).clickable { state.flipPauseOnMobile(!state.pauseOnMobile) },
             )
         }
 
@@ -124,10 +124,13 @@ fun SettingsScreen(
             ) {
                 ValueChevron(if (!speedLimitKnown) "—" else formatSpeedLimitBps(speedLimitBps))
             }
-            // pauseOnMobile IS the Wi-Fi-only rule (the sync persists
-            // it to EngineSettings.wifiOnlyGlobal).
-            ToggleRow("Pause on mobile data", state.pauseOnMobile, NeoIcon.Wifi, "Downloads wait on mobile data") {
-                state.applyPauseOnMobile(it)
+            // B17 (CP-BRW-3, P2-BRW-4): the label names the rule —
+            // the old "Pause on mobile data" never said "Wi-Fi
+            // only", so the rule was discoverable only from a row's
+            // "Waiting for Wi-Fi" text. The flip confirms what
+            // happened to the rows (see flipPauseOnMobile).
+            ToggleRow("Wi-Fi only", state.pauseOnMobile, NeoIcon.Wifi, "Downloads wait on mobile data") {
+                state.flipPauseOnMobile(it)
             }
             // Spec 025 G2 (§11): the smart-download resume, the
             // clipboard capture, and the battery-saver pause.

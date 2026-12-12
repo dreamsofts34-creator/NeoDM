@@ -428,6 +428,26 @@ val MIGRATION_6_7: Migration = object : Migration(6, 7) {
 }
 
 /**
+ * B13 (CP-ENG-4, P2-ENG-8): the audio leg's own resume validators
+ * (`avAudioEtag` / `avAudioEtagWeak` / `avAudioLastModified` /
+ * `avAudioContentHash`) — the video leg's validators must never
+ * validate the audio leg. Existing rows get NULL (unknown identity
+ * — the next audio-leg probe adopts the host's validators), so the
+ * migration is four `ALTER TABLE` adds, no data rewrite, no table
+ * rebuild. The schema JSON for v8 is
+ * `schemas/.../NeoDMDatabase/8.json` (Room regenerates the
+ * identityHash at compile time).
+ */
+val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avAudioEtag TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avAudioEtagWeak TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avAudioLastModified TEXT")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN avAudioContentHash TEXT")
+    }
+}
+
+/**
  * Phase 3 reference-data seeds (T009): the two built-in queues and the
  * six built-in categories (data-model.md §1.1). Main is inserted first,
  * so the migration's backfill resolves it by name, never by a hardcoded

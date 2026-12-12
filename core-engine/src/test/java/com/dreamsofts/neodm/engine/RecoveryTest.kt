@@ -4,6 +4,7 @@ import com.dreamsofts.neodm.data.DatabaseHealth
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadRepository
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.PlaylistSegmentEntity
 import com.dreamsofts.neodm.data.PublishState
 import com.dreamsofts.neodm.data.SegmentEntity
 import com.dreamsofts.neodm.data.SegmentState
@@ -43,6 +44,7 @@ class RecoveryTest {
     private lateinit var tempDir: File
     private lateinit var partDir: File
     private lateinit var repository: InMemoryRepository
+    private lateinit var playlistDao: InMemoryPlaylistSegmentDao
     private val deletedPending = mutableListOf<String>()
 
     @Before
@@ -50,6 +52,7 @@ class RecoveryTest {
         tempDir = Files.createTempDirectory("neodm-recovery-test").toFile()
         partDir = File(tempDir, "parts").apply { mkdirs() }
         repository = InMemoryRepository()
+        playlistDao = InMemoryPlaylistSegmentDao()
         deletedPending.clear()
     }
 
@@ -60,6 +63,80 @@ class RecoveryTest {
 
     private fun recovery(repo: DownloadRepository = repository) =
         Recovery(repo, partDir, deletePending = { uri -> deletedPending.add(uri) })
+
+    /**
+     * B10 (CP-ENG-2): the same reconcile with the playlist segment
+     * table wired in — the production shape ([EngineModule] passes
+     * `db.playlistSegmentDao()`). The plain [recovery] above keeps
+     * the old no-DAO behaviour (R7 pins that it is unchanged).
+     */
+    private fun recoveryWithPlaylist(repo: DownloadRepository = repository) =
+        Recovery(
+            repo,
+            partDir,
+            deletePending = { uri -> deletedPending.add(uri) },
+            playlistSegmentDao = playlistDao,
+        )
+
+    /** One playlist segment: `tempBytes = null` = its temp file was deleted while the app was dead. */
+    private data class PlaylistSegmentSpec(
+        val tempBytes: Long?,
+        val state: SegmentState = SegmentState.DONE,
+    )
+
+    /**
+     * Seeds a playlist row + playlist segment rows and (optionally)
+     * writes its joined `.part` file with [partLength] bytes.
+     * Playlist rows never probe a total, so `totalBytes` is always
+     * null — the byte comparison can never call one complete.
+     */
+    private suspend fun seedPlaylist(
+        status: DownloadStatus,
+        downloadedBytes: Long,
+        segments: List<PlaylistSegmentSpec>,
+        partLength: Long?,
+        publishState: PublishState = PublishState.NONE,
+        publishedUri: String? = null,
+    ): Long {
+        val id = repository.insert(
+            DownloadEntity(
+                url = "http://127.0.0.1:18080/master.m3u8",
+                fileName = "playlist.ts",
+                partPath = "",
+                totalBytes = null,
+                downloadedBytes = downloadedBytes,
+                status = status,
+                transferKind = TransferKind.PLAYLIST,
+                publishState = publishState,
+                publishedUri = publishedUri,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        val partFile = File(partDir, "$id.part")
+        repository.update(repository.get(id)!!.copy(partPath = partFile.absolutePath))
+        for ((index, spec) in segments.withIndex()) {
+            val tempFile = File(partDir, "$id.seg$index.tmp")
+            if (spec.tempBytes != null) {
+                tempFile.writeBytes(ByteArray(spec.tempBytes.toInt()) { (it % 256).toByte() })
+            }
+            playlistDao.insertAll(
+                listOf(
+                    PlaylistSegmentEntity(
+                        downloadId = id,
+                        segmentIndex = index,
+                        url = "http://127.0.0.1:18080/seg$index.ts",
+                        tempFile = tempFile.absolutePath,
+                        state = spec.state,
+                    ),
+                ),
+            )
+        }
+        if (partLength != null) {
+            partFile.writeBytes(ByteArray(partLength.toInt()) { (it % 256).toByte() })
+        }
+        return id
+    }
 
     private val now = 1_700_000_000_000L
 
@@ -810,5 +887,189 @@ class RecoveryTest {
         // The damaged DONE segment is clamped AND reopened.
         assertEquals(SegmentState.PENDING, segments[1].state)
         assertEquals(100L, segments[1].downloadedBytes)
+    }
+
+    // ---- B10 (CP-ENG-2, P1-ENG-4 / P2-ENG-7): playlist rows ----
+
+    @Test
+    fun `killed RUNNING playlist row keeps its DONE bytes instead of showing 0`() = runBlocking {
+        // 3/5 segments DONE (100 + 200 + 300 on disk), 2 PENDING,
+        // no `.part` yet — the join has not run. The old fallback
+        // trusted 0 here (empty RANGE table, no part file) and the
+        // list showed 0 bytes with 300/324 segments DONE.
+        val id = seedPlaylist(
+            status = DownloadStatus.RUNNING,
+            downloadedBytes = 600,
+            segments = listOf(
+                PlaylistSegmentSpec(tempBytes = 100),
+                PlaylistSegmentSpec(tempBytes = 200),
+                PlaylistSegmentSpec(tempBytes = 300),
+                PlaylistSegmentSpec(tempBytes = null, state = SegmentState.PENDING),
+                PlaylistSegmentSpec(tempBytes = null, state = SegmentState.PENDING),
+            ),
+            partLength = null,
+        )
+        val report = recoveryWithPlaylist().reconcile()
+        assertEquals(RecoveryFindingKind.KILLED_RUNNING, finding(report, id).finding)
+        assertEquals(600L, finding(report, id).bytesResumedFrom)
+        assertEquals(DownloadStatus.PAUSED, repository.get(id)!!.status)
+        assertEquals(600L, repository.get(id)!!.downloadedBytes)
+        assertEquals(3, playlistDao.countDone(id))
+    }
+
+    @Test
+    fun `a DONE playlist segment whose temp vanished while dead is PENDING after reconcile`() = runBlocking {
+        // Segment 2 is DONE in the table but its temp file was
+        // deleted while the app was dead. Reconcile must reopen it
+        // (the T085 rule, playlist shape) and clamp the row to the
+        // surviving temps (100 + 200) — before any worker starts.
+        val id = seedPlaylist(
+            status = DownloadStatus.RUNNING,
+            downloadedBytes = 600,
+            segments = listOf(
+                PlaylistSegmentSpec(tempBytes = 100),
+                PlaylistSegmentSpec(tempBytes = 200),
+                PlaylistSegmentSpec(tempBytes = null),
+                PlaylistSegmentSpec(tempBytes = null, state = SegmentState.PENDING),
+                PlaylistSegmentSpec(tempBytes = null, state = SegmentState.PENDING),
+            ),
+            partLength = null,
+        )
+        val report = recoveryWithPlaylist().reconcile()
+        assertEquals(RecoveryFindingKind.KILLED_RUNNING, finding(report, id).finding)
+        // Gate fix 2026-12-12 (B10 gate): the old expectations
+        // (200 discarded / 400 resumed) mis-added the fixture —
+        // surviving temps are 100 + 200 = 300, so the vanished
+        // segment held 600 − 300 = 300 bytes, not 200. The clamp
+        // (Σ DONE temp lengths) is correct; the arithmetic was not.
+        assertEquals(300L, finding(report, id).bytesDiscarded)
+        assertEquals(300L, finding(report, id).bytesResumedFrom)
+        assertEquals(DownloadStatus.PAUSED, repository.get(id)!!.status)
+        assertEquals(300L, repository.get(id)!!.downloadedBytes)
+        val segments = playlistDao.getSegments(id)
+        assertEquals(SegmentState.DONE, segments[0].state)
+        assertEquals(SegmentState.DONE, segments[1].state)
+        assertEquals(SegmentState.PENDING, segments[2].state)
+        assertEquals(2, playlistDao.countDone(id))
+    }
+
+    @Test
+    fun `VERIFYING playlist row with a complete part and all segments DONE is queued for republish`() = runBlocking {
+        val id = seedPlaylist(
+            status = DownloadStatus.VERIFYING,
+            downloadedBytes = 600,
+            segments = listOf(
+                PlaylistSegmentSpec(tempBytes = 100),
+                PlaylistSegmentSpec(tempBytes = 200),
+                PlaylistSegmentSpec(tempBytes = 300),
+            ),
+            partLength = 600,
+        )
+        val report = recoveryWithPlaylist().reconcile()
+        assertEquals(listOf(id), report.republishIds)
+        assertEquals(RecoveryFindingKind.REPUBLISH_QUEUED, finding(report, id).finding)
+        assertEquals(DownloadStatus.VERIFYING, repository.get(id)!!.status)
+        assertEquals(600L, repository.get(id)!!.downloadedBytes)
+    }
+
+    @Test
+    fun `VERIFYING playlist row with a missing part goes to PAUSED instead of republishing`() = runBlocking {
+        // The join's output was deleted while dead: the part-missing
+        // signal still fires for VERIFYING playlist rows, and the
+        // row rests at PAUSED so resume re-joins it.
+        val id = seedPlaylist(
+            status = DownloadStatus.VERIFYING,
+            downloadedBytes = 600,
+            segments = listOf(
+                PlaylistSegmentSpec(tempBytes = 100),
+                PlaylistSegmentSpec(tempBytes = 200),
+                PlaylistSegmentSpec(tempBytes = 300),
+            ),
+            partLength = null,
+        )
+        val report = recoveryWithPlaylist().reconcile()
+        assertEquals(emptyList<Long>(), report.republishIds)
+        assertEquals(RecoveryFindingKind.PART_MISSING, finding(report, id).finding)
+        assertEquals(DownloadStatus.PAUSED, repository.get(id)!!.status)
+    }
+
+    @Test
+    fun `VERIFYING playlist row that lost a temp while dead goes to PAUSED, not PART_TRUNCATED`() = runBlocking {
+        // The `.part` is intact but one DONE segment's temp is gone.
+        // The republish test must fail (not all DONE after the clamp
+        // reopened it), and the kind must be the honest KILLED_RUNNING
+        // — `bytesDiscarded` here measures temp loss, not part loss,
+        // so PART_TRUNCATED would be a lie about an intact part.
+        val id = seedPlaylist(
+            status = DownloadStatus.VERIFYING,
+            downloadedBytes = 600,
+            segments = listOf(
+                PlaylistSegmentSpec(tempBytes = 100),
+                PlaylistSegmentSpec(tempBytes = 200),
+                PlaylistSegmentSpec(tempBytes = null),
+            ),
+            partLength = 600,
+        )
+        val report = recoveryWithPlaylist().reconcile()
+        assertEquals(emptyList<Long>(), report.republishIds)
+        assertEquals(RecoveryFindingKind.KILLED_RUNNING, finding(report, id).finding)
+        assertEquals(DownloadStatus.PAUSED, repository.get(id)!!.status)
+        // Gate fix 2026-12-12 (B10 gate): surviving temps are
+        // 100 + 200 = 300 — the vanished segment held 300 bytes,
+        // not 200 (same mis-addition as the PENDING-after-reconcile
+        // leg above). The clamp is correct.
+        assertEquals(300L, repository.get(id)!!.downloadedBytes)
+        assertEquals(SegmentState.PENDING, playlistDao.getSegments(id)[2].state)
+    }
+
+    @Test
+    fun `VERIFYING playlist orphan republishes and its stale pending entry is deleted exactly once`() = runBlocking {
+        val uri = "content://media/external/downloads/123"
+        val id = seedPlaylist(
+            status = DownloadStatus.VERIFYING,
+            downloadedBytes = 600,
+            segments = listOf(
+                PlaylistSegmentSpec(tempBytes = 100),
+                PlaylistSegmentSpec(tempBytes = 200),
+                PlaylistSegmentSpec(tempBytes = 300),
+            ),
+            partLength = 600,
+            publishState = PublishState.PENDING_ENTRY,
+            publishedUri = uri,
+        )
+        val report1 = recoveryWithPlaylist().reconcile()
+        assertEquals(listOf(id), report1.republishIds)
+        assertEquals(RecoveryFindingKind.REPUBLISH_QUEUED, finding(report1, id).finding)
+        assertEquals(listOf(uri), deletedPending)
+        assertEquals(PublishState.NONE, repository.get(id)!!.publishState)
+        assertNull(repository.get(id)!!.publishedUri)
+        // Second reconcile: the entry is gone, so the resolution
+        // runs exactly once — but the row is still VERIFYING and
+        // complete, so it stays queued for republish.
+        val report2 = recoveryWithPlaylist().reconcile()
+        assertEquals(listOf(id), report2.republishIds)
+        assertEquals(listOf(uri), deletedPending)
+    }
+
+    @Test
+    fun `VERIFYING playlist row without the segment table keeps the old behaviour`() = runBlocking {
+        // No-DAO fallback (plain recovery()): the playlist-aware
+        // branches never run, so a VERIFYING playlist row still
+        // goes to PAUSED and is never queued for republish — the
+        // old behaviour is preserved where the table is unavailable.
+        val id = seedPlaylist(
+            status = DownloadStatus.VERIFYING,
+            downloadedBytes = 600,
+            segments = listOf(
+                PlaylistSegmentSpec(tempBytes = 100),
+                PlaylistSegmentSpec(tempBytes = 200),
+                PlaylistSegmentSpec(tempBytes = 300),
+            ),
+            partLength = 600,
+        )
+        val report = recovery().reconcile()
+        assertEquals(emptyList<Long>(), report.republishIds)
+        assertEquals(RecoveryFindingKind.KILLED_RUNNING, finding(report, id).finding)
+        assertEquals(DownloadStatus.PAUSED, repository.get(id)!!.status)
     }
 }

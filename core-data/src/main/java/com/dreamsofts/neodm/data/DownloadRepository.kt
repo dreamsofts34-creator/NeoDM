@@ -135,6 +135,21 @@ interface DownloadRepository {
      */
     suspend fun setStatus(id: Long, status: DownloadStatus, nowMs: Long)
 
+    /**
+     * B10 (CP-ENG-2): targeted write of one download's
+     * `downloadedBytes` without touching any other column. The
+     * playlist DONE-commit persist calls this while the download is
+     * RUNNING, so a whole-row [update] here would race the worker's
+     * status transitions — the exact class the [setStatus] gate fix
+     * (2026-11-27) removed: a persist landing between `finalizePause`'s
+     * read and write would revert PAUSED to RUNNING with no worker.
+     * A single-column write cannot clobber a concurrent status
+     * change. The value is always the exact sum of the DONE playlist
+     * segment temp lengths, never an increment — the row is a cached
+     * sum of the temps, and reconcile only ever moves it down.
+     */
+    suspend fun setDownloadedBytes(id: Long, downloadedBytes: Long, nowMs: Long)
+
     /** Phase 3.14 (T095): sets the row's queue priority (see [DownloadDao.setPriority]). */
     suspend fun setPriority(id: Long, priority: Int, nowMs: Long)
 
@@ -339,6 +354,10 @@ class RoomDownloadRepository internal constructor(
 
     override suspend fun setSpeedLimitBytesPerSec(id: Long, bytesPerSec: Long?, nowMs: Long) {
         writeMutex.withLock { downloads.setSpeedLimitBytesPerSec(id, bytesPerSec, nowMs) }
+    }
+
+    override suspend fun setDownloadedBytes(id: Long, downloadedBytes: Long, nowMs: Long) {
+        writeMutex.withLock { downloads.updateDownloadedBytes(id, downloadedBytes, nowMs) }
     }
 
     override suspend fun setStatus(id: Long, status: DownloadStatus, nowMs: Long) {

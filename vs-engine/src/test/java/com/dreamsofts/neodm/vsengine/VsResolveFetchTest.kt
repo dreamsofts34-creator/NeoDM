@@ -144,7 +144,14 @@ class VsResolveFetchTest {
         val pageFetchCalls = AtomicInteger(0)
         val pageFetcher = VsPageFetcher { url ->
             pageFetchCalls.incrementAndGet()
-            if (url == "https://cdn.example.org/hls/720p.m3u8") mediaPlaylist else null
+            // B11 (CP-VS-6, P1-4): the page fetcher returns the body
+            // with its final URL — no redirect in-page here, so the
+            // final URL is the requested one.
+            if (url == "https://cdn.example.org/hls/720p.m3u8") {
+                PageFetchResult(mediaPlaylist, url)
+            } else {
+                null
+            }
         }
 
         val resolved = resolver(transport, pageFetcher).resolve(
@@ -156,6 +163,40 @@ class VsResolveFetchTest {
         // The in-page fetch ran ONLY for the refused variant — the master
         // fetched directly, so the fallback was never tried for it.
         assertEquals(1, pageFetchCalls.get())
+    }
+
+    @Test
+    fun `page fallback behind a redirect resolves relative segment URLs against the FINAL host (B11 P1-4)`() = runBlocking {
+        val transport = VsFakeTransport()
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720
+            https://cdn.example.org/hls/720p.m3u8
+        """.trimIndent()
+        transport.text("https://cdn.example.org/hls/master.m3u8", master, "application/vnd.apple.mpegurl")
+        // The direct fetch is refused (403), so the in-page fallback
+        // runs — and the page's own fetch followed a redirect to a
+        // signed edge host before returning the body.
+        transport.errorStatus("https://cdn.example.org/hls/720p.m3u8", 403)
+        val pageFetcher = VsPageFetcher { url ->
+            if (url == "https://cdn.example.org/hls/720p.m3u8") {
+                PageFetchResult(mediaPlaylist, "https://edge.example.org/hls/720p.m3u8")
+            } else {
+                null
+            }
+        }
+
+        val resolved = resolver(transport, pageFetcher).resolve(
+            stream("https://cdn.example.org/hls/master.m3u8"),
+        ).getOrThrow()
+
+        assertEquals(2, resolved.segments.size)
+        // Segments resolve against the FINAL (edge) URL the page
+        // fetch actually landed on — not the requested variant URL.
+        // Before B11 the fallback returned the requested URL here
+        // and both segments 404'd on the wrong host.
+        assertEquals("https://edge.example.org/hls/seg0.ts", resolved.segments[0].url)
+        assertEquals("https://edge.example.org/hls/seg1.ts", resolved.segments[1].url)
     }
 
     @Test

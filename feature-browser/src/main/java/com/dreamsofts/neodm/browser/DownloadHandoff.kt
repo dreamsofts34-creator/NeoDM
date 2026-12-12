@@ -101,6 +101,13 @@ object DownloadHandoff {
      * - [AlreadyDownloaded]: the URL already has a completed
      *   download — re-offering the editor would duplicate a Done
      *   row (re-download lives on the Downloads row's menu).
+     * - [AlreadyRunning]: the URL already has a LIVE download —
+     *   Running, Paused or Waiting (B14, CP-BRW-5 / P1-BRW-3) —
+     *   re-offering the editor would enqueue a second row for the
+     *   same file (a re-tap, or a page reload re-firing the
+     *   listener, after the hand-off). The caller passes whether
+     *   any live row carries the URL; Done rows do not count here
+     *   (they are [AlreadyDownloaded] and keep winning).
      * - [None]: a genuine fresh navigation — offer the download.
      *
      * The refresh session (§10) is checked by the host BEFORE this
@@ -115,14 +122,19 @@ object DownloadHandoff {
         data object RestoredTabReload : HandoffSuppression
         /** The URL already has a completed download. */
         data object AlreadyDownloaded : HandoffSuppression
+        /** The URL already has a live download (Running / Paused / Waiting). */
+        data object AlreadyRunning : HandoffSuppression
     }
 
     fun shouldSuppressHandoff(
         isRestoredTabReload: Boolean,
         hasCompletedDownload: Boolean,
+        /** B14 (CP-BRW-5): any live row (Running / Paused / Waiting) carries the URL. */
+        hasLiveDownload: Boolean = false,
     ): HandoffSuppression {
         if (isRestoredTabReload) return HandoffSuppression.RestoredTabReload
         if (hasCompletedDownload) return HandoffSuppression.AlreadyDownloaded
+        if (hasLiveDownload) return HandoffSuppression.AlreadyRunning
         return HandoffSuppression.None
     }
 

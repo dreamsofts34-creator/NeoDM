@@ -20,6 +20,19 @@ enum class PopupHandling {
     /** Popups from this site are refused (with a notice) — the user decides per popup. */
     ASK;
 
+    /**
+     * B17 (CP-BRW-3, P1-BRW-6): the stored int for this state
+     * (`SiteSettings.popupHandling`) — the inverse of
+     * [fromSiteValue], so writers never hard-code the numbers.
+     */
+    val siteValue: Int
+        get() = when (this) {
+            DEFAULT -> 0
+            ALLOW -> 1
+            BLOCK -> 2
+            ASK -> 3
+        }
+
     companion object {
         fun fromSiteValue(value: Int): PopupHandling = when (value) {
             1 -> ALLOW
@@ -37,6 +50,20 @@ object PopupPolicy {
     /** Resolves a site's policy against the global default. */
     fun resolve(site: PopupHandling, globalDefault: PopupHandling = GLOBAL_DEFAULT): PopupHandling =
         if (site == PopupHandling.DEFAULT) globalDefault else site
+
+    /**
+     * B17 (CP-BRW-3, P1-BRW-6): the effective per-site policy —
+     * the tri-state wins; DEFAULT falls back to the old boolean
+     * exception (existing `popupsAllowed` exceptions keep working).
+     * The host's `popupPolicyFor` and the site-info sheet's
+     * Pop-ups row both read through this, so the sheet can never
+     * show a different value than the policy that governs whether
+     * a pop-up opens — the old row read only the boolean while the
+     * host read the tri-state, so after "Always allow" the sheet
+     * showed "off" while pop-ups kept opening.
+     */
+    fun resolveWithLegacyBoolean(site: PopupHandling, popupsAllowed: Boolean): PopupHandling =
+        if (site == PopupHandling.DEFAULT && popupsAllowed) PopupHandling.ALLOW else resolve(site)
 }
 
 /**

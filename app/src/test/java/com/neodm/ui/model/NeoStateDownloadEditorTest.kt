@@ -4,6 +4,10 @@ import com.dreamsofts.neodm.browser.BrowserDownloadInfo
 import com.dreamsofts.neodm.data.SourceType
 import com.dreamsofts.neodm.engine.EnqueueRequest
 import com.dreamsofts.neodm.engine.SwPreparedDrain
+import com.dreamsofts.neodm.vsengine.VsFormat
+import com.dreamsofts.neodm.vsengine.VsResolvedDownload
+import com.dreamsofts.neodm.vsengine.VsStream
+import com.dreamsofts.neodm.vsengine.VsTransferKind
 import com.neodm.ui.screens.defaultFolderFor
 import java.io.OutputStream
 import kotlinx.coroutines.test.runTest
@@ -203,6 +207,60 @@ class NeoStateDownloadEditorTest {
         val request = engine.captures[0]
         assertEquals("https://cdn.example.com/clip-video.mp4", request.url)
         assertEquals("https://cdn.example.com/clip-audio.m4a", request.audioUri)
+    }
+
+    @Test
+    fun `editor opens for a VS DIRECT resolve with the resolved session, never the tab URL (B4 CP-403)`() {
+        val (state, engine) = stateWithEngine()
+        // The tab URL is https://example.com/watch (stateWithEngine);
+        // the stream's ranked referer is the VS page — the old DIRECT
+        // path substituted the tab URL here, and the AV branch carried
+        // no session at all.
+        val resolved = VsResolvedDownload(
+            stream = VsStream(
+                url = "https://cdn.example.com/video/clip.mp4",
+                title = "Ertugrul S01E01",
+                qualityLabel = "720p",
+                resolution = "1280x720",
+                format = VsFormat.MP4,
+                fileSizeBytes = 12_000_000L,
+                durationSec = 3_600L,
+                mimeType = "video/mp4",
+                referer = "https://play.example.com/watch",
+                userAgent = "NeoDM/1.0 (Linux; Android)",
+                cookie = "session=abc",
+                extraHeaders = mapOf("Accept" to "*/*"),
+                audioUrl = "https://cdn.example.com/video/clip.m4a",
+                isDrmProtected = false,
+                bitrateBps = 5_000_000L,
+                sourcePageUrl = "https://play.example.com/watch",
+            ),
+            fileName = "Ertugrul S01E01.mp4",
+            transferKind = VsTransferKind.DIRECT,
+            durationSec = 3_600L,
+        )
+        state.openDownloadEditorForDirect(resolved)
+        val target = state.downloadEditorTarget
+        assertNotNull(target)
+        assertEquals("https://cdn.example.com/video/clip.mp4", target!!.url)
+        assertEquals("Ertugrul S01E01.mp4", target.fileName)
+        assertEquals("https://cdn.example.com/video/clip.m4a", target.audioUrl)
+        assertEquals("https://play.example.com/watch", target.referer)
+        assertEquals("NeoDM/1.0 (Linux; Android)", target.userAgent)
+        assertEquals("session=abc", target.cookies)
+        assertEquals(mapOf("Accept" to "*/*"), target.additionalHeaders)
+        // The confirm carries the resolved session into the engine
+        // request — the tab URL is never substituted.
+        state.confirmDownloadEditor("Ertugrul S01E01.mp4", 4, "Download/Video")
+        assertEquals(1, engine.captures.size)
+        val request = engine.captures[0]
+        assertEquals("https://cdn.example.com/video/clip.mp4", request.url)
+        assertEquals("Ertugrul S01E01.mp4", request.fileNameOverride)
+        assertEquals("https://cdn.example.com/video/clip.m4a", request.audioUri)
+        assertEquals("https://play.example.com/watch", request.referrer)
+        assertEquals("NeoDM/1.0 (Linux; Android)", request.userAgent)
+        assertEquals("session=abc", request.sessionCookie?.concatToString())
+        assertEquals(mapOf("Accept" to "*/*"), request.additionalHeaders)
     }
 
     @Test

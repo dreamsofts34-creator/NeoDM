@@ -48,7 +48,7 @@ import com.dreamsofts.neodm.vsengine.VsVideo
  */
 class VsDomBridge(
     private val onMediaFound: (url: String, title: String?, poster: String?, formatHint: String) -> Unit,
-    private val onPageFetchResult: (requestId: String, ok: Boolean, body: String?) -> Unit = { _, _, _ -> },
+    private val onPageFetchResult: (requestId: String, ok: Boolean, body: String?, finalUrl: String?) -> Unit = { _, _, _, _ -> },
     private val onMediaBody: (url: String, body: String?, mime: String?) -> Unit = { _, _, _ -> },
     private val onBlobMediaFound: (blobUrl: String, title: String?, poster: String?) -> Unit = { _, _, _ -> },
 ) {
@@ -57,10 +57,10 @@ class VsDomBridge(
         runCatching { onMediaFound(url, title, poster, formatHint) }
     }
 
-    /** Lane G1: the in-page playlist fetch answers here (see `VsPageFetchTransport`). */
+    /** Lane G1: the in-page playlist fetch answers here (see `VsPageFetchTransport`). B11 (CP-VS-6, P1-4): the 4th argument is the FINAL URL after redirects (`r.url`); '' on the failure paths. */
     @JavascriptInterface
-    fun onPageFetchResult(requestId: String, ok: Boolean, body: String?) {
-        runCatching { onPageFetchResult(requestId, ok, body) }
+    fun onPageFetchResult(requestId: String, ok: Boolean, body: String?, finalUrl: String?) {
+        runCatching { onPageFetchResult(requestId, ok, body, finalUrl) }
     }
 
     /** Step 4: a fetch/XHR response body read in-page (see `VsRegistry.onMediaBody`). */
@@ -95,15 +95,33 @@ object VsDownloadMapping {
     }
 
     /**
-     * The engine's playlist segment list for a resolved PLAYLIST:
-     * video legs first, then the companion audio legs — the same
-     * order `GenericManifestExtractor` uses ("Video first, then the
-     * best audio: the remux step groups by init segment, never by
-     * order"). Each segment maps 1:1 (`VsSegment` mirrors
-     * `PlaylistSegmentInput` field for field).
+     * The engine's playlist segment list for a resolved PLAYLIST —
+     * the VIDEO legs only. The companion audio legs travel
+     * separately ([toPlaylistAudioSegments]) and the engine joins
+     * each leg into its own file and muxes the pair (B8, CP-AUDIO,
+     * P0-ENG-3). Before this, video + audio were concatenated into
+     * ONE flat list and the join wrote both into a single `.part` —
+     * for fMP4 two `moov` boxes at the head of one file, audio
+     * silently lost. The old comment claimed "the remux step groups
+     * by init segment" — it never did (zero `init`/`group` matches
+     * in `RemuxStep.kt`); the split is the grouping now. Each
+     * segment maps 1:1 (`VsSegment` mirrors `PlaylistSegmentInput`
+     * field for field).
      */
     fun toPlaylistSegments(resolved: VsResolvedDownload): List<PlaylistSegmentInput> =
-        (resolved.segments + resolved.audioSegments).map { it.toPlaylistSegmentInput() }
+        resolved.segments.map { it.toPlaylistSegmentInput() }
+
+    /**
+     * B8 (CP-AUDIO, P0-ENG-3): the companion audio legs for a
+     * resolved PLAYLIST, kept separate from the video legs — the
+     * engine inserts them at the audio index base
+     * (`PlaylistSegmentCodec.AUDIO_INDEX_BASE`), joins them into
+     * the `<part>.audio` leg, and muxes the pair. Empty when the
+     * variant has no companion audio track (the video-only path is
+     * untouched then).
+     */
+    fun toPlaylistAudioSegments(resolved: VsResolvedDownload): List<PlaylistSegmentInput> =
+        resolved.audioSegments.map { it.toPlaylistSegmentInput() }
 
     private fun VsSegment.toPlaylistSegmentInput(): PlaylistSegmentInput =
         PlaylistSegmentInput(
@@ -137,6 +155,7 @@ object VsDownloadMapping {
         require(segments.isNotEmpty()) {
             "A PLAYLIST resolve with no segments cannot be enqueued"
         }
+        val audioSegments = toPlaylistAudioSegments(resolved)
         val stream = resolved.stream
         return DownloadEditorTarget(
             url = stream.url,
@@ -146,6 +165,18 @@ object VsDownloadMapping {
             } ?: "video/mp4",
             sizeBytes = null,
             playlistSegments = segments,
+            // B8 (CP-AUDIO, P0-ENG-3): the audio legs ride
+            // separately — the engine joins them into the
+            // `<part>.audio` leg and muxes the pair. Null when the
+            // variant has no companion audio (video-only).
+            playlistAudioSegments = audioSegments.ifEmpty { null },
+            // B8 (CP-AUDIO, P1-VS-9): the variant declared an audio
+            // track the resolver could not fetch — the editor warns
+            // that the download will have video only.
+            audioFetchFailed = resolved.audioFetchFailed,
+            // B18 (CP-VS-7, P2-VS-3): the resolved playlist is live —
+            // the editor says the download captures up to now.
+            isLive = resolved.isLive,
             estimatedTotalBytes = resolved.estimatedTotalBytes,
             referer = stream.referer.takeIf { it.isNotBlank() },
             userAgent = stream.userAgent.takeIf { it.isNotBlank() },
@@ -154,10 +185,41 @@ object VsDownloadMapping {
         )
     }
 
-    // DIRECT resolves go through the existing editor entry points
-    // (`openDownloadEditorForLink` / `openDownloadEditorForAv`) —
-    // the bridge path keeps the SW prepare for worker-served files —
-    // so there is no direct-target builder here by design.
+    /**
+     * B4 (CP-403, P1-VS-1): the download-editor target for a resolved
+     * DIRECT file — the mirror of [toPlaylistEditorTarget]. Before
+     * this, DIRECT resolves went through `openDownloadEditorForLink`,
+     * which re-derived the referer from the CURRENT tab URL (never
+     * the stream's ranked referer), headers from the raw cache (not
+     * the `buildExtraHeaders` set the probe used), and `fileName =
+     * null` (the VS title was lost — direct MP4s downloaded under a
+     * CDN-hash name while HLS got the title). The target carries the
+     * resolved session, and the editor confirm already honours it
+     * (`referrer = target.referer ?: pageUrl`, cookies/headers the
+     * same) — so the engine row gets the session the probe used. The
+     * AV leg rides in the same target (`audioUrl`), so the
+     * `openDownloadEditorForAv` branch (which carried no session at
+     * all) is no longer used by the VS path. The long-press path
+     * (`openDownloadEditorForLink` → the host's SW prepare) is
+     * untouched — only the VS path uses this builder.
+     */
+    fun toDirectEditorTarget(resolved: VsResolvedDownload): DownloadEditorTarget {
+        require(resolved.transferKind == VsTransferKind.DIRECT) {
+            "toDirectEditorTarget needs a DIRECT resolve"
+        }
+        val stream = resolved.stream
+        return DownloadEditorTarget(
+            url = stream.url,
+            fileName = resolved.fileName,
+            mimeType = stream.mimeType,
+            sizeBytes = stream.fileSizeBytes.takeIf { it > 0 },
+            audioUrl = stream.audioUrl?.takeIf { it.isNotBlank() },
+            referer = stream.referer.takeIf { it.isNotBlank() },
+            userAgent = stream.userAgent.takeIf { it.isNotBlank() },
+            cookies = stream.cookie.takeIf { it.isNotBlank() },
+            additionalHeaders = stream.extraHeaders,
+        )
+    }
 
     /**
      * Compat batch (2026-12-11): the per-site record → the

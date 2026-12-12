@@ -21,9 +21,20 @@ enum class VsFormat(val label: String, val defaultExt: String) {
 }
 
 /**
- * One downloadable variant of a video (one quality of an HLS master, one
- * DASH representation, or one direct file).
- *
+ * One declared audio group of an HLS master (`#EXT-X-MEDIA:
+ * TYPE=AUDIO`) — a language the picker can offer. [label] is the
+ * rendition NAME when the master states one, else the LANGUAGE,
+ * else the GROUP-ID. B8 (CP-AUDIO, P2-VS-4): the model used to
+ * carry a single `audioUrl` (the default group), so a master
+ * declaring several languages offered no choice at all.
+ */
+data class VsAudioOption(
+    val groupId: String,
+    val label: String,
+    val url: String,
+)
+
+/**
  * [url] is the URL the resolver fetches: a variant playlist URL for HLS, a
  * manifest URL for DASH, or the file URL for a direct download. For HLS/DASH
  * the manifest is re-fetched at resolve time, so segment URLs are not stored
@@ -31,6 +42,14 @@ enum class VsFormat(val label: String, val defaultExt: String) {
  * core-engine fetches them.
  * [audioUrl] is the companion audio track (HLS `#EXT-X-MEDIA:TYPE=AUDIO` or a
  * DASH audio AdaptationSet) to mux with this variant; it is never a video.
+ * It is the DEFAULT group (the variant's `AUDIO=` group, else the
+ * `DEFAULT=YES` rendition, else the first declared group).
+ * [audioOptions] is every audio group the master declares — the
+ * picker offers the choice when there is more than one (B8, P2-VS-4);
+ * picking one resolves that group's playlist through [audioUrl]
+ * (the host swaps it in before resolve). Empty when the master
+ * declares no audio group; the single-audio case keeps exactly the
+ * old attachment (one option whose URL is [audioUrl]).
  */
 data class VsStream(
     val url: String,
@@ -46,6 +65,7 @@ data class VsStream(
     val cookie: String = "",
     val extraHeaders: Map<String, String> = emptyMap(),
     val audioUrl: String? = null,
+    val audioOptions: List<VsAudioOption> = emptyList(),
     val thumbnailUrl: String? = null,
     val isDrmProtected: Boolean = false,
     val bitrateBps: Long = -1L,
@@ -60,6 +80,16 @@ data class VsStream(
      * bytes out of the page. Never set for http(s) streams.
      */
     val isBlob: Boolean = false,
+    /**
+     * B18 (CP-VS-7, P2-VS-3): true when the playlist this stream
+     * was probed from had no `#EXT-X-ENDLIST` — a live broadcast
+     * whose snapshot is only the current window. Known at probe
+     * time from the first variant's media playlist (masters) or
+     * the playlist itself (single media); the resolver re-derives
+     * it definitively at pick time ([VsResolvedDownload.isLive]).
+     * False for VOD and for DIRECT/DASH streams.
+     */
+    val isLive: Boolean = false,
 )
 
 /**
@@ -96,7 +126,20 @@ data class VsRequest(
      * outranks the page-URL fallback (see [VsRegistry] rank).
      */
     val isSubdocument: Boolean = false,
-)
+    /**
+     * B3 (CP-VS-1, P1-VS-11): the request method (GET, POST, …) —
+     * the intercept layer carries it ([VsInterceptRecord.method],
+     * `WebResourceRequest.method`). A manifest only fetchable by
+     * POST must never be probed with GET: the probe lists it only
+     * from a body the page already captured. Defaults to "GET"
+     * (callers that predate the field, and the DOM path when no
+     * intercept record exists, are GET).
+     */
+    val method: String = "GET",
+) {
+    /** True when this request is a GET (a blank method is treated as GET). */
+    val isGet: Boolean get() = method.isBlank() || method.equals("GET", ignoreCase = true)
+}
 
 /**
  * How the resolved download is transferred by core-engine.
@@ -168,9 +211,28 @@ data class VsResolvedDownload(
     val segments: List<VsSegment> = emptyList(),
     /** Companion audio-track segments (PLAYLIST only; empty when none). */
     val audioSegments: List<VsSegment> = emptyList(),
+    /**
+     * B8 (CP-AUDIO, P1-VS-9): true when the picked variant DECLARED
+     * a companion audio track but its playlist could not be fetched
+     * or parsed — the resolve still succeeds with the video segments
+     * (a watchable file), but the editor shows the warning and the
+     * log line (B1) names it. False when the variant has no audio
+     * track at all (video-only is a clean resolve, never a warning)
+     * and when the audio track resolved fine. Never set for DIRECT.
+     */
+    val audioFetchFailed: Boolean = false,
     /** Estimated total bytes (variant bandwidth × duration) for the
      * engine's space preflight only — never a shown total. */
     val estimatedTotalBytes: Long? = null,
     /** Total duration in seconds, when the manifest states one. */
     val durationSec: Long = -1L,
+    /**
+     * B18 (CP-VS-7, P2-VS-3): true when the resolved media
+     * playlist had no `#EXT-X-ENDLIST` — a live broadcast, so the
+     * segments are only the current window and the download
+     * captures up to now. The picker/editor say so ("Live —
+     * captures up to now") instead of presenting a partial file
+     * as complete. False for VOD and for DIRECT resolves.
+     */
+    val isLive: Boolean = false,
 )

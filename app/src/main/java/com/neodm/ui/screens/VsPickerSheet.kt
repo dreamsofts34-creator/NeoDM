@@ -1,5 +1,6 @@
 package com.neodm.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -20,10 +22,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,12 +122,11 @@ private fun VsVideoList(state: NeoState) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // The play tile (the format lives in the meta line —
-                // the tile stays one shape for every row).
-                Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(c.tone),
-                    contentAlignment = Alignment.Center,
-                ) { Ico(NeoIcon.Play, size = 18.dp, tint = c.pri, description = null) }
+                // B18 (CP-VS-7, P2-VS-2): the poster tile — the
+                // video's poster when one is known, the Play icon
+                // otherwise. The tile shape stays one shape for
+                // every row; the format lives in the meta line.
+                VsVideoTile(state, video)
                 Column(Modifier.weight(1f)) {
                     Text(
                         video.title,
@@ -140,10 +148,52 @@ private fun VsVideoList(state: NeoState) {
     }
 }
 
+/**
+ * B18 (CP-VS-7, P2-VS-2): the video's 40 dp tile — the poster's
+ * image when one is known, the Play icon otherwise. The tile shape
+ * (40 dp, 12 dp radius, tone background) and the fallback are
+ * unchanged; only the content fills with the poster. The poster is
+ * requested lazily through the state hook (once per URL — see
+ * [NeoState.requestVsPoster]); a missing or failed poster leaves
+ * the Play icon in place, never an error state.
+ */
+@Composable
+private fun VsVideoTile(state: NeoState, video: VsVideo) {
+    val c = Neo.colors
+    val posterUrl = video.bestVariant?.thumbnailUrl
+    LaunchedEffect(posterUrl) {
+        if (posterUrl != null) {
+            state.requestVsPoster(posterUrl, video.bestVariant?.referer, video.bestVariant?.userAgent)
+        }
+    }
+    Box(
+        Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(c.tone),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bitmap = posterUrl?.let { state.vsPosterBitmaps[it] }
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize().testTag("vs-poster-image"),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Ico(NeoIcon.Play, size = 18.dp, tint = c.pri, description = null, modifier = Modifier.testTag("vs-poster-fallback"))
+        }
+    }
+}
+
 /** One video's quality variants (best first). */
 @Composable
 private fun VsVariantList(state: NeoState, video: VsVideo) {
     val c = Neo.colors
+    // B8 (CP-AUDIO, P2-VS-4): the variant whose audio list is open
+    // (null = none) — resets when the video changes. A variant with
+    // several audio groups expands its language list on tap instead
+    // of resolving at once; a variant with one (or no) group resolves
+    // directly, exactly as before.
+    var audioChoiceFor by remember(video) { mutableStateOf<String?>(null) }
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(top = 8.dp),
@@ -161,11 +211,19 @@ private fun VsVariantList(state: NeoState, video: VsVideo) {
             Text("All videos", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.pri)
         }
         video.variants.forEach { variant ->
-            val resolving = state.vsResolvingStream == variant
+            val resolving = state.vsResolvingStream?.url == variant.url
+            val audioOptions = variant.audioOptions
+            val choiceOpen = audioChoiceFor == variant.url
             Row(
                 Modifier.fillMaxWidth().height(56.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = !resolving) { state.pickVsVariant(variant) }
+                    .clickable(enabled = !resolving) {
+                        if (audioOptions.size > 1) {
+                            audioChoiceFor = if (choiceOpen) null else variant.url
+                        } else {
+                            state.pickVsVariant(variant)
+                        }
+                    }
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -191,8 +249,44 @@ private fun VsVariantList(state: NeoState, video: VsVideo) {
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(20.dp),
                     )
+                } else if (audioOptions.size > 1) {
+                    Ico(
+                        if (choiceOpen) NeoIcon.ChevronUp else NeoIcon.ChevronDown,
+                        size = 20.dp, tint = c.pri, description = "Choose audio language",
+                    )
                 } else {
                     Ico(NeoIcon.Down, size = 20.dp, tint = c.pri, description = "Download ${variant.qualityLabel}")
+                }
+            }
+            // The language list: one row per declared audio group —
+            // tapping one resolves the variant with THAT group's
+            // playlist (the host swaps it into `audioUrl` before
+            // resolve); the default group carries the Default tag.
+            if (choiceOpen) {
+                audioOptions.forEach { option ->
+                    val isDefault = option.url == variant.audioUrl
+                    Row(
+                        Modifier.fillMaxWidth().height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !resolving) {
+                                state.pickVsVariant(variant.copy(audioUrl = option.url))
+                            }
+                            .padding(start = 18.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            option.label,
+                            fontSize = 14.sp,
+                            fontWeight = if (isDefault) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isDefault) {
+                            Text("Default", style = mono(11f, c.mute))
+                        }
+                    }
                 }
             }
         }
@@ -203,6 +297,10 @@ private fun VsVariantList(state: NeoState, video: VsVideo) {
 private fun vsVideoMeta(video: VsVideo): String {
     val best = video.bestVariant
     val parts = mutableListOf(video.format.name)
+    // B18 (CP-VS-7, P2-VS-3): a live broadcast says so right after
+    // the format — the picker never presents a live window as a
+    // finished file.
+    if (best?.isLive == true) parts += "Live"
     best?.let {
         if (it.qualityLabel.isNotBlank()) parts += it.qualityLabel
         vsDurationText(it.durationSec)?.let { duration -> parts += duration }
@@ -213,8 +311,13 @@ private fun vsVideoMeta(video: VsVideo): String {
 /** The meta line under a variant row: format · size / duration. */
 private fun vsVariantMeta(variant: VsStream): String {
     val parts = mutableListOf(variant.format.name)
+    // B18 (CP-VS-7, P2-VS-3): see vsVideoMeta.
+    if (variant.isLive) parts += "Live"
     if (variant.fileSizeBytes > 0) parts += formatVsBytes(variant.fileSizeBytes)
     vsDurationText(variant.durationSec)?.let { parts += it }
+    // B8 (CP-AUDIO, P2-VS-4): a variant with several audio groups
+    // offers the language choice on tap — the count says so here.
+    if (variant.audioOptions.size > 1) parts += "Audio: ${variant.audioOptions.size}"
     return parts.joinToString(" · ")
 }
 
@@ -252,6 +355,13 @@ fun VsVideosChip(state: NeoState, modifier: Modifier = Modifier) {
     val c = Neo.colors
     val count = state.vsVideos.size
     if (count == 0) return
+    // B17 (CP-BRW-3, P2-BRW-3): a dismissal for this exact
+    // detected set hides the chip — it used to sit over the page
+    // with no way to move it, covering bottom-anchored controls.
+    // A new video on the tab (or a tab switch) changes the
+    // signature and shows it again, so detection is never hidden:
+    // the chip is the only VS entry point.
+    if (state.vsChipDismissedSignature == state.vsVideosSignature()) return
     Box(
         modifier.fillMaxWidth().padding(end = 16.dp, bottom = 12.dp),
         contentAlignment = Alignment.BottomEnd,
@@ -272,6 +382,19 @@ fun VsVideosChip(state: NeoState, modifier: Modifier = Modifier) {
             Ico(NeoIcon.Play, size = 16.dp, tint = Color(0xFF8AB4F8), description = null)
             Text("Videos", color = c.onPanel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text("$count", color = c.onPanel, style = mono(12f, c.onPanel))
+            // The dismiss affordance: a small × at the pill's end.
+            // It is inside the row so it reads as part of the chip,
+            // and its own clickable wins over the row's picker tap.
+            Box(
+                Modifier.size(24.dp).clip(CircleShape)
+                    .clickable { state.dismissVsChip() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Ico(
+                    NeoIcon.Close, size = 14.dp,
+                    tint = c.onPanel.copy(alpha = 0.7f), description = "Dismiss",
+                )
+            }
         }
     }
 }

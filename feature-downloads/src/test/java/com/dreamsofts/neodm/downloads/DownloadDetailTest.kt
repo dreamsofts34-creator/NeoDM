@@ -144,6 +144,11 @@ class DownloadDetailTest {
         override fun observeSchedules(): Flow<List<DownloadScheduleEntity>> = emptyFlow()
         override suspend fun setSpeedLimitBytesPerSec(id: Long, bytesPerSec: Long?, nowMs: Long) {}
         override suspend fun setStatus(id: Long, status: DownloadStatus, nowMs: Long) {}
+        // Full-suite gate (2026-12-12): the B10 DONE-bytes persist
+        // added this single-column write to the interface; the
+        // detail screen never reads it, so the fake is a no-op
+        // like its setStatus/setPriority siblings.
+        override suspend fun setDownloadedBytes(id: Long, downloadedBytes: Long, nowMs: Long) {}
         override suspend fun setPriority(id: Long, priority: Int, nowMs: Long) {}
         override suspend fun setNextRetryAt(id: Long, nextRetryAt: Long?, nowMs: Long) {}
         override suspend fun insertSegment(segment: SegmentEntity): Long = 0

@@ -1,8 +1,13 @@
 package com.dreamsofts.neodm.engine
 
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.HostHistoryEntity
+import com.dreamsofts.neodm.data.SegmentState
 import com.dreamsofts.neodm.data.TransferKind
+import com.dreamsofts.neodm.runtime.DeviceProfile
+import com.dreamsofts.neodm.runtime.DeviceTier
 import java.io.IOException
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -123,6 +128,78 @@ class PlaylistStateTest {
         assertTrue(
             "segment temp files must be deleted after publish",
             k.partDir.listFiles()?.none { it.name.startsWith("$id.seg") } == true,
+        )
+        bodies.keys.forEach { url ->
+            assertEquals("each segment fetched exactly once", 1, factory.requestCount(url))
+        }
+    }
+
+    @Test
+    fun `playlist with a companion audio leg publishes the video leg and marks conversion needed (B8 CP-AUDIO)`() = runBlocking {
+        val videoInit = "https://example.com/vinit.mp4"
+        val audioInit = "https://example.com/ainit.mp4"
+        val bodies = mapOf(
+            videoInit to "V-INIT".toByteArray(),
+            "https://example.com/v0.m4s" to "V0".toByteArray(),
+            "https://example.com/v1.m4s" to "V1".toByteArray(),
+            audioInit to "A-INIT".toByteArray(),
+            "https://example.com/a0.m4s" to "A0".toByteArray(),
+            "https://example.com/a1.m4s" to "A1".toByteArray(),
+        )
+        val factory = PlaylistCallFactory(bodies)
+        val k = startKit(factory)
+        val id = k.engine.enqueue(
+            EnqueueRequest(
+                url = "https://example.com/master.m3u8",
+                fileNameOverride = "av.mp4",
+                transferKind = TransferKind.PLAYLIST,
+                segments = listOf(
+                    PlaylistSegmentInput(url = "https://example.com/v0.m4s", initSegmentRef = videoInit),
+                    PlaylistSegmentInput(url = "https://example.com/v1.m4s", initSegmentRef = videoInit),
+                ),
+                audioSegments = listOf(
+                    PlaylistSegmentInput(url = "https://example.com/a0.m4s", initSegmentRef = audioInit),
+                    PlaylistSegmentInput(url = "https://example.com/a1.m4s", initSegmentRef = audioInit),
+                ),
+            ),
+        )
+        // The audio legs are stored at the audio index base — the
+        // video indices stay 0..n-1, so every leg-agnostic reader
+        // (retry, progress, preflight) sees the old shape.
+        val stored = k.playlistSegmentDao.getSegments(id)
+        assertEquals(4, stored.size)
+        assertEquals(
+            listOf(0, 1),
+            stored.filter { it.segmentIndex < PlaylistSegmentCodec.AUDIO_INDEX_BASE }
+                .map { it.segmentIndex },
+        )
+        assertEquals(
+            listOf(
+                PlaylistSegmentCodec.AUDIO_INDEX_BASE,
+                PlaylistSegmentCodec.AUDIO_INDEX_BASE + 1,
+            ),
+            stored.filter { it.segmentIndex >= PlaylistSegmentCodec.AUDIO_INDEX_BASE }
+                .map { it.segmentIndex },
+        )
+        awaitStatus(k, id, DownloadStatus.COMPLETED)
+        val row = k.repository.get(id)!!
+        // The published file is the VIDEO leg only — the old flat
+        // join would have the audio bytes trailing here.
+        val published = java.io.File(java.net.URI(row.publishedUri!!))
+        assertEquals("V-INITV0V1", published.readText())
+        // On the JVM the pair remux degrades (MediaExtractor is a
+        // stub), so the row carries the FFmpeg marker instead of a
+        // muxed file — the audio leg is pending, never silently dropped.
+        assertTrue("the refused pair must mark conversion needed", row.conversionNeeded)
+        assertTrue("the refused pair must mark ffmpeg concat required", row.ffmpegConcatRequired)
+        // The audio leg file stays beside the part for the FFmpeg pass.
+        assertTrue(
+            "the audio leg must survive for the FFmpeg pass",
+            java.io.File(ResumeStore.audioLegPath(row.partPath)).exists(),
+        )
+        assertEquals(
+            "A-INITA0A1",
+            java.io.File(ResumeStore.audioLegPath(row.partPath)).readText(),
         )
         bodies.keys.forEach { url ->
             assertEquals("each segment fetched exactly once", 1, factory.requestCount(url))
@@ -370,7 +447,7 @@ class PlaylistStateTest {
     }
 
     @Test
-    fun `preflight shortfall fails the row before any segment is fetched`() = runBlocking {
+    fun `preflight shortfall pauses the row before any segment is fetched`() = runBlocking {
         val bodies = mapOf(
             "https://example.com/seg0.ts" to "ZERO".toByteArray(),
         )
@@ -386,7 +463,10 @@ class PlaylistStateTest {
                 segments = segments(bodies),
             ),
         )
-        awaitStatus(k, id, DownloadStatus.FAILED)
+        // B7 (CP-ENG-6): a full disk at enqueue pauses, never fails —
+        // the row keeps its segment list and resumes when space
+        // returns.
+        awaitStatus(k, id, DownloadStatus.PAUSED)
         assertEquals("OUT_OF_SPACE", k.repository.get(id)?.errorReason)
         assertEquals("no segment may be fetched", 0, factory.requestCount("https://example.com/seg0.ts"))
     }
@@ -409,7 +489,7 @@ class PlaylistStateTest {
                 estimatedTotalBytes = 1L * 1024 * 1024 * 1024,
             ),
         )
-        awaitStatus(k, id, DownloadStatus.FAILED)
+        awaitStatus(k, id, DownloadStatus.PAUSED)
         assertEquals("OUT_OF_SPACE", k.repository.get(id)?.errorReason)
         assertEquals(0, factory.requestCount("https://example.com/seg0.ts"))
         // 4 GiB free clears the same estimate — reset the fake BEFORE
@@ -510,6 +590,102 @@ class PlaylistStateTest {
             assertTrue(e.message!!.contains("requires its IV"))
         }
     }
+
+    /**
+     * B9 (CP-ENG-1, P1-ENG-1): the playlist path honours the host
+     * gate end to end. One segment 429s once with `Retry-After: 2`
+     * while the other seven transfer — the build-15 shape ("429 on
+     * 5/8 segments then 206 recovery") — so the 429 classifies
+     * HOST_LIMIT under the RANGE rule, the learned limit drops by
+     * exactly one (8 -> 7) for the one episode, and the download
+     * completes after the wait instead of hammering the host.
+     *
+     * The limited open is held on a latch until the other seven
+     * segments are DONE: the evidence classification needs a
+     * transferring sibling, and without the hold the 429 could
+     * land before any sibling byte and classify as plain
+     * retryable — that would be a startup race, not a property
+     * (the RANGE 429 test pins the same caveat). The exact-one
+     * evidence count is proven hermetically in
+     * PlaylistRateLimitTest, where the fake host records the
+     * calls; here the engine leg proves the wiring — completion,
+     * the Retry-After wait, and the one-step learned-limit drop —
+     * and asserts NO exact evidence count, so the sibling-timing
+     * race cannot make it flaky.
+     */
+    @Test
+    fun `playlist 429 with Retry-After honours the host gate and drops the learned limit by one`() = runBlocking {
+        val latch = CountDownLatch(1)
+        val segments = (0..7).map { PlaylistSegmentInput(url = "https://example.com/seg$it.ts") }
+        val bodies = (0..7).associate { "https://example.com/seg$it.ts" to "S$it".toByteArray() }
+        val factory = PlaylistCallFactory(
+            bodies = bodies,
+            blockedUrl = "https://example.com/seg7.ts",
+            blockLatch = latch,
+            rateLimitedOnce = mapOf("https://example.com/seg7.ts" to "2"),
+        )
+        // HIGH tier: 8 parallel permits, so all 8 segments open
+        // together and the held seg7 open cannot starve the rest.
+        val k = EngineTestKit(
+            server!!,
+            deviceProfile = DeviceProfile(DeviceTier.HIGH, 2_000),
+            downloadClientOverride = factory,
+        )
+        kit = k
+        val engine = k.engine
+        val id = engine.enqueue(
+            EnqueueRequest(
+                url = "https://example.com/master.m3u8",
+                transferKind = TransferKind.PLAYLIST,
+                segments = segments,
+            ),
+        )
+        // observe() has no replay, so subscribe before the run can
+        // reach the 429 (the latch hold below gives ample time).
+        val events = Collections.synchronizedList(mutableListOf<DownloadEvent>())
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            engine.observe(id).collect { events.add(it) }
+        }
+        try {
+            // Let segs 0-6 transfer first, then release seg7's open
+            // into a host whose siblings have already received bytes.
+            withTimeout(30_000) {
+                while (true) {
+                    val done = k.playlistSegmentDao.getSegments(id)
+                        .count { it.state == SegmentState.DONE }
+                    if (done >= 7) break
+                    delay(10)
+                }
+            }
+            latch.countDown()
+            awaitStatus(k, id, DownloadStatus.COMPLETED)
+        } finally {
+            collector.cancel()
+        }
+
+        val row = k.repository.get(id)!!
+        assertEquals("S0S1S2S3S4S5S6S7", java.io.File(java.net.URI(row.publishedUri!!)).readText())
+        assertEquals("seg7 must have been fetched twice (429, then 200)", 2, factory.requestCount("https://example.com/seg7.ts"))
+        assertTrue(
+            "a HostLimitEvidence event must have been emitted, got $events",
+            events.any { it is DownloadEvent.HostLimitEvidence },
+        )
+        // The Retry-After: 2 wait was recorded by the engine's
+        // delay hook (the RANGE precedent pins the band, never an
+        // exact count or first value — the gate remainder may be
+        // below the full value).
+        assertTrue(
+            "a wait in the Retry-After: 2 band must have been recorded, got ${k.delays}",
+            k.delays.any { it in 1_500L..2_000L },
+        )
+        // Exactly one evidence event for the episode (FR-603): the
+        // learned limit drops 8 -> 7, and the completion does NOT
+        // raise it back (raise is suppressed while
+        // hostLimitEvidenceSeen — SC-6.1).
+        val history = k.hostHistoryDao.get("example.com")
+        assertEquals("the learned limit must drop by exactly one", 7, history?.learnedConnectionLimit)
+        assertEquals("the episode must settle as a host-limit outcome", HostHistoryEntity.OUTCOME_SUCCESS, history?.lastOutcome)
+    }
 }
 
 /**
@@ -521,6 +697,14 @@ class PlaylistStateTest {
  * [blockLatch] — the pause leg: the test pauses while the segment is
  * in flight, then releases it. URLs in [expiredUrls] answer 410
  * (the re-resolution leg: the segment's signed URL expired).
+ *
+ * [rateLimitedOnce] — the B9 429 leg: the FIRST request for a URL in
+ * this map answers 429 with the mapped `Retry-After` value; later
+ * requests serve normally. Combined with [blockedUrl]/[blockLatch]
+ * on the limited URL, the test can let the other segments transfer
+ * first (so the 429 classifies HOST_LIMIT under the RANGE rule,
+ * which needs a transferring sibling) and only then release the
+ * limited open.
  */
 internal class PlaylistCallFactory(
     private val bodies: Map<String, ByteArray>,
@@ -528,6 +712,7 @@ internal class PlaylistCallFactory(
     private val blockLatch: CountDownLatch? = null,
     private val holdMs: Long = 0,
     private val expiredUrls: Set<String> = emptySet(),
+    private val rateLimitedOnce: Map<String, String> = emptyMap(),
 ) : Call.Factory {
     private val requests = ConcurrentHashMap<String, AtomicInteger>()
 
@@ -537,6 +722,23 @@ internal class PlaylistCallFactory(
             requests.computeIfAbsent(url) { AtomicInteger(0) }.incrementAndGet()
             if (url == blockedUrl) blockLatch?.await(30, TimeUnit.SECONDS)
             if (holdMs > 0) Thread.sleep(holdMs)
+            val retryAfter = rateLimitedOnce[url]
+            if (retryAfter != null && requests[url]?.get() == 1) {
+                val body = object : ResponseBody() {
+                    override fun contentType(): MediaType? = null
+                    override fun contentLength(): Long = 0
+                    override fun source(): BufferedSource = Buffer()
+                }
+                return@FakeCall Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .header("Content-Length", "0")
+                    .header("Retry-After", retryAfter)
+                    .body(body)
+                    .build()
+            }
             if (url in expiredUrls) {
                 val body = object : ResponseBody() {
                     override fun contentType(): MediaType? = null

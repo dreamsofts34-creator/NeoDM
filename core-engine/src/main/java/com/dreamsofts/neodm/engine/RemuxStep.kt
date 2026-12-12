@@ -74,7 +74,35 @@ sealed interface RemuxResult {
 
     /** Not enough free space for the remux temp — pause, do not fail. */
     data object NeedsSpace : RemuxResult
+
+    /**
+     * B16 (CP-ENG-3, P2-ENG-3): the remux was interrupted by a
+     * pause — the temp is deleted, the `.part` is untouched, and a
+     * resume re-runs the remux idempotently.
+     */
+    data object Paused : RemuxResult
+
+    /**
+     * B16 (CP-ENG-3, P2-ENG-3): the remux was interrupted by a
+     * cancel — the temp is deleted, the `.part` is untouched.
+     */
+    data object Cancelled : RemuxResult
 }
+
+/**
+ * B16 (CP-ENG-3, P2-ENG-3): thrown from [RemuxStep.copyTrack]
+ * when a pause or cancel is seen mid-remux — caught in
+ * [RemuxStep.remux]/[RemuxStep.remuxPair] BEFORE the generic
+ * failure catch, so an interruption deletes the temp and returns
+ * Paused/Cancelled instead of being misread as a remux failure
+ * (KeptOriginal).
+ */
+private class RemuxInterruptedException(val cancelled: Boolean) : Exception(
+    if (cancelled) "remux cancelled" else "remux paused",
+)
+
+/** B16 (CP-ENG-3): the remux progress-hook granularity (see [RemuxStep.onProgress]). */
+private const val REMUX_PROGRESS_REPORT_BYTES: Long = 1024 * 1024
 
 /**
  * The remux step (Phase 5.4, FR-527–FR-533, T124–T127): `MediaExtractor`
@@ -99,13 +127,64 @@ sealed interface RemuxResult {
  * instead of failing — the download pauses with `OUT_OF_SPACE` and a
  * resume re-runs the join (idempotent) + the remux.
  */
-class RemuxStep(
+/**
+ * Open for tests only (B8, CP-AUDIO): the playlist A/V guard test
+ * records which entry point the downloader takes (`remux` vs
+ * `remuxPair`) with a subclass — the class has no subclasses in
+ * production, and the two methods' behaviour is unchanged.
+ */
+open class RemuxStep(
     /** Free bytes under a directory (the engine passes the preflight). */
     private val availableBytes: (File) -> Long,
+    /**
+     * B16 (CP-ENG-3, P2-ENG-3): the pause hook, read before every
+     * sample in [copyTrack] — the engine binds the run's worker
+     * handle (`pauseRequested`); a test fake binds its own flag.
+     * Null (the old single-arg construction) never interrupts.
+     */
+    private val isPaused: (() -> Boolean)? = null,
+    /**
+     * B16 (CP-ENG-3, P2-ENG-3): the cancel hook, read before every
+     * sample in [copyTrack] — checked before the pause hook, the
+     * same Cancelled > Paused order as the B10 join mapping.
+     */
+    private val isCancelled: (() -> Boolean)? = null,
 ) {
 
+    /**
+     * B16 (CP-ENG-3, P2-ENG-3): the remux progress hook — invoked
+     * with the total bytes copied so far (1 MiB granularity). Set
+     * by the caller before each remux call: the row id the hook
+     * needs is known only at the call site, and a shared mutable
+     * callback would race across concurrent workers, so the
+     * direct path constructs a fresh step per run (see
+     * EngineImpl.publishStep) and the playlist path sets it per
+     * remux (see PlaylistDownloader.remuxJoined). Null = silent
+     * (the old behaviour).
+     */
+    var onProgress: ((bytesCopied: Long) -> Unit)? = null
+
+    /**
+     * B16 (CP-ENG-3, P2-ENG-3): the per-remux progress accumulator
+     * — `copyTrack` reports each sample's bytes; this folds them
+     * into the running total and invokes [onProgress] at most once
+     * per MiB copied. One accumulator per remux call (never shared
+     * across concurrent workers — the step is constructed per run).
+     */
+    private fun progressReporter(): (Long) -> Unit {
+        var copiedTotal = 0L
+        var nextReportAt = REMUX_PROGRESS_REPORT_BYTES
+        return { bytes ->
+            copiedTotal += bytes
+            if (copiedTotal >= nextReportAt) {
+                onProgress?.invoke(copiedTotal)
+                nextReportAt = copiedTotal + REMUX_PROGRESS_REPORT_BYTES
+            }
+        }
+    }
+
     /** Remuxes [partFile] in place, or keeps it with a reason. */
-    fun remux(partFile: File): RemuxResult {
+    open fun remux(partFile: File): RemuxResult {
         if (!partFile.exists() || partFile.length() == 0L) {
             return RemuxResult.KeptOriginal("REMUX_INPUT_MISSING")
         }
@@ -157,6 +236,9 @@ class RemuxStep(
             try {
                 val muxerIndices = ordered.map { (_, format, _) -> muxer.addTrack(format) }
                 muxer.start()
+                // B16 (CP-ENG-3, P2-ENG-3): the sample bytes ride the
+                // progress reporter — the remux no longer runs silent.
+                val report = progressReporter()
                 ordered.forEachIndexed { i, (extractorIndex, format, _) ->
                     copyTrack(
                         extractor = extractor,
@@ -164,6 +246,7 @@ class RemuxStep(
                         format = format,
                         muxer = muxer,
                         muxerIndex = muxerIndices[i],
+                        onSampleBytes = report,
                     )
                 }
                 muxer.stop()
@@ -177,6 +260,13 @@ class RemuxStep(
                 tempFile.delete()
             }
             return RemuxResult.Remuxed
+        } catch (e: RemuxInterruptedException) {
+            // B16 (CP-ENG-3, P2-ENG-3): a pause/cancel mid-remux is
+            // an interruption, not a failure — the temp is deleted,
+            // the `.part` was never touched, and a resume re-runs
+            // the remux idempotently.
+            runCatching { tempFile.delete() }
+            return if (e.cancelled) RemuxResult.Cancelled else RemuxResult.Paused
         } catch (e: Exception) {
             // A remux failure (codec, timestamp, B-frame, …) keeps the
             // original container with the reason — never an empty or
@@ -207,7 +297,7 @@ class RemuxStep(
      * remux (its samples are inside the MP4 now), never here — this
      * function only ever touches the video file + the temp.
      */
-    fun remuxPair(videoFile: File, audioFile: File): RemuxResult {
+    open fun remuxPair(videoFile: File, audioFile: File): RemuxResult {
         if (!videoFile.exists() || videoFile.length() == 0L) {
             return RemuxResult.KeptOriginal("REMUX_INPUT_MISSING")
         }
@@ -265,6 +355,9 @@ class RemuxStep(
             try {
                 val muxerIndices = ordered.map { (_, _, format, _) -> muxer.addTrack(format) }
                 muxer.start()
+                // B16 (CP-ENG-3, P2-ENG-3): the sample bytes ride the
+                // progress reporter — the remux no longer runs silent.
+                val report = progressReporter()
                 ordered.forEachIndexed { i, (extractor, extractorIndex, format, _) ->
                     copyTrack(
                         extractor = extractor,
@@ -272,6 +365,7 @@ class RemuxStep(
                         format = format,
                         muxer = muxer,
                         muxerIndex = muxerIndices[i],
+                        onSampleBytes = report,
                     )
                 }
                 muxer.stop()
@@ -285,6 +379,13 @@ class RemuxStep(
                 tempFile.delete()
             }
             return RemuxResult.Remuxed
+        } catch (e: RemuxInterruptedException) {
+            // B16 (CP-ENG-3, P2-ENG-3): a pause/cancel mid-remux is
+            // an interruption, not a failure — the temp is deleted,
+            // both legs were never touched, and a resume re-runs the
+            // remux idempotently.
+            runCatching { tempFile.delete() }
+            return if (e.cancelled) RemuxResult.Cancelled else RemuxResult.Paused
         } catch (e: Exception) {
             // A remux failure keeps both legs untouched, never an
             // empty or corrupt file (FR-530). The temp is deleted;
@@ -314,6 +415,9 @@ class RemuxStep(
         format: MediaFormat,
         muxer: MediaMuxer,
         muxerIndex: Int,
+        // B16 (CP-ENG-3, P2-ENG-3): the per-sample byte reporter —
+        // the caller folds the bytes into its progress accumulator.
+        onSampleBytes: (Long) -> Unit,
     ) {
         val maxInputSize = try {
             format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
@@ -326,10 +430,19 @@ class RemuxStep(
             extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             val info = MediaCodec.BufferInfo()
             while (true) {
+                // B16 (CP-ENG-3, P2-ENG-3): the pause/cancel check
+                // INSIDE the sample loop — a pause tapped during a
+                // long remux used to be honoured only after the
+                // whole remux finished. The check is before every
+                // sample read, so the interruption lands within one
+                // sample.
+                if (isCancelled?.invoke() == true) throw RemuxInterruptedException(cancelled = true)
+                if (isPaused?.invoke() == true) throw RemuxInterruptedException(cancelled = false)
                 val sampleSize = extractor.readSampleData(buffer, 0)
                 if (sampleSize < 0) break
                 info.set(0, sampleSize, extractor.sampleTime, extractor.sampleFlags)
                 muxer.writeSampleData(muxerIndex, buffer, info)
+                onSampleBytes(sampleSize.toLong())
                 if (!extractor.advance()) break
             }
         } finally {

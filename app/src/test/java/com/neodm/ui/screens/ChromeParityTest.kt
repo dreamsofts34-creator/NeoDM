@@ -196,6 +196,24 @@ class ChromeParityTest {
     }
 
     @Test
+    fun `customize sheet reflects the persisted value - off shows off, tap turns it on (B20 P1-BRW-7)`() {
+        val state = ntpState()
+        // The persisted value (loaded by the sync) is OFF: the
+        // tiles are hidden before the sheet ever opens.
+        state.mostVisitedEnabled = false
+        composeRule.setContent { BrowserScreen(state) }
+        composeRule.onNodeWithText("Wikipedia").assertDoesNotExist()
+        composeRule.onNodeWithText("Customize Chrome").performClick()
+        composeRule.onNodeWithText("Show Most Visited").assertIsDisplayed()
+        // The sheet shows the state's (persisted) value, so its
+        // tap turns the toggle ON — and the tiles come back.
+        composeRule.onNodeWithText("Show Most Visited").performClick()
+        assertTrue(state.mostVisitedEnabled)
+        composeRule.onNodeWithText("Wikipedia").assertIsDisplayed()
+        composeRule.onNodeWithText("Second page").assertIsDisplayed()
+    }
+
+    @Test
     fun `recent tabs sheet lists closed tabs and restores one`() {
         val state = NeoState()
         state.tabs.clear()

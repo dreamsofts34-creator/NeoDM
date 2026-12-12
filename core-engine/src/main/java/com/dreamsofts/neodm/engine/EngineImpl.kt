@@ -66,6 +66,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -202,9 +203,14 @@ internal fun readErrorBodyPrefixFrom(stream: java.io.InputStream): String {
  * thread-safe). A finished-early worker steals half of the largest
  * remaining segment (Phase 2.2 work-stealing): the supervisor clips the
  * victim at the split point, records the split in one Room transaction,
- * and launches the thief on the freed slot. The supervisor awaits ALL
- * workers before failing on a terminal failure (no fail-fast sibling
- * cancellation — FR-024, SC-003a determinism).
+ * and launches the thief on the freed slot. B19 (CP-ENG-5, P2-ENG-5):
+ * on a terminal failure the supervisor stops the siblings at once
+ * (checkpoint, cancel calls, cancel jobs) instead of awaiting the
+ * slowest transfer — but it still awaits every live worker's
+ * [SegmentOutcome.Aborted] before returning the failure, so the
+ * first-wins failure reason stays deterministic (FR-024, SC-003a
+ * determinism). LinkExpired / Paused / Cancelled still await all live
+ * workers with no fail-fast stop.
  *
  * The Phase 1 single-stream path ([runSingleStream]) is unchanged for
  * `STREAM` downloads (no range support, sub-2 MiB, unknown length).
@@ -753,6 +759,57 @@ class EngineImpl(
     }
 
     /**
+     * B4 (CP-403, P1-ENG-6): the transfer-time Referer-strip retry —
+     * the probe rule ([probeFor]) carried into the transfer paths
+     * ([segmentAttempt], [downloadAttempt]). Opens with [headers]; a
+     * 403 answer to a Referer-carrying request is re-opened once
+     * without Referer/Cookie. A retry that answers 2xx records the
+     * row in [refererStrippedRowIds], so [headersFor] strips every
+     * later request in the same run. A retry that still 403s (or
+     * answers anything else) returns the retried connection — the
+     * caller's status handling classifies it exactly as it would
+     * the first 403, so a genuinely AUTH_EXPIRED 403 still reaches
+     * the refresh flow and a 403 after a refresh still fails
+     * honestly as LINK_EXPIRED. One diagnostic line names the 403,
+     * so a single-stream strip retry shows exactly one 403 in the
+     * log. A close failure on the discarded first connection must
+     * never fail the retry.
+     */
+    private suspend fun openWithRefererStripRetry(
+        row: DownloadEntity,
+        headers: Map<String, String>,
+        open: suspend (Map<String, String>) -> TransportConnection,
+    ): TransportConnection {
+        val first = open(headers)
+        if (first.status != 403) return first
+        // B4 gate fix (parent, 2026-12-11): do NOT early-return when the
+        // row is already recorded stripped. Parallel segments race: a
+        // sibling can record the row AFTER this attempt computed its
+        // headers (with the Referer) but BEFORE this 403 arrives — and
+        // returning the 403 then sends the segment into the evidence
+        // rule, which misclassifies it as AUTH_EXPIRED and parks the
+        // download in the refresh flow forever (proven by the parallel
+        // TwimgRefererHarnessTest leg timing out at 180 s). The record
+        // check is also redundant: when headersFor already stripped,
+        // these headers carry no Referer and the check below returns
+        // first anyway. A 403 on a Referer-carrying request is always
+        // strip-retried once, record or not.
+        if (!headers.keys.any { it.equals("Referer", ignoreCase = true) }) return first
+        val stripped = headers.filterKeys {
+            !it.equals("Referer", ignoreCase = true) &&
+                !it.equals("Cookie", ignoreCase = true)
+        }
+        healLog.logDiagnostic(
+            "NeoDM/transfer",
+            "Referer-strip retry id=${row.id} host=${HostWaitRegistry.hostOf(row.finalUrl ?: row.url) ?: "unknown-host"} status=403",
+        )
+        runCatching { first.close() }
+        val retried = open(stripped)
+        if (retried.status in 200..299) refererStrippedRowIds.add(row.id)
+        return retried
+    }
+
+    /**
      * Phase 3.14 (T097): the request headers for [row] — its Referer
      * and User-Agent, its cookie, and its site's auth/profile headers.
      * Null row (the standalone [DownloadEngine.probe], which runs
@@ -854,6 +911,45 @@ class EngineImpl(
          * no-op) but clearing keeps the pause path precise.
          */
         val pendingCall: AtomicReference<OpenAttemptHandle?> = AtomicReference(null),
+        /**
+         * B10 (CP-ENG-2): every in-flight playlist transfer cancel
+         * for this run — each segment open attempt and each open
+         * connection's body cancel, registered by the downloader
+         * through [EnginePlaylistHost.playlistCancels] as the
+         * transfer starts and removed when it ends. `pendingCall`
+         * above holds only the LATEST open (P1-ENG-3: up to 8
+         * parallel opens share the slot, so pause() could cancel
+         * only one); this set holds all of them, so pause() /
+         * cancel() wake every parallel segment at once. Cancelling
+         * a finished transfer is a no-op; the set is per-run (the
+         * handle is per `startWorker` call) and dies with it.
+         */
+        val playlistCancels: MutableSet<() -> Unit> = ConcurrentHashMap.newKeySet(),
+        /**
+         * B13 (CP-ENG-4, P1-ENG-7): the per-run slice-fetch claim —
+         * the first segment in this run whose ranged GET answered
+         * 200 owns the ONE whole-file slice ([handleRangeIgnored]).
+         * A second 200 in the same run finds the claim taken and
+         * falls back the whole download to single-stream
+         * resume-by-skip instead of slicing again. Atomic: segment
+         * workers race into [handleRangeIgnored] concurrently, and
+         * exactly one may win. Per-run (the handle is per
+         * `startWorker` call), so no reset is ever needed.
+         */
+        val sliceFetchClaimed: AtomicBoolean = AtomicBoolean(false),
+        /**
+         * B13 (CP-ENG-4, P1-ENG-7): the parallel fan-out fell back
+         * to single-stream in this run ([runParallel] saw
+         * [ParallelOutcome.FallbackSingleStream]). [runSingleStream]
+         * reads it twice: it skips the
+         * [tryUpgradeStreamToParallel] re-plan (the host probes
+         * range-capable, so an unguarded upgrade would re-plan the
+         * same fan-out and ping-pong with the fallback forever) and
+         * it resumes by skipping even though the re-probe claims
+         * ranges (a ranged request to this host answers 200, so the
+         * skip is the only way the transfer completes).
+         */
+        @Volatile var rangeIgnoredFallback: Boolean = false,
         @Volatile var lastByteAtMs: Long = 0,
         /**
          * Phase 2.5 (T027, contracts §1.7): epoch ms of the last
@@ -925,6 +1021,19 @@ class EngineImpl(
          * finalizer. Null until a park is requested.
          */
         @Volatile var networkWaitReason: NetworkWaitReason? = null,
+        /**
+         * B19 (CP-ENG-5, P2-ENG-5): true once a sibling's Terminal /
+         * FileChanged outcome asked this run to stop early. The
+         * supervisor sets it (first terminal outcome only) and cancels
+         * the sibling calls + jobs; the woken workers checkpoint and
+         * return [SegmentOutcome.Aborted] — a neutral outcome that
+         * records nothing — instead of finishing their transfer. The
+         * supervisor still awaits every live worker before returning
+         * the failure, and the return-when precedence is unchanged
+         * (cancel/pause/network still beat the failure). Reset per
+         * run: the handle is per `startWorker` call.
+         */
+        @Volatile var terminalStopRequested: Boolean = false,
         /**
          * Phase 3.5 (T044, contracts §5.4): true once a checkpoint
          * found this run's queue cap spent and asked this run to park
@@ -1160,6 +1269,16 @@ class EngineImpl(
          */
         data object Split : SegmentOutcome
         /**
+         * B13 (CP-ENG-4, P1-ENG-7): a second segment in this run
+         * also got 200 — the host probes range-capable but answers
+         * 200 to segment GETs. The supervisor stops launching,
+         * awaits the live workers (FR-024), and returns
+         * [ParallelOutcome.FallbackSingleStream]; [runParallel]
+         * falls the whole download back to single-stream
+         * resume-by-skip instead of slicing once per segment.
+         */
+        data object FallbackSingleStream : SegmentOutcome
+        /**
          * Phase 2.11 (T063/T067, contracts §7): a segment worker parked
          * for the network (see [AttemptOutcome.NetworkWait]). The
          * supervisor records the reason, stops launching new workers,
@@ -1167,6 +1286,21 @@ class EngineImpl(
          * worker has settled — the download parks, it never fails.
          */
         data class NetworkWait(val reason: NetworkWaitReason?) : SegmentOutcome
+        /**
+         * B19 (CP-ENG-5, P2-ENG-5): a worker stopped by the
+         * supervisor's terminal-stop — a sibling failed terminally
+         * (or the file changed) and this worker was woken instead of
+         * finishing its transfer. Neutral by design: the supervisor
+         * records nothing for it, relaunches nothing, and the
+         * already-recorded first terminal reason / probe decides the
+         * run. Carried as its own outcome because every existing one
+         * would lie or side-effect: Done (not done), Split (a bogus
+         * split), HostLimit (host-limit cap + evidence), LinkExpired
+         * (refresh/restart), EpisodeExhausted (queue re-try),
+         * NetworkWait (would win precedence over the failure in the
+         * return-when), Paused/Cancelled (wrong row status).
+         */
+        data object Aborted : SegmentOutcome
     }
 
     /** What one segment HTTP attempt returns to its worker loop. */
@@ -1192,11 +1326,29 @@ class EngineImpl(
          */
         data class NetworkWait(val reason: NetworkWaitReason?) : SegmentAttemptOutcome
         /**
+         * B13 (CP-ENG-4, P1-ENG-7): this segment's ranged GET
+         * answered 200 but the run's one slice fetch is already
+         * claimed — the worker maps it immediately to
+         * [SegmentOutcome.FallbackSingleStream] with no retry loop,
+         * no reset, no re-probe. The supervisor falls the whole
+         * download back to single-stream resume-by-skip.
+         */
+        data object FallbackSingleStream : SegmentAttemptOutcome
+        /**
          * Phase 2.2 (T017): the victim stopped exactly at the supervisor's
          * clip point. `runSegment` maps this immediately to
          * [SegmentOutcome.Split] with no retry loop.
          */
         data object Split : SegmentAttemptOutcome
+        /**
+         * B19 (CP-ENG-5, P2-ENG-5): the attempt stopped by the
+         * supervisor's terminal-stop — a sibling failed terminally (or
+         * the file changed). `runSegment` maps it immediately to
+         * [SegmentOutcome.Aborted] with no retry loop, exactly like
+         * Split. The attempt-level carrier for the read loop's
+         * loop-top / cancel-catch / failure-classifier exits.
+         */
+        data object Aborted : SegmentAttemptOutcome
     }
 
     /** What the supervisor's segment fan-out returns to [runParallel]. */
@@ -1209,6 +1361,15 @@ class EngineImpl(
         data object LinkExpired : ParallelOutcome
         /** Phase 2.4 (T038): a segment's episode is exhausted — queue-level re-try, not FAILED. */
         data class EpisodeExhausted(val reason: String) : ParallelOutcome
+        /**
+         * B13 (CP-ENG-4, P1-ENG-7): a second segment in this run
+         * also got 200 — the host probes range-capable but answers
+         * 200 to segment GETs. The caller falls the whole download
+         * back to single-stream resume-by-skip: ONE plain GET, the
+         * durable prefix discarded once, instead of one slice fetch
+         * per planned segment (~N× the file size).
+         */
+        data object FallbackSingleStream : ParallelOutcome
         /**
          * Phase 2.11 (T063/T067, contracts §7): the segment fan-out
          * parked for the network (see [AttemptOutcome.NetworkWait]).
@@ -1315,6 +1476,35 @@ class EngineImpl(
     /** True when both sides present a content hash and they differ. */
     private fun contentHashMismatch(rowHash: String?, probeHash: String?): Boolean =
         rowHash != null && probeHash != null && rowHash != probeHash
+
+    /**
+     * B13 (CP-ENG-4, P2-ENG-8): the audio leg's own validator
+     * comparison — the exact video-leg arms
+     * ([etagMismatch] / Last-Modified / [contentHashMismatch] /
+     * [validatorsVanished]), applied to the AUDIO leg's stored
+     * validators (`avAudioEtag` / `avAudioEtagWeak` /
+     * `avAudioLastModified` / `avAudioContentHash`) against the
+     * audio probe's. The row's video-leg ETag / Last-Modified must
+     * never validate the audio leg. False when the row carries no
+     * audio validators yet (first run — nothing to compare against;
+     * the probe's validators are adopted instead, see
+     * [downloadAudioLeg]).
+     */
+    private fun audioValidatorsChanged(row: DownloadEntity, probe: ProbeResult): Boolean {
+        if (!hasValidators(
+                row.avAudioEtag, row.avAudioEtagWeak, row.avAudioLastModified, row.avAudioContentHash,
+            )
+        ) return false
+        if (etagMismatch(row.avAudioEtag, row.avAudioEtagWeak, probe.etag, probe.etagWeak)) return true
+        if (row.avAudioLastModified != null && probe.lastModified != row.avAudioLastModified) return true
+        if (contentHashMismatch(row.avAudioContentHash, probe.contentHash)) return true
+        if (validatorsVanished(
+                row.avAudioEtag, row.avAudioEtagWeak, row.avAudioLastModified, row.avAudioContentHash,
+                probe.etag, probe.etagWeak, probe.lastModified, probe.contentHash,
+            )
+        ) return true
+        return false
+    }
 
     /**
      * Shared per-download progress state (T032a): throttles Progress
@@ -2600,9 +2790,11 @@ class EngineImpl(
      * rows are written to `playlist_segments` before the row is offered
      * to promotion. The preflight here is the estimate rule (G-8):
      * max(512 MiB, 3 × estimate) when the picker knows an estimate,
-     * else the 512 MiB floor — a shortfall fails the row with
-     * `OUT_OF_SPACE` before any segment is fetched. The run-time floor
-     * re-check lives in the downloader.
+     * else the 512 MiB floor — a shortfall pauses the row with
+     * `OUT_OF_SPACE` before any segment is fetched (B7, CP-ENG-6:
+     * resumable, never terminal — the 2.12 auto-resume re-drives it
+     * when space returns). The run-time floor re-check lives in the
+     * downloader.
      */
     private suspend fun enqueuePlaylist(
         request: EnqueueRequest,
@@ -2623,8 +2815,9 @@ class EngineImpl(
         // A key URI without an IV is a malformed input — the parsers
         // always derive one (explicit IV, else the media-sequence IV),
         // so a null here means the caller built the request by hand
-        // and missed a field. Reject before any row exists.
-        segments.forEach { segment ->
+        // and missed a field. Reject before any row exists. The
+        // audio legs carry the same rule (B8).
+        (segments + request.audioSegments.orEmpty()).forEach { segment ->
             require(segment.keyUri == null || segment.keyIvHex != null) {
                 "playlist segment with a key URI requires its IV hex"
             }
@@ -2696,6 +2889,32 @@ class EngineImpl(
                     state = SegmentState.PENDING,
                     durationMs = segment.durationMs,
                 )
+            } +
+            // B8 (CP-AUDIO, P0-ENG-3): the companion audio legs —
+            // stored at the audio index base, so the downloader
+            // joins them into the `<part>.audio` leg instead of
+            // concatenating them into the video `.part` (the old
+            // flat list: two `moov` boxes, audio silently lost).
+            // The temp names carry the leg too (`segA`), so a temp
+            // listing tells the legs apart at a glance.
+            request.audioSegments.orEmpty().mapIndexed { index, segment ->
+                PlaylistSegmentEntity(
+                    downloadId = id,
+                    segmentIndex = PlaylistSegmentCodec.audioSegmentIndex(index),
+                    url = segment.url,
+                    byteRange = segment.byteRange?.let {
+                        PlaylistSegmentCodec.encodeByteRange(it)
+                    },
+                    keyRef = segment.keyUri?.let {
+                        PlaylistSegmentCodec.encodeKey(it, segment.keyIvHex!!)
+                    },
+                    initSegmentRef = segment.initSegmentRef?.let {
+                        PlaylistSegmentCodec.encodeInit(it, segment.initSegmentByteRange)
+                    },
+                    tempFile = File(partDir, "$id.segA$index.tmp").absolutePath,
+                    state = SegmentState.PENDING,
+                    durationMs = segment.durationMs,
+                )
             },
         )
         // Preflight (G-8): the estimate rule, at enqueue — the only
@@ -2704,7 +2923,12 @@ class EngineImpl(
             maxOf(PlaylistDownloader.PREFLIGHT_FLOOR_BYTES, it * 3)
         } ?: PlaylistDownloader.PREFLIGHT_FLOOR_BYTES
         if (spacePreflight.availableBytes(partDir) < required) {
-            failRow(row, "OUT_OF_SPACE")
+            // B7 (CP-ENG-6): pause, never fail — a full disk at
+            // enqueue is transient; the row keeps its segment list
+            // and the 2.12 auto-resume re-drives it when space
+            // returns. The max(512 MiB, 3 × estimate) requirement
+            // itself is unchanged.
+            pauseForSpace(row)
             return id
         }
         if (!request.startNow) {
@@ -2851,6 +3075,15 @@ class EngineImpl(
         // it (its handle is registered pre-open by the transport).
         handle.pendingCall.get()?.cancel()
         cancelSegmentCalls(id)
+        // B10 (CP-ENG-2, P1-ENG-3): cancel EVERY in-flight playlist
+        // transfer — `pendingCall` above holds only the latest of up
+        // to 8 parallel segment opens, and `cancelSegmentCalls`
+        // iterates RANGE `segmentHandles` only, so neither reaches
+        // a playlist run. The downloader registers each open attempt
+        // and each open body on the handle's set (see
+        // [EnginePlaylistHost.playlistCancels]); cancelling a
+        // finished transfer is a no-op.
+        handle.playlistCancels.toList().forEach { runCatching { it() } }
         // If the worker is parked in a retry delay, cancelling the job
         // wakes it; the worker finalizes the pause (fsync + checkpoint)
         // before the job ends. Joining the job is what makes pause()
@@ -2859,8 +3092,18 @@ class EngineImpl(
         // delay (up to 60 s) — cancelling the supervisor job wakes it,
         // and its CancellationException path checkpoints the durable
         // offset first. STREAM keeps the exact Phase 1 behaviour.
+        // B10 (CP-ENG-2, P1-ENG-3): a PLAYLIST row is parallel in
+        // the same sense — its segments run concurrently behind a
+        // semaphore and park in the same retry backoffs (up to 300 s
+        // Retry-After) and host-gate waits (B9 left
+        // pause-during-gate-wait to this batch). The old test
+        // (`transferKind == RANGE && segments.size > 1`) never
+        // matched a playlist row (its RANGE table is empty), so its
+        // job was never cancelled and pause() relied on the 10 s
+        // force-finalize, leaving a zombie asleep in backoff.
         val isParallel = row.transferKind == TransferKind.RANGE && segments.size > 1
-        if (row.status == DownloadStatus.RETRY_WAIT || isParallel) handle.job?.cancel()
+        val isPlaylist = row.transferKind == TransferKind.PLAYLIST
+        if (row.status == DownloadStatus.RETRY_WAIT || isParallel || isPlaylist) handle.job?.cancel()
         // Sim run 5 (S01/S02/S03): the join-start line — a future
         // hang is timestamped in logcat even when nothing else ever
         // logs again (in run 5 the last line was "Pause requested"
@@ -3139,6 +3382,10 @@ class EngineImpl(
             handle.cancelRequested = true
             handle.currentCall.get()?.cancel()
             cancelSegmentCalls(id)
+            // B10 (CP-ENG-2): the same hole as pause() — a cancel
+            // during parallel playlist opens must wake every segment,
+            // not just the latest open in `pendingCall`.
+            handle.playlistCancels.toList().forEach { runCatching { it() } }
             handle.job?.cancel()
             try {
                 handle.job?.join()
@@ -3430,7 +3677,15 @@ class EngineImpl(
             if (totalBytes != null) {
                 when (val pre = spacePreflight.check(partDir, totalBytes)) {
                     is PreflightResult.Insufficient -> {
-                        failRow(row, "OUT_OF_SPACE")
+                        // B7 (CP-ENG-6): pause, never fail — the 2×
+                        // requirement itself is unchanged, but a
+                        // transiently full phone no longer kills a
+                        // download that already holds durable bytes.
+                        // The row is re-driven by the 2.12
+                        // auto-resume (or a manual resume); promotion
+                        // only ever starts QUEUED rows, so a paused
+                        // row cannot spin the promotion loop.
+                        pauseForSpace(row)
                         return
                     }
                     else -> Unit
@@ -3831,6 +4086,26 @@ class EngineImpl(
                     if (currentRow != null) finalizePause(currentRow, handle)
                     return
                 }
+                // B8 (CP-AUDIO): the pair remux was refused (or no
+                // remux step was wired) with an audio leg on disk —
+                // the video leg publishes as-is and the row carries
+                // the FFmpeg marker, exactly like publishStep's
+                // direct-path refusal branch below. Without this the
+                // audio leg would be orphaned: a video-only publish
+                // with no record that audio exists. The flag is set
+                // BEFORE the publish, so the row the observer sees
+                // at COMPLETED already carries it.
+                if (outcome.audioLegPending) {
+                    repository.get(row.id)?.let { latest ->
+                        repository.update(
+                            latest.copy(
+                                conversionNeeded = true,
+                                ffmpegConcatRequired = true,
+                                updatedAt = nowMs(),
+                            ),
+                        )
+                    }
+                }
                 // Phase 5.4 (T126/T127): the remux outcome is the
                 // observable record — emitted before the publish, so
                 // the "remuxing…" state resolves to its result.
@@ -3881,10 +4156,23 @@ class EngineImpl(
             // Phase 5.4 (T124–T127): the remux step — the free-space
             // function is the preflight's, so the step's re-check
             // reads the same source as the enqueue preflight.
-            remuxStep = RemuxStep { dir -> spacePreflight.availableBytes(dir) },
+            // B16 (CP-ENG-3, P2-ENG-3): the remux pause/cancel hooks
+            // — the step reads them before every sample, so a pause
+            // tapped during a long playlist remux lands mid-remux
+            // instead of after it finishes.
+            remuxStep = RemuxStep(
+                availableBytes = { dir -> spacePreflight.availableBytes(dir) },
+                isPaused = { handle.pauseRequested },
+                isCancelled = { handle.cancelRequested },
+            ),
             nowMs = nowMs,
             delayMs = delayMs,
             random = random,
+            // Build-15 phone verdict (Bug A): the playlist path gets
+            // the same 20 s stall rule the RANGE / single-stream
+            // paths already have, plus the transfer log lines.
+            stallWatchdogThresholdMs = stallWatchdogThresholdMs,
+            logDiagnostic = healLog::logDiagnostic,
         )
     }
 
@@ -3946,8 +4234,22 @@ class EngineImpl(
             handle.pendingCall.set(attempt)
         }
 
+        override fun playlistCancels(): MutableSet<() -> Unit> = handle.playlistCancels
+
+        override suspend fun persistPlaylistProgress(downloadId: Long, downloadedBytes: Long) {
+            // B10 (CP-ENG-2): the targeted single-column write —
+            // never a whole-row update (see DownloadRepository.
+            // setDownloadedBytes: a whole-row write from the running
+            // worker would race finalizePause's status transition).
+            repository.setDownloadedBytes(downloadId, downloadedBytes, nowMs())
+        }
+
         override suspend fun emit(downloadId: Long, event: DownloadEvent) {
             this@EngineImpl.emit(downloadId, event)
+        }
+
+        override fun emitProgressNow(downloadId: Long, event: DownloadEvent.Progress) {
+            this@EngineImpl.emitProgressNow(downloadId, event)
         }
 
         override suspend fun noteHostLimitEvidence(
@@ -3962,8 +4264,41 @@ class EngineImpl(
             if (host.isNotEmpty()) {
                 hostHistory?.recordEvidence(host, nowMs())
                 handle.hostLimitEvidenceSeen = true
+                // B9 (CP-ENG-1): the RANGE parity for the 5 s
+                // headerless bind (runSegmentWorkers' HostLimit
+                // consumer) — a 429 with no Retry-After binds the
+                // host for 5 s in the host gate, but ONLY when no
+                // wait is already recorded: a Retry-After bind (made
+                // first, by recordRetryAfterHeader) must never
+                // shrink. A 403 never binds (CI-24: a connection
+                // limit clears when a connection frees).
+                if (hostWaitRegistry.waitMs(host) == null && signal != "FORBIDDEN_403") {
+                    hostWaitRegistry.record(host, RATE_LIMIT_BACKOFF_MS)
+                }
             }
             emit(downloadId, DownloadEvent.HostLimitEvidence(host, signal, nowMs()))
+        }
+
+        override suspend fun recordRetryAfterHeader(url: String, header: String?) {
+            // B9 (CP-ENG-1): the RANGE recordRetryAfterHeader, keyed
+            // on the segment/init URL's host (the row URL names the
+            // master playlist, not the CDN the segments come from).
+            val waitMs = ErrorClassifier.parseRetryAfter(header, nowMs()) ?: return
+            val host = HostWaitRegistry.hostOf(url) ?: return
+            hostWaitRegistry.record(host, waitMs)
+        }
+
+        override suspend fun awaitHostGate(url: String) {
+            // B9 (CP-ENG-1): the RANGE host gate (FR-013/T043).
+            this@EngineImpl.awaitHostGate(url)
+        }
+
+        override fun noteRefererStripped(downloadId: Long) {
+            // B4 (CP-403, P0-ENG-1): the playlist strip retry proved
+            // this row's Referer poison — every later segment open
+            // (and key fetch) sends the stripped set, via
+            // [headersFor] consulting this record.
+            refererStrippedRowIds.add(downloadId)
         }
     }
 
@@ -4027,10 +4362,18 @@ class EngineImpl(
                         if (conn.status != 200) return null
                         // A key is exactly 16 bytes — read bounded: any
                         // longer body is not a key.
+                        // Gate-fix 2026-12-11 (B8 gate): hold the body
+                        // stream ONCE — same defect as fetchInitBytes
+                        // (TransportConnection.body re-opens per
+                        // access; re-reading it in the loop re-read
+                        // the first bytes, so a valid 16-byte key
+                        // read 17 and was rejected as the wrong
+                        // length).
+                        val body = conn.body
                         val buf = ByteArray(17)
                         var read = 0
                         while (read < 17) {
-                            val n = conn.body.read(buf, read, 17 - read)
+                            val n = body.read(buf, read, 17 - read)
                             if (n == -1) break
                             read += n
                         }
@@ -4285,7 +4628,14 @@ class EngineImpl(
                 // durable prefix of the 200 body instead of
                 // restarting. Decided here so the A4 line below
                 // names it; applied in downloadAttempt.
-                resumeBySkipping = restartReason == null && !reprobe.rangeSupported
+                // B13 (CP-ENG-4, P1-ENG-7): the parallel fan-out fell
+                // back in this run because the host answers 200 to
+                // segment GETs although it probes range-capable —
+                // the re-probe above says the same, so skip on the
+                // fallback flag too. Without it the ranged request's
+                // 200 would restart from zero instead of skipping.
+                resumeBySkipping = restartReason == null &&
+                    (!reprobe.rangeSupported || handle.rangeIgnoredFallback)
                 // CI-fix-38 (A4): the resume re-probe decision — the
                 // validators on both sides and whether the resume
                 // proceeds from the durable offset or restarts.
@@ -4310,7 +4660,7 @@ class EngineImpl(
                     // kept the old hash until this assignment landed).
                     currentRow = restartDownload(currentRow, probe = reprobe, reason = restartReason)
                     offset = 0
-                } else {
+                } else if (!handle.rangeIgnoredFallback) {
                     // CI-fix-38 (Fix 4a): the re-probe proved ranges
                     // for a row the enqueue probe left single-stream
                     // (its ranged GET answered 200) — upgrade to RANGE
@@ -4320,6 +4670,11 @@ class EngineImpl(
                     // robustness fix; a file below the split floor, a
                     // range-less server, or an FTP transport stays
                     // single-stream, exactly as before.
+                    // B13 (CP-ENG-4, P1-ENG-7): skipped when this run
+                    // already fell back from parallel — the host
+                    // probes range-capable, so an unguarded upgrade
+                    // would re-plan the same fan-out, hit the same
+                    // 200s, fall back again, and ping-pong forever.
                     val upgraded = tryUpgradeStreamToParallel(currentRow, offset, reprobe)
                     if (upgraded != null) {
                         runParallel(upgraded, handle)
@@ -4617,6 +4972,98 @@ class EngineImpl(
                     handleEpisodeExhausted(currentRow, outcome.reason)
                     return
                 }
+                // B13 (CP-ENG-4, P1-ENG-7): a second segment in this
+                // run also got 200 — the host probes range-capable
+                // but answers 200 to segment GETs, so slicing per
+                // segment would transfer ~N× the file. Fall back the
+                // whole download to single-stream resume-by-skip:
+                // ONE plain GET, the durable prefix discarded once.
+                // The first slice's bytes stay durable; the
+                // supervisor already awaited every live worker
+                // (FR-024) before returning this outcome. The
+                // fallback flag on the handle keeps runSingleStream
+                // from upgrading back to parallel (see there).
+                is ParallelOutcome.FallbackSingleStream -> {
+                    healLog.logDiagnostic(
+                        "NeoDM/transfer",
+                        "Range-ignored fallback id=$id action=FALLBACK_SINGLE_STREAM",
+                    )
+                    // B13 gate fix (2026-12-12): the durable offset
+                    // is a PREFIX, not a sum. The first slice's bytes
+                    // stay durable only when they start at byte 0 —
+                    // whichever segment won the slice claim, its bytes
+                    // sit at its own range, and `downloadedBytes`
+                    // (the sum of DONE segments) is NOT a contiguous
+                    // prefix when the winner is a middle segment:
+                    // the skip then re-downloads that range through
+                    // the first segment while the winner's bytes stay
+                    // counted, the row total overshoots totalBytes,
+                    // and every later `update()` — including failRow
+                    // — throws in DownloadValidation (downloaded >
+                    // total), stranding the row VERIFYING forever
+                    // (gate: 9,437,184 vs 8,388,608, publish never
+                    // returned). So reconcile BEFORE the skip: the
+                    // prefix is the contiguous DONE run from byte 0,
+                    // every segment past it is reset to PENDING/0
+                    // (its bytes are re-downloaded by the skip and
+                    // overwritten with identical bytes), and the row
+                    // total is set to the prefix. The table is
+                    // stable here — the supervisor already awaited
+                    // every live worker (FR-024).
+                    val freshRow = repository.get(id)
+                    val table = repository.getSegments(id)
+                    var prefixEnd = 0L
+                    for (seg in table.sortedBy { it.startByte }) {
+                        if (seg.startByte != prefixEnd || seg.state != SegmentState.DONE) break
+                        prefixEnd = (seg.endByte ?: break) + 1
+                    }
+                    for (seg in table) {
+                        if (seg.startByte >= prefixEnd &&
+                            (seg.state != SegmentState.PENDING || seg.downloadedBytes != 0L)
+                        ) {
+                            repository.updateSegment(
+                                seg.copy(downloadedBytes = 0L, state = SegmentState.PENDING),
+                            )
+                        }
+                    }
+                    if (freshRow != null && freshRow.downloadedBytes != prefixEnd) {
+                        repository.update(
+                            freshRow.copy(downloadedBytes = prefixEnd, updatedAt = nowMs()),
+                        )
+                    }
+                    runSingleStream(repository.get(id) ?: currentRow, handle)
+                    // The single-stream skip wrote the whole tail
+                    // contiguously from the durable offset, so every
+                    // planned range is present in the published
+                    // `.part` — close the segment table to match.
+                    // Only on COMPLETED: a pause/failure leaves the
+                    // ranges honestly PENDING for the next resume.
+                    // (downloadAttempt completes the FIRST segment
+                    // with the whole-file total, not its range, so
+                    // the table is normalised range by range here
+                    // instead of trusting that over-count — the row
+                    // total is then set back to exactly totalBytes.)
+                    val doneRow = repository.get(id)
+                    if (doneRow?.status == DownloadStatus.COMPLETED && doneRow.totalBytes != null) {
+                        val total = doneRow.totalBytes!!
+                        val table = repository.getSegments(id)
+                        for (seg in table) {
+                            val rangeLen = (seg.endByte ?: (total - 1)) - seg.startByte + 1
+                            if (seg.state != SegmentState.DONE || seg.downloadedBytes != rangeLen) {
+                                repository.updateSegment(
+                                    seg.copy(downloadedBytes = rangeLen, state = SegmentState.DONE),
+                                )
+                            }
+                        }
+                        repository.update(
+                            (repository.get(id) ?: doneRow).copy(
+                                downloadedBytes = total,
+                                updatedAt = nowMs(),
+                            ),
+                        )
+                    }
+                    return
+                }
             }
         }
     }
@@ -4632,11 +5079,18 @@ class EngineImpl(
      * transaction and the thief launched. The loop ends when no worker is
      * running AND no PENDING/RUNNING segment remains in Room; then the
      * existing completion gate runs unchanged (all DONE + total ==
-     * totalBytes, else `SEGMENT_INCOMPLETE`). Terminal / FileChanged /
-     * LinkExpired / Paused / Cancelled outcomes keep their 2.1 handling:
-     * no fail-fast sibling cancellation (the supervisor awaits all live
-     * workers before failing, FR-024) and no steal is attempted after a
-     * terminal outcome.
+     * totalBytes, else `SEGMENT_INCOMPLETE`). LinkExpired / Paused /
+     * Cancelled outcomes keep their 2.1 handling: no fail-fast
+     * sibling cancellation (the supervisor awaits all live workers
+     * before failing, FR-024) and no steal is attempted after a
+     * terminal outcome. B19 (CP-ENG-5, P2-ENG-5): Terminal /
+     * FileChanged are the exception — the first such outcome records
+     * first-wins and then stops the siblings at once (checkpoint,
+     * cancel calls, cancel jobs), so a 404 on segment 0 does not
+     * wait out a 500 MB sibling transfer; the woken siblings report
+     * [SegmentOutcome.Aborted] and the supervisor still awaits
+     * every live worker before returning the failure, with the
+     * return-when precedence unchanged.
      *
      * Progress accounting (research Decision 8): when an outcome is
      * processed, the finishing handle's final `downloadedBytes` is added
@@ -4743,6 +5197,13 @@ class EngineImpl(
         var episodeExhaustedReason: String? = null
         var pausedReason: String? = null
         var cancelled = false
+        // B13 (CP-ENG-4, P1-ENG-7): a second segment in this run
+        // also got 200 — the host probes range-capable but answers
+        // 200 to segment GETs. Set by the FallbackSingleStream
+        // outcome arm below; stops steals and relaunches (like the
+        // other ending outcomes) and selects the
+        // ParallelOutcome.FallbackSingleStream return below.
+        var fallbackSingleStream = false
         // Phase 2.11 (T063/T067): the network-wait reason, once any
         // segment parks for the network. Stops steals and relaunches
         // (like the other ending outcomes) and selects the
@@ -4823,6 +5284,28 @@ class EngineImpl(
                             else if (handle.pauseRequested) SegmentOutcome.Paused()
                             else if (handle.networkWaitRequested) {
                                 SegmentOutcome.NetworkWait(handle.networkWaitReason)
+                            } else if (handle.terminalStopRequested) {
+                                // B19 (CP-ENG-5, P2-ENG-5): the supervisor
+                                // woke this worker to stop the run (a
+                                // sibling failed terminally) and the cancel
+                                // landed where no flag check could return
+                                // Aborted (e.g. a suspend Room write in the
+                                // IOException catch's checkpoint) — report
+                                // the stop the flags ask for, never rethrow.
+                                SegmentOutcome.Aborted
+                            } else if (handleToUse.clippedEndExclusive != null) {
+                                // B19 (CP-ENG-5, P2-ENG-6): the supervisor
+                                // clipped this segment for a thief and
+                                // cancelled its backoff job, and the cancel
+                                // landed after the delay returned (the
+                                // delay catch never ran) — the exception
+                                // escaped runSegment, so this is the
+                                // backstop that still delivers Split from
+                                // the clip instead of losing the outcome
+                                // and hanging the supervisor. Cancel /
+                                // pause / network / terminal-stop above
+                                // still win over the clip.
+                                SegmentOutcome.Split
                             } else throw e
                         }
                         // Phase 2.11 (T063): the outcome delivery is
@@ -4855,6 +5338,12 @@ class EngineImpl(
                 fun trySteal() {
                     if (!resplittingEnabled) return
                     if (terminalReason != null) return
+                    // B13 (CP-ENG-4, P1-ENG-7): the fan-out is falling
+                    // back to single-stream — no new worker starts
+                    // into the fallback, and no segment is ever
+                    // clipped for a thief (the single-stream transfer
+                    // writes the whole tail contiguously).
+                    if (fallbackSingleStream) return
                     // Phase 2.4 (T021): the per-run host-limit cap — never
                     // more live workers than the observed host limit.
                     // Phase 2.12 (T083): the ladder's run-local reduction
@@ -4882,10 +5371,20 @@ class EngineImpl(
                             // Already clipped: its Split is already in
                             // flight — never clip the same segment twice.
                             if (segHandle.clippedEndExclusive != null) return@mapNotNull null
-                            // Phase 2.4 (T014/FR-018): a segment parked in
-                            // retry backoff is never a steal candidate —
-                            // only segments with a live RUNNING worker are.
-                            if (segHandle.inBackoff) return@mapNotNull null
+                            // B19 (CP-ENG-5, P2-ENG-6): a segment parked
+                            // in retry backoff IS a steal candidate now —
+                            // the old T014/FR-018 rule ("only segments
+                            // with a live RUNNING worker are") let a
+                            // parked segment hold its whole remainder
+                            // while finished siblings idled, the exact
+                            // situation stealing exists to fix. The clip
+                            // is applied when the backoff ends (the delay
+                            // catch / post-delay checks return Split from
+                            // the clip it holds) or the backoff is
+                            // cancelled with the clip recorded (see the
+                            // job cancel below) — either way the
+                            // returning worker stops at the clip and never
+                            // overwrites the thief's bytes.
                             val endExclusive = seg.endByte?.plus(1) ?: return@mapNotNull null
                             val length = endExclusive - seg.startByte
                             val live = segHandle.downloadedBytes.coerceIn(0, length)
@@ -4903,6 +5402,18 @@ class EngineImpl(
                     val victimHandle = segmentHandles[SegmentKey(id, victim.segmentIndex)]
                         ?: return
                     victimHandle.clippedEndExclusive = splitPoint
+                    // B19 (CP-ENG-5, P2-ENG-6): a victim parked in retry
+                    // backoff is cancelled at once instead of waiting out
+                    // the delay — its delay catch returns Split from the
+                    // clip it already holds, so the split is recorded and
+                    // the thief launched promptly. A streaming victim
+                    // needs no cancel: its read loop stops at the clip on
+                    // its own. (The cancel is flag-less — the first in
+                    // the tree — so launchWorker's catch has a clip
+                    // backstop: a cancel landing after the delay returned
+                    // still delivers Split instead of escaping with no
+                    // outcome and hanging the supervisor.)
+                    if (victimHandle.inBackoff) victimHandle.job?.cancel()
                 }
 
                 /**
@@ -4945,7 +5456,17 @@ class EngineImpl(
                     // stands and resume continues the original segment
                     // from its durable offset (FR-011); no thief is ever
                     // launched into a park.
-                    if (handle.pauseRequested || handle.cancelRequested || handle.networkWaitRequested) return
+                    // B13 (CP-ENG-4, P1-ENG-7): same for a
+                    // range-ignored fallback — the split is abandoned
+                    // and no thief is launched into the fallback; the
+                    // single-stream skip overwrites every range anyway.
+                    // B19 (CP-ENG-5, P2-ENG-5): same for a terminal
+                    // stop — a Split arriving after a sibling failed
+                    // terminally must not record a split or launch a
+                    // thief into a failing run; the victim's checkpoint
+                    // at the clip stands and the run fails with the
+                    // recorded reason.
+                    if (handle.pauseRequested || handle.cancelRequested || handle.networkWaitRequested || handle.terminalStopRequested || fallbackSingleStream) return
                     val splitPoint = result.handle.clippedEndExclusive ?: return
                     val victimRow = table.firstOrNull {
                         it.segmentIndex == result.segment.segmentIndex
@@ -5006,7 +5527,7 @@ class EngineImpl(
                         // request instead of failing the download at once.
                         if (terminalReason != null || pausedReason != null || cancelled ||
                             fileChangedProbe != null || linkExpired || episodeExhaustedReason != null ||
-                            networkWaitReason != null
+                            networkWaitReason != null || fallbackSingleStream
                         ) break
                         // No worker running: a PENDING/RUNNING segment
                         // with no worker would strand its range — relaunch
@@ -5053,10 +5574,57 @@ class EngineImpl(
                             handleSplit(result)
                             trySteal()
                         }
-                        is SegmentOutcome.Terminal ->
-                            if (terminalReason == null) terminalReason = outcome.reason
-                        is SegmentOutcome.FileChanged ->
-                            if (fileChangedProbe == null) fileChangedProbe = outcome.probe
+                        // B13 (CP-ENG-4, P1-ENG-7): a second 200 in
+                        // this run — record the fallback once (first
+                        // wins, like the other ending outcomes) and
+                        // stop launching. Live workers are NOT
+                        // cancelled: the first slice must finish its
+                        // GET, and sibling 206 transfers complete and
+                        // their bytes stay durable. The loop breaks
+                        // once they settle (see the liveWorkers == 0
+                        // guard above), then the return-when below
+                        // yields FallbackSingleStream.
+                        SegmentOutcome.FallbackSingleStream -> {
+                            if (!fallbackSingleStream) {
+                                fallbackSingleStream = true
+                                handle.rangeIgnoredFallback = true
+                            }
+                        }
+                        is SegmentOutcome.Terminal -> {
+                            if (terminalReason == null) {
+                                terminalReason = outcome.reason
+                                // B19 (CP-ENG-5, P2-ENG-5): fail fast —
+                                // stop the siblings at once instead of
+                                // awaiting the slowest transfer. Checkpoint
+                                // first (the woken workers checkpoint on
+                                // their stop path, like the NetworkWait
+                                // arm below), then cancel the calls and
+                                // the jobs; the woken siblings report
+                                // Aborted and the supervisor still awaits
+                                // every live worker before returning the
+                                // failure. First terminal outcome only —
+                                // later ones are already recorded.
+                                handle.terminalStopRequested = true
+                                cancelSegmentCalls(id)
+                                for ((key, segHandle) in segmentHandles) {
+                                    if (key.downloadId == id) segHandle.job?.cancel()
+                                }
+                            }
+                        }
+                        is SegmentOutcome.FileChanged -> {
+                            if (fileChangedProbe == null) {
+                                fileChangedProbe = outcome.probe
+                                // B19 (CP-ENG-5, P2-ENG-5): same fail-fast
+                                // as Terminal above — a changed file
+                                // restarts the whole download, so the
+                                // siblings' remaining transfer is wasted.
+                                handle.terminalStopRequested = true
+                                cancelSegmentCalls(id)
+                                for ((key, segHandle) in segmentHandles) {
+                                    if (key.downloadId == id) segHandle.job?.cancel()
+                                }
+                            }
+                        }
                         SegmentOutcome.LinkExpired -> linkExpired = true
                         is SegmentOutcome.EpisodeExhausted ->
                             if (episodeExhaustedReason == null) episodeExhaustedReason = outcome.reason
@@ -5150,6 +5718,15 @@ class EngineImpl(
                                 }
                             }
                         }
+                        // B19 (CP-ENG-5, P2-ENG-5): a sibling stopped by
+                        // the terminal-stop — neutral, nothing to record,
+                        // nothing to relaunch. The first terminal reason
+                        // / probe already decides the run; the supervisor
+                        // keeps receiving until every live worker has
+                        // settled, then the return-when below yields the
+                        // recorded failure.
+                        SegmentOutcome.Aborted -> {
+                        }
                     }
                 }
             }
@@ -5166,6 +5743,13 @@ class EngineImpl(
                 fileChangedProbe != null -> ParallelOutcome.FileChanged(fileChangedProbe)
                 linkExpired -> ParallelOutcome.LinkExpired
                 episodeExhaustedReason != null -> ParallelOutcome.EpisodeExhausted(episodeExhaustedReason)
+                // B13 (CP-ENG-4, P1-ENG-7): after the failure
+                // outcomes (a cancelled / paused / terminal /
+                // file-changed / expired / exhausted run never falls
+                // back) but BEFORE the else completion gate — PENDING
+                // segments never launched would otherwise make it
+                // Failed("SEGMENT_INCOMPLETE").
+                fallbackSingleStream -> ParallelOutcome.FallbackSingleStream
                 else -> {
                     // All workers Done: verify the Room state (all DONE +
                     // total == totalBytes) before completing (FR-019).
@@ -5226,6 +5810,15 @@ class EngineImpl(
             if (supervisorHandle.networkWaitRequested) {
                 return SegmentOutcome.NetworkWait(supervisorHandle.networkWaitReason)
             }
+            // B19 (CP-ENG-5, P2-ENG-5): a sibling failed terminally
+            // (or the file changed) — stop neutrally, never start a
+            // new attempt into a failing run.
+            if (supervisorHandle.terminalStopRequested) return SegmentOutcome.Aborted
+            // B19 (CP-ENG-5, P2-ENG-6): the supervisor clipped this
+            // segment for a thief while it was between attempts (its
+            // backoff elapsed, or the stall ladder looped) — report
+            // Split so the split is recorded from the clip it holds.
+            if (segHandle.clippedEndExclusive != null) return SegmentOutcome.Split
             val current = repository.getSegments(id)
                 .firstOrNull { it.segmentIndex == segment.segmentIndex }
                 ?: return SegmentOutcome.Terminal("SEGMENT_MISSING")
@@ -5233,6 +5826,14 @@ class EngineImpl(
             when (val outcome = segmentAttempt(current, segHandle, supervisorHandle, writer, progress, row, doneBytes, checkpointCoordinator)) {
                 is SegmentAttemptOutcome.Done -> return SegmentOutcome.Done
                 is SegmentAttemptOutcome.Split -> return SegmentOutcome.Split
+                // B19 (CP-ENG-5, P2-ENG-5): the attempt stopped on the
+                // terminal-stop — straight to the supervisor with no
+                // retry loop, exactly like Split.
+                is SegmentAttemptOutcome.Aborted -> return SegmentOutcome.Aborted
+                // B13 (CP-ENG-4, P1-ENG-7): a second 200 in this run —
+                // the slice fetch is already claimed. Straight to the
+                // supervisor with no retry loop, exactly like Split.
+                is SegmentAttemptOutcome.FallbackSingleStream -> return SegmentOutcome.FallbackSingleStream
                 is SegmentAttemptOutcome.Paused -> return SegmentOutcome.Paused(outcome.reason)
                 is SegmentAttemptOutcome.Cancelled -> return SegmentOutcome.Cancelled
                 // Phase 2.11 (T063/T067): the attempt parked for the
@@ -5340,6 +5941,17 @@ class EngineImpl(
                         if (supervisorHandle.networkWaitRequested) {
                             return SegmentOutcome.NetworkWait(supervisorHandle.networkWaitReason)
                         }
+                        // B19 (CP-ENG-5, P2-ENG-5): the supervisor woke
+                        // this segment from its backoff to stop the run
+                        // (a sibling failed terminally) — stop neutrally,
+                        // never rethrow into the supervisor.
+                        if (supervisorHandle.terminalStopRequested) return SegmentOutcome.Aborted
+                        // B19 (CP-ENG-5, P2-ENG-6): the supervisor
+                        // clipped this segment for a thief and cancelled
+                        // its job to end the backoff at once — report
+                        // Split from the clip it already holds, so the
+                        // split is recorded and the thief launched.
+                        if (segHandle.clippedEndExclusive != null) return SegmentOutcome.Split
                         throw e
                     }
                     segHandle.inBackoff = false
@@ -5350,6 +5962,15 @@ class EngineImpl(
                     if (supervisorHandle.networkWaitRequested) {
                         return SegmentOutcome.NetworkWait(supervisorHandle.networkWaitReason)
                     }
+                    // B19 (CP-ENG-5, P2-ENG-5): the terminal-stop landed
+                    // while this segment was in backoff and the backoff
+                    // elapsed before the job cancel — stop neutrally
+                    // instead of opening a new attempt into a failing run.
+                    if (supervisorHandle.terminalStopRequested) return SegmentOutcome.Aborted
+                    // B19 (CP-ENG-5, P2-ENG-6): the clip landed while
+                    // this segment was in backoff and the backoff elapsed
+                    // before the job cancel — report Split from the clip.
+                    if (segHandle.clippedEndExclusive != null) return SegmentOutcome.Split
                 }
             }
         }
@@ -5454,17 +6075,23 @@ class EngineImpl(
                 // the end is the stored inclusive endByte, else the
                 // file's last byte, else open-ended.
                 val rangeEnd = segment.endByte ?: attemptRow.totalBytes?.minus(1)
-                transportFor(attemptRow, attemptRow.finalUrl ?: attemptRow.url).openRange(
-                    attemptRow.finalUrl ?: attemptRow.url,
-                    TransportRange(offset, rangeEnd),
-                    credentialFor(attemptRow),
-                    TransportValidators(attemptRow.etag, attemptRow.lastModified),
-                    headersFor(attemptRow),
-                    // Sim run 5 (S01/S02/S03): register the attempt
-                    // before the blocking open, so pause() and the
-                    // watchdog above can interrupt a header stall.
-                    onAttemptStarted = { segHandle.pendingCall.set(it) },
-                )
+                // B4 (CP-403, P1-ENG-6): the transfer-time strip retry
+                // — a 403 on the poison Referer is re-opened once
+                // without it (the probe rule); the 403 branch below
+                // still classifies a retry that 403s again.
+                openWithRefererStripRetry(attemptRow, headersFor(attemptRow)) { sentHeaders ->
+                    transportFor(attemptRow, attemptRow.finalUrl ?: attemptRow.url).openRange(
+                        attemptRow.finalUrl ?: attemptRow.url,
+                        TransportRange(offset, rangeEnd),
+                        credentialFor(attemptRow),
+                        TransportValidators(attemptRow.etag, attemptRow.lastModified),
+                        sentHeaders,
+                        // Sim run 5 (S01/S02/S03): register the attempt
+                        // before the blocking open, so pause() and the
+                        // watchdog above can interrupt a header stall.
+                        onAttemptStarted = { segHandle.pendingCall.set(it) },
+                    )
+                }
             } catch (e: RestUnsupportedException) {
                 // Phase 2.9 (FR-903): the server does not support REST
                 // — fall back to single-stream for this segment (never
@@ -5589,7 +6216,21 @@ class EngineImpl(
                     }
                     status == 206 -> {
                         val start = parseRangeStart(conn.header("Content-Range"))
-                        if (start != null && start != offset) {
+                        // B13 (CP-ENG-4, P1-ENG-9): a missing
+                        // Content-Range on a resumed 206 is an offset
+                        // mismatch, exactly like a present-but-wrong
+                        // start (RFC 9110 §14: a 206 MUST include
+                        // Content-Range; a missing header is a
+                        // malformed response). The old non-null-only
+                        // check let a body served from byte 0 land at
+                        // the requested offset, length-correct — the
+                        // downstream length check cannot catch it
+                        // (a byte-0 body has the same length as the
+                        // requested range). Fresh requests (offset
+                        // == 0) are unchanged: Content-Range is
+                        // irrelevant there, the body starts at 0 by
+                        // definition.
+                        if (offset > 0 && (start == null || start != offset)) {
                             return SegmentAttemptOutcome.RestartSegment("OFFSET_MISMATCH")
                         }
                     }
@@ -5721,6 +6362,15 @@ class EngineImpl(
                 checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
                 return SegmentAttemptOutcome.NetworkWait(supervisorHandle.networkWaitReason)
             }
+            // B19 (CP-ENG-5, P2-ENG-5): a sibling failed terminally
+            // (or the file changed) — checkpoint first, exactly like
+            // the pause/network paths above, then stop neutrally.
+            // A failed checkpoint leaves the durable offset at the
+            // last good commit; the stop proceeds regardless.
+            if (supervisorHandle.terminalStopRequested) {
+                checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
+                return SegmentAttemptOutcome.Aborted
+            }
             // Phase 2.2 clip (contract §2.1, research Decision 3): the
             // effective end is min(segEnd, clip). The write is clipped in
             // the same iteration the bound is computed, so no byte is ever
@@ -5783,6 +6433,14 @@ class EngineImpl(
                     // park proceeds regardless, never a pause.
                     checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
                     return SegmentAttemptOutcome.NetworkWait(supervisorHandle.networkWaitReason)
+                }
+                // B19 (CP-ENG-5, P2-ENG-5): the throttle wait / read
+                // ended on the terminal-stop (the supervisor cancelled
+                // this segment's job) — checkpoint first, exactly like
+                // the pause path, then stop neutrally.
+                if (supervisorHandle.terminalStopRequested) {
+                    checkpointCoordinator.checkpoint(segment.id, downloaded, nowMs(), flushNow = true)
+                    return SegmentAttemptOutcome.Aborted
                 }
                 throw e
             } catch (e: IOException) {
@@ -5936,6 +6594,32 @@ class EngineImpl(
         // `.part` file) — threaded to the slice fetch.
         checkpointCoordinator: CheckpointCoordinator,
     ): SegmentAttemptOutcome {
+        // B19 (CP-ENG-5, P2-ENG-5): a sibling failed terminally (or
+        // the file changed) while this attempt was opening — stop
+        // neutrally BEFORE the slice-fetch claim below, so the stop
+        // consumes nothing (no re-probe, no slice fetch) and the claim
+        // stays free for a later run.
+        if (supervisorHandle.terminalStopRequested) return SegmentAttemptOutcome.Aborted
+        // B13 (CP-ENG-4, P1-ENG-7): the slice-fetch claim — the
+        // FIRST segment in this run whose ranged GET answered 200
+        // owns the one whole-file slice below. A second 200 finds
+        // the claim taken and falls back the whole download to
+        // single-stream resume-by-skip instead of slicing again:
+        // each segment slicing independently transfers ~N× the file
+        // size (plus one re-probe per segment), while the fallback
+        // transfers ~2× (one slice + one skip GET). The check runs
+        // BEFORE resetSegment, so this segment keeps its durable
+        // bytes for the skip — the single-stream transfer overwrites
+        // its range with the same bytes. The supervisor stops
+        // launching new workers once the fallback is recorded, and
+        // awaits the live ones (FR-024) before returning it.
+        if (!supervisorHandle.sliceFetchClaimed.compareAndSet(false, true)) {
+            healLog.logDiagnostic(
+                "NeoDM/transfer",
+                "Range-ignored fallback id=${row.id} segment=${segment.segmentIndex} action=FALLBACK_SINGLE_STREAM",
+            )
+            return SegmentAttemptOutcome.FallbackSingleStream
+        }
         resetSegment(segment, checkpointCoordinator)
         segHandle.downloadedBytes = 0
         val probe = try {
@@ -6153,6 +6837,12 @@ class EngineImpl(
         if (supervisorHandle.networkWaitRequested) {
             return SegmentAttemptOutcome.NetworkWait(supervisorHandle.networkWaitReason)
         }
+        // B19 (CP-ENG-5, P2-ENG-5): a sibling failed terminally (or
+        // the file changed) while this attempt was failing — the
+        // failure is already recorded, so this attempt stops neutrally
+        // instead of consuming a retry or reporting a second failure.
+        // Cancel/pause/network above still win, as everywhere else.
+        if (supervisorHandle.terminalStopRequested) return SegmentAttemptOutcome.Aborted
         if (isOutOfSpace(e)) return SegmentAttemptOutcome.Paused("OUT_OF_SPACE")
         // Never-retry transport failures (e.g. TLS errors — FR-024) fail at
         // once instead of burning all 5 attempts; classifyException is the
@@ -6460,8 +7150,10 @@ class EngineImpl(
      * it when free space covers the remaining bytes + max(64 MiB, 10%
      * of remaining) — and the startup preflight agrees (a resume that
      * would fail the preflight stays paused instead of flipping to
-     * FAILED). A row that still lacks space stays paused with the same
-     * reason. Checked on engine start (from [ready]) and on this
+     * FAILED). Playlist rows use their run-time floor as the margin
+     * (B7 — the same floor the downloader applies at run start). A row
+     * that still lacks space stays paused with the same reason.
+     * Checked on engine start (from [ready]) and on this
      * explicit call from app start; never a background poll.
      */
     override suspend fun resumeIfSpaceAvailable() {
@@ -6474,13 +7166,28 @@ class EngineImpl(
         if (!databaseHealthy) return
         for (row in repository.getByStatus(DownloadStatus.PAUSED)) {
             if (row.errorReason != "OUT_OF_SPACE") continue
-            val remaining = row.totalBytes?.let { (it - row.downloadedBytes).coerceAtLeast(0L) }
-            val margin = if (remaining != null) {
-                maxOf(DISK_FULL_RESUME_MARGIN_MIN_BYTES, remaining / 10)
+            // B7 (CP-ENG-6): the margin is the space the resume is
+            // about to be gated on. RANGE rows keep the remaining +
+            // margin rule and the 2× startup preflight below (a
+            // resume the preflight would refuse stays paused).
+            // Playlist rows have no totalBytes, so the old flat
+            // 64 MiB margin would have resumed them into the
+            // run-time floor check and paused them again at once
+            // (free ≥ 64 MiB but < 512 MiB floor). Their margin IS
+            // the run-time floor — the same function the downloader
+            // applies — so an auto-resumed playlist always passes
+            // the floor it is about to meet.
+            val needed = if (row.transferKind == TransferKind.PLAYLIST) {
+                playlistRunTimeFloorBytes(row.id)
             } else {
-                DISK_FULL_RESUME_MARGIN_MIN_BYTES
+                val remaining = row.totalBytes?.let { (it - row.downloadedBytes).coerceAtLeast(0L) }
+                val margin = if (remaining != null) {
+                    maxOf(DISK_FULL_RESUME_MARGIN_MIN_BYTES, remaining / 10)
+                } else {
+                    DISK_FULL_RESUME_MARGIN_MIN_BYTES
+                }
+                (remaining ?: 0L) + margin
             }
-            val needed = (remaining ?: 0L) + margin
             if (spacePreflight.availableBytes(partDir) < needed) continue
             // The startup preflight is the second gate: resuming into a
             // download the preflight would refuse flips the row to
@@ -6494,6 +7201,21 @@ class EngineImpl(
             healLog.log("core-engine", "DISK_FULL", "AUTO_RESUME", "RECOVERED")
             resume(row.id)
         }
+    }
+
+    /**
+     * B7 (CP-ENG-6): the run-time preflight floor for one playlist
+     * row — the same function the downloader applies at run start,
+     * so the auto-resume margin and the floor can never disagree.
+     * Falls back to the flat 512 MiB floor when the segment table
+     * is unavailable (no DAO wired, or the read fails).
+     */
+    private suspend fun playlistRunTimeFloorBytes(downloadId: Long): Long {
+        val dao = playlistSegmentDao ?: database?.playlistSegmentDao()
+            ?: return PlaylistDownloader.PREFLIGHT_FLOOR_BYTES
+        val segments = runCatching { dao.getSegments(downloadId) }.getOrNull()
+            ?: return PlaylistDownloader.PREFLIGHT_FLOOR_BYTES
+        return PlaylistDownloader.runTimeFloorBytes(segments)
     }
 
     /**
@@ -8113,28 +8835,36 @@ class EngineImpl(
                 // does not run on the segment pool).
                 withContext(ioDispatcher) {
                     headers = headersFor(row)
-                    val transport = transportFor(row, row.finalUrl ?: row.url)
-                    if (range != null) {
-                        transport.openRange(
-                            row.finalUrl ?: row.url,
-                            range,
-                            credentialFor(row),
-                            TransportValidators(row.etag, row.lastModified),
-                            headers,
-                            // Sim run 5 (S01/S02/S03): register the
-                            // attempt before the blocking open (see
-                            // segmentAttempt) — a STREAM worker stalls
-                            // in the same header wait, and pause()
-                            // only cancelled handle.currentCall before.
-                            onAttemptStarted = { handle.pendingCall.set(it) },
-                        )
-                    } else {
-                        transport.openStream(
-                            row.finalUrl ?: row.url,
-                            credentialFor(row),
-                            headers,
-                            onAttemptStarted = { handle.pendingCall.set(it) },
-                        )
+                    // B4 (CP-403, P1-ENG-6): the transfer-time strip
+                    // retry — a 403 on the poison Referer is re-opened
+                    // once without it (the probe rule); the 403 branch
+                    // below still returns LinkExpired for a retry that
+                    // 403s again, so a genuinely expired link still
+                    // reaches the refresh flow.
+                    openWithRefererStripRetry(row, headers) { sentHeaders ->
+                        val transport = transportFor(row, row.finalUrl ?: row.url)
+                        if (range != null) {
+                            transport.openRange(
+                                row.finalUrl ?: row.url,
+                                range,
+                                credentialFor(row),
+                                TransportValidators(row.etag, row.lastModified),
+                                sentHeaders,
+                                // Sim run 5 (S01/S02/S03): register the
+                                // attempt before the blocking open (see
+                                // segmentAttempt) — a STREAM worker stalls
+                                // in the same header wait, and pause()
+                                // only cancelled handle.currentCall before.
+                                onAttemptStarted = { handle.pendingCall.set(it) },
+                            )
+                        } else {
+                            transport.openStream(
+                                row.finalUrl ?: row.url,
+                                credentialFor(row),
+                                sentHeaders,
+                                onAttemptStarted = { handle.pendingCall.set(it) },
+                            )
+                        }
                     }
                 }
             } catch (e: RestUnsupportedException) {
@@ -8284,7 +9014,16 @@ class EngineImpl(
                     }
                     status == 206 && offset > 0 -> {
                         val start = parseRangeStart(conn.header("Content-Range"))
-                        if (start != null && start != offset) {
+                        // B13 (CP-ENG-4, P1-ENG-9): the segmentAttempt
+                        // twin — a missing Content-Range on a resumed
+                        // 206 is an offset mismatch, exactly like a
+                        // present-but-wrong start (RFC 9110 §14). A
+                        // body served from byte 0 has the same length
+                        // as the requested range, so the EOF length
+                        // check below cannot catch the splice; the
+                        // publish hash catches it only when an
+                        // expectedHash is set, which most rows lack.
+                        if (start == null || start != offset) {
                             // CI-fix-38 (A5): the offset mismatch, with
                             // the start the server actually served.
                             healLog.logDiagnostic(
@@ -8298,6 +9037,16 @@ class EngineImpl(
                 // Phase 2.5 (T018, contracts §1.2): the response source is
                 // wrapped once per attempt — the probe never reaches this
                 // function.
+                // B13 (CP-ENG-4, P2-ENG-1): the transfer's own
+                // Content-Length, captured before the read loop so the
+                // EOF check below can honour a length that arrives
+                // late — the probe saw none (chunked / unknown length),
+                // so row.totalBytes is null and the known-total check
+                // cannot see it. Null when the response carries none.
+                // (Accept-Encoding: identity is forced by the
+                // transport, so a Content-Length here is a true byte
+                // count, never a gzipped length.)
+                val lateContentLength = conn.header("Content-Length")?.toLongOrNull()
                 val source = throttledSource(conn.body.source(), row.id, handle, null)
                 while (true) {
                     if (handle.cancelRequested) return AttemptOutcome.Cancelled
@@ -8523,6 +9272,29 @@ class EngineImpl(
                 if (row.totalBytes != null && downloaded != row.totalBytes) {
                     checkpointFailureAttempt(checkpointCoordinator, segmentId, downloaded, nowMs(), flushNow = true)?.let { return it }
                     return AttemptOutcome.Retryable("TRUNCATED_BODY", null, null)
+                }
+                // B13 (CP-ENG-4, P2-ENG-1): unknown total — honour
+                // the Content-Length that arrived late on the transfer
+                // itself. A chunked host that closes after half the
+                // declared bytes with a clean EOF must not complete
+                // as success: the declared length contradicts the
+                // EOF, so retry like the known-total short read
+                // above (bounded by the episode cap, then queue end).
+                // When no length is declared anywhere there is no
+                // signal to contradict the EOF, and completion
+                // stands — no hash is invented that the server never
+                // sent. For a 206 the length is the remaining range,
+                // so the expected final is offset + length.
+                if (row.totalBytes == null && lateContentLength != null) {
+                    val expected = if (status == 206) offset + lateContentLength else lateContentLength
+                    if (downloaded != expected) {
+                        checkpointFailureAttempt(checkpointCoordinator, segmentId, downloaded, nowMs(), flushNow = true)?.let { return it }
+                        healLog.logDiagnostic(
+                            "NeoDM/transfer",
+                            "Late Content-Length short read id=$id downloaded=$downloaded expected=$expected",
+                        )
+                        return AttemptOutcome.Retryable("TRUNCATED_BODY", null, null)
+                    }
                 }
                 // Final fsync + atomic completion before verify+publish
                 // (FR-006): the segment row, where one exists, is DONE
@@ -8889,10 +9661,13 @@ class EngineImpl(
         data class Retryable(val reason: String) : AudioLegOutcome
     }
 
-    /** The pair-remux step for A/V splits (same preflight as the playlist remux). */
-    private val directRemuxStep: RemuxStep by lazy {
-        RemuxStep { dir -> spacePreflight.availableBytes(dir) }
-    }
+    // B16 (CP-ENG-3, P2-ENG-3): the pair-remux step is constructed
+    // per publishStep run (see the remux block there), not shared —
+    // its pause/cancel hooks and its mutable progress hook are
+    // bound to that run's handle and row. A shared lazy step would
+    // carry stale hooks across concurrent workers (and its mutable
+    // onProgress would race). The old `directRemuxStep` lazy val
+    // was removed for that reason.
 
     /**
      * Spec 025 G2 (§26): downloads the audio leg of an A/V-split row
@@ -8932,14 +9707,46 @@ class EngineImpl(
         // length is NOT a failure.
         val total = probe.totalBytes
         var offset = row.avAudioFinished
+        // B13 (CP-ENG-4, P2-ENG-8): the leg's own validators — a host
+        // that swaps the audio content at the same length between
+        // runs splices silently on length + ranges alone. A validator
+        // mismatch (or a vanished validator) restarts the leg from 0,
+        // exactly like the video leg's FILE_CHANGED /
+        // RESUME_UNSAFE_NO_VALIDATOR restarts. The row's video-leg
+        // ETag / Last-Modified are never consulted here.
+        val audioChanged = audioValidatorsChanged(row, probe)
         // The durable offset is trusted only when the probe proves the
         // file is the same (a matching length + proven ranges). A
         // missing length cannot validate the resume (the FTP SC-9.1
         // rule), so the leg restarts from 0.
         if (total == null || (knownAudioLength != null && knownAudioLength != total) ||
-            !probe.rangeSupported
+            !probe.rangeSupported || audioChanged
         ) {
             offset = 0
+        }
+        // Adopt the probe's audio validators when the row has none
+        // stored (first run), or when the leg restarts on a change —
+        // the next resume compares against THIS file, never the video
+        // leg's validators and never a stale audio file. (The probe
+        // is of the audio URI, so its validators are the audio host's;
+        // a 206 probe carries no content hash by the probe's own
+        // 200-only rule, so adoption usually stores ETag /
+        // Last-Modified only — the same shape as the video leg's
+        // probe adoption.)
+        if (audioChanged || !hasValidators(
+                row.avAudioEtag, row.avAudioEtagWeak, row.avAudioLastModified, row.avAudioContentHash,
+            )
+        ) {
+            val fresh = repository.get(id) ?: row
+            repository.update(
+                fresh.copy(
+                    avAudioEtag = probe.etag,
+                    avAudioEtagWeak = probe.etagWeak,
+                    avAudioLastModified = probe.lastModified,
+                    avAudioContentHash = probe.contentHash,
+                    updatedAt = nowMs(),
+                ),
+            )
         }
         // The space preflight needs a known remainder — in stream mode
         // there is none, so it is skipped (the video path does the same
@@ -8993,6 +9800,15 @@ class EngineImpl(
                     raf.seek(offset)
                     var lastCheckpointMs = nowMs()
                     var lastCheckpointBytes = downloaded
+                    // B16 (CP-ENG-3, P1-ENG-5): the progress tick —
+                    // the leg's own checkpoints (1 MiB / 1 s, below)
+                    // persist the audio position, but the UI heard
+                    // nothing for the leg's whole duration. The tick
+                    // rides the normal interval; `progressBytes`
+                    // starts at the resume offset, so a resumed leg's
+                    // rate counts only new bytes.
+                    var progressAtMs = nowMs()
+                    var progressBytes = downloaded
                     // Stream mode (total == null) reads to EOF; the
                     // bounded mode stops at the known length.
                     while (total == null || downloaded < total) {
@@ -9041,6 +9857,30 @@ class EngineImpl(
                             checkpointAudioLeg(id, downloaded, total, probe.rangeSupported)
                             lastCheckpointMs = nowMs()
                             lastCheckpointBytes = downloaded
+                        }
+                        // B16 (CP-ENG-3, P1-ENG-5): the audio leg's
+                        // Progress — `downloadedBytes` is the row's
+                        // completed VIDEO bytes (frozen for the leg's
+                        // whole duration, never regresses); the live
+                        // rate is the audio throughput. The audio
+                        // position itself is visible in the row's
+                        // `avAudioFinished` checkpoints (persisted
+                        // above); no new per-part audio semantics.
+                        val progressNow = nowMs()
+                        if (progressNow - progressAtMs >= deviceProfile.progressTickIntervalMs) {
+                            val elapsed = (progressNow - progressAtMs).coerceAtLeast(1)
+                            val audioRate = (downloaded - progressBytes) * 1_000 / elapsed
+                            emit(
+                                id,
+                                DownloadEvent.Progress(
+                                    downloadedBytes = row.downloadedBytes,
+                                    totalBytes = row.totalBytes,
+                                    bytesPerSecond = audioRate,
+                                    perPartPercents = singleStreamPercents(row.downloadedBytes, row.totalBytes),
+                                ),
+                            )
+                            progressBytes = downloaded
+                            progressAtMs = progressNow
                         }
                     }
                     raf.channel.force(false)
@@ -9226,7 +10066,42 @@ class EngineImpl(
             current.avAudioLength.let { it != null && current.avAudioFinished >= it }
         ) {
             val audioFile = File(ResumeStore.audioLegPath(current.partPath))
-            when (val muxed = directRemuxStep.remuxPair(partFile, audioFile)) {
+            // B16 (CP-ENG-3, P2-ENG-3): the remux step is constructed
+            // per run, not shared — its pause/cancel hooks and its
+            // progress hook are bound to THIS run's handle and row.
+            // A shared lazy step would carry stale hooks across
+            // concurrent workers (and its mutable onProgress would
+            // race). The progress hook tick-emits the remux copy
+            // rate on the normal interval; `downloadedBytes` stays
+            // the completed video bytes, so the bar never regresses.
+            val remuxStep = RemuxStep(
+                availableBytes = { dir -> spacePreflight.availableBytes(dir) },
+                isPaused = { handle.pauseRequested },
+                isCancelled = { handle.cancelRequested },
+            )
+            val remuxRow = current
+            val remuxStartMs = nowMs()
+            var remuxProgressAtMs = remuxStartMs
+            var remuxProgressBytes = 0L
+            remuxStep.onProgress = { copied ->
+                val now = nowMs()
+                if (now - remuxProgressAtMs >= deviceProfile.progressTickIntervalMs) {
+                    val elapsed = (now - remuxProgressAtMs).coerceAtLeast(1)
+                    val bps = (copied - remuxProgressBytes) * 1_000 / elapsed
+                    emitProgressNow(
+                        remuxRow.id,
+                        DownloadEvent.Progress(
+                            downloadedBytes = remuxRow.downloadedBytes,
+                            totalBytes = remuxRow.totalBytes,
+                            bytesPerSecond = bps,
+                            perPartPercents = singleStreamPercents(remuxRow.downloadedBytes, remuxRow.totalBytes),
+                        ),
+                    )
+                    remuxProgressBytes = copied
+                    remuxProgressAtMs = now
+                }
+            }
+            when (val muxed = remuxStep.remuxPair(partFile, audioFile)) {
                 RemuxResult.Remuxed -> {
                     runCatching { audioFile.delete() }
                     current = repository.get(current.id) ?: return
@@ -9246,6 +10121,12 @@ class EngineImpl(
                     pauseWithReason(current.id, "OUT_OF_SPACE", handle)
                     return finalizePause(current, handle)
                 }
+                // B16 (CP-ENG-3, P2-ENG-3): a pause/cancel mid-remux
+                // is an interruption, not a failure — the temp is
+                // deleted, the `.part` is untouched, and a resume
+                // re-runs the remux idempotently.
+                RemuxResult.Paused -> return finalizePause(current, handle)
+                RemuxResult.Cancelled -> return finalizeCancel(current, handle)
             }
         }
         // Phase 3.2 (T024, FR-3.2-06): the publish folder — the row's
@@ -9301,6 +10182,37 @@ class EngineImpl(
             return finalizePause(current, handle)
         }
         try {
+            // B16 (CP-ENG-3, P2-ENG-2): the publish progress — the
+            // publish copy is a full read of the `.part` plus a
+            // MediaStore write with no Progress anywhere on the path,
+            // so a 500 MB publish froze the row at 100% / 0.0 MB/s.
+            // The publisher reports copied bytes; this tick emits
+            // them with the live copy rate on the normal tick
+            // interval. `downloadedBytes` stays the completed video
+            // bytes — the publish adds no new download bytes, so the
+            // bar never regresses.
+            val publishRow = current
+            val publishStartMs = nowMs()
+            var publishProgressAtMs = publishStartMs
+            var publishProgressBytes = 0L
+            val publishProgress: (Long, Long?) -> Unit = { copied, _ ->
+                val now = nowMs()
+                if (now - publishProgressAtMs >= deviceProfile.progressTickIntervalMs) {
+                    val elapsed = (now - publishProgressAtMs).coerceAtLeast(1)
+                    val bps = (copied - publishProgressBytes) * 1_000 / elapsed
+                    emitProgressNow(
+                        publishRow.id,
+                        DownloadEvent.Progress(
+                            downloadedBytes = publishRow.downloadedBytes,
+                            totalBytes = publishRow.totalBytes,
+                            bytesPerSecond = bps,
+                            perPartPercents = singleStreamPercents(publishRow.downloadedBytes, publishRow.totalBytes),
+                        ),
+                    )
+                    publishProgressBytes = copied
+                    publishProgressAtMs = now
+                }
+            }
             val result = publisher.publish(
                 partFile = partFile,
                 fileName = publishFileName,
@@ -9308,6 +10220,7 @@ class EngineImpl(
                 totalBytes = current.totalBytes,
                 expectedHash = current.expectedHash,
                 relativePath = relativePath,
+                onProgress = publishProgress,
                 onPendingEntry = { uri ->
                     // Record the pending entry BEFORE the copy starts, so a
                     // crash during PUBLISHING is recoverable (FR-020).
@@ -9654,6 +10567,40 @@ class EngineImpl(
         }
     }
 
+    /**
+     * B7 (CP-ENG-6): a space gate that fires before any transfer
+     * pauses the row instead of failing it. A full disk is transient
+     * by nature — failing terminally here made the download
+     * unrecoverable in-app (resume() is a no-op on FAILED rows) and
+     * threw away every durable byte. A paused row keeps its bytes
+     * and is re-driven by the 2.12 auto-resume when space returns
+     * (see [resumeIfSpaceAvailableInternal]) or by a manual resume.
+     * The write mirrors [pauseWithReason] minus the worker handle —
+     * these gates fire before any worker exists (enqueue) or before
+     * the worker has transferred (start preflight) — and the
+     * `runWorker` finally still removes the handle on return. The
+     * stale `nextRetryAt` is cleared (a paused row has no wait
+     * pending); `retryCount` is untouched — the 2.4 episode count
+     * is owned by the retry ladder, not by a gate that never ran.
+     */
+    private suspend fun pauseForSpace(row: DownloadEntity) {
+        val current = runCatching { repository.get(row.id) }.getOrNull() ?: return
+        if (DownloadStateMachine.isTerminal(current.status)) return
+        repository.update(
+            current.copy(
+                status = DownloadStatus.PAUSED,
+                errorReason = "OUT_OF_SPACE",
+                nextRetryAt = null,
+                updatedAt = nowMs(),
+            ),
+        )
+        emit(row.id, DownloadEvent.StateChanged(DownloadStatus.PAUSED, "OUT_OF_SPACE"))
+        healLog.logDiagnostic(
+            "NeoDM/download",
+            "Space gate paused id=${row.id} status was ${current.status}",
+        )
+    }
+
     private suspend fun failRow(row: DownloadEntity, reason: String) {
         val current = runCatching { repository.get(row.id) }.getOrNull() ?: return
         if (DownloadStateMachine.isTerminal(current.status)) return
@@ -9754,31 +10701,47 @@ class EngineImpl(
         }
     }
 
-    private suspend fun emit(id: Long, event: DownloadEvent) {
+    /**
+     * B16 (CP-ENG-3): the non-suspending Progress emit for blocking
+     * copy loops (the publish copy, the remux copy) — a Progress
+     * event must NEVER suspend a worker, and a blocking
+     * `InputStream` / `MediaExtractor` loop has no suspension point
+     * to call the suspending [emit] from. This is the Progress
+     * branch of [emit] exactly, extracted so the blocking loops can
+     * call it directly (the playlist path reaches it through
+     * `PlaylistHost.emitProgressNow`).
+     */
+    private fun emitProgressNow(id: Long, event: DownloadEvent.Progress) {
         // Phase 3.2 (T006/Q4): the live rate rides on the worker handle
         // so observeAll can merge it without a per-row flow. Only
         // Progress carries a rate; any other event leaves the last rate
         // untouched (a stall keeps showing its last measured rate until
         // the next progress tick, never a fabricated 0 mid-transfer).
+        workers[id]?.lastBytesPerSecond = event.bytesPerSecond
+        workers[id]?.lastPerPartPercents = event.perPartPercents
+        // Build 14 phone verdict, Bug 1 (2026-12-11): the skip
+        // position rides the same choke point — a normal tick
+        // carries 0 / 0 and clears a finished skip, so a stale
+        // "Resuming…" can never linger past the skip.
+        workers[id]?.lastSkippedBytes = event.skippedBytes
+        workers[id]?.lastSkipTotalBytes = event.skipTotalBytes
+        // Spec 025 gap-fix (2026-12-03, P0): a Progress emit must
+        // NEVER suspend a worker — `tryEmit` returns immediately
+        // (dropping the stalest buffered event when full) instead of
+        // parking the caller. The fields above are already updated,
+        // so a dropped event loses nothing the UI cannot re-derive.
+        events.tryEmit(id to event)
+    }
+
+    private suspend fun emit(id: Long, event: DownloadEvent) {
         if (event is DownloadEvent.Progress) {
-            workers[id]?.lastBytesPerSecond = event.bytesPerSecond
-            workers[id]?.lastPerPartPercents = event.perPartPercents
-            // Build 14 phone verdict, Bug 1 (2026-12-11): the skip
-            // position rides the same choke point — a normal tick
-            // carries 0 / 0 and clears a finished skip, so a stale
-            // "Resuming…" can never linger past the skip.
-            workers[id]?.lastSkippedBytes = event.skippedBytes
-            workers[id]?.lastSkipTotalBytes = event.skipTotalBytes
-            // Spec 025 gap-fix (2026-12-03, P0): a Progress emit must
-            // NEVER suspend a worker — `tryEmit` returns immediately
-            // (dropping the stalest buffered event when full) instead of
-            // parking the caller. The fields above are already updated,
-            // so a dropped event loses nothing the UI cannot re-derive.
-            // This covers all three Progress paths, which all funnel
-            // through here: segment `maybeEmit` (which holds its mutex
-            // across this call), the single-stream read loop, and the
-            // playlist tier emitter via `host.emit`.
-            events.tryEmit(id to event)
+            // The Progress paths all funnel through here (or through
+            // `emitProgressNow` directly, for the blocking copy
+            // loops): segment `maybeEmit` (which holds its mutex
+            // across this call), the single-stream read loop, the
+            // audio leg, and the playlist tier emitter via
+            // `host.emit`.
+            emitProgressNow(id, event)
             return
         }
         // Non-Progress events keep the suspending emit: under
@@ -9797,11 +10760,13 @@ class EngineImpl(
      * Kotlin runs property initializers and `init` blocks in
      * declaration order, so by the time this block runs every field
      * is initialized — `networkWaitReasons` (:1625),
-     * `resumeAttempts` (:1622), the policy flags, `directRemuxStep`
-     * (:7901) — and no async work can ever read a field that still
-     * holds its JVM default. That closes the Lane B-A race for the
-     * WHOLE class (present fields and any future field added after
-     * `ready`), exactly like the lazy form did.
+     * `resumeAttempts` (:1622), the policy flags — and no async work
+     * can ever read a field that still holds its JVM default. That
+     * closes the Lane B-A race for the WHOLE class (present fields
+     * and any future field added after `ready`), exactly like the
+     * lazy form did. (B16 removed the `directRemuxStep` lazy val
+     * named here before — the remux step is now constructed per
+     * publishStep run, so there is no lazy field left to list.)
      *
      * Unlike the lazy form, startup timing is unchanged: the async
      * is created EAGERLY during construction, so the startup

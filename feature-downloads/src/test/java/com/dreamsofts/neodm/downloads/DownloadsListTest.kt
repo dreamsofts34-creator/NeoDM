@@ -1111,6 +1111,11 @@ class DownloadsListTest {
 
         override suspend fun setSpeedLimitBytesPerSec(id: Long, bytesPerSec: Long?, nowMs: Long) = Unit
         override suspend fun setStatus(id: Long, status: DownloadStatus, nowMs: Long) = Unit
+        // Full-suite gate (2026-12-12): the B10 DONE-bytes persist
+        // added this single-column write to the interface; the list
+        // screen never reads it, so the fake is a no-op like its
+        // setStatus/setPriority siblings.
+        override suspend fun setDownloadedBytes(id: Long, downloadedBytes: Long, nowMs: Long) = Unit
         override suspend fun setPriority(id: Long, priority: Int, nowMs: Long) = Unit
         override suspend fun setNextRetryAt(id: Long, nextRetryAt: Long?, nowMs: Long) = Unit
         override suspend fun insertSegment(segment: com.dreamsofts.neodm.data.SegmentEntity): Long = 0

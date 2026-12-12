@@ -28,6 +28,14 @@ import java.net.URI
  */
 class VsResolver(
     private val sniffer: VsSnifferEngine,
+    /**
+     * B1 (CP-VS-5, P0-VS-4): the diagnostic sink — the resolver logs
+     * only what the host's resolve lines do not already say (a
+     * silently dropped companion audio track); fetch outcomes are
+     * logged by [VsSnifferEngine.fetchText], DASH parse outcomes by
+     * [VsDashParser]. Defaults to [VsDiagnostics.NONE].
+     */
+    private val diagnostics: VsDiagnostics = VsDiagnostics.NONE,
 ) {
     /**
      * Resolves [stream] into a download request. The manifest/playlist is
@@ -112,6 +120,12 @@ class VsResolver(
                 ?.takeIf { it.body.contains("#EXTM3U") }
                 ?.let { ok -> runCatching { parseHlsMediaPlaylist(ok.finalUrl, ok.body) }.getOrNull() }
         }
+        if (audioUrl != null && audioTrack == null) {
+            // B1 (CP-VS-5): the companion audio track fetched or
+            // parsed badly and was silently dropped — the download
+            // then ships video-only with no reason anywhere.
+            diagnostics.log("VS resolve host=${hostOf(stream.url)} reason=audio-fetch-failed")
+        }
         val durationSec = videoTrack.segments.sumOf { (it.durationMs ?: 0L) } / 1000L
         return VsResolvedDownload(
             stream = stream,
@@ -119,8 +133,23 @@ class VsResolver(
             transferKind = VsTransferKind.PLAYLIST,
             segments = videoTrack.toSegments(),
             audioSegments = audioTrack?.toSegments().orEmpty(),
+            // B8 (CP-AUDIO, P1-VS-9): the variant DECLARED an audio
+            // track (audioUrl != null) but its playlist could not be
+            // fetched or parsed — the resolve still succeeds with the
+            // video segments, and the editor shows the warning. A
+            // variant with no audio track at all resolves with no
+            // warning: video-only is a clean resolve, never a failure.
+            audioFetchFailed = audioUrl != null && audioTrack == null,
             estimatedTotalBytes = estimateBytes(stream, durationSec),
             durationSec = durationSec,
+            // B18 (CP-VS-7, P2-VS-3): this body is the media
+            // playlist the segments were just taken from — no
+            // #EXT-X-ENDLIST means the event is still live and the
+            // snapshot is only the current window. The picker/editor
+            // say so instead of presenting a partial file as
+            // complete. Snapshot semantics unchanged: resolve parses
+            // once, never re-fetches in a loop.
+            isLive = !media.body.contains("#EXT-X-ENDLIST"),
         )
     }
 
@@ -287,7 +316,7 @@ class VsResolver(
     private suspend fun resolveDash(stream: VsStream): VsResolvedDownload {
         val fetched = fetchPlaylist(stream.url, stream, "Unable to fetch DASH manifest")
         // Relative BaseURLs resolve against the FINAL manifest URL (Lane G1).
-        val manifest = VsDashParser.parseManifest(fetched.finalUrl, fetched.body)
+        val manifest = VsDashParser.parseManifest(fetched.finalUrl, fetched.body, diagnostics)
             ?: error("Unable to parse DASH manifest")
         if (manifest.isDrmProtected) error("DRM-protected streams cannot be downloaded.")
         val picked = manifest.variants.firstOrNull {
@@ -311,6 +340,14 @@ class VsResolver(
             transferKind = VsTransferKind.PLAYLIST,
             segments = videoSegments,
             audioSegments = audioSegments,
+            // B8 (CP-AUDIO, P1-VS-9): the manifest declared an audio
+            // representation but no audio segments could be listed —
+            // the same signal as the HLS branch. Today's parser only
+            // records an audio representation id when its segments
+            // listed, so this is false today; the wiring is here so
+            // a parser change (B12, DASH manifest shapes) surfaces
+            // the failure instead of shipping video-only silently.
+            audioFetchFailed = manifest.audioRepresentationId != null && audioSegments.isEmpty(),
             estimatedTotalBytes = estimateBytes(stream, manifest.durationSec),
             durationSec = manifest.durationSec,
         )

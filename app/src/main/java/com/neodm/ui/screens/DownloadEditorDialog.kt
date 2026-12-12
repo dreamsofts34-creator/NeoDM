@@ -208,6 +208,32 @@ fun DownloadEditorDialog(state: NeoState, target: DownloadEditorTarget) {
                         }
                     }
                 }
+                // B8 (CP-AUDIO, P1-VS-9): the picked variant declared
+                // a companion audio track the resolver could not load
+                // — the download will have video only. The warning
+                // sits on the first paint (not in "More options"):
+                // the user decides with the fact in front of them.
+                // A video-only variant never shows this (a clean
+                // resolve, no warning).
+                if (target.audioFetchFailed) {
+                    Text(
+                        "The audio track couldn't be loaded — this download will have video only.",
+                        color = c.mute, fontSize = 13.sp,
+                    )
+                }
+                // B18 (CP-VS-7, P2-VS-3): the resolved playlist is a
+                // live broadcast — the segments are only the current
+                // window, so the download captures up to now. The
+                // line sits on the first paint beside the audio
+                // warning: the user decides with the fact in front
+                // of them, instead of getting a partial file
+                // presented as complete.
+                if (target.isLive) {
+                    Text(
+                        "Live — captures up to now.",
+                        color = c.mute, fontSize = 13.sp,
+                    )
+                }
                 // Spec 025 Batch G1 (§9, magnet form): torrents are
                 // deferred (plan only) — the editor says so honestly
                 // instead of enqueueing nothing or faking a row.

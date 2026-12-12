@@ -338,6 +338,83 @@ class VsCompatCaptureTest {
         assertEquals(1, wiring.registry.videos.value.single().variants.size)
     }
 
+    // -- B18 (CP-VS-7, P2-VS-9): blob title/quality from blob metadata --------
+
+    @Test
+    fun `blob titled from its fileName with quality from the fileName marker (B18 P2-VS-9)`() = runBlocking {
+        val wiring = Wiring(VsFakeTransport())
+        // The guard test verbatim: page title "Watch", blob
+        // fileName "clip-1080p.mp4" — the stream takes the blob
+        // name (the registry's real name for this blob), not the
+        // page title, and the quality comes from the marker in it.
+        wiring.registry.startPage(pageUrl, "Watch")
+        wiring.registry.onBlobMedia(
+            blobUrl = "blob:https://player.example.org/clip",
+            mimeType = "video/mp4",
+            sizeBytes = 50_000_000L,
+            extension = "mp4",
+            fileName = "clip-1080p.mp4",
+            title = "Watch",
+            poster = null,
+            pageUrl = pageUrl,
+            userAgent = "VsTest/1.0",
+        )
+        awaitVideos(wiring.registry) { it.size == 1 }
+
+        val stream = wiring.registry.videos.value.single().variants.single()
+        assertEquals("clip-1080p.mp4", stream.title)
+        assertEquals("1080P", stream.qualityLabel)
+    }
+
+    @Test
+    fun `blob with a random fileName shows Unknown quality not HD (B18 P2-VS-9)`() = runBlocking {
+        val wiring = Wiring(VsFakeTransport())
+        wiring.registry.startPage(pageUrl, "Watch")
+        wiring.registry.onBlobMedia(
+            blobUrl = "blob:https://player.example.org/rnd",
+            mimeType = "video/mp4",
+            sizeBytes = 50_000_000L,
+            extension = "mp4",
+            fileName = "a1b2c3.mp4",
+            title = "Watch",
+            poster = null,
+            pageUrl = pageUrl,
+            userAgent = "VsTest/1.0",
+        )
+        awaitVideos(wiring.registry) { it.size == 1 }
+
+        // Blob names are usually random — "HD" for an unknown
+        // quality was the called-out lie. The title still comes
+        // from the blob metadata (the file downloads under it).
+        val stream = wiring.registry.videos.value.single().variants.single()
+        assertEquals("a1b2c3.mp4", stream.title)
+        assertEquals("Unknown", stream.qualityLabel)
+    }
+
+    @Test
+    fun `blob with a per-video title keeps the video title over the fileName (B18 P2-VS-9)`() = runBlocking {
+        val wiring = Wiring(VsFakeTransport())
+        wiring.registry.startPage(pageUrl, "Watch")
+        wiring.registry.onBlobMedia(
+            blobUrl = "blob:https://player.example.org/ep1",
+            mimeType = "video/mp4",
+            sizeBytes = 50_000_000L,
+            extension = "mp4",
+            fileName = "clip-1080p.mp4",
+            title = "Episode One",
+            poster = null,
+            pageUrl = pageUrl,
+            userAgent = "VsTest/1.0",
+        )
+        awaitVideos(wiring.registry) { it.size == 1 }
+
+        // The <video>'s own title beats the blob name; the quality
+        // still comes from the fileName marker.
+        val stream = wiring.registry.videos.value.single().variants.single()
+        assertEquals("Episode One", stream.title)
+        assertEquals("1080P", stream.qualityLabel)
+    }
+
     // -- WebSocket capture -----------------------------------------------------
 
     @Test
@@ -419,7 +496,74 @@ class VsCompatCaptureTest {
     }
 
     @Test
-    fun `WS DASH body is stored but not synthesised`() = runBlocking {
+    fun `WS DASH body with absolute segment URLs synthesises a DASH stream and resolves from the store`() = runBlocking {
+        val transport = VsFakeTransport()
+        val wiring = Wiring(transport)
+        wiring.registry.startPage(pageUrl, pageTitle)
+        val wsUrl = "wss://live.example.org/socket"
+        val wsMpd = """
+            <?xml version="1.0"?>
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">
+              <Period duration="PT30S">
+                <AdaptationSet mimeType="video/mp4" contentType="video">
+                  <SegmentTemplate timescale="1000" duration="10000" initialization="https://cdn.example.org/dash/ws-init.m4s" media="https://cdn.example.org/dash/ws-seg-${'$'}Number${'$'}.m4s" startNumber="1"/>
+                  <Representation id="v720" bandwidth="1500000" width="1280" height="720"/>
+                </AdaptationSet>
+              </Period>
+            </MPD>
+        """.trimIndent()
+        wiring.registry.onMediaBody(wsUrl, wsMpd, "")
+        awaitVideos(wiring.registry) { it.size == 1 }
+
+        val stream = wiring.registry.videos.value.single().variants.single()
+        assertEquals(wsUrl, stream.url)
+        assertEquals(VsFormat.DASH, stream.format)
+        assertEquals("720P", stream.qualityLabel)
+        assertEquals("x720", stream.resolution)
+        assertEquals(1_500_000L, stream.bitrateBps)
+
+        // The resolver serves the stored body — zero network requests.
+        val resolved = wiring.resolver.resolve(stream).getOrThrow()
+        assertEquals(VsTransferKind.PLAYLIST, resolved.transferKind)
+        assertEquals(3, resolved.segments.size)
+        assertEquals("https://cdn.example.org/dash/ws-seg-1.m4s", resolved.segments[0].url)
+        assertEquals("https://cdn.example.org/dash/ws-seg-3.m4s", resolved.segments[2].url)
+        assertEquals("https://cdn.example.org/dash/ws-init.m4s", resolved.segments[0].initSegmentRef)
+        assertTrue(resolved.audioSegments.isEmpty())
+        assertEquals(0, transport.totalRequests())
+    }
+
+    @Test
+    fun `WS DASH body with relative segment URLs is not listed`() = runBlocking {
+        val wiring = Wiring(VsFakeTransport())
+        wiring.registry.startPage(pageUrl, pageTitle)
+        val wsMpd = """
+            <?xml version="1.0"?>
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">
+              <Period duration="PT30S">
+                <AdaptationSet mimeType="video/mp4" contentType="video">
+                  <SegmentTemplate timescale="1000" duration="10000" initialization="init.m4s" media="seg-${'$'}Number${'$'}.m4s" startNumber="1"/>
+                  <Representation id="v720" bandwidth="1500000" width="1280" height="720"/>
+                </AdaptationSet>
+              </Period>
+            </MPD>
+        """.trimIndent()
+        wiring.registry.onMediaBody("wss://live.example.org/socket", wsMpd, "")
+        delay(300)
+        assertTrue(wiring.registry.videos.value.isEmpty())
+    }
+
+    @Test
+    fun `WS DASH body with DRM is not listed`() = runBlocking {
+        val wiring = Wiring(VsFakeTransport())
+        wiring.registry.startPage(pageUrl, pageTitle)
+        wiring.registry.onMediaBody("wss://live.example.org/socket", VsDashFixtures.DRM_MPD, "")
+        delay(300)
+        assertTrue(wiring.registry.videos.value.isEmpty())
+    }
+
+    @Test
+    fun `WS DASH body without segments is stored but not listed`() = runBlocking {
         val wiring = Wiring(VsFakeTransport())
         wiring.registry.startPage(pageUrl, pageTitle)
         val mpd = """

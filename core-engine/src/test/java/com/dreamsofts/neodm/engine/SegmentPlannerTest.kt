@@ -388,8 +388,12 @@ class SegmentPlannerTest {
      * In-memory model of one download's segment table as the engine's
      * steal sequence sees it: each row carries its live downloaded bytes
      * and whether a worker is currently assigned (live handle). A row
-     * with no live handle is PENDING (e.g. in retry backoff) and is
+     * with no live handle is PENDING (e.g. never launched) and is
      * never a steal candidate (FR-001 eligibility, contract §2.2).
+     * B19: a segment parked in retry backoff KEEPS its live handle and
+     * IS a candidate — backoff is not PENDING, so the simulation's
+     * "park" step below models a handle loss (never launched), not a
+     * backoff.
      */
     private data class SimSegment(
         var segment: PlannedSegment,
@@ -478,8 +482,11 @@ class SegmentPlannerTest {
                         }
                     }
                     2 -> {
-                        // Retry backoff: a live worker's handle goes away;
-                        // its row is PENDING and must never be a candidate.
+                        // Handle loss: a live worker's handle goes away
+                        // (e.g. never launched); its row is PENDING and
+                        // must never be a candidate. B19: this is NOT a
+                        // retry backoff — a backoff-parked segment keeps
+                        // its handle and IS a steal candidate.
                         val row = liveRows.randomOrNull(random) ?: return@repeat
                         row.live = false
                     }

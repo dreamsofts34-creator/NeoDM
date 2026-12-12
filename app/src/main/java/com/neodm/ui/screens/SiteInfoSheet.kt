@@ -2,6 +2,7 @@ package com.neodm.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,8 +16,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dreamsofts.neodm.browser.PermissionGrant
 import com.dreamsofts.neodm.browser.SitePermission
+import com.dreamsofts.neodm.fulguris.adblock.PopupHandling
+import com.dreamsofts.neodm.fulguris.adblock.PopupPolicy
 import com.neodm.ui.components.Ico
 import com.neodm.ui.components.NeoIcon
 import com.neodm.ui.components.NeoSwitch
@@ -96,12 +104,13 @@ fun SiteInfoSheet(state: NeoState) {
         if (settings == null) {
             Text("Loading site settings…", color = c.mute, fontSize = 13.5.sp)
         } else {
-            // The seven real SiteSettings fields (BrowserChrome.kt):
-            // JavaScript, third-party cookies, desktop mode, text
-            // zoom, the ad-blocker exemption, the pop-up
-            // exception, and the per-site SSL-error ignore.
-            // "Block ads" is the inverse of adBlockerOff
-            // (off = ads are blocked).
+            // The SiteSettings fields with rows here
+            // (BrowserChrome.kt): JavaScript, third-party cookies,
+            // desktop mode, text zoom, the ad-blocker exemption, the
+            // pop-up exception, the per-site SSL-error ignore, the
+            // WebRTC leak guard, and (B20) the video-capture
+            // settings + skip-download-editor. "Block ads" is the
+            // inverse of adBlockerOff (off = ads are blocked).
             SiteSettingRow(
                 label = "JavaScript",
                 enabled = settings.javaScriptEnabled,
@@ -130,11 +139,37 @@ fun SiteInfoSheet(state: NeoState) {
                     state.onSiteSettingsChanged?.invoke(host, settings.copy(adBlockerOff = !settings.adBlockerOff))
                 },
             )
+            // B17 (CP-BRW-3, P1-BRW-6): the row shows the RESOLVED
+            // policy, not the raw boolean — after "Always allow"
+            // the tri-state is ALLOW while `popupsAllowed` may
+            // already be false, and the old row showed "off" while
+            // pop-ups kept opening. Toggling writes the tri-state
+            // (ALLOW / BLOCK) through the same seam, so the sheet
+            // can never disagree with `popupPolicyFor` again. The
+            // DEFAULT-fallback for old boolean exceptions is kept:
+            // a stored (DEFAULT, allowed=true) row still shows on
+            // (see `PopupPolicy.resolveWithLegacyBoolean`).
+            val popupsEffectivelyAllowed =
+                PopupPolicy.resolveWithLegacyBoolean(
+                    PopupHandling.fromSiteValue(settings.popupHandling),
+                    settings.popupsAllowed,
+                ) == PopupHandling.ALLOW
             SiteSettingRow(
                 label = "Pop-ups",
-                enabled = settings.popupsAllowed,
+                enabled = popupsEffectivelyAllowed,
                 onToggle = {
-                    state.onSiteSettingsChanged?.invoke(host, settings.copy(popupsAllowed = !settings.popupsAllowed))
+                    val next = if (popupsEffectivelyAllowed) {
+                        settings.copy(
+                            popupsAllowed = false,
+                            popupHandling = PopupHandling.BLOCK.siteValue,
+                        )
+                    } else {
+                        settings.copy(
+                            popupsAllowed = true,
+                            popupHandling = PopupHandling.ALLOW.siteValue,
+                        )
+                    }
+                    state.onSiteSettingsChanged?.invoke(host, next)
                 },
             )
             // Spec 025 gap fix (§14, 2026-12-03): the per-site SSL
@@ -207,6 +242,87 @@ fun SiteInfoSheet(state: NeoState) {
                     }.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
+            // B20 (CP-BRW-4, P2-BRW-1): the per-site video-capture
+            // settings. The engine mapping already existed
+            // (`siteSettingsToVsCaptureSettings`) and the host
+            // applies it live on every change — but no screen wrote
+            // these fields, so a site that needed an extra extension
+            // captured could not be fixed in-app. Same seam as every
+            // row above (onSiteSettingsChanged → host persists +
+            // refreshes the live tab). The additional lists only take
+            // effect while "Extra media lists" is on (the sniffer's
+            // own gate), so the two fields show only then.
+            Spacer(Modifier.height(10.dp))
+            Text("Video capture", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.mute)
+            Spacer(Modifier.height(6.dp))
+            SiteSettingRow(
+                label = "Capture videos",
+                enabled = settings.captureResources,
+                onToggle = {
+                    state.onSiteSettingsChanged?.invoke(host, settings.copy(captureResources = !settings.captureResources))
+                },
+            )
+            SiteSettingRow(
+                label = "Extra media lists",
+                enabled = settings.additionalResourceSniffing,
+                onToggle = {
+                    state.onSiteSettingsChanged?.invoke(host, settings.copy(additionalResourceSniffing = !settings.additionalResourceSniffing))
+                },
+            )
+            if (settings.additionalResourceSniffing) {
+                var extText by remember(settings.additionalFileExtensions) {
+                    mutableStateOf(settings.additionalFileExtensions)
+                }
+                var typeText by remember(settings.additionalContentTypes) {
+                    mutableStateOf(settings.additionalContentTypes)
+                }
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = extText,
+                    onValueChange = { extText = it },
+                    label = { Text("Extra file extensions") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = typeText,
+                    onValueChange = { typeText = it },
+                    label = { Text("Extra content types") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Comma-separated. Prefix ! to exclude.",
+                    color = c.mute, fontSize = 12.5.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text(
+                        "Save lists",
+                        color = c.pri, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable {
+                            state.onSiteSettingsChanged?.invoke(
+                                host,
+                                settings.copy(
+                                    additionalFileExtensions = extText.trim(),
+                                    additionalContentTypes = typeText.trim(),
+                                ),
+                            )
+                        }.padding(vertical = 8.dp),
+                    )
+                }
+            }
+            SiteSettingRow(
+                label = "Skip download editor",
+                enabled = settings.skipDownloadEditor,
+                onToggle = {
+                    state.onSiteSettingsChanged?.invoke(host, settings.copy(skipDownloadEditor = !settings.skipDownloadEditor))
+                },
+            )
         }
         Spacer(Modifier.height(16.dp))
         Text("Permissions", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.mute)

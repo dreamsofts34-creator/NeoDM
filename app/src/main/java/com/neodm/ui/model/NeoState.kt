@@ -55,6 +55,16 @@ data class Download(
     val speed: Float = 0f,        // MB/s
     /** Bytes downloaded so far (engine-reported; 0 when unknown). */
     val downloadedBytes: Long = 0L,
+    /**
+     * B1 (P1-BRW-1): the governing total in bytes, null when the
+     * engine does not know it (HLS / playlist downloads). The row
+     * must read THIS — not [sizeMb] — to decide whether a total
+     * exists: [sizeMb] carries the downloaded-so-far figure when
+     * the total is unknown, so rendering "downloaded / sizeMb"
+     * printed the lie "0 MB / 12 MB". Null by default: previews,
+     * demo rows and tests without a total stay honest.
+     */
+    val totalBytes: Long? = null,
     /** The engine's failure / wait reason (ROAMING, WIFI_ONLY, ...); null when none. */
     val errorReason: String? = null,
     /** True when the engine failed this row (ERROR / FAILED) — shown as a failure, never as a plain pause. */
@@ -236,13 +246,42 @@ data class DownloadEditorTarget(
     val swPrepared: SwPreparedDrain? = null,
     /**
      * Lane F (VS Engine): the resolved playlist segments (video legs
-     * first, then the companion audio legs), when this target is an
-     * HLS/DASH video the VS Engine resolved. Non-null = a playlist
-     * target: the confirm enqueues `transferKind = PLAYLIST` with
-     * these segments (the engine fetches them itself — the manifest
-     * URL is not the file). Null = a normal direct download.
+     * only, when this target is an HLS/DASH video the VS Engine
+     * resolved). Non-null = a playlist target: the confirm enqueues
+     * `transferKind = PLAYLIST` with these segments (the engine
+     * fetches them itself — the manifest URL is not the file). Null
+     * = a normal direct download. B8 (CP-AUDIO): the companion audio
+     * legs used to ride inside this list (video first, then audio)
+     * and the join wrote both into one `.part` — they now ride in
+     * [playlistAudioSegments] and the engine joins + muxes the pair.
      */
     val playlistSegments: List<PlaylistSegmentInput>? = null,
+    /**
+     * B8 (CP-AUDIO, P0-ENG-3): the companion audio legs for a
+     * playlist target — the engine inserts them at the audio index
+     * base, joins them into the `<part>.audio` leg, and muxes the
+     * pair with the video leg. Null = the variant has no companion
+     * audio (video-only — the old path, byte-identical).
+     */
+    val playlistAudioSegments: List<PlaylistSegmentInput>? = null,
+    /**
+     * B8 (CP-AUDIO, P1-VS-9): the picked variant declared a
+     * companion audio track the resolver could not fetch or parse —
+     * the editor warns that the download will have video only.
+     * False for video-only variants (a clean resolve, never a
+     * warning) and when the audio track resolved fine.
+     */
+    val audioFetchFailed: Boolean = false,
+    /**
+     * B18 (CP-VS-7, P2-VS-3): the resolved playlist had no
+     * `#EXT-X-ENDLIST` — a live broadcast, so the segments are
+     * only the current window and the download captures up to
+     * now. The editor says so ("Live — captures up to now")
+     * instead of presenting a partial file as complete. False
+     * for VOD and for DIRECT targets (live is an HLS playlist
+     * property).
+     */
+    val isLive: Boolean = false,
     /**
      * Lane F (VS Engine): the resolver's estimated total bytes for a
      * playlist target (variant bandwidth × duration) — for the
@@ -802,12 +841,15 @@ class NeoState(private val engine: NeoEngine? = null) {
     val downloads = mutableStateListOf<Download>().apply { if (engine == null) addAll(sampleDownloads()) }
 
     private fun sampleDownloads() = listOf(
-        Download(1, "Hunza_Trip_4K.mp4", "MP4", 842f, 62f, DlStatus.Running, 5.6f),
-        Download(2, "ubuntu-24.04-desktop.iso", "ISO", 5800f, 31f, DlStatus.Running, 6.8f),
-        Download(3, "Dataset_Part1.zip", "ZIP", 320f, 18f, DlStatus.Running, 3.1f),
-        Download(4, "Lecture_Notes_Week5.pdf", "PDF", 14f, 45f, DlStatus.Paused),
-        Download(5, "Podcast_Episode_42.mp3", "MP3", 68f, 12f, DlStatus.Waiting),
-        Download(6, "Project_Assets.zip", "ZIP", 210f, 100f, DlStatus.Done),
+        // B1 (P1-BRW-1): demo rows carry a real total + downloaded
+        // bytes, so the row renders "522 MB / 842 MB" — a demo row
+        // without a total would read "0 MB" at 62%.
+        Download(1, "Hunza_Trip_4K.mp4", "MP4", 842f, 62f, DlStatus.Running, 5.6f, downloadedBytes = 522_000_000, totalBytes = 842_000_000),
+        Download(2, "ubuntu-24.04-desktop.iso", "ISO", 5800f, 31f, DlStatus.Running, 6.8f, downloadedBytes = 1_798_000_000, totalBytes = 5_800_000_000),
+        Download(3, "Dataset_Part1.zip", "ZIP", 320f, 18f, DlStatus.Running, 3.1f, downloadedBytes = 58_000_000, totalBytes = 320_000_000),
+        Download(4, "Lecture_Notes_Week5.pdf", "PDF", 14f, 45f, DlStatus.Paused, downloadedBytes = 6_000_000, totalBytes = 14_000_000),
+        Download(5, "Podcast_Episode_42.mp3", "MP3", 68f, 12f, DlStatus.Waiting, downloadedBytes = 8_000_000, totalBytes = 68_000_000),
+        Download(6, "Project_Assets.zip", "ZIP", 210f, 100f, DlStatus.Done, downloadedBytes = 210_000_000, totalBytes = 210_000_000),
     )
 
     /** Real browser host; null in the engine-less preview. Set by the coordinator. */
@@ -1020,6 +1062,45 @@ class NeoState(private val engine: NeoEngine? = null) {
         pauseOnMobile = enabled
     }
 
+    /**
+     * B17 (CP-BRW-3, P2-BRW-4): the USER flip of the Wi-Fi-only
+     * rule (the Settings rows) — applies the rule and confirms
+     * what happened to the rows, because the flip used to park /
+     * re-drive rows with no toast, no count, nothing. Only
+     * cellular carries a park: on Wi-Fi nothing stops, so the
+     * confirmation says so instead of naming a count that never
+     * happened. The settings sync uses [applyPauseOnMobile]
+     * (silent): it fires on every load and must never toast.
+     */
+    fun flipPauseOnMobile(enabled: Boolean) {
+        applyPauseOnMobile(enabled)
+        if (enabled) {
+            val running = if (activeTransport == ActiveTransport.CELLULAR) {
+                downloads.count { it.status == DlStatus.Running }
+            } else {
+                0
+            }
+            toast(
+                if (running > 0) {
+                    "Paused $running download${if (running == 1) "" else "s"}"
+                } else {
+                    "Wi-Fi only on"
+                },
+            )
+        } else {
+            val parked = downloads.count {
+                it.status == DlStatus.Waiting && it.errorReason == "WIFI_ONLY"
+            }
+            toast(
+                if (parked > 0) {
+                    "Resuming $parked download${if (parked == 1) "" else "s"}"
+                } else {
+                    "Wi-Fi only off"
+                },
+            )
+        }
+    }
+
     /** User flips "Resume after reboot" (spec 025 G2 §11). */
     fun applySmartDownload(enabled: Boolean) {
         smartDownload = enabled
@@ -1151,6 +1232,24 @@ class NeoState(private val engine: NeoEngine? = null) {
         _vsVideos = videos
     }
 
+    /**
+     * B17 (CP-BRW-3, P2-BRW-3): the dismissed Videos-chip
+     * signature. The chip is dismissible; the dismissal is keyed
+     * by the detected set's group keys, so a new video on the tab
+     * — or a tab switch, which re-sets the list — shows the chip
+     * again. Null = never dismissed.
+     */
+    var vsChipDismissedSignature: String? by mutableStateOf(null)
+        private set
+
+    /** The detected set's identity for the chip dismissal (group keys are the per-video identity). */
+    fun vsVideosSignature(): String = _vsVideos.joinToString("|") { it.groupKey }
+
+    /** Dismisses the floating Videos chip for the currently detected set. */
+    fun dismissVsChip() {
+        vsChipDismissedSignature = vsVideosSignature()
+    }
+
     /** The videos picker sheet is open. */
     var vsPickerOpen by mutableStateOf(false)
         private set
@@ -1227,6 +1326,32 @@ class NeoState(private val engine: NeoEngine? = null) {
     fun requestUrlFavicon(url: String, title: String = "") {
         if (url.isBlank() || urlFavicons.containsKey(url)) return
         onRequestUrlFavicon?.invoke(url, title)
+    }
+
+    /**
+     * B18 (CP-VS-7, P2-VS-2): video posters by thumbnail URL —
+     * the picker tile's image, keyed by the poster's own URL
+     * (one poster per URL, shared by every row that shows it).
+     * Filled by the [onRequestVsPoster] hook; a missing entry
+     * means "not loaded yet" and the tile shows the Play icon
+     * meanwhile (a failed load leaves no entry, never an error).
+     */
+    val vsPosterBitmaps = mutableStateMapOf<String, ImageBitmap>()
+
+    /**
+     * Ask the host to load a poster for [url] (no-op when the hook
+     * is unset or the URL is already loaded — the UI calls this
+     * lazily for the tiles it shows). Set by the coordinator; the
+     * referer/user agent are the tab's, so hotlink-gated posters
+     * resolve like the page's own images. Mirrors
+     * [onRequestUrlFavicon].
+     */
+    var onRequestVsPoster: ((url: String, referer: String?, userAgent: String?) -> Unit)? = null
+
+    /** Loads [url]'s poster into [vsPosterBitmaps] (once per URL). */
+    fun requestVsPoster(url: String, referer: String? = null, userAgent: String? = null) {
+        if (url.isBlank() || vsPosterBitmaps.containsKey(url)) return
+        onRequestVsPoster?.invoke(url, referer, userAgent)
     }
 
     /** Copy an arbitrary link (set by the host — the link menu's Copy). */
@@ -1703,7 +1828,12 @@ class NeoState(private val engine: NeoEngine? = null) {
     // 2026-12-11). The news section is gone — no feed state, no
     // fetcher, no toggle. (DiscoverFeed.kt was deleted with it.)
 
-    /** The NTP Most Visited toggle (Customize Chrome sheet). Default ON. */
+    /**
+     * The NTP Most Visited toggle (Customize Chrome sheet).
+     * Default ON. Persisted through the settings sync
+     * (`EngineSettings.mostVisitedEnabled`, B20) — before that it
+     * was a plain in-memory `var` that reset every launch.
+     */
     var mostVisitedEnabled by mutableStateOf(true)
 
     // ---- Reading list (Lane G4 — Chrome menu) ----
@@ -2520,6 +2650,18 @@ class NeoState(private val engine: NeoEngine? = null) {
         searchSuggestEnabled = enabled
     }
 
+    /**
+     * B20 (CP-BRW-4, P1-BRW-7): Most Visited on/off — the
+     * Customize Chrome sheet reads this field live, so no engine
+     * application is needed; the toggle only flips the gate (and
+     * the sync persists it through
+     * `EngineSettings.mostVisitedEnabled`).
+     */
+    fun applyMostVisitedEnabled(enabled: Boolean) {
+        if (mostVisitedEnabled == enabled) return
+        mostVisitedEnabled = enabled
+    }
+
     /** Global text size (spec 021 B-06) — persists + applies live (no reload). */
     fun applyTextScale(offset: Int) {
         val clean = offset.coerceIn(0, 150)
@@ -2983,8 +3125,10 @@ class NeoState(private val engine: NeoEngine? = null) {
      * home (owner call 2026-12-03, 1DM parity: 1DM opens straight
      * into the browser); Downloads stays the back-navigation home,
      * one tap away on the bottom bar.
-     * Fullscreen, sheets, menus, the tab switcher and sub-pages
-     * are dismissed before any navigation. The page branches run
+     * Fullscreen, sheets, menus, the tab switcher, sub-pages and
+     * every overlay (the NTP library screens, the site-info sheet,
+     * the VS picker, the download editor, the find bar) are
+     * dismissed before any navigation. The page branches run
      * only on the Browser tab (phone-failure UX audit, 2026-12-03):
      * the page URL is now preserved across bottom-tab switches, so
      * Back on Downloads must never drive the hidden WebView's
@@ -3003,6 +3147,32 @@ class NeoState(private val engine: NeoEngine? = null) {
             menuOpen -> menuOpen = false
             tabsOpen -> tabsOpen = false
             subPage != null -> subPage = null
+            // CP-BRW-1 (Batch B5): the overlays opened from the NTP
+            // menu (bookmarks / history / reading list) and the page
+            // sheets (site info, VS picker, download editor, find
+            // bar) close on Back BEFORE any navigation. Without
+            // these branches Back on the NTP fell through to
+            // go(Downloads) with History open, and on a page it
+            // drove goBack() / dropped to the NTP while the overlay
+            // stayed open (the VS picker showing the previous page's
+            // videos over a navigated-back page; the find bar up
+            // while the page moved underneath; the site-info sheet
+            // showing the old host's settings). Order is topmost
+            // first per the NeoDmApp render order (later children
+            // draw above earlier ones): the site-info sheet above
+            // the VS picker above the download editor above the
+            // full-screen library overlays, with the find bar — a
+            // toolbar replacement in the base screen — below them
+            // all. Each branch closes exactly one layer, so a second
+            // Back reaches the next one; the page branches below
+            // only run once every overlay is closed.
+            siteInfoOpen -> siteInfoOpen = false
+            vsPickerOpen -> closeVsPicker()
+            downloadEditorTarget != null -> closeDownloadEditor()
+            bookmarksOpen -> bookmarksOpen = false
+            historyOpen -> historyOpen = false
+            readingListOpen -> readingListOpen = false
+            findBarOpen -> closeFindBar()
             navTab == NavTab.Browser && pageUrl != null && canGoBack -> {
                 // Sim run 2 S11: `canGoBack` is cached from the last
                 // tab-change (the host refreshes it only there) and
@@ -3419,11 +3589,34 @@ class NeoState(private val engine: NeoEngine? = null) {
         downloadEditorTarget = VsDownloadMapping.toPlaylistEditorTarget(resolved)
     }
 
+    /**
+     * B4 (CP-403, P1-VS-1): opens the editor for a resolved DIRECT
+     * file (a single video/audio file). Mirrors
+     * [openDownloadEditorForPlaylist]: the target is set directly —
+     * the resolved session (referer / UA / cookies / headers)
+     * travels with it, so the editor confirm enqueues with the
+     * session the probe used instead of the current tab URL. The
+     * long-press path (`openDownloadEditorForLink` → the host's SW
+     * prepare) is untouched — only the VS path uses this.
+     */
+    fun openDownloadEditorForDirect(resolved: VsResolvedDownload) {
+        if (needsStoragePermission()) {
+            pendingStorageEditor = { openDownloadEditorForDirect(resolved) }
+            storageLaunchRequest++
+            return
+        }
+        downloadEditorTarget = VsDownloadMapping.toDirectEditorTarget(resolved)
+    }
+
     /** Closes the editor without starting anything. */
     fun closeDownloadEditor() {
         downloadEditorTarget = null
         downloadEditorBlobRequest = null
         onDownloadEditorClosed?.invoke()
+        // B15 (CP-BRW-2): the confirm flag is true only during the
+        // close callback of a confirm — reset it here, after the
+        // callback, so a later dismiss can never see a stale true.
+        lastEditorCloseWasConfirm = false
     }
 
     /**
@@ -3524,9 +3717,10 @@ class NeoState(private val engine: NeoEngine? = null) {
         // manifest URL is not the file, so the byte-range planner and
         // the HTTP probe are skipped and the segment list is the
         // download. Parts do not apply (the engine uses its playlist
-        // parallelism), the audio rides inside the segment list
-        // (never a separate `audioUri` leg), and there is no SW drain
-        // (the manifest never went through the prepare).
+        // parallelism), the audio rides as its own leg
+        // (`playlistAudioSegments` — never a separate `audioUri` leg,
+        // and never flattened into the video list, B8), and there is
+        // no SW drain (the manifest never went through the prepare).
         val isPlaylist = target.playlistSegments != null
         val request = EnqueueRequest(
             url = videoUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.url,
@@ -3534,6 +3728,7 @@ class NeoState(private val engine: NeoEngine? = null) {
             requestedConnections = if (isPlaylist) null else parts,
             transferKind = if (isPlaylist) TransferKind.PLAYLIST else TransferKind.RANGE,
             segments = target.playlistSegments,
+            audioSegments = target.playlistAudioSegments,
             estimatedTotalBytes = target.estimatedTotalBytes,
             // Round 1 slim editor, "More options": the per-download
             // speed cap (null = no limit; the global cap still applies).
@@ -3542,8 +3737,9 @@ class NeoState(private val engine: NeoEngine? = null) {
             // Spec 025 UX-23: the separate audio leg (null = a
             // single-leg download); the engine's A/V split (§26)
             // fetches it as the second leg and muxes both. A
-            // playlist target carries its audio inside the segment
-            // list instead — never a separate leg.
+            // playlist target carries its audio as its own leg
+            // (`audioSegments` — B8) instead — never a separate
+            // `audioUri` leg.
             audioUri = if (isPlaylist) null else audioUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.audioUrl,
             referrer = target.referer?.takeIf { it.isNotBlank() }
                 ?: pageUrl?.takeIf { it.isNotBlank() && it != "about:blank" },
@@ -3588,6 +3784,15 @@ class NeoState(private val engine: NeoEngine? = null) {
         // closes: the host's onDownloadEditorClosed must not close a
         // drain the engine now owns (a dismiss closes it instead).
         lastConfirmedSwPreparedId = request.swPrepared?.id
+        // B15 (CP-BRW-2): the confirm record — set BEFORE the editor
+        // closes, same ordering as the SW id above: the host reads it
+        // in onDownloadEditorClosed to tell a confirm (the hand-off
+        // owns the download — a pending file-URL tab may close) from
+        // a dismiss (nothing owns it — the tab stays). Only the
+        // normal confirm sets it: a blob confirm has no file-URL tab
+        // (its URL is a blob: URL) and a refresh confirm must never
+        // close its tab (the refresh tab is the capture surface).
+        lastEditorCloseWasConfirm = true
         // The editor closes on confirm (the callback releases the
         // blob the host retained while the editor was open).
         closeDownloadEditor()
@@ -3603,6 +3808,18 @@ class NeoState(private val engine: NeoEngine? = null) {
      * editor close was not a SW confirm.
      */
     var lastConfirmedSwPreparedId: String? = null
+        private set
+
+    /**
+     * Spec 025 B15 (CP-BRW-2): true only while [closeDownloadEditor]
+     * runs for a confirm of the normal (non-blob, non-refresh) editor
+     * — set in [confirmDownloadEditor] before the close, reset at the
+     * end of [closeDownloadEditor] after the callback. The host reads
+     * it in `onDownloadEditorClosed` to tell a confirm from a dismiss.
+     * False = the last editor close was a dismiss (or no editor was
+     * ever confirmed).
+     */
+    var lastEditorCloseWasConfirm: Boolean = false
         private set
 
     /**
@@ -4323,6 +4540,40 @@ fun mediaShortLabel(mimeType: String?, url: String): String =
 
 fun formatSize(mb: Float): String =
     if (mb >= 1000f) String.format(Locale.US, "%.1f GB", mb / 1000f) else "${Math.round(mb)} MB"
+
+/**
+ * B1 (P1-BRW-1): the download row's size text. An unknown total is
+ * unknown, not zero — the row shows only the bytes that have actually
+ * arrived ("12 MB"), never "0 MB / 12 MB". A known total keeps the
+ * "downloaded / total" shape; a done row shows its final size; a
+ * known total of 0 bytes stays "0 MB / —" (E2E run 3, UI-5), never
+ * "0 MB / 0 MB". The monoBytes pattern from the v2 list
+ * (`DownloadsListScreen.kt`), applied to this row.
+ */
+internal fun downloadSizeText(download: Download): String {
+    if (download.status == DlStatus.Done) return formatSize(download.sizeMb)
+    if (download.totalBytes == null) {
+        return formatSize(download.downloadedBytes / 1_000_000f)
+    }
+    return if (download.sizeMb <= 0f) {
+        formatSize(download.sizeMb * download.progress / 100f) + " / —"
+    } else {
+        formatSize(download.sizeMb * download.progress / 100f) + " / " + formatSize(download.sizeMb)
+    }
+}
+
+/**
+ * B1 (P1-BRW-1): the bottom aggregate bar's fill (0..1), averaged
+ * over running downloads WITH a known total only. Unknown-total rows
+ * contribute a permanent 0 to a plain average, dragging the bar down
+ * for the whole life of an HLS download. Null when no running row has
+ * a known total — the bar hides instead of showing a lie.
+ */
+internal fun aggregateProgress(downloads: List<Download>): Float? {
+    val known = downloads.filter { it.totalBytes != null }
+    if (known.isEmpty()) return null
+    return known.map { it.progress }.average().toFloat() / 100f
+}
 
 fun formatSpeed(v: Float): String = String.format(Locale.US, "%.1f", v)
 

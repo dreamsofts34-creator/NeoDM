@@ -255,6 +255,23 @@ data class DownloadEntity(
     @ColumnInfo(defaultValue = "0")
     val avAudioFinished: Long = 0,
     val avAudioLength: Long? = null,
+    /**
+     * B13 (CP-ENG-4, P2-ENG-8): the audio leg's OWN resume
+     * validators — the row's video-leg `etag` / `etagWeak` /
+     * `lastModified` / `contentHash` must never validate the audio
+     * leg (a host that swaps the audio content at the same length
+     * between runs splices silently on length + ranges alone).
+     * Mirrors the video leg's validator set field for field
+     * (strong ETag without `W/`; weak ETag as received; raw
+     * `Last-Modified`; whole-file hash, 200-only by the probe's
+     * rule). Added in schema v8. Nullable = the leg has never been
+     * probed, or the host sends no validators — the compare arms
+     * treat a missing side exactly like the video leg's.
+     */
+    val avAudioEtag: String? = null,
+    val avAudioEtagWeak: String? = null,
+    val avAudioLastModified: String? = null,
+    val avAudioContentHash: String? = null,
     @ColumnInfo(defaultValue = "0")
     val avVideoAcceptRanges: Boolean = false,
     @ColumnInfo(defaultValue = "0")

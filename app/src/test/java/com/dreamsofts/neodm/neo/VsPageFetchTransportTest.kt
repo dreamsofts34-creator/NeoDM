@@ -55,4 +55,24 @@ class VsPageFetchTransportTest {
         assertTrue(script.contains("https:\\/\\/video.twimg.com\\/playlist.m3u8"))
         assertTrue(script.contains("vs1"))
     }
+
+    @Test
+    fun `in-page fetch returns r dot url as the final URL (B11 P1-4)`() {
+        val script = transport().buildFetchScript(
+            "vs1",
+            "https://cdn.example.org/hls/720p.m3u8",
+        )
+
+        // The page's fetch follows redirects itself — `r.url` is the
+        // FINAL URL after the redirect chain, and it travels back as
+        // the 4th argument to onPageFetchResult so relative segment
+        // URLs resolve against the host the body actually came from.
+        assertTrue(
+            "the success path must pass r.url as the 4th argument: $script",
+            script.contains("onPageFetchResult(id,true,t,r.url)"),
+        )
+        // The failure paths pass '' as the final URL (the sniffer
+        // falls back to the requested URL then) — both of them.
+        assertTrue(script.contains("onPageFetchResult(id,false,'','')"))
+    }
 }

@@ -518,6 +518,9 @@ private fun DownloadSummary.toUiDownload(): Download {
         // Beta: the real bytes downloaded so far — the daily mobile-
         // data cap usage tracker samples this (see NeoSettingsSync).
         downloadedBytes = downloadedBytes,
+        // B1 (P1-BRW-1): the governing total rides to the row so it
+        // can tell "unknown" from "zero" (see downloadSizeText).
+        totalBytes = total,
         // Beta Bug 3: the engine's failure / wait reason rides to the
         // row so a stuck download says why instead of guessing.
         errorReason = errorReason,

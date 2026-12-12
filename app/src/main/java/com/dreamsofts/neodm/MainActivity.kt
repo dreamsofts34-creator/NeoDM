@@ -965,6 +965,19 @@ class MainActivity : FragmentActivity() {
                                 .onSuccess { neoState.urlFavicons[url] = it.asImageBitmap() }
                         }
                     }
+                    // B18 (CP-VS-7, P2-VS-2): the picker's poster
+                    // tiles load through the host's poster loader
+                    // (the UI must never read the network directly).
+                    // Resolved once per URL into `vsPosterBitmaps`;
+                    // a failed load leaves the Play icon in place.
+                    neoState.onRequestVsPoster = { url, referer, userAgent ->
+                        uiScope.launch {
+                            runCatching { browserHost.loadVsPoster(url, referer, userAgent) }
+                                .onSuccess { bitmap ->
+                                    if (bitmap != null) neoState.vsPosterBitmaps[url] = bitmap
+                                }
+                        }
+                    }
                 }
                 // Phase 2.12 (T088/T091): Safe Mode state, refreshed by
                 // the 60-second ticker below; disk-full auto-resume is

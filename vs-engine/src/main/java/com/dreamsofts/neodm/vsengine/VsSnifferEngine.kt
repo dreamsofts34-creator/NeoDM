@@ -84,6 +84,12 @@ class VsSnifferEngine(
      * [VsCaptureSettings.additionalResourceSniffing] is on.
      */
     initialCaptureSettings: VsCaptureSettings = VsCaptureSettings(),
+    /**
+     * B1 (CP-VS-5, P0-VS-4): the diagnostic sink — one line per probe
+     * outcome + one per drop reason. Defaults to [VsDiagnostics.NONE]
+     * (no logging); the browser host passes the NeoLog-backed sink.
+     */
+    private val diagnostics: VsDiagnostics = VsDiagnostics.NONE,
 ) {
 
     /** Per-site capture settings (live-updatable by the host). */
@@ -205,17 +211,57 @@ class VsSnifferEngine(
         thumbnailUrl: String? = null,
         isHighConfidence: Boolean = false,
         knownFormatHint: VsFormat? = null,
+        /**
+         * B3 (CP-VS-1, P1-VS-2): true when the candidate reached
+         * the probe ONLY via a URL keyword (no extension, no
+         * `Sec-Fetch-Dest: video`, no media MIME on the intercept).
+         * A keyword-only candidate whose probe body is
+         * segment-shaped is a media segment, not a video.
+         */
+        wasKeywordOnly: Boolean = false,
+        /**
+         * B3 (CP-VS-1, P1-VS-11): false when the request method was
+         * not GET — the probe lists ONLY from a body the page
+         * already captured; no network GET is ever made.
+         */
+        networkFetchAllowed: Boolean = true,
+        /**
+         * B11 (CP-VS-6, P1-6): false when the request came from a
+         * subdocument (iframe) on a site with `cacheIFrameUrls =
+         * OFF` — the iframe's own Referer is never used then; the
+         * probe falls back to the page URL (the setting's
+         * documented meaning: "never use iframe context"). The
+         * video is still detected and probed — only the referer
+         * changes. Defaults to true (every other caller).
+         */
+        useIframeReferer: Boolean = true,
     ): List<VsStream> = withContext(Dispatchers.IO) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return@withContext emptyList()
-        if (blocklist.isBlocked(url)) return@withContext emptyList()
+        if (blocklist.isBlocked(url)) {
+            diagnostics.log("VS probe dropped host=${vsHostOf(url)} reason=blocklisted")
+            return@withContext emptyList()
+        }
 
         val webViewCookie = runCatching { cookieProvider.getCookie(url) }.getOrNull().orEmpty()
         val headerCookie = requestHeaders.headerIgnoreCase("Cookie").orEmpty()
         val finalCookie = headerCookie.ifBlank { webViewCookie }
 
-        // Preserve exact iframe Referer if present; fall back to pageUrl
+        // Preserve exact iframe Referer if present; fall back to pageUrl.
+        // B11 (CP-VS-6, P1-6): with the iframe-URL cache off, a
+        // subdocument Referer is never forwarded — the page URL is
+        // the referer (the 403 strip-retry is the backstop when the
+        // page URL is itself rejected).
         val iframeReferer = requestHeaders.headerIgnoreCase("Referer").orEmpty()
-        val finalReferer = iframeReferer.ifBlank { pageUrl.takeIf { it.startsWith("http") }.orEmpty() }
+        val finalReferer = if (useIframeReferer) {
+            iframeReferer.ifBlank { pageUrl.takeIf { it.startsWith("http") }.orEmpty() }
+        } else {
+            if (iframeReferer.isNotBlank()) {
+                diagnostics.log(
+                    "VS probe host=${vsHostOf(url)} referer=page-fallback reason=iframe-cache-off",
+                )
+            }
+            pageUrl.takeIf { it.startsWith("http") }.orEmpty()
+        }
         val finalUa = requestHeaders.headerIgnoreCase("User-Agent")?.takeIf { it.isNotBlank() } ?: userAgent
 
         val extraHeaders = buildExtraHeaders(requestHeaders)
@@ -224,7 +270,11 @@ class VsSnifferEngine(
 
         // 1. Direct HLS parse if URL or JS hint indicates HLS
         if (guessedFormat == VsFormat.HLS) {
-            val hlsStreams = parseHlsPlaylist(
+            // B3 (CP-VS-1, P0-VS-2): null = the body could not be
+            // fetched or is not a playlist — fall through as before.
+            // An EMPTY list = a real master was parsed and every
+            // variant is audio-only — return it, never the fallback.
+            parseHlsPlaylist(
                 playlistUrl = url,
                 title = cleanTitle,
                 pageUrl = pageUrl,
@@ -233,13 +283,18 @@ class VsSnifferEngine(
                 cookie = finalCookie,
                 extraHeaders = extraHeaders,
                 thumbnailUrl = thumbnailUrl,
-            )
-            if (hlsStreams.isNotEmpty()) return@withContext hlsStreams
+                networkAllowed = networkFetchAllowed,
+            )?.let { return@withContext it }
         }
 
         // 2. Direct DASH parse if URL or hint indicates DASH
         if (guessedFormat == VsFormat.DASH) {
-            val dashStreams = parseDashManifest(
+            // B3 (CP-VS-1, P0-VS-3): null = the body could not be
+            // fetched or is not a manifest — fall through as before.
+            // An EMPTY list = a real MPD was parsed and has no video
+            // variants — return it: falling through would list a
+            // dead DASH "HD" entry whose resolve always fails.
+            parseDashManifest(
                 mpdUrl = url,
                 title = cleanTitle,
                 pageUrl = pageUrl,
@@ -248,9 +303,16 @@ class VsSnifferEngine(
                 cookie = finalCookie,
                 extraHeaders = extraHeaders,
                 thumbnailUrl = thumbnailUrl,
-            )
-            if (dashStreams.isNotEmpty()) return@withContext dashStreams
+                networkAllowed = networkFetchAllowed,
+            )?.let { return@withContext it }
         }
+
+        // B3 (CP-VS-1, P1-VS-11): a store-only probe (the request
+        // was not a GET) lists ONLY from a body the page already
+        // captured — the manifest parse above is its only listing
+        // path. Without network there is no header/magic evidence
+        // for the direct-file fallback below, so it must not run.
+        if (!networkFetchAllowed) return@withContext emptyList()
 
         // 3. Probe headers + magic bytes via Range GET (works even when CDNs reject HEAD or disguise MIME!)
         val probeInfo = probeMediaHeadersAndMagic(url, finalReferer, finalUa, finalCookie, extraHeaders)
@@ -258,7 +320,9 @@ class VsSnifferEngine(
 
         // Magic-byte HLS detection (catches disguised .txt / .png / extensionless HLS playlists!)
         if (probeInfo.isHlsMagic || resolvedMime.contains("mpegurl", ignoreCase = true)) {
-            val hlsStreams = parseHlsPlaylist(
+            // B3 (CP-VS-1, P0-VS-2): same null-vs-empty rule as
+            // step 1 — a parsed all-audio master returns empty.
+            parseHlsPlaylist(
                 playlistUrl = url,
                 title = cleanTitle,
                 pageUrl = pageUrl,
@@ -267,13 +331,16 @@ class VsSnifferEngine(
                 cookie = finalCookie,
                 extraHeaders = extraHeaders,
                 thumbnailUrl = thumbnailUrl,
-            )
-            if (hlsStreams.isNotEmpty()) return@withContext hlsStreams
+                networkAllowed = networkFetchAllowed,
+            )?.let { return@withContext it }
         }
 
         // Magic-byte DASH detection
         if (probeInfo.isDashMagic || resolvedMime.contains("dash+xml", ignoreCase = true)) {
-            val dashStreams = parseDashManifest(
+            // B3 (CP-VS-1, P0-VS-3): same null-vs-empty rule as
+            // step 2 — a parsed MPD with no video variants returns
+            // empty instead of falling through to the dead entry.
+            parseDashManifest(
                 mpdUrl = url,
                 title = cleanTitle,
                 pageUrl = pageUrl,
@@ -282,8 +349,23 @@ class VsSnifferEngine(
                 cookie = finalCookie,
                 extraHeaders = extraHeaders,
                 thumbnailUrl = thumbnailUrl,
+                networkAllowed = networkFetchAllowed,
+            )?.let { return@withContext it }
+        }
+
+        // B3 (CP-VS-1, P1-VS-2): a keyword-only candidate whose
+        // probe body is segment-shaped — MPEG-TS sync bytes or an
+        // fMP4 media segment starting with `moof` — is a media
+        // segment, not a video. Never list it as a DIRECT download.
+        // A real extensionless file starts with `ftyp` (a complete
+        // MP4), never with `moof` or TS sync bytes, so it still
+        // lists.
+        if (wasKeywordOnly && (probeInfo.isTsSegment || probeInfo.isFmp4MediaSegment)) {
+            diagnostics.log(
+                "VS probe dropped host=${vsHostOf(url)} reason=segment-body " +
+                    "shape=${if (probeInfo.isTsSegment) "ts" else "fmp4"}",
             )
-            if (dashStreams.isNotEmpty()) return@withContext dashStreams
+            return@withContext emptyList()
         }
 
         val detectedMagicFormat = probeInfo.magicFormat
@@ -307,16 +389,28 @@ class VsSnifferEngine(
             resolvedMime.startsWith("image/", ignoreCase = true)
 
         if (isClearlyNonMedia && detectedMagicFormat == null) {
+            diagnostics.log(
+                "VS probe dropped host=${vsHostOf(url)} reason=non-media-mime " +
+                    "mime=${resolvedMime.ifBlank { "-" }}",
+            )
             return@withContext emptyList()
         }
 
         // For low-confidence candidate URLs, require real media confirmation (MIME, magic bytes, or large binary)
         if (!isHighConfidence && !isConfirmedMediaMime && detectedMagicFormat == null) {
+            diagnostics.log(
+                "VS probe dropped host=${vsHostOf(url)} reason=unconfirmed-candidate " +
+                    "mime=${resolvedMime.ifBlank { "-" }}",
+            )
             return@withContext emptyList()
         }
 
         // Skip tiny blobs (< 40 KB) unless high-confidence audio/video
         if (probeInfo.contentLength in 1L..40_000L && !isConfirmedMediaMime && detectedMagicFormat == null) {
+            diagnostics.log(
+                "VS probe dropped host=${vsHostOf(url)} reason=tiny-file " +
+                    "size=${probeInfo.contentLength}",
+            )
             return@withContext emptyList()
         }
 
@@ -325,6 +419,10 @@ class VsSnifferEngine(
         // a DIRECT download. The HLS resolver attaches it via
         // `#EXT-X-MAP` when the real stream is picked.
         if (probeInfo.isInitSegment) {
+            diagnostics.log(
+                "VS probe dropped host=${vsHostOf(url)} reason=init-segment " +
+                    "size=${probeInfo.contentLength}",
+            )
             return@withContext emptyList()
         }
 
@@ -334,12 +432,22 @@ class VsSnifferEngine(
             else -> "HD"
         }
 
+        // B1 (CP-VS-5): the probe outcome — the line the build-15 log
+        // never had. A high-confidence URL whose probe failed still
+        // lists (the single-connection-CDN fallback above); the line
+        // says what the probe actually saw.
+        val listedFormat = if (finalFormat == VsFormat.UNKNOWN) VsFormat.MP4 else finalFormat
+        diagnostics.log(
+            "VS probe host=${vsHostOf(url)} format=${listedFormat.name.lowercase(Locale.US)} " +
+                "outcome=direct size=${probeInfo.contentLength.takeIf { it > 0L } ?: "unknown"} " +
+                "mime=${resolvedMime.ifBlank { "-" }}",
+        )
         listOf(
             VsStream(
                 url = url,
                 title = cleanTitle,
                 qualityLabel = qualityLabel,
-                format = if (finalFormat == VsFormat.UNKNOWN) VsFormat.MP4 else finalFormat,
+                format = listedFormat,
                 fileSizeBytes = probeInfo.contentLength,
                 mimeType = resolvedMime.ifBlank { "video/mp4" },
                 referer = finalReferer,
@@ -369,6 +477,21 @@ class VsSnifferEngine(
          * picked.
          */
         val isInitSegment: Boolean = false,
+        /**
+         * B3 (CP-VS-1, P1-VS-2): the held bytes are MPEG-TS
+         * segment-shaped (0x47 sync bytes at 0/188/376) — a media
+         * segment, not a playable file. [detectBinaryVideoMagic]
+         * also reports TS as MP4 (kept: magic-byte detection
+         * itself is unchanged); this flag lets the probe tell a
+         * segment from a file.
+         */
+        val isTsSegment: Boolean = false,
+        /**
+         * B3 (CP-VS-1, P1-VS-2): the held bytes start with an fMP4
+         * `moof` box — a media segment. A complete MP4 file always
+         * starts with `ftyp`, never with `moof`.
+         */
+        val isFmp4MediaSegment: Boolean = false,
     )
 
     private fun probeMediaHeadersAndMagic(
@@ -438,6 +561,17 @@ class VsSnifferEngine(
                         !containsBox(peek, readCount, "mdat") &&
                         !containsBox(peek, readCount, "moof")
 
+                    // B3 (CP-VS-1, P1-VS-2): segment-shaped bodies.
+                    // TS sync bytes at 0/188/376 (the same shape
+                    // detectBinaryVideoMagic reports as MP4), and an
+                    // fMP4 media segment, whose first box is `moof`.
+                    val isTsSegment = readCount >= 377 &&
+                        peek[0] == 0x47.toByte() && peek[188] == 0x47.toByte() &&
+                        peek[376] == 0x47.toByte()
+                    val isFmp4MediaSegment = readCount >= 8 &&
+                        peek[4] == 'm'.code.toByte() && peek[5] == 'o'.code.toByte() &&
+                        peek[6] == 'o'.code.toByte() && peek[7] == 'f'.code.toByte()
+
                     return MediaProbeInfo(
                         contentType = mime,
                         contentLength = contentLen,
@@ -445,6 +579,8 @@ class VsSnifferEngine(
                         isDashMagic = isDash,
                         magicFormat = magicFmt,
                         isInitSegment = isInitSegment,
+                        isTsSegment = isTsSegment,
+                        isFmp4MediaSegment = isFmp4MediaSegment,
                     )
                 }
             }
@@ -511,6 +647,43 @@ class VsSnifferEngine(
         return null
     }
 
+    /**
+     * B3 (CP-VS-1, P0-VS-2): the CODECS attribute value of an
+     * `#EXT-X-STREAM-INF` line, or null when absent/unparseable.
+     * Quoted form first (`CODECS="avc1.640028,mp4a.40.2"`); bare
+     * form (`CODECS=avc1.640028`) second. Null means "no usable
+     * signal" — the variant lists, as before.
+     */
+    private fun codecsAttribute(attrs: String): String? {
+        Regex("""CODECS="([^"]*)"""").find(attrs)?.groupValues?.get(1)?.let { return it }
+        return Regex("""CODECS=([^,\s]+)""").find(attrs)?.groupValues?.get(1)
+    }
+
+    /** Video codec identifiers (RFC 6381) — a variant lists only if CODECS names one of these. */
+    private val videoCodecPrefixes = setOf("avc1", "hev1", "hvc1", "vp09", "av01", "mp4v")
+
+    /**
+     * B3 (CP-VS-1, P0-VS-2): true when the CODECS value names at
+     * least one video codec. Each comma-separated token is checked
+     * by its identifier (the part before the first `.`):
+     * `avc1.640028` → video, `mp4a.40.2` / `ec-3` → audio.
+     */
+    private fun codecsContainVideoCodec(codecs: String): Boolean =
+        codecs.split(',').any { token ->
+            token.trim().lowercase(Locale.US).substringBefore('.').trim() in videoCodecPrefixes
+        }
+
+    /**
+     * B3 (CP-VS-1, P0-VS-2): same null-vs-empty rule as
+     * [parseDashManifest]. Returns null when the playlist could
+     * not be fetched or the body is not a playlist ([probeUrl]
+     * falls through to the header/magic probe, as before — a
+     * transient fetch failure must not hide a real video).
+     * Returns an EMPTY list when a real master was parsed and
+     * every variant is audio-only — the caller returns that empty
+     * list instead of falling through to the high-confidence
+     * fallback, which would list the master URL itself as a video.
+     */
     private suspend fun parseHlsPlaylist(
         playlistUrl: String,
         title: String,
@@ -520,10 +693,16 @@ class VsSnifferEngine(
         cookie: String,
         extraHeaders: Map<String, String>,
         thumbnailUrl: String?,
-    ): List<VsStream> {
-        val fetched = fetchText(playlistUrl, referer, userAgent, cookie, extraHeaders)
-        val body = (fetched as? VsFetchResult.Ok)?.body ?: return emptyList()
-        if (!body.contains("#EXTM3U")) return emptyList()
+        /**
+         * B3 (CP-VS-1, P1-VS-11): false for a store-only probe —
+         * threaded into [fetchText] (a non-GET URL never fetches
+         * over the network).
+         */
+        networkAllowed: Boolean = true,
+    ): List<VsStream>? {
+        val fetched = fetchText(playlistUrl, referer, userAgent, cookie, extraHeaders, networkAllowed)
+        val body = (fetched as? VsFetchResult.Ok)?.body ?: return null
+        if (!body.contains("#EXTM3U")) return null
         // Relative variant/audio URLs resolve against the FINAL URL
         // (after redirects), not the requested one — Lane G1: a
         // redirecting variant's segments live on the edge host.
@@ -539,6 +718,13 @@ class VsSnifferEngine(
         // Parse separate audio tracks declared via #EXT-X-MEDIA:TYPE=AUDIO
         val audioGroups = mutableMapOf<String, String>()
         var defaultAudioUrl: String? = null
+        // B8 (CP-AUDIO, P2-VS-4): every declared audio group, for the
+        // picker's language choice — one option per GROUP-ID (the
+        // DEFAULT=YES rendition wins its group, the same rule as the
+        // audioGroups map above), labelled NAME, else LANGUAGE, else
+        // the group id. The single-audio case keeps exactly the old
+        // attachment: one option whose URL is the default audio URL.
+        val audioOptionsByGroup = mutableMapOf<String, VsAudioOption>()
         for (line in lines) {
             if (line.startsWith("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO", ignoreCase = true)) {
                 val uriAttr = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1) ?: continue
@@ -549,23 +735,49 @@ class VsSnifferEngine(
                     if (!audioGroups.containsKey(groupId) || isDefault) {
                         audioGroups[groupId] = resolvedAudio
                     }
+                    val name = Regex("""NAME="([^"]+)"""").find(line)?.groupValues?.get(1)
+                    val language = Regex("""LANGUAGE="([^"]+)"""").find(line)?.groupValues?.get(1)
+                    val label = name?.takeIf { it.isNotBlank() }
+                        ?: language?.takeIf { it.isNotBlank() }
+                        ?: groupId
+                    val existing = audioOptionsByGroup[groupId]
+                    if (existing == null || isDefault) {
+                        audioOptionsByGroup[groupId] = VsAudioOption(groupId, label, resolvedAudio)
+                    }
                 }
                 if (defaultAudioUrl == null || isDefault) {
                     defaultAudioUrl = resolvedAudio
                 }
             }
         }
+        val audioOptions = audioOptionsByGroup.values.toList()
 
         // Master playlist with multiple resolution/bandwidth variants
         if (body.contains("#EXT-X-STREAM-INF")) {
             val variants = mutableListOf<VsStream>()
+            var sawAudioOnlyVariant = false
             var i = 0
             while (i < lines.size) {
                 val line = lines[i]
                 if (line.startsWith("#EXT-X-STREAM-INF:")) {
                     val attrs = line.removePrefix("#EXT-X-STREAM-INF:")
                     val nextUrlLine = lines.drop(i + 1).firstOrNull { !it.startsWith("#") }
-                    if (nextUrlLine != null) {
+                    // B3 (CP-VS-1, P0-VS-2): an audio-only variant
+                    // never becomes a video. The gate fires ONLY
+                    // when CODECS is present AND parseable AND names
+                    // no video codec — a CODECS-less master (or an
+                    // unparseable CODECS value) still lists every
+                    // variant: a wrong predicate hiding real videos
+                    // is the worst outcome for a sniffer.
+                    val codecs = codecsAttribute(attrs)
+                    val isAudioOnlyVariant = codecs != null && codecs.isNotBlank() &&
+                        !codecsContainVideoCodec(codecs)
+                    if (isAudioOnlyVariant) {
+                        diagnostics.log(
+                            "VS probe dropped host=${vsHostOf(playlistUrl)} reason=audio-only-variant",
+                        )
+                        sawAudioOnlyVariant = true
+                    } else if (nextUrlLine != null) {
                         val variantUrl = resolveUrl(playlistBaseUrl, nextUrlLine)
                         val resolution = Regex("""RESOLUTION=(\d+x\d+)""").find(attrs)?.groupValues?.get(1).orEmpty()
                         val bandwidth = Regex("""BANDWIDTH=(\d+)""").find(attrs)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
@@ -586,6 +798,7 @@ class VsSnifferEngine(
                             cookie = cookie,
                             extraHeaders = extraHeaders,
                             audioUrl = matchedAudioUrl,
+                            audioOptions = audioOptions,
                             thumbnailUrl = thumbnailUrl,
                             isDrmProtected = hasDrm,
                             bitrateBps = bandwidth,
@@ -596,11 +809,28 @@ class VsSnifferEngine(
                 i++
             }
 
+            // B3 (CP-VS-1, P0-VS-2): every variant was audio-only —
+            // the master is not a video. Do NOT fall through to the
+            // single-media path below: that would list the master
+            // URL itself as a video. (A malformed master whose
+            // STREAM-INF lines carry no URL at all still falls
+            // through, as before — no variant was filtered there.)
+            if (variants.isEmpty() && sawAudioOnlyVariant) return emptyList()
+
             if (variants.isNotEmpty()) {
-                val sampleMedia = fetchText(variants.first().url, referer, userAgent, cookie, extraHeaders)
+                val sampleMedia = fetchText(variants.first().url, referer, userAgent, cookie, extraHeaders, networkAllowed)
                     .let { it as? VsFetchResult.Ok }?.body
                 val durationSec = sampleMedia?.let { computeHlsDurationSeconds(it) } ?: -1L
-                return variants
+                // B18 (CP-VS-7, P2-VS-3): liveness of the event, read
+                // off the same sample media playlist — no extra
+                // fetch. A playlist without #EXT-X-ENDLIST is a live
+                // broadcast; every variant of the master shares the
+                // event, so the flag rides on all of them. An
+                // unfetchable sample leaves it false (unknown is not
+                // live — the resolver decides definitively at pick
+                // time from the media playlist it actually resolves).
+                val sampleIsLive = sampleMedia?.let { !it.contains("#EXT-X-ENDLIST") } ?: false
+                val listed = variants
                     .distinctBy { it.url }
                     .map { v ->
                         val estBytes = if (durationSec > 0L && v.bitrateBps > 0L) {
@@ -608,14 +838,25 @@ class VsSnifferEngine(
                         } else {
                             -1L
                         }
-                        v.copy(durationSec = durationSec, fileSizeBytes = estBytes)
+                        v.copy(durationSec = durationSec, fileSizeBytes = estBytes, isLive = sampleIsLive)
                     }
                     .sortedByDescending { it.bitrateBps }
+                // B1 (CP-VS-5): the HLS outcome — variant count + DRM
+                // flag, so a listed-but-unresolvable stream is
+                // diagnosable from the log, not from a guess.
+                diagnostics.log(
+                    "VS probe host=${vsHostOf(playlistUrl)} format=hls variants=${listed.size} " +
+                        "drm=$hasDrm",
+                )
+                return listed
             }
         }
 
         // Single media playlist (#EXTINF segments)
         val durationSec = computeHlsDurationSeconds(body)
+        diagnostics.log(
+            "VS probe host=${vsHostOf(playlistUrl)} format=hls variants=1 drm=$hasDrm",
+        )
         return listOf(
             VsStream(
                 url = playlistBaseUrl,
@@ -632,6 +873,9 @@ class VsSnifferEngine(
                 thumbnailUrl = thumbnailUrl,
                 isDrmProtected = hasDrm,
                 sourcePageUrl = pageUrl,
+                // B18 (CP-VS-7, P2-VS-3): this body IS the media
+                // playlist — no #EXT-X-ENDLIST means live.
+                isLive = !body.contains("#EXT-X-ENDLIST"),
             ),
         )
     }
@@ -642,6 +886,14 @@ class VsSnifferEngine(
      * left real SegmentTemplate/SegmentList manifests as a single
      * unresolvable entry; the parser below resolves video representations
      * (with heights/bandwidths) and the companion audio representation.
+     *
+     * Returns null when the manifest could not be fetched or the body
+     * is not an MPD ([probeUrl] falls through to the header/magic
+     * probe, as before). Returns an EMPTY list when a real MPD was
+     * fetched and parsed but has no video variants — B3 (CP-VS-1,
+     * P0-VS-3): the caller returns that empty list instead of falling
+     * through to the high-confidence fallback, which would list a dead
+     * DASH "HD" entry whose resolve always fails.
      */
     private suspend fun parseDashManifest(
         mpdUrl: String,
@@ -652,11 +904,23 @@ class VsSnifferEngine(
         cookie: String,
         extraHeaders: Map<String, String>,
         thumbnailUrl: String?,
-    ): List<VsStream> {
-        val fetched = fetchText(mpdUrl, referer, userAgent, cookie, extraHeaders)
-        val body = (fetched as? VsFetchResult.Ok)?.body ?: return emptyList()
-        if (!body.contains("<MPD", ignoreCase = true)) return emptyList()
-        return VsDashParser.parseManifestText(
+        /**
+         * B3 (CP-VS-1, P1-VS-11): false for a store-only probe —
+         * threaded into [fetchText] (a non-GET URL never fetches
+         * over the network).
+         */
+        networkAllowed: Boolean = true,
+    ): List<VsStream>? {
+        val fetched = fetchText(mpdUrl, referer, userAgent, cookie, extraHeaders, networkAllowed)
+        val body = (fetched as? VsFetchResult.Ok)?.body ?: return null
+        if (!body.contains("<MPD", ignoreCase = true)) {
+            // B1 (CP-VS-5): the URL said DASH but the body is not a
+            // manifest — the fallthrough to the header/magic probe
+            // would otherwise hide which step gave up.
+            diagnostics.log("VS dash parse host=${vsHostOf(mpdUrl)} reason=not-a-manifest")
+            return null
+        }
+        val streams = VsDashParser.parseManifestText(
             // Relative BaseURLs resolve against the FINAL URL (Lane G1).
             mpdUrl = fetched.finalUrl,
             manifestText = body,
@@ -667,7 +931,15 @@ class VsSnifferEngine(
             cookie = cookie,
             extraHeaders = extraHeaders,
             thumbnailUrl = thumbnailUrl,
+            diagnostics = diagnostics,
         )
+        if (streams.isNotEmpty()) {
+            diagnostics.log(
+                "VS probe host=${vsHostOf(mpdUrl)} format=dash variants=${streams.size} " +
+                    "drm=${streams.any { it.isDrmProtected }}",
+            )
+        }
+        return streams
     }
 
     private fun buildOkHttpRequest(
@@ -735,22 +1007,63 @@ class VsSnifferEngine(
         userAgent: String,
         cookie: String,
         extraHeaders: Map<String, String>,
+        /**
+         * B3 (CP-VS-1, P1-VS-11): false when the request method was
+         * not GET — the body store is the ONLY source (a captured
+         * body resolves with zero network requests); a store miss
+         * fails without ever touching the network. Defaults to true
+         * (the resolver always fetches).
+         */
+        networkAllowed: Boolean = true,
     ): VsFetchResult {
         // Step 4: a body the page already read in-page wins over
         // any network request (1DM §3.1/§5.2 — the body arrives
         // from the page, so no native re-fetch is ever needed).
         mediaBodyStore.bodyFor(url)?.let { body ->
+            diagnostics.log("VS fetch host=${vsHostOf(url)} outcome=captured-body")
             return VsFetchResult.Ok(body.take(MAX_FETCH_TEXT_CHARS), url)
+        }
+        if (!networkAllowed) {
+            // B3: a store-only probe whose body was never captured —
+            // fail here, before the direct fetch or the in-page
+            // fallback could GET a POST-only URL.
+            val result = VsFetchResult.Failed(
+                IllegalStateException("network fetch disabled for non-GET URL"),
+            )
+            diagnostics.log("VS fetch host=${vsHostOf(url)} outcome=${describeFetch(result)}")
+            return result
         }
         val direct = fetchTextDirect(url, referer, userAgent, cookie, extraHeaders)
         if (direct is VsFetchResult.Ok) return direct
         // In-page fallback only (never first): the page's own fetch
         // follows redirects itself and carries the full session.
+        // B11 (CP-VS-6, P1-4): the fallback returns the FINAL URL
+        // after redirects — relative segment URLs resolve against
+        // the host the body actually came from, not the requested
+        // URL (the old code returned the requested URL here, the
+        // exact class Lane G1 fixed for the direct fetch).
         val viaPage = runCatching { pageFetcher.fetchText(url) }.getOrNull()
-        if (!viaPage.isNullOrBlank()) {
-            return VsFetchResult.Ok(viaPage.take(MAX_FETCH_TEXT_CHARS), url)
+        if (viaPage != null && viaPage.body.isNotBlank()) {
+            // B1 (CP-VS-5): the fallback mattered — the direct
+            // failure is part of the outcome, not hidden by it.
+            diagnostics.log(
+                "VS fetch host=${vsHostOf(url)} outcome=page-fallback-ok " +
+                    "direct=${describeFetch(direct)}",
+            )
+            return VsFetchResult.Ok(
+                viaPage.body.take(MAX_FETCH_TEXT_CHARS),
+                viaPage.finalUrl.ifBlank { url },
+            )
         }
+        diagnostics.log("VS fetch host=${vsHostOf(url)} outcome=${describeFetch(direct)}")
         return direct
+    }
+
+    /** One-word fetch outcome for the diagnostic line (no URL, no body). */
+    private fun describeFetch(result: VsFetchResult): String = when (result) {
+        is VsFetchResult.Ok -> "ok"
+        is VsFetchResult.Http -> "http-${result.status}"
+        is VsFetchResult.Failed -> "failed-${result.error.javaClass.simpleName}"
     }
 
     private fun fetchTextDirect(
@@ -772,6 +1085,9 @@ class VsSnifferEngine(
         if (first is VsFetchResult.Http && first.status == 403 &&
             (referer.isNotBlank() || cookie.isNotBlank())
         ) {
+            // B1 (CP-VS-5): the strip retry is a decision point — a
+            // later 403 in the phone log must show whether it ran.
+            diagnostics.log("VS fetch host=${vsHostOf(url)} retry=no-referer")
             val retry = fetchWithRedirects(url, "", userAgent, "", extraHeaders)
             if (retry is VsFetchResult.Ok) return retry
             return first
@@ -941,10 +1257,22 @@ class VsSnifferEngine(
         }
     }
 
-    private fun deriveVideoTitle(pageTitle: String, url: String): String {
-        val cleanedPage = pageTitle.trim()
+    /**
+     * B18 (CP-VS-7, P2-VS-1): the title cleaning [deriveVideoTitle]
+     * applies — trim, strip a trailing " - Watch / Video / Home /
+     * Stream" suffix, trim again. The 64-char cap and the
+     * "Home"/"http" selection rules stay in [deriveVideoTitle]
+     * (must not change); the registry's title upgrade
+     * ([VsRegistry.maybeUpgradeTitle]) reuses exactly this
+     * cleaning so an upgraded title matches a probed one.
+     */
+    fun cleanVideoTitle(rawTitle: String): String =
+        rawTitle.trim()
             .replace(Regex("""\s*[-|•]\s*(Watch|Video|Home|Stream).*$""", RegexOption.IGNORE_CASE), "")
             .trim()
+
+    private fun deriveVideoTitle(pageTitle: String, url: String): String {
+        val cleanedPage = cleanVideoTitle(pageTitle)
         if (cleanedPage.isNotBlank() && !cleanedPage.equals("Home", true) && !cleanedPage.startsWith("http")) {
             return cleanedPage.take(64)
         }
@@ -1010,6 +1338,27 @@ const val VS_SNIFFER_INJECTION_JS = """
         window.__vsSnifferInstalled = true;
         var seen = new Set();
         var scannedScripts = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+
+        // B11 (CP-VS-6, P2-8): the default resource-timing buffer
+        // (~250 entries) evicts early entries on media-heavy pages
+        // before the page-finish scan runs — a manifest fetched
+        // first is gone by the time __vsScanDom reads the list.
+        // 1000 entries is headroom, not unbounded: the entries
+        // are name-only resource records.
+        try {
+            if (window.performance && window.performance.setResourceTimingBufferSize) {
+                window.performance.setResourceTimingBufferSize(1000);
+            }
+        } catch (e) {}
+
+        // B11 (CP-VS-6, P1-7): the host calls this when the
+        // site's additional lists change, before re-injecting.
+        // `seen` forgets every reported URL so the re-scan below
+        // re-reports ones that were rejected under the old lists.
+        // Published videos are safe: the registry still holds
+        // their keys, so a re-report is a silent no-op there —
+        // only registry-cleared rejected keys re-probe.
+        window.__vsClearSeen = function() { seen.clear(); };
 
         function report(url, poster, customTitle, formatHint) {
             if (!url || typeof url !== 'string') return;
@@ -1137,7 +1486,13 @@ const val VS_SNIFFER_INJECTION_JS = """
             var ogImg = (doc.querySelector('meta[property="og:image"]') || {}).content || '';
             var ogVid = doc.querySelector('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
             if (ogVid && ogVid.content) {
-                report(ogVid.content, ogImg, doc.title || document.title, 'VIDEO');
+                // B18 (CP-VS-7, P2-VS-1): the og:video's own title
+                // is og:title — on a video page it names the video,
+                // while doc.title carries the site suffix the
+                // native cleaner strips anyway. Falls back to the
+                // page title when the page declares no og:title.
+                var ogTitle = (doc.querySelector('meta[property="og:title"]') || {}).content || '';
+                report(ogVid.content, ogImg, ogTitle || doc.title || document.title, 'VIDEO');
             }
             var videos = doc.querySelectorAll('video');
             videos.forEach(function(v) {
@@ -1159,7 +1514,12 @@ const val VS_SNIFFER_INJECTION_JS = """
                     if (scannedScripts && scannedScripts.has(sc)) continue;
                     if (scannedScripts) scannedScripts.add(sc);
                     var txt = sc.textContent;
-                    if (!txt || txt.length > 250000) continue;
+                    // B11 (CP-VS-6, P2-8): the old 250,000-char cap
+                    // skipped modern bundled player configs (multi-
+                    // hundred-KB scripts). The cap is raised to
+                    // 1,000,000 chars — a bounded scan, not an open
+                    // one: the 8-match reporting cap below is kept.
+                    if (!txt || txt.length > 1000000) continue;
                     var matches = txt.match(urlRx);
                     if (matches) {
                         for (var j = 0; j < Math.min(matches.length, 8); j++) {
@@ -1179,6 +1539,22 @@ const val VS_SNIFFER_INJECTION_JS = """
                         if (f.contentDocument) scanDocument(f.contentDocument);
                     } catch (crossOrigin) {}
                 });
+            } catch (err) {}
+
+            // B11 (CP-VS-6, P1-8): pierce open shadow roots —
+            // querySelectorAll never crosses a shadow boundary, so
+            // a custom-element player hosting its <video> in a
+            // shadow root is invisible to the scan above. Recursive
+            // and additive; bounded by the MutationObserver
+            // debounce like the rest of the scan. Closed shadow
+            // roots report a null shadowRoot and are unreachable
+            // by design — nothing to do for them.
+            try {
+                var all = doc.querySelectorAll('*');
+                for (var k = 0; k < all.length; k++) {
+                    var sr = all[k].shadowRoot;
+                    if (sr) scanDocument(sr);
+                }
             } catch (err) {}
         }
 
@@ -1202,11 +1578,16 @@ const val VS_SNIFFER_INJECTION_JS = """
             document.addEventListener(evt, function(e) {
                 var v = e.target;
                 if (v && v.tagName === 'VIDEO') {
+                    // B18 (CP-VS-7, P2-VS-1): the element is in hand
+                    // — its own title wins. The old code passed
+                    // document.title here, discarding the per-video
+                    // title the scan collects for the same element.
+                    var vTitle = v.getAttribute('data-title') || v.getAttribute('title') || document.title;
                     var poster = v.getAttribute('poster') || '';
-                    if (v.currentSrc) reportVideoSrc(v.currentSrc, poster, document.title);
-                    if (v.src) reportVideoSrc(v.src, poster, document.title);
+                    if (v.currentSrc) reportVideoSrc(v.currentSrc, poster, vTitle);
+                    if (v.src) reportVideoSrc(v.src, poster, vTitle);
                     v.querySelectorAll('source').forEach(function(s) {
-                        if (s.src) reportVideoSrc(s.src, poster, document.title);
+                        if (s.src) reportVideoSrc(s.src, poster, vTitle);
                     });
                 }
             }, true);
@@ -1318,9 +1699,22 @@ const val VS_SNIFFER_INJECTION_JS = """
                 try {
                     var finalUrl = this.responseURL || this.__vsUrl;
                     var ct = this.getResponseHeader('content-type') || '';
-                    var full = (this.responseType === '' || this.responseType === 'text')
-                        ? (this.responseText || '')
-                        : '';
+                    // B11 (CP-VS-6, P1-5): for responseType 'json'
+                    // responseText is empty by spec, so the old
+                    // read sent nothing and the registry's small-JSON
+                    // scan never ran for that response. Read the
+                    // parsed response back as text instead (1DM §3.1
+                    // does the same) and feed the same reportBody
+                    // gate — the 262,144-char small-JSON bound
+                    // still applies. Other types keep the text-only
+                    // read: arrayBuffer/blob bodies are never read
+                    // (video bytes must never cross the bridge).
+                    var full = '';
+                    if (this.responseType === '' || this.responseType === 'text') {
+                        full = this.responseText || '';
+                    } else if (this.responseType === 'json') {
+                        try { full = JSON.stringify(this.response) || ''; } catch (e) { full = ''; }
+                    }
                     inspectContentTypeAndBody(finalUrl, ct, full.slice(0, 1024));
                     reportBody(finalUrl, ct, full);
                 } catch (e) {}

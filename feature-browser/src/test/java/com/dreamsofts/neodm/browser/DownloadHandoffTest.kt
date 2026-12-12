@@ -352,4 +352,50 @@ class DownloadHandoffTest {
             DownloadHandoff.shouldSuppressHandoff(isRestoredTabReload = true, hasCompletedDownload = true),
         )
     }
+
+    // ---- B14 (CP-BRW-5 / P1-BRW-3): live-download dedup ----
+
+    @Test
+    fun suppressLiveDownloadUrl() {
+        // B14: the URL already has a Running / Paused / Waiting
+        // row — re-offering the editor would enqueue a second
+        // row for the same file.
+        assertEquals(
+            DownloadHandoff.HandoffSuppression.AlreadyRunning,
+            DownloadHandoff.shouldSuppressHandoff(
+                isRestoredTabReload = false,
+                hasCompletedDownload = false,
+                hasLiveDownload = true,
+            ),
+        )
+    }
+
+    @Test
+    fun completedDownloadWinsOverLiveDownload() {
+        // Both a Done row and a live row carry the URL: the Done
+        // reason is reported, preserving the existing behaviour
+        // (and log line) for already-downloaded URLs.
+        assertEquals(
+            DownloadHandoff.HandoffSuppression.AlreadyDownloaded,
+            DownloadHandoff.shouldSuppressHandoff(
+                isRestoredTabReload = false,
+                hasCompletedDownload = true,
+                hasLiveDownload = true,
+            ),
+        )
+    }
+
+    @Test
+    fun restoredReloadWinsOverLiveDownload() {
+        // Both signals true: the reload reason is reported (the
+        // suppression itself is the same either way).
+        assertEquals(
+            DownloadHandoff.HandoffSuppression.RestoredTabReload,
+            DownloadHandoff.shouldSuppressHandoff(
+                isRestoredTabReload = true,
+                hasCompletedDownload = false,
+                hasLiveDownload = true,
+            ),
+        )
+    }
 }

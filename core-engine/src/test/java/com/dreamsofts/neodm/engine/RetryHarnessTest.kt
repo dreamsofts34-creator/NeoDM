@@ -1076,23 +1076,28 @@ class RetryHarnessTest {
         assertNoByteReadTwice(factory.reads, totalBytes)
     }
 
-    // ---- T056 (US1, FR-015): never-retry failure starts no retry episode, no fail-fast ----
+    // ---- T056 (US1, FR-015): never-retry failure starts no retry episode, fail-fast (B19) ----
+    // B19 (CP-ENG-5, P2-ENG-5): the old "no fail-fast" rule is
+    // superseded — a 404 on segment 0 stops the siblings at once
+    // instead of awaiting the slowest transfer. The sibling below
+    // trickles (bytes flowing, ~25 s for its full 4 MiB); the old
+    // test's 1.5 s pre-serve hold proved nothing about transfer —
+    // a blocked open cannot be cut short by any supervisor, only a
+    // transfer in flight can.
 
     @Test
-    fun `never-retry 404 starts no retry episode and fails only after siblings finish`() = runBlocking {
-        val totalBytes = 4L * 1024 * 1024
+    fun `never-retry 404 starts no retry episode and fails at once - slow siblings stop promptly`() = runBlocking {
+        val totalBytes = 8L * 1024 * 1024
         lateinit var factory: ScriptedCallFactory
         factory = ScriptedCallFactory(totalBytes) { request, call, _ ->
             val start = factory.rangeStart(request)
             when (start) {
                 // Segment 0 fails at once with a never-retry 404.
                 0L -> factory.error(request, 404)
-                // Segment 1 is slow (1.5 s hold) but healthy: it must
-                // finish its in-flight attempt — no fail-fast cut-off.
-                else -> {
-                    Thread.sleep(1500)
-                    factory.serve(request, call)
-                }
+                // Segment 1 trickles: 4 MiB at 50 ms / 8 KiB is ~25 s
+                // for the full segment — the failure must land long
+                // before that, with the sibling stopped, not finished.
+                else -> factory.serve(request, call, slowMsPerChunk = 50)
             }
         }
         start(
@@ -1100,20 +1105,39 @@ class RetryHarnessTest {
             downloadClientOverride = factory,
             stallWatchdogThresholdMs = 10_000,
         )
+        val startedMs = System.currentTimeMillis()
         val id = k().engine.enqueue(
             EnqueueRequest("http://127.0.0.1/not-found/file.bin", requestedConnections = 2),
         )
-        awaitStatus(id, DownloadStatus.FAILED)
+        // The old behaviour waited out the slowest sibling (~25 s
+        // here); the fail-fast run must fail well inside 15 s.
+        awaitStatus(id, DownloadStatus.FAILED, timeoutMs = 15_000)
+        val elapsedMs = System.currentTimeMillis() - startedMs
+        assertTrue("failing must not wait for the slowest sibling, elapsed=${elapsedMs}ms", elapsedMs < 15_000)
         val row = k().repository.get(id)!!
         assertEquals("NOT_FOUND", row.errorReason)
+        assertEquals("no retry episode for a never-retry failure", 0, row.retryCount)
         // No retry episode: no backoff delay was ever recorded.
         assertTrue("a 404 must start no retry episode, delays=${k().delays}", k().delays.isEmpty())
-        // The sibling finished its in-flight attempt instead of being
-        // cut off: its segment row is DONE with its full bytes.
+        // The 404 segment was attempted exactly once — no retry, no
+        // re-queue wait.
+        val seg0Requests = factory.requests.filter {
+            it.range?.removePrefix("bytes=")?.substringBefore('-')?.trim()?.toLongOrNull() == 0L
+        }
+        assertEquals("segment 0 must have been attempted exactly once", 1, seg0Requests.size)
+        // The sibling stopped promptly instead of finishing: its
+        // segment is NOT done and holds only the trickle it got
+        // before the terminal outcome (~1 s ≈ 160 KiB, bound 1 MiB).
         val segments = k().repository.getSegments(id)
         val sibling = segments.first { it.segmentIndex == 1 }
-        assertEquals(2L * 1024 * 1024, sibling.downloadedBytes)
-        assertTrue("sibling segment must be DONE", sibling.state.name == "DONE")
+        assertTrue("sibling segment must NOT be DONE", sibling.state.name != "DONE")
+        assertTrue("sibling must hold only its pre-cut trickle, got ${sibling.downloadedBytes}", sibling.downloadedBytes < 1L * 1024 * 1024)
+        // No further bytes after the terminal outcome: the sibling's
+        // served intervals are frozen once the row is FAILED (a stray
+        // relaunch or thief would keep growing them).
+        val readsAtFailed = factory.reads.toList()
+        delay(1000)
+        assertEquals("no further sibling bytes after the terminal outcome", readsAtFailed, factory.reads.toList())
     }
 
     // ---- T057 (US1, FR-019): pause during backoff ----
@@ -1184,10 +1208,15 @@ class RetryHarnessTest {
         assertEquals(FakeHarness.deterministicSha256(totalBytes, 1), row.actualHash)
     }
 
-    // ---- T058 (US1, FR-018): re-split during backoff ----
+    // ---- T058 (US1, FR-018): re-split during backoff (B19) ----
+    // B19 (CP-ENG-5, P2-ENG-6): the old "backoff is never a steal
+    // candidate" rule is superseded — a parked segment IS stolen
+    // from, with the clip applied when its backoff is cancelled.
+    // What survives from the old test is the attempt-count
+    // inheritance: the split never resets a retry budget.
 
     @Test
-    fun `re-split during backoff - backoff segment never a steal candidate, thief inherits victim attempt count`() = runBlocking {
+    fun `re-split during backoff - backoff segment IS a steal candidate, thief inherits victim attempt count`() = runBlocking {
         val totalBytes = 24L * 1024 * 1024
         val seg = 8L * 1024 * 1024
         lateinit var factory: ScriptedCallFactory
@@ -1290,27 +1319,34 @@ class RetryHarnessTest {
         val id = engine.enqueue(
             EnqueueRequest("http://127.0.0.1/resplit/file.bin", requestedConnections = 3),
         )
-        // Phase A: wait until a split has happened (S2 was stolen while
-        // S0 sat in backoff), then prove S0 was never a candidate — its
-        // Room endByte is still unclipped.
+        // Phase A (B19): wait until a split has happened, then prove
+        // the backoff-parked segment WAS the steal candidate. S0 holds
+        // the whole 8 MiB remainder and S2 holds the same (still in its
+        // 5 s hold, nothing read), so the pickVictim tie-break takes
+        // the lowest segment id — S0 — and the clip lands on S0 at its
+        // midpoint: its Room endByte is 4 MiB - 1.
         withTimeout(60_000) {
             while (k().repository.getSegments(id).size < 4) delay(50)
         }
         val segmentsAfterSplit = k().repository.getSegments(id)
         val s0AfterSplit = segmentsAfterSplit.first { it.segmentIndex == 0 }
         assertEquals(
-            "a segment in backoff must never be a steal candidate — its endByte stays unclipped",
-            seg - 1,
+            "a segment in backoff IS a steal candidate — its endByte is clipped at the midpoint",
+            seg / 2 - 1,
             s0AfterSplit.endByte,
         )
         assertTrue(
-            "a split must have happened on another segment (segments=${segmentsAfterSplit.map { it.startByte }}",
+            "a split must have happened (segments=${segmentsAfterSplit.map { it.startByte }}",
             segmentsAfterSplit.size >= 4,
         )
-        // Phase B: release S0's backoff; its second attempt runs (3 s
-        // hold, attempts=1). Then release the thief gate: the thief
-        // completes, trySteal picks S0 (RUNNING, attempts=1) and splits
-        // it — the new thief inherits the attempt count.
+        // Phase B: release S0's backoff gate (a no-op for the victim —
+        // it already Split from the clip in Phase A) and the thief
+        // gate. The remaining segments finish: S0's relaunched
+        // original + its thief, S2's relaunched original + its thief
+        // (stolen when S0's original completed). The [4,8) thief
+        // already exists from Phase A, so the wait below passes at
+        // once; the attempt-count inheritance is still proven by the
+        // delay bands below.
         backoffGate.complete(Unit)
         withTimeout(30_000) {
             while (true) {
@@ -1337,6 +1373,98 @@ class RetryHarnessTest {
             "the victim's own first backoff must be in the attempt-0 band, delays=${k().delays}",
             k().delays.any { it in 1500..2500 },
         )
+        assertNoByteReadTwice(factory.reads, totalBytes)
+    }
+
+    // ---- B19 (CP-ENG-5, P2-ENG-6): steal from a backoff-parked segment, gate never released ----
+
+    @Test
+    fun `backoff segment is stolen and the download completes before the backoff elapses`() = runBlocking {
+        // Map guard test: 2-segment download, segment 0 in backoff,
+        // segment 1 finished → segment 0's remainder is split and the
+        // download completes before the backoff would have elapsed,
+        // with correct bytes. Total 4 MiB (2 × 2 MiB) on purpose: the
+        // split halves are 1 MiB, below the 2 MiB steal eligibility,
+        // so no second split can ever fire and the table is exactly
+        // three segments — the count assertion is deterministic.
+        val totalBytes = 4L * 1024 * 1024
+        val seg = 2L * 1024 * 1024
+        lateinit var factory: ScriptedCallFactory
+        factory = ScriptedCallFactory(totalBytes) { request, call, callIndex ->
+            val start = factory.rangeStart(request)
+            when (start) {
+                // Segment 0: first attempt 500s (retryable backoff,
+                // blocked by the gate below). The relaunch after the
+                // steal 500s once more — a new Range key, so callIndex
+                // restarts at 0 — then serves.
+                0L -> if (callIndex == 0) factory.error(request, 500) else factory.serve(request, call)
+                // Segment 1: trickles (~2.6 s for 2 MiB) so segment 0
+                // is definitely parked in backoff before segment 1
+                // finishes and triggers the steal.
+                seg -> factory.serve(request, call, slowMsPerChunk = 10)
+                // The thief ([1,2)) serves at once.
+                else -> factory.serve(request, call)
+            }
+        }
+        start(
+            probeClientOverride = FakeProbeClient(probeResult(totalBytes)),
+            downloadClientOverride = factory,
+        )
+        // The backoff delay blocks on a gate the test NEVER releases:
+        // the only way the download completes is the steal — the
+        // supervisor cancels the parked job from the clip it set. The
+        // map's "30 s backoff" is illustrative; a gate-blocked backoff
+        // is unbounded, strictly stronger than any finite one.
+        val backoffGate = CompletableDeferred<Unit>()
+        var blockedOnce = false
+        val engine = buildEngine(
+            probe = FakeProbeClient(probeResult(totalBytes)),
+            download = factory,
+            delayMs = { ms ->
+                k().delays.add(ms)
+                if (!blockedOnce) {
+                    blockedOnce = true
+                    backoffGate.await()
+                }
+            },
+            stallMs = 60_000,
+        )
+        // B16 lesson: drain the kit engine's async ready() before a
+        // second engine works over the same store.
+        k().engine.awaitReady()
+        val id = engine.enqueue(
+            EnqueueRequest("http://127.0.0.1/backoff-steal/file.bin", requestedConnections = 2),
+        )
+        // Await completion WITHOUT releasing the gate: without the
+        // steal, segment 0 would sit in the gate forever and this
+        // times out (30 s, far inside the 120 s default).
+        awaitStatus(id, DownloadStatus.COMPLETED, timeoutMs = 30_000)
+        val row = k().repository.get(id)!!
+        assertEquals(FakeHarness.deterministicSha256(totalBytes, 1), row.actualHash)
+        // The backoff never elapsed — the steal, not the wait,
+        // unblocked segment 0 — but a backoff WAS scheduled (the
+        // victim really parked before it was stolen).
+        assertFalse("the backoff gate must never have been released", backoffGate.isCompleted)
+        assertTrue("a backoff must have been scheduled, delays=${k().delays}", k().delays.isNotEmpty())
+        // The split happened on the parked segment: victim [0,1),
+        // thief [1,2), sibling [2,4) — exactly three, all DONE,
+        // tiling the file with no gap and no overlap.
+        val segments = k().repository.getSegments(id).sortedBy { it.startByte }
+        assertEquals(3, segments.size)
+        assertTrue("every segment must be DONE", segments.all { it.state.name == "DONE" })
+        assertEquals(0L, segments[0].startByte)
+        assertEquals(totalBytes - 1, segments.last().endByte)
+        assertEquals(totalBytes, segments.sumOf { it.downloadedBytes })
+        for (i in 1 until segments.size) {
+            assertEquals(
+                "segments must tile contiguously",
+                segments[i - 1].endByte?.plus(1),
+                segments[i].startByte,
+            )
+        }
+        // The thief's bytes survived the victim's return: no byte was
+        // read twice (a victim overwriting the thief's range would
+        // re-serve it and overlap here) and the hash above matches.
         assertNoByteReadTwice(factory.reads, totalBytes)
     }
 

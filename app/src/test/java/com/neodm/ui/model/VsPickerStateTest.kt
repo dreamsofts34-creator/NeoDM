@@ -119,7 +119,14 @@ class VsPickerStateTest {
         val target = state.downloadEditorTarget
         assertNotNull(target)
         assertEquals("https://cdn.example.com/video/index.m3u8", target!!.url)
-        assertEquals(3, target.playlistSegments?.size)
+        // B8 (CP-AUDIO): the video legs ride in playlistSegments;
+        // the companion audio leg rides separately in
+        // playlistAudioSegments — the old flat list (3 segments
+        // incl. the audio) is the bug this batch removes: it joined
+        // two `moov` boxes into one file and lost the audio.
+        assertEquals(2, target.playlistSegments?.size)
+        assertEquals(1, target.playlistAudioSegments?.size)
+        assertEquals("https://cdn.example.com/audio/seg1.m4a", target.playlistAudioSegments!![0].url)
         state.confirmDownloadEditor("Ertugrul S01E01.mp4", 8, "Download/Video")
         assertNull(state.downloadEditorTarget)
         assertEquals(1, engine.captures.size)
@@ -127,15 +134,46 @@ class VsPickerStateTest {
         assertEquals("https://cdn.example.com/video/index.m3u8", request.url)
         assertEquals("Ertugrul S01E01.mp4", request.fileNameOverride)
         assertEquals(TransferKind.PLAYLIST, request.transferKind)
-        assertEquals(3, request.segments?.size)
+        assertEquals(2, request.segments?.size)
         assertEquals("https://cdn.example.com/video/seg1.m4s", request.segments!![0].url)
-        assertEquals("https://cdn.example.com/audio/seg1.m4a", request.segments!![2].url)
+        assertEquals(1, request.audioSegments?.size)
+        assertEquals("https://cdn.example.com/audio/seg1.m4a", request.audioSegments!![0].url)
         assertEquals(1_200_000_000L, request.estimatedTotalBytes)
-        // Parts do not apply to playlists; the audio rides inside
-        // the segment list, never as a separate leg.
+        // Parts do not apply to playlists; the audio rides as its
+        // own leg, never inside the video segment list.
         assertNull(request.requestedConnections)
         assertNull(request.audioUri)
         assertNull(request.swPrepared)
         assertEquals(SourceType.BROWSER, request.sourceType)
+    }
+
+    // ---- B17: Videos-chip dismissal (CP-BRW-3, P2-BRW-3) ----
+
+    @Test
+    fun `dismissing the chip records the detected set's signature`() {
+        val state = NeoState()
+        val first = hlsVideo()
+        state.setVsVideos(listOf(first))
+        assertNull(state.vsChipDismissedSignature)
+        state.dismissVsChip()
+        assertEquals(state.vsVideosSignature(), state.vsChipDismissedSignature)
+        assertTrue(state.vsVideosSignature().isNotEmpty())
+    }
+
+    @Test
+    fun `a new video changes the signature, so the chip shows again`() {
+        val state = NeoState()
+        val first = hlsVideo()
+        state.setVsVideos(listOf(first))
+        state.dismissVsChip()
+        val dismissed = state.vsChipDismissedSignature
+        // Re-setting the same set keeps it dismissed.
+        state.setVsVideos(listOf(first))
+        assertEquals(dismissed, state.vsChipDismissedSignature)
+        assertEquals(state.vsVideosSignature(), state.vsChipDismissedSignature)
+        // A new video on the tab changes the set — the chip returns.
+        val second = first.copy(groupKey = "https://cdn.example.com/other/index.m3u8")
+        state.setVsVideos(listOf(first, second))
+        assertTrue(state.vsVideosSignature() != state.vsChipDismissedSignature)
     }
 }

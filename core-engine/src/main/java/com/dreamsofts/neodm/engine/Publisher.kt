@@ -83,6 +83,14 @@ object PublishStream {
     private const val PARTIAL_HASH_BYTES: Int = 64 * 1024
 
     /**
+     * B16 (CP-ENG-3, P2-ENG-2): the publish progress-hook
+     * granularity — the hook fires at most once per MiB copied, so
+     * it stays cheap on the hot path; the caller time-throttles to
+     * the normal tick interval before emitting.
+     */
+    private const val PROGRESS_REPORT_BYTES: Long = 1024 * 1024
+
+    /**
      * [bufferPool] (Phase 2.13, FR-1302): the copy buffer comes from the
      * pool when one is passed — the pool is the only source of read
      * buffers on the hot path. Null keeps the old plain allocation:
@@ -105,6 +113,13 @@ object PublishStream {
         totalBytes: Long?,
         expectedHash: String?,
         bufferPool: BufferPool? = null,
+        // B16 (CP-ENG-3, P2-ENG-2): the publish progress hook — the
+        // copy is a full read of the `.part` plus a MediaStore write
+        // with no Progress on the path, so a 500 MB publish froze
+        // the row at 100% / 0.0 MB/s. The hook reports copied bytes
+        // at PROGRESS_REPORT_BYTES granularity; the hash is computed
+        // in the same single pass, so the hook costs no extra read.
+        onProgress: ((copiedBytes: Long) -> Unit)? = null,
     ): CopyHashes {
         val sha256 = MessageDigest.getInstance("SHA-256")
         // The comparison digest: the supplied algorithm when one is
@@ -123,6 +138,7 @@ object PublishStream {
         var lastFilled = 0
         var lastPos = 0
         var copied = 0L
+        var lastReported = 0L
         val buffer = bufferPool?.acquire() ?: ByteArray(NO_POOL_BUFFER_BYTES)
         try {
             // A stale preallocated `.part` may be LONGER than the declared
@@ -141,6 +157,12 @@ object PublishStream {
                 output.write(buffer, 0, read)
                 copied += read
                 if (remaining != null) remaining -= read
+                // B16 (CP-ENG-3, P2-ENG-2): the publish progress hook
+                // (see the parameter KDoc above).
+                if (onProgress != null && copied - lastReported >= PROGRESS_REPORT_BYTES) {
+                    onProgress(copied)
+                    lastReported = copied
+                }
                 // First 64 KiB, captured as it streams past.
                 if (firstLen < PARTIAL_HASH_BYTES) {
                     val take = minOf(PARTIAL_HASH_BYTES - firstLen, read)
@@ -216,7 +238,10 @@ object PublishStream {
         totalBytes: Long?,
         expectedHash: String?,
         bufferPool: BufferPool? = null,
-    ): String = copyWithHashes(input, output, totalBytes, expectedHash, bufferPool).actualHash
+        // B16 (CP-ENG-3, P2-ENG-2): the publish progress hook —
+        // forwarded to [copyWithHashes] (see its KDoc).
+        onProgress: ((copiedBytes: Long) -> Unit)? = null,
+    ): String = copyWithHashes(input, output, totalBytes, expectedHash, bufferPool, onProgress).actualHash
 }
 
 interface Publisher {
@@ -231,6 +256,12 @@ interface Publisher {
      * `Music`, `Movies`, …) — resolved by the engine from the row's
      * explicit destination or its category. Default `Download/` keeps
      * every pre-3.2 caller compiling and behaving exactly as before.
+     *
+     * B16 (CP-ENG-3, P2-ENG-2): [onProgress] reports copied bytes
+     * during the copy (the `totalBytes` is the declared size, null
+     * when unknown) — the publish used to run a full `.part` read
+     * plus MediaStore write with no Progress anywhere on the path.
+     * Default null keeps every existing caller compiling.
      */
     suspend fun publish(
         partFile: File,
@@ -240,6 +271,7 @@ interface Publisher {
         expectedHash: String?,
         onPendingEntry: (suspend (String) -> Unit)? = null,
         relativePath: String = "Download/",
+        onProgress: ((copiedBytes: Long, totalBytes: Long?) -> Unit)? = null,
     ): PublishResult
 
     /** Deletes a pending MediaStore entry (publish-recovery cleanup). */
@@ -290,6 +322,7 @@ class MediaStorePublisher(
         expectedHash: String?,
         onPendingEntry: (suspend (String) -> Unit)?,
         relativePath: String,
+        onProgress: ((copiedBytes: Long, totalBytes: Long?) -> Unit)?,
     ): PublishResult {
         val size = partFile.length()
         // A short `.part` is a real size mismatch. A LONGER `.part`
@@ -318,8 +351,14 @@ class MediaStorePublisher(
                 FileInputStream(partFile).use { input ->
                     // Single read pass: stream + SHA-256 together, plus
                     // the partial hash for the 6.3 hash_index row
-                    // (PublishStream) — no extra read.
-                    hashes = PublishStream.copyWithHashes(input, out, totalBytes, expectedHash, bufferPool)
+                    // (PublishStream) — no extra read. The B16 publish
+                    // progress hook rides the same pass.
+                    hashes = PublishStream.copyWithHashes(
+                        input, out, totalBytes, expectedHash, bufferPool,
+                        onProgress = onProgress?.let { progress ->
+                            { copied: Long -> progress(copied, totalBytes) }
+                        },
+                    )
                 }
             } ?: throw PublishException("PUBLISH_FAILED")
             val done = ContentValues().apply {

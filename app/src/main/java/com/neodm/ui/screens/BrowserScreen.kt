@@ -182,7 +182,10 @@ private fun BrowserScreenChrome(
                             append("Downloading ${download.name}")
                             if (activeCount > 1) append(" · $activeCount downloading")
                         },
-                        percent = download.progress.toInt(),
+                        // B1 (P1-BRW-1): an unknown total has no
+                        // percent — null hides the "0%" instead of
+                        // fabricating one for the whole download.
+                        percent = download.totalBytes?.let { download.progress.toInt() },
                         onOpen = { state.go(NavTab.Downloads) },
                     )
                 }
@@ -761,8 +764,8 @@ private fun MostVisitedTile(state: NeoState, tile: NeoState.MostVisitedTile) {
  * NTP toggle — Most Visited. Slides up over 200 ms (Chrome's sheet
  * motion) on a fading scrim; tapping the scrim or Done closes it.
  * The Discover toggle is gone with the feed (NTP redesign,
- * owner 2026-12-11). The toggle is in-memory for this lane
- * (no persisted store yet — see the report).
+ * owner 2026-12-11). The toggle persists through the settings
+ * sync (`EngineSettings.mostVisitedEnabled`, B20).
  */
 @Composable
 private fun CustomizeChromeSheet(state: NeoState, onDismiss: () -> Unit) {
@@ -794,7 +797,7 @@ private fun CustomizeChromeSheet(state: NeoState, onDismiss: () -> Unit) {
                 )
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 10.dp)
-                        .clickable { state.mostVisitedEnabled = !state.mostVisitedEnabled },
+                        .clickable { state.applyMostVisitedEnabled(!state.mostVisitedEnabled) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Show Most Visited", fontSize = 15.sp, modifier = Modifier.weight(1f))
@@ -819,9 +822,12 @@ private fun CustomizeChromeSheet(state: NeoState, onDismiss: () -> Unit) {
  * which label fills the single slot. [onOpen] is null for a blob
  * (not tappable); the engine row opens Downloads on tap (Chrome's
  * download bubble, NeoDM's row shape).
+ *
+ * B1 (P1-BRW-1): [percent] is null when the total is unknown — the
+ * row shows no percent and an empty bar, never a fabricated "0%".
  */
 @Composable
-private fun DownloadProgressRow(label: String, percent: Int, onOpen: (() -> Unit)?) {
+private fun DownloadProgressRow(label: String, percent: Int?, onOpen: (() -> Unit)?) {
     val c = Neo.colors
     Column(
         Modifier.fillMaxWidth().background(c.tone)
@@ -838,17 +844,19 @@ private fun DownloadProgressRow(label: String, percent: Int, onOpen: (() -> Unit
                 label, color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
-            Text(
-                "$percent%", color = c.mute, fontSize = 13.sp,
-                fontWeight = FontWeight.Medium, maxLines = 1,
-            )
+            if (percent != null) {
+                Text(
+                    "$percent%", color = c.mute, fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium, maxLines = 1,
+                )
+            }
         }
         Box(
             Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
                 .background(c.line),
         ) {
             Box(
-                Modifier.fillMaxWidth((percent / 100f).coerceIn(0f, 1f))
+                Modifier.fillMaxWidth(((percent?.toFloat() ?: 0f) / 100f).coerceIn(0f, 1f))
                     .height(4.dp).background(c.pri),
             )
         }

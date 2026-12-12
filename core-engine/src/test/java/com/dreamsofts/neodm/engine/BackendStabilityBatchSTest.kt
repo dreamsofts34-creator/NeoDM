@@ -380,7 +380,7 @@ class BackendStabilityBatchSTest {
             val row = delegate.get(id) ?: return null
             val total = row.totalBytes
             if (!flipped.get() && row.status == DownloadStatus.RUNNING &&
-                total != null && row.downloadedBytes >= total
+                total != null && row.downloadedBytes >= total && atPublishBoundary()
             ) {
                 if (flipped.compareAndSet(false, true)) {
                     val paused = row.copy(
@@ -392,6 +392,29 @@ class BackendStabilityBatchSTest {
                 }
             }
             return row
+        }
+
+        /**
+         * Gate-fix 2026-12-11 (B7 gate): the flip must fire only on
+         * the reads that feed publishStep — publishStep's own first
+         * read, or runSingleStream's post-transfer read that is
+         * passed straight into publishStep. A get() from inside
+         * downloadAttempt (or from the test's awaitStatus polling)
+         * that observes the complete row first flips the row
+         * mid-transfer: downloadAttempt then returns Paused and
+         * finalizePause strands the row PAUSED with no reason,
+         * publishStep never runs, and the PUBLISH_BLOCKED assertion
+         * fails — a 1-in-6 flake in the B7 gate (the comment above
+         * claimed determinism, the gate proved otherwise). The
+         * assertion and the scenario are unchanged; only the flip's
+         * landing point is deterministic now.
+         */
+        private fun atPublishBoundary(): Boolean {
+            val stack = Thread.currentThread().stackTrace
+            if (stack.any { it.methodName == "downloadAttempt" }) return false
+            return stack.any {
+                it.methodName == "publishStep" || it.methodName == "runSingleStream"
+            }
         }
     }
 

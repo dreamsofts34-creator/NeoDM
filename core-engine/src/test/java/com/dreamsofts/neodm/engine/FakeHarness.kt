@@ -447,6 +447,10 @@ class FakeHarness(
     // NetworkScenarios.PORTAL_HTML — keep the two in sync.
     private val portalAlwaysServed = AtomicInteger(0)
     private val portalTransferServed = AtomicInteger(0)
+    // B13 (CP-ENG-4, P1-ENG-9): the `206-no-cr-once` omission — set
+    // once the first non-probe ranged request has been served without
+    // Content-Range; every later ranged request serves it normally.
+    private val noCrOnceServed = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** The captive-portal sign-in page (same bytes as the real harness). */
     private val portalHtmlBytes: ByteArray =
@@ -486,6 +490,7 @@ class FakeHarness(
         forbiddenAllServed.set(0)
         portalAlwaysServed.set(0)
         portalTransferServed.set(0)
+        noCrOnceServed.set(false)
     }
 
     /**
@@ -680,6 +685,56 @@ class FakeHarness(
                 }
             }
             "range-200" -> serveFull(exchange, method, path, range, ifRange, acceptRanges = "bytes")
+            // B13 (CP-ENG-4, P1-ENG-7): the range-ignoring host that
+            // PROBES 206-capable — the probe (`Range: bytes=0-0`)
+            // gets a proper 206 with Content-Range, so the planner
+            // splits; every segment GET (and the plain GET) gets 200
+            // with the whole file. The engine must collapse the
+            // per-segment slices into one slice + one single-stream
+            // resume-by-skip (~2× the file, not ~N×).
+            "range-200-after-probe" -> {
+                if (range == "bytes=0-0") {
+                    serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
+                } else {
+                    serveFull(exchange, method, path, range, ifRange, acceptRanges = "bytes")
+                }
+            }
+            // B13 (CP-ENG-4, P1-ENG-9): 206 WITHOUT Content-Range.
+            // The probe (`Range: bytes=0-0`) gets a proper 206 with
+            // Content-Range (so the planner proves ranges and the
+            // resume asks by range); every other ranged request gets
+            // a 206 with the range slice but no Content-Range header
+            // — a malformed response (RFC 9110 §14) the engine must
+            // treat as an offset mismatch, never splice. The `-once`
+            // variant omits it only on the first non-probe ranged
+            // request, so the restart's re-request serves correctly
+            // and the download recovers.
+            "206-no-cr" -> serveNoContentRange(exchange, method, path, range, ifRange, once = false)
+            "206-no-cr-once" -> serveNoContentRange(exchange, method, path, range, ifRange, once = true)
+            // B13 (CP-ENG-4, P2-ENG-1): chunked host with a late
+            // declared length. The probe (`Range: bytes=0-0`) gets a
+            // chunked 206 with no usable length (the probe's own
+            // rule: chunked → totalBytes null), so the download runs
+            // single-stream with an unknown total. The transfer
+            // (plain GET) gets a chunked 200 that DECLARES
+            // Content-Length = full size but writes only the first
+            // half, then closes cleanly (terminating chunk) — a
+            // clean EOF at half the declared length, which must not
+            // complete as success.
+            "chunked-declared" -> {
+                if (range == "bytes=0-0") {
+                    serveRanged(exchange, method, path, range, ifRange, size, generation = 1, chunked = true)
+                } else {
+                    serveChunkedDeclared(exchange, method, path, range, ifRange)
+                }
+            }
+            // B13 (CP-ENG-4, P2-ENG-8): the audio leg's second-run
+            // host — generation-2 bytes at the same length, with a
+            // generation-2 ETag. A leg seeded with generation-1
+            // bytes + the generation-1 ETag must restart from 0 on
+            // the validator mismatch instead of splicing the new
+            // bytes onto the old prefix.
+            "audio-v2" -> serveRanged(exchange, method, path, range, ifRange, size, generation = 2)
             // Engine-power (2026-12-05): the Google Drive
             // video-download host, as proven live — every request
             // answers 200 with the whole file, no ETag, no
@@ -802,6 +857,35 @@ class FakeHarness(
                     serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
                 }
             }
+            "transfer-forbidden-with-referer" -> {
+                // B4 (CP-403, P1-ENG-6): the probe passes but the
+                // transfer 403s on a Referer — per-path signed URLs,
+                // or a host that only checks Referer on full GETs.
+                // The probe is the Range 0-0 request; anything else
+                // carrying a Referer 403s, and the same request
+                // without one serves normally. The transfer must
+                // strip-retry once instead of entering the 5-minute
+                // refresh await.
+                if (range == "bytes=0-0" || exchange.requestHeaders.getFirst("Referer") == null) {
+                    serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
+                } else {
+                    val body = """{"error":"forbidden","message":"access forbidden"}""".toByteArray()
+                    respond(exchange, 403, method, path, range, ifRange, mapOf("Content-Type" to "application/json"), body)
+                }
+            }
+            "transfer-forbidden-always" -> {
+                // B4 (CP-403, P1-ENG-6): the probe passes but every
+                // transfer request 403s — a genuinely expired link.
+                // The transfer must still reach the refresh flow, as
+                // today (the strip retry changes nothing when the
+                // stripped request 403s too).
+                if (range == "bytes=0-0") {
+                    serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
+                } else {
+                    val body = """{"error":"forbidden","message":"access forbidden"}""".toByteArray()
+                    respond(exchange, 403, method, path, range, ifRange, mapOf("Content-Type" to "application/json"), body)
+                }
+            }
             "forbidden-all-connections" -> {
                 // Phase 2.4 (T023): the first request serves normally
                 // (the probe succeeds); every subsequent connection 403s.
@@ -913,6 +997,12 @@ class FakeHarness(
         chunked: Boolean = false,
         /** Phase 2.7 (T039): absolute offset whose byte is flipped (+1 mod 256) in the served slice. */
         flipAt: Long? = null,
+        /**
+         * B13 (CP-ENG-4, P1-ENG-9): serve the 206 slice WITHOUT its
+         * Content-Range header (a malformed 206). The 416 branch
+         * keeps its header — only the 206 slice omits it.
+         */
+        omitContentRange: Boolean = false,
     ) {
         val headers = fileHeaders(generation, weak).toMutableMap()
         val parsed = parseRange(range, size)
@@ -936,7 +1026,9 @@ class FakeHarness(
             return
         }
         val (start, end) = parsed
-        headers["Content-Range"] = "bytes $start-$end/$size"
+        if (!omitContentRange) {
+            headers["Content-Range"] = "bytes $start-$end/$size"
+        }
         val slice = deterministicBytesRange(start, end + 1, generation).also { body ->
             if (flipAt != null && flipAt in start..end) {
                 val at = (flipAt - start).toInt()
@@ -1043,6 +1135,89 @@ class FakeHarness(
             }
             exchange.sendResponseHeaders(200, 0) // chunked, no Content-Length
         }
+        exchange.responseBody.use { out ->
+            out.write(body, 0, half)
+            out.flush()
+        }
+        exchange.close()
+    }
+
+    /**
+     * B13 (CP-ENG-4, P1-ENG-9): a 206 whose slice is served WITHOUT
+     * its Content-Range header. The probe (`Range: bytes=0-0`) always
+     * gets the proper header (ranges must prove, or the resume never
+     * asks by range); every other ranged request omits it — always
+     * (`once = false`), or only on the first such request
+     * (`once = true`, the restart's re-request then serves
+     * correctly). A plain GET (no Range) is a normal 200, like
+     * [serveRanged] without a range.
+     */
+    private fun serveNoContentRange(
+        exchange: HttpExchange,
+        method: String,
+        path: String,
+        range: String?,
+        ifRange: String?,
+        once: Boolean,
+    ) {
+        val parsed = parseRange(range, size)
+        if (parsed == null || !ifRangeAllows(ifRange, 1)) {
+            serveRanged(exchange, method, path, range, ifRange, size, generation = 1)
+            return
+        }
+        val omit = if (range == "bytes=0-0") {
+            false
+        } else if (once) {
+            // Gate fix 2026-12-12 (B13 gate): the one-time omission
+            // must land on a segment whose offset is > 0 — the
+            // offset-0 segment legitimately streams a CR-less 206
+            // (fresh path, Content-Range irrelevant per the map), so
+            // if it wins the first-request race no restart happens
+            // and the doubled-range assertion flakes (seen in the
+            // gate: run 1 doubled=1, run 2 doubled=0).
+            parsed.first > 0 && !noCrOnceServed.getAndSet(true)
+        } else {
+            true
+        }
+        serveRanged(
+            exchange, method, path, range, ifRange, size, generation = 1,
+            omitContentRange = omit,
+        )
+    }
+
+    /**
+     * B13 (CP-ENG-4, P2-ENG-1): the `chunked-declared` transfer — a
+     * 200 that declares `Content-Length` = full size but writes only
+     * the first half, then closes cleanly. The response is chunked
+     * (`sendResponseHeaders(200, 0)`), so the framing ends with the
+     * terminating chunk — a CLEAN EOF at half the declared length,
+     * not a dropped connection (which would raise an IOException
+     * instead). The manually-set Content-Length header rides
+     * alongside Transfer-Encoding: chunked; framing follows the
+     * chunked encoding (RFC 9112 §6.3), while the header stays
+     * readable as the late-arriving declared length.
+     */
+    private fun serveChunkedDeclared(
+        exchange: HttpExchange,
+        method: String,
+        path: String,
+        range: String?,
+        ifRange: String?,
+    ) {
+        val headers = fileHeaders(1, weak = false).toMutableMap()
+        headers["Content-Length"] = size.toString()
+        val half = (size / 2).toInt()
+        val body = deterministicBytesRange(0, half.toLong(), 1)
+        log(method, path, range, ifRange, 200, body.size.toLong())
+        exchange.responseHeaders.apply {
+            headers.forEach { (k, v) -> set(k, v) }
+        }
+        if (method == "HEAD") {
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+            return
+        }
+        exchange.sendResponseHeaders(200, 0) // chunked, no Content-Length framing
         exchange.responseBody.use { out ->
             out.write(body, 0, half)
             out.flush()

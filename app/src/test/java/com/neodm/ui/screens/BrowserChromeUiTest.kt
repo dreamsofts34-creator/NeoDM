@@ -483,7 +483,10 @@ class BrowserChromeUiTest {
         val state = ntpState()
         state.downloads.clear()
         state.downloads.add(
-            Download(9, "file.zip", "ZIP", 120f, 42f, DlStatus.Running, 4.2f),
+            // B1: a definite percent implies a known total — the
+            // fixture carries one (42% of 100 MB) so the row may
+            // show "42%"; an unknown total shows no percent.
+            Download(9, "file.zip", "ZIP", 120f, 42f, DlStatus.Running, 4.2f, downloadedBytes = 42_000_000L, totalBytes = 100_000_000L),
         )
         state.downloads.add(
             Download(10, "done.pdf", "PDF", 2f, 100f, DlStatus.Done),
@@ -517,7 +520,10 @@ class BrowserChromeUiTest {
         val state = ntpState()
         state.downloads.clear()
         state.downloads.add(
-            Download(9, "first.iso", "ISO", 900f, 10f, DlStatus.Running, 1.1f),
+            // B1: a definite percent implies a known total — the
+            // fixture carries one (10% of 100 MB) so the row may
+            // show "10%"; an unknown total shows no percent.
+            Download(9, "first.iso", "ISO", 900f, 10f, DlStatus.Running, 1.1f, downloadedBytes = 10_000_000L, totalBytes = 100_000_000L),
         )
         state.downloads.add(
             Download(10, "second.zip", "ZIP", 120f, 42f, DlStatus.Running, 4.2f),

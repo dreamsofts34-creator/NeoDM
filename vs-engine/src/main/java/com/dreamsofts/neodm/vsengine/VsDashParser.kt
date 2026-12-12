@@ -52,29 +52,59 @@ object VsDashParser {
     /**
      * Parses a manifest body into video variants + audio track.
      * Returns null when the body is not a parseable, non-DRM video manifest.
+     *
+     * B1 (CP-VS-5): every null return logs its reason through
+     * [diagnostics] (host only) — a DASH miss is otherwise silent.
+     * Defaults to [VsDiagnostics.NONE].
      */
-    fun parseManifest(mpdUrl: String, manifestText: String): DashManifest? {
+    fun parseManifest(
+        mpdUrl: String,
+        manifestText: String,
+        diagnostics: VsDiagnostics = VsDiagnostics.NONE,
+    ): DashManifest? {
         val doc = runCatching {
             val factory = DocumentBuilderFactory.newInstance().apply {
                 isNamespaceAware = false
                 isValidating = false
             }
             factory.newDocumentBuilder().parse(InputSource(StringReader(manifestText)))
-        }.getOrNull() ?: return null
-        val root = doc.documentElement ?: return null
-        if (!root.tagName.equals("MPD", ignoreCase = true)) return null
+        }.getOrNull() ?: run {
+            diagnostics.log("VS dash parse host=${vsHostOf(mpdUrl)} reason=xml-parse-failed")
+            return null
+        }
+        val root = doc.documentElement ?: run {
+            diagnostics.log("VS dash parse host=${vsHostOf(mpdUrl)} reason=xml-parse-failed")
+            return null
+        }
+        if (!root.tagName.equals("MPD", ignoreCase = true)) {
+            diagnostics.log("VS dash parse host=${vsHostOf(mpdUrl)} reason=not-mpd")
+            return null
+        }
 
         val isDrm = hasDescendantTag(root, "ContentProtection")
         val durationSec = parseIso8601Duration(root.getAttribute("mediaPresentationDuration"))
         val baseUrl = childText(root, "BaseURL")?.trim().orEmpty()
 
-        val videoVariants = mutableListOf<DashVariant>()
-        var audioRepId: String? = null
-        var audioSegments: List<String> = emptyList()
-        var audioInit: String? = null
-
+        // B12 (CP-VS-8, P2-VS-5): Period-aware variants — the main
+        // (longest) period only. The old loop flattened ALL periods
+        // into one list, so a multi-period manifest (ad + main) could
+        // resolve the ad's segments for a main-period quality (the
+        // resolver picks the first height match). Each period is
+        // collected separately, then the longest wins (explicit
+        // Period@duration, else the longest finite timeline run, an
+        // unbounded live timeline beating any finite one — see
+        // [periodLengthSec]; ties keep the first period, which is
+        // also the single-period behaviour). Audio follows the main
+        // period too: a main period without audio is honestly
+        // video-only.
+        var variantCounter = 0
+        val periodOutcomes = mutableListOf<PeriodOutcome>()
         for (period in elements(root, "Period")) {
             val periodBase = childText(period, "BaseURL")?.trim().orEmpty().ifBlank { baseUrl }
+            val variants = mutableListOf<DashVariant>()
+            var audioRepId: String? = null
+            var audioSegments: List<String> = emptyList()
+            var audioInit: String? = null
             for (set in elements(period, "AdaptationSet")) {
                 val setMime = set.getAttribute("mimeType").lowercase()
                 val setContent = set.getAttribute("contentType").lowercase()
@@ -83,7 +113,7 @@ object VsDashParser {
                 if (!isVideo && !isAudio) continue
                 val setBase = childText(set, "BaseURL")?.trim().orEmpty().ifBlank { periodBase }
                 for (rep in elements(set, "Representation")) {
-                    val repId = rep.getAttribute("id").ifBlank { "rep-${videoVariants.size}" }
+                    val repId = rep.getAttribute("id").ifBlank { "rep-$variantCounter" }
                     val height = rep.getAttribute("height").toIntOrNull() ?: 0
                     val bandwidth = rep.getAttribute("bandwidth").toLongOrNull() ?: -1L
                     val mime = rep.getAttribute("mimeType").ifBlank { setMime }
@@ -94,7 +124,7 @@ object VsDashParser {
                         if (resolved.segmentUrls.isEmpty() && repBase.isNotBlank() &&
                             (repBase.endsWith(".mp4", true) || repBase.endsWith(".webm", true))
                         ) {
-                            videoVariants += DashVariant(
+                            variants += DashVariant(
                                 representationId = repId,
                                 height = height,
                                 bandwidth = bandwidth,
@@ -102,8 +132,9 @@ object VsDashParser {
                                 segmentUrls = listOf(resolveUrl(mpdUrl, repBase)),
                                 initUrl = null,
                             )
+                            variantCounter++
                         } else if (resolved.segmentUrls.isNotEmpty()) {
-                            videoVariants += DashVariant(
+                            variants += DashVariant(
                                 representationId = repId,
                                 height = height,
                                 bandwidth = bandwidth,
@@ -111,6 +142,7 @@ object VsDashParser {
                                 segmentUrls = resolved.segmentUrls,
                                 initUrl = resolved.initUrl,
                             )
+                            variantCounter++
                         }
                     } else if (isAudio && audioRepId == null && resolved.segmentUrls.isNotEmpty()) {
                         audioRepId = repId
@@ -119,9 +151,34 @@ object VsDashParser {
                     }
                 }
             }
+            periodOutcomes += PeriodOutcome(
+                variants = variants,
+                audioRepId = audioRepId,
+                audioSegments = audioSegments,
+                audioInit = audioInit,
+                durationSec = periodLengthSec(period),
+                segmentCount = variants.maxOfOrNull { it.segmentUrls.size } ?: 0,
+            )
         }
+        // Longest first; maxWithOrNull keeps the FIRST maximum on
+        // ties, so equal-length periods resolve to the first one
+        // (the old behaviour).
+        val main = periodOutcomes.maxWithOrNull(
+            compareBy<PeriodOutcome> { it.durationSec }.thenBy { it.segmentCount },
+        )
+        val videoVariants = main?.variants.orEmpty()
+        val audioRepId = main?.audioRepId
+        val audioSegments = main?.audioSegments.orEmpty()
+        val audioInit = main?.audioInit
 
-        if (videoVariants.isEmpty()) return null
+        if (videoVariants.isEmpty()) {
+            diagnostics.log("VS dash parse host=${vsHostOf(mpdUrl)} reason=no-video-variants")
+            return null
+        }
+        diagnostics.log(
+            "VS dash parse host=${vsHostOf(mpdUrl)} outcome=ok variants=${videoVariants.size} " +
+                "audio=${audioRepId != null} drm=$isDrm",
+        )
         return DashManifest(
             variants = videoVariants.sortedByDescending { it.bandwidth },
             audioRepresentationId = audioRepId,
@@ -150,8 +207,9 @@ object VsDashParser {
         cookie: String,
         extraHeaders: Map<String, String>,
         thumbnailUrl: String?,
+        diagnostics: VsDiagnostics = VsDiagnostics.NONE,
     ): List<VsStream> {
-        val manifest = parseManifest(mpdUrl, manifestText) ?: return emptyList()
+        val manifest = parseManifest(mpdUrl, manifestText, diagnostics) ?: return emptyList()
         val hasAudio = manifest.audioRepresentationId != null
         return manifest.variants.map { variant ->
             VsStream(
@@ -181,6 +239,52 @@ object VsDashParser {
 
     private data class ResolvedSegments(val segmentUrls: List<String>, val initUrl: String?)
 
+    /** One Period's collected variants + its ranking key (B12). */
+    private data class PeriodOutcome(
+        val variants: List<DashVariant>,
+        val audioRepId: String?,
+        val audioSegments: List<String>,
+        val audioInit: String?,
+        val durationSec: Long,
+        val segmentCount: Int,
+    )
+
+    /**
+     * B12 (CP-VS-8, P2-VS-5): the length of one Period for
+     * main-period ranking — the explicit Period@duration when
+     * present, else the longest finite SegmentTimeline run in its
+     * video sets, else [Long.MAX_VALUE] when a timeline is
+     * unbounded (live, `r="-1"`: effectively endless, so a live
+     * main period beats a finite ad), else 0 (unknown — the
+     * segment-count tiebreak in [PeriodOutcome] decides, then
+     * period order).
+     */
+    private fun periodLengthSec(period: Element): Long {
+        parseIso8601Duration(period.getAttribute("duration")).takeIf { it > 0 }?.let { return it }
+        var best = 0L
+        for (set in elements(period, "AdaptationSet")) {
+            val setMime = set.getAttribute("mimeType").lowercase()
+            val setContent = set.getAttribute("contentType").lowercase()
+            if (!(setMime.startsWith("video/") || setContent == "video")) continue
+            for (rep in elements(set, "Representation")) {
+                val template = firstChildElement(rep, "SegmentTemplate")
+                    ?: (rep.parentNode as? Element)?.let { firstChildElement(it, "SegmentTemplate") }
+                    ?: continue
+                val timeline = firstChildElement(template, "SegmentTimeline") ?: continue
+                val timescale = template.getAttribute("timescale").toLongOrNull()?.takeIf { it > 0 } ?: 1L
+                var sum = 0L
+                for (s in elements(timeline, "S")) {
+                    val d = s.getAttribute("d").toLongOrNull() ?: continue
+                    val r = s.getAttribute("r").toLongOrNull() ?: 0L
+                    if (r < 0) return Long.MAX_VALUE
+                    sum += d * (r + 1)
+                }
+                best = maxOf(best, sum / timescale)
+            }
+        }
+        return best
+    }
+
     private fun resolveRepresentationSegments(
         mpdUrl: String,
         rep: Element,
@@ -193,8 +297,12 @@ object VsDashParser {
         if (template != null) {
             return resolveSegmentTemplate(mpdUrl, rep, template, repBaseUrl, presentationDurationSec)
         }
-        // SegmentList.
+        // SegmentList — on the Representation, or its AdaptationSet
+        // parent (B12, CP-VS-8 P2-VS-6: mirror the SegmentTemplate
+        // fallback directly above; a manifest with SegmentList on
+        // the set used to yield zero segments for every rep).
         val segmentList = firstChildElement(rep, "SegmentList")
+            ?: (rep.parentNode as? Element)?.let { firstChildElement(it, "SegmentList") }
         if (segmentList != null) {
             val init = firstChildElement(segmentList, "Initialization")
                 ?.getAttribute("sourceURL")?.takeIf { it.isNotBlank() }
@@ -235,7 +343,17 @@ object VsDashParser {
                 val t = s.getAttribute("t").toLongOrNull() ?: time
                 val d = s.getAttribute("d").toLongOrNull() ?: continue
                 val r = s.getAttribute("r").toLongOrNull() ?: 0L
-                val count = (r + 1).coerceAtMost(MAX_SEGMENTS_PER_REPRESENTATION - segments.size.toLong())
+                // B12 (CP-VS-8, P1-VS-3): live/dynamic `r="-1"`
+                // ("repeat until the end") used to yield count 0 —
+                // zero segments, the manifest parsed to nothing.
+                // Bound the run at the remaining MAX_SEGMENTS
+                // budget: a stale snapshot, which is what the
+                // resolver already does for live HLS.
+                val count = if (r < 0) {
+                    (MAX_SEGMENTS_PER_REPRESENTATION - segments.size).toLong()
+                } else {
+                    (r + 1).coerceAtMost(MAX_SEGMENTS_PER_REPRESENTATION - segments.size.toLong())
+                }.coerceAtLeast(0)
                 var cursor = t
                 repeat(count.toInt()) {
                     segments += resolveUrl(
@@ -244,7 +362,10 @@ object VsDashParser {
                     )
                     cursor += d
                 }
-                time = t + d * (r + 1)
+                // The run's honest end (count may have been capped
+                // by the budget); the old `t + d * (r + 1)` went
+                // backwards for r = -1.
+                time = cursor
                 if (segments.size >= MAX_SEGMENTS_PER_REPRESENTATION) break
             }
         } else if (duration != null && duration > 0) {
@@ -290,7 +411,8 @@ object VsDashParser {
         return out
     }
 
-    private fun qualityLabelFor(height: Int, bandwidth: Long): String = when {
+    /** B12: shared with [VsRegistry] for WS DASH synthesis labels. */
+    internal fun qualityLabelFor(height: Int, bandwidth: Long): String = when {
         height >= 2160 -> "4K"
         height >= 1440 -> "2K"
         height >= 1080 -> "1080P"

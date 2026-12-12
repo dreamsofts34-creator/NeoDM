@@ -56,4 +56,24 @@ class DownloadEditorFocusTest {
         // text lookup is ambiguous now.
         composeRule.onNode(hasSetTextAction()).assertIsNotFocused()
     }
+
+    @Test
+    fun `live playlist target shows the Live line, VOD target does not (B18 P2-VS-3)`() {
+        composeRule.setContent {
+            DownloadEditorDialog(NeoState(), target().copy(isLive = true))
+        }
+        // The line sits on the first paint, beside the audio
+        // warning: the user decides with the fact in front of
+        // them, instead of getting a partial file presented as
+        // complete.
+        composeRule.onNodeWithText("Live — captures up to now.").assertIsDisplayed()
+    }
+
+    @Test
+    fun `VOD target shows no Live line (B18 P2-VS-3)`() {
+        composeRule.setContent {
+            DownloadEditorDialog(NeoState(), target())
+        }
+        composeRule.onNodeWithText("Live — captures up to now.").assertDoesNotExist()
+    }
 }

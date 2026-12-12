@@ -193,6 +193,44 @@ class DataModuleTest {
     }
 
     /**
+     * B20 (CP-BRW-4, P1-BRW-7): `mostVisitedEnabled` defaults to
+     * true (Chrome parity) and persists across a settings-instance
+     * restart — proven with a real Preferences DataStore on a temp
+     * file (no fake): a second settings instance over the same file
+     * must read back the value the first instance wrote.
+     */
+    @Test
+    fun `mostVisitedEnabled defaults true and persists across a settings restart`() =
+        runBlocking {
+            val dir = Files.createTempDirectory("neodm-settings-mostvisited-test").toFile()
+            try {
+                val file = File(dir, "neodm_settings.preferences_pb")
+                val scope1 = CoroutineScope(Dispatchers.IO + SupervisorJob())
+                val settings1 = DataStoreEngineSettings(
+                    PreferenceDataStoreFactory.create(scope = scope1, produceFile = { file }),
+                )
+                assertTrue(settings1.mostVisitedEnabled.first())
+                settings1.setMostVisitedEnabled(false)
+                assertFalse(settings1.mostVisitedEnabled.first())
+                // cancel() is async: join the scope so the first
+                // DataStore's file lock is actually released before a
+                // second DataStore opens the same file, or the open
+                // races and throws "multiple DataStores active".
+                scope1.cancel()
+                scope1.coroutineContext[Job]?.join()
+
+                val scope2 = CoroutineScope(Dispatchers.IO + SupervisorJob())
+                val settings2 = DataStoreEngineSettings(
+                    PreferenceDataStoreFactory.create(scope = scope2, produceFile = { file }),
+                )
+                assertFalse(settings2.mostVisitedEnabled.first())
+                scope2.cancel()
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+
+    /**
      * Spec 025 H (§12): restore-tabs defaults ON (1DM's
      * `restoreLostTabs`) and round-trips — the same real-DataStore
      * pattern as the tests above (no fake).

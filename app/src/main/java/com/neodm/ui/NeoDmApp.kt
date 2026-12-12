@@ -34,9 +34,12 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -173,14 +176,24 @@ fun NeoDmApp(
     NeoTheme(state.themeMode) {
         val c = Neo.colors
         SystemBarIcons(darkBackground = c.isDark)
+        // Batch B6 (CP-BRW-6 / P0-BRW-1): fullscreen video hides the
+        // system bars too — the status bar drawing over the video is
+        // not fullscreen.
+        FullscreenSystemBars(fullscreenActive = state.fullscreenActive)
         BackHandler(
             enabled = state.fullscreenActive || state.omniboxOpen || state.sheetOpen || state.menuOpen || state.tabsOpen ||
-                state.subPage != null || (state.navTab == NavTab.Browser && state.pageUrl != null) ||
+                state.subPage != null || state.bookmarksOpen || state.historyOpen || state.readingListOpen ||
+                state.siteInfoOpen || state.vsPickerOpen || state.downloadEditorTarget != null || state.findBarOpen ||
+                (state.navTab == NavTab.Browser && state.pageUrl != null) ||
                 state.navTab != NavTab.Downloads,
         ) {
             // The decision lives in NeoState.handleBack (spec 021 A-01)
             // so it is unit-testable; the enabled condition mirrors
-            // it exactly (some branch would run). The page branch is
+            // it exactly (some branch would run). The overlay flags
+            // are in the condition too (Batch B5, CP-BRW-1): an
+            // overlay open on the Downloads tab — the download editor
+            // from the Add flow — must enable Back so it closes the
+            // editor instead of exiting the app with it open. The page branch is
             // Browser-only (phone-failure UX audit, 2026-12-03): the
             // page URL is preserved across bottom-tab switches, so a
             // Back press on Downloads must not claim to handle
@@ -221,7 +234,18 @@ fun NeoDmApp(
                         }
                     }
                 }
-                BottomBar(state.navTab, state::go)
+                // Batch B6 (CP-BRW-6 / P0-BRW-1): fullscreen video is
+                // actually fullscreen — the bottom nav hides while a
+                // video is fullscreen, so it can neither cover the
+                // video nor be tapped mid-video (a tap on Downloads /
+                // Settings used to leave the video playing behind
+                // another tab). The content Box above has weight(1f),
+                // so it expands to the whole screen when the bar is
+                // gone. The condition is fullscreen-only: a wrong
+                // condition here would hide the nav on non-video
+                // screens, and fullscreen can only be entered from
+                // the browser page.
+                if (!state.fullscreenActive) BottomBar(state.navTab, state::go)
             }
 
             when (state.subPage) {
@@ -674,6 +698,43 @@ fun androidx.compose.foundation.layout.BoxScope.BlockedDownloadSnackbar(state: N
     }
 }
 
+/**
+ * Fullscreen video (Batch B6, CP-BRW-6 / P0-BRW-1): while a video is
+ * fullscreen the system bars hide too — the status bar drawing over
+ * the video is not fullscreen. The flags are a pure function of
+ * [NeoState.fullscreenActive], applied when the flag changes, so
+ * every exit path restores them: Back through
+ * [NeoState.hideFullscreen], and the page's own exit, which the host
+ * reports via `onHideCustomView` and which bypasses `hideFullscreen()`
+ * — an imperative restore inside `hideFullscreen()` alone would leave
+ * the bars hidden on a page-initiated exit. `LaunchedEffect` (not a
+ * `SideEffect` on every recomposition) applies the flags only on a
+ * flag change, so a transient swipe-reveal mid-video is not
+ * immediately re-hidden by the next recomposition. The behaviour is
+ * restored to the default swipe on exit, so normal screens keep
+ * their usual bars.
+ */
+@Composable
+private fun FullscreenSystemBars(fullscreenActive: Boolean) {
+    val view = LocalView.current
+    if (view.isInEditMode) return
+    LaunchedEffect(fullscreenActive) {
+        var context: Context = view.context
+        while (context !is Activity && context is ContextWrapper) context = context.baseContext
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            if (fullscreenActive) {
+                systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                show(WindowInsetsCompat.Type.systemBars())
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_BARS_BY_SWIPE
+            }
+        }
+    }
+}
+
 /** Keep the status / navigation bar icons readable even when the theme is forced inside the app. */
 @Composable
 private fun SystemBarIcons(darkBackground: Boolean) {
@@ -694,7 +755,10 @@ private fun SystemBarIcons(darkBackground: Boolean) {
 private fun BottomBar(selected: NavTab, onSelect: (NavTab) -> Unit) {
     val c = Neo.colors
     // A Box does not clip, so the middle button rises above the bar.
-    Column(Modifier.fillMaxWidth().background(c.card).navigationBarsPadding()) {
+    // Batch B6: the "bottom-bar" tag pins the bar's presence for the
+    // fullscreen tests — the bar must not be composed while a video
+    // is fullscreen.
+    Column(Modifier.fillMaxWidth().background(c.card).navigationBarsPadding().testTag("bottom-bar")) {
         Divider1()
         Row(Modifier.fillMaxWidth().height(71.dp), verticalAlignment = Alignment.CenterVertically) {
             NavItem("Browser", NeoIcon.Globe, selected == NavTab.Browser, Modifier.weight(1f)) {

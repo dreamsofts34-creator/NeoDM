@@ -158,6 +158,13 @@ class LinkExpiredNotifierTest {
 
         override suspend fun upsertResumeRecord(record: ResumeRecord) = error("not used by notifyBatch tests")
         override suspend fun deleteResumeRecord(downloadId: Long) = error("not used by notifyBatch tests")
+
+        // Gate fix 2026-12-12 (B11 gate — B10 ripple): B10 added
+        // setDownloadedBytes to the interface; this fake was never
+        // compiled by the B10 gate (assembleDebug skips test
+        // sources). Same stub shape as the rest of this fake.
+        override suspend fun setDownloadedBytes(id: Long, downloadedBytes: Long, nowMs: Long) =
+            error("not used by notifyBatch tests")
         override suspend fun getSchedule(downloadId: Long): DownloadScheduleEntity? =
             error("not used by notifyBatch tests")
 

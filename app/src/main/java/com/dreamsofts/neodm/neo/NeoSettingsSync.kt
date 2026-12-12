@@ -55,6 +55,8 @@ import java.time.LocalDate
  *   refuses roaming starts; the roaming watcher pauses running ones)
  * - askBeforeRemove -> EngineSettings.askBeforeRemove (the remove
  *   flow asks first)
+ * - mostVisitedEnabled -> EngineSettings.mostVisitedEnabled (NTP
+ *   Most Visited toggle; default ON; B20 CP-BRW-4)
  * - dailyCapBytes -> EngineSettings.dailyMobileDataCapBytes (null =
  *   no cap); dailyCapUsedBytes is sampled by the tracker below and
  *   persisted in EngineSettings.dailyMobileBytesUsed (+ date)
@@ -268,6 +270,9 @@ fun CoroutineScope.collectNeoSettingsSync(
     // Spec 022 (B-06): search suggestions — default OFF.
     var lastSearchSuggest = false
     var searchSuggestLoaded = false
+    // B20 (CP-BRW-4, P1-BRW-7): Most Visited — default ON.
+    var lastMostVisited = true
+    var mostVisitedLoaded = false
     var lastTextScale = 50
     var textScaleLoaded = false
     var lastHomepageUrl: String? = null
@@ -422,6 +427,27 @@ fun CoroutineScope.collectNeoSettingsSync(
             state.searchSuggestEnabled = enabled
             lastSearchSuggest = enabled
             searchSuggestLoaded = true
+        }
+    }
+    launch {
+        // B20 gate (2026-12-12): two guards the other toggles do
+        // not need yet. (1) The DataStore flow can deliver the
+        // same store value twice for one edit; without the
+        // dedupe the second delivery overwrites a UI flip the
+        // user made after the first delivery, and snapshotFlow's
+        // conflation drops the flip entirely. A value equal to
+        // the last-applied one is already in the state, so it is
+        // safe to skip. (2) `lastMostVisited` is recorded before
+        // the state write, so a write-back processing this
+        // change never reads a stale `last` and spuriously
+        // writes the old value back. `mostVisitedLoaded` is set
+        // even on a skipped duplicate — the load has arrived,
+        // the state already matches it.
+        settings.mostVisitedEnabled.collect { enabled ->
+            mostVisitedLoaded = true
+            if (enabled == lastMostVisited) return@collect
+            lastMostVisited = enabled
+            state.mostVisitedEnabled = enabled
         }
     }
     launch {
@@ -707,6 +733,13 @@ fun CoroutineScope.collectNeoSettingsSync(
             if (!searchSuggestLoaded || enabled == lastSearchSuggest) return@collect
             lastSearchSuggest = enabled
             settings.setSearchSuggestEnabled(enabled)
+        }
+    }
+    launch {
+        snapshotFlow { state.mostVisitedEnabled }.collect { enabled ->
+            if (!mostVisitedLoaded || enabled == lastMostVisited) return@collect
+            lastMostVisited = enabled
+            settings.setMostVisitedEnabled(enabled)
         }
     }
     launch {

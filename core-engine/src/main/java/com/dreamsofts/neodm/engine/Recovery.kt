@@ -3,9 +3,11 @@ package com.dreamsofts.neodm.engine
 import com.dreamsofts.neodm.data.DownloadEntity
 import com.dreamsofts.neodm.data.DownloadRepository
 import com.dreamsofts.neodm.data.DownloadStatus
+import com.dreamsofts.neodm.data.PlaylistSegmentDao
 import com.dreamsofts.neodm.data.PublishState
 import com.dreamsofts.neodm.data.SegmentEntity
 import com.dreamsofts.neodm.data.SegmentState
+import com.dreamsofts.neodm.data.TransferKind
 import java.io.File
 
 /**
@@ -55,6 +57,19 @@ class Recovery(
     private val partDir: File,
     private val deletePending: suspend (String) -> Unit,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    /**
+     * B10 (CP-ENG-2, P1-ENG-4 / P2-ENG-7): the `playlist_segments`
+     * table, or null when the caller has none. With it, playlist
+     * rows get the playlist-aware clamp (trusted = Σ DONE temp
+     * lengths, DONE-with-missing-temp reopened) and the playlist
+     * republish test below; without it a playlist row keeps the
+     * exact old treatment (row-level fallback, never republish) —
+     * the seam is additive and every existing caller keeps
+     * compiling (and behaving) unchanged. Production and the test
+     * kit wire the DAO; the Doctor path reads it through the same
+     * Recovery instance (runRecoveryStep).
+     */
+    private val playlistSegmentDao: PlaylistSegmentDao? = null,
 ) {
     /**
      * Runs the reconcile; returns the [RecoveryReport]. `republishIds` is
@@ -158,8 +173,25 @@ class Recovery(
         val claimed = row.downloadedBytes
         val bytesDiscarded = (claimed - trusted).coerceAtLeast(0)
         val partLength = partLengthOf(row)
-        val partMissing = partLength == null && claimed > 0
-        val partTruncated = partLength != null && bytesDiscarded > 0
+        val partMissing = partLength == null && claimed > 0 &&
+            // B10 (CP-ENG-2): a mid-playlist row legitimately has no
+            // `.part` yet — the join creates it — so its bytes live
+            // in segment temps and a missing part is not missing
+            // data. A VERIFYING/PUBLISHING playlist row SHOULD have
+            // one (the join completed before the transition), so the
+            // missing-part signal still fires there.
+            (row.transferKind != TransferKind.PLAYLIST ||
+                row.status == DownloadStatus.VERIFYING ||
+                row.status == DownloadStatus.PUBLISHING)
+        val partTruncated = partLength != null && bytesDiscarded > 0 &&
+            // B10 (CP-ENG-2): `bytesDiscarded` for a playlist row
+            // measures TEMP loss, not part loss — the `.part` is the
+            // joined output and its integrity is not measured by the
+            // temp sum — so a VERIFYING playlist row that lost a
+            // temp while dead would misreport PART_TRUNCATED while
+            // its part is intact. The honest kind there is
+            // KILLED_RUNNING (rested at PAUSED to re-download).
+            row.transferKind != TransferKind.PLAYLIST
         val rowTotalBytes = row.totalBytes
         val partLonger = partLength != null && rowTotalBytes != null &&
             partLength > rowTotalBytes
@@ -172,7 +204,24 @@ class Recovery(
         // exactly once. (Moved after clamping: the decision needs the
         // trusted `.part` length, which only the clamp knows.)
         var orphanCleaned = false
-        val partComplete = rowTotalBytes != null && trusted >= rowTotalBytes
+        // B10 (CP-ENG-2, P2-ENG-7): the playlist republish test —
+        // the byte comparison below can never be true for a playlist
+        // row (`totalBytes == null`, never probed). A playlist row
+        // is complete when its joined `.part` exists and every
+        // playlist segment is DONE (read AFTER the clamp: a DONE
+        // segment whose temp vanished was reopened to PENDING
+        // there, so it fails this test and the row goes to PAUSED
+        // to re-download). VERIFYING is only entered after a
+        // successful join, so an existing part + all-DONE is the
+        // evidence the join completed; a part deleted while dead
+        // fails the existence check and re-joins on resume. The
+        // test feeds the orphan decision too — a playlist orphan
+        // with an intact part republishes instead of deleting its
+        // way to PAUSED (the exactly-once invariant is unchanged:
+        // the stale entry is still deleted in the same write as
+        // the status change).
+        val playlistComplete = playlistComplete(row, partLength)
+        val partComplete = (rowTotalBytes != null && trusted >= rowTotalBytes) || playlistComplete
         if (resolvePublishOrphan(updated, partComplete) != null) {
             deletePending(updated.publishedUri!!)
             updated = updated.copy(
@@ -188,7 +237,7 @@ class Recovery(
             }
             DownloadStatus.VERIFYING, DownloadStatus.PUBLISHING -> {
                 val totalBytes = updated.totalBytes
-                val complete = totalBytes != null && trusted >= totalBytes
+                val complete = (totalBytes != null && trusted >= totalBytes) || playlistComplete
                 if (complete) {
                     updated = updated.copy(status = DownloadStatus.VERIFYING)
                     republish.add(updated.id)
@@ -212,7 +261,7 @@ class Recovery(
             repository.update(updated.copy(updatedAt = now))
         }
         val updatedTotalBytes = updated.totalBytes
-        val complete = updatedTotalBytes != null && trusted >= updatedTotalBytes &&
+        val complete = ((updatedTotalBytes != null && trusted >= updatedTotalBytes) || playlistComplete) &&
             (row.status == DownloadStatus.VERIFYING || row.status == DownloadStatus.PUBLISHING)
         val kind = when {
             partMissing -> RecoveryFindingKind.PART_MISSING
@@ -241,6 +290,26 @@ class Recovery(
     private fun partLengthOf(row: DownloadEntity): Long? {
         val file = if (row.partPath.isEmpty()) File(partDir, "${row.id}.part") else File(row.partPath)
         return if (file.exists()) file.length() else null
+    }
+
+    /**
+     * B10 (CP-ENG-2, P2-ENG-7): the playlist republish test — the
+     * joined `.part` exists and every playlist segment is DONE.
+     * Only VERIFYING/PUBLISHING rows can republish; without the DAO
+     * the answer is always false (the old behaviour). Callers read
+     * this AFTER [clampSegments], so a DONE segment whose temp
+     * vanished was already reopened to PENDING and fails the test.
+     */
+    private suspend fun playlistComplete(row: DownloadEntity, partLength: Long?): Boolean {
+        if (row.transferKind != TransferKind.PLAYLIST) return false
+        if (row.status != DownloadStatus.VERIFYING &&
+            row.status != DownloadStatus.PUBLISHING
+        ) {
+            return false
+        }
+        if (partLength == null) return false
+        val segments = playlistSegmentDao?.getSegments(row.id) ?: return false
+        return segments.isNotEmpty() && segments.all { it.state == SegmentState.DONE }
     }
 
     /** Trusted bytes for a row: the `.part` length, capped at the committed offset. */
@@ -282,6 +351,36 @@ class Recovery(
     private suspend fun clampSegments(row: DownloadEntity, now: Long): Pair<DownloadEntity, Long> {
         val file = if (row.partPath.isEmpty()) File(partDir, "${row.id}.part") else File(row.partPath)
         val partLength = if (file.exists()) file.length() else null
+        // B10 (CP-ENG-2, P1-ENG-4): a playlist row's bytes live in
+        // segment temps, not in the `.part` (which does not exist
+        // until the join) — the RANGE table below is empty for it,
+        // so the old fallback trusted 0 and the list showed 0 bytes
+        // with hundreds of segments DONE on disk. Trusted = Σ temp
+        // lengths of DONE segments (the same sum the live persist
+        // writes — the row is a cached sum of the temps, so the two
+        // can never double-count: reconcile REPLACES the row value
+        // with this sum when it is lower, never adds). A DONE
+        // segment whose temp vanished while the app was dead is
+        // reopened to PENDING (the T085 rule, playlist shape) so the
+        // next worker re-fetches it instead of joining a hole; a
+        // partial temp of a non-DONE segment is ignored — the next
+        // run re-fetches it whole. Without the DAO the old fallback
+        // applies unchanged.
+        if (row.transferKind == TransferKind.PLAYLIST && playlistSegmentDao != null) {
+            val playlistSegments = playlistSegmentDao.getSegments(row.id)
+            var total = 0L
+            for (segment in playlistSegments) {
+                if (segment.state != SegmentState.DONE) continue
+                val temp = File(segment.tempFile)
+                if (!temp.exists()) {
+                    playlistSegmentDao.update(segment.copy(state = SegmentState.PENDING))
+                    continue
+                }
+                total += temp.length()
+            }
+            val updated = if (total >= row.downloadedBytes) row else row.copy(downloadedBytes = total)
+            return updated to total
+        }
         val segments = repository.getSegments(row.id)
         if (segments.isEmpty()) {
             val trusted = minOf(partLength ?: 0, row.downloadedBytes).coerceAtLeast(0)

@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -134,5 +135,16 @@ class NeoViewModelPerPartTest {
         assertEquals(false, singleRow.isParallel)
         assertEquals(true, parallelRow.resumeSupported)
         assertEquals(true, parallelRow.isParallel)
+    }
+
+    @Test
+    fun `the known total rides to the UI row, unknown stays null (B1 P1-BRW-1)`() = runTest {
+        val known = summary(7, emptyMap())
+        val unknown = summary(8, emptyMap()).copy(totalBytes = null, downloadedBytes = 12_000_000)
+        val vm = NeoViewModel(FakeCommands(listOf(known, unknown)), null, null)
+
+        assertEquals(2, vm.ui.downloads.size)
+        assertEquals(100L, vm.ui.downloads.first { it.id == 7L }.totalBytes)
+        assertNull(vm.ui.downloads.first { it.id == 8L }.totalBytes)
     }
 }

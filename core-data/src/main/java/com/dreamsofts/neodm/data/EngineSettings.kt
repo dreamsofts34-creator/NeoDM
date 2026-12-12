@@ -257,6 +257,17 @@ interface EngineSettings {
 
     suspend fun setSearchSuggestEnabled(enabled: Boolean)
 
+    /**
+     * B20 (CP-BRW-4, P1-BRW-7): the NTP Most Visited toggle
+     * (Customize Chrome sheet). Default true — Chrome parity, Most
+     * Visited shows unless the user turns it off. Before this the
+     * toggle was a plain in-memory `var` with no sync entry, so it
+     * silently came back on at every launch.
+     */
+    val mostVisitedEnabled: Flow<Boolean>
+
+    suspend fun setMostVisitedEnabled(enabled: Boolean)
+
     /** HTTPS-only mode (Phase 4.7, FR-453). Default false. */
     val httpsOnlyMode: Flow<Boolean>
 
@@ -795,6 +806,13 @@ class DataStoreEngineSettings(
         dataStore.edit { preferences -> preferences[SEARCH_SUGGEST_ENABLED_KEY] = enabled }
     }
 
+    override val mostVisitedEnabled: Flow<Boolean> =
+        dataStore.data.map { preferences -> preferences[MOST_VISITED_ENABLED_KEY] ?: true }
+
+    override suspend fun setMostVisitedEnabled(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[MOST_VISITED_ENABLED_KEY] = enabled }
+    }
+
     override val httpsOnlyMode: Flow<Boolean> =
         dataStore.data.map { preferences -> preferences[HTTPS_ONLY_MODE_KEY] ?: false }
 
@@ -1077,6 +1095,7 @@ class DataStoreEngineSettings(
         val AD_BLOCKER_ENABLED_KEY = booleanPreferencesKey("ad_blocker_enabled")
         val SEARCH_ENGINE_KEY = stringPreferencesKey("search_engine")
         val SEARCH_SUGGEST_ENABLED_KEY = booleanPreferencesKey("search_suggest_enabled")
+        val MOST_VISITED_ENABLED_KEY = booleanPreferencesKey("most_visited_enabled")
         val HTTPS_ONLY_MODE_KEY = booleanPreferencesKey("https_only_mode")
         val DATA_SAVER_ENABLED_KEY = booleanPreferencesKey("data_saver_enabled")
         val DNT_ENABLED_KEY = booleanPreferencesKey("dnt_enabled")

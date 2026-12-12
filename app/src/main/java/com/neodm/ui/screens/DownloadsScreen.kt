@@ -38,6 +38,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dreamsofts.neodm.downloads.DownloadLinkImporter
@@ -159,8 +160,12 @@ fun DownloadsScreen(
         }
         // The bottom progress bar (UX-10): the aggregate progress of
         // the running downloads, shown only when the pref is on.
-        if (state.showDownloadProgressAtBottom && running.isNotEmpty()) {
-            val aggregate = running.map { it.progress }.average().toFloat() / 100f
+        // B1 (P1-BRW-1): the aggregate averages known-total rows
+        // only — unknown-total rows would drag it to a permanent 0.
+        // Null when no running row has a known total: the bar hides
+        // instead of showing a lie.
+        val aggregate = aggregateProgress(running)
+        if (state.showDownloadProgressAtBottom && aggregate != null) {
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp)
                     .background(Neo.colors.line),
@@ -257,27 +262,36 @@ private fun Header(count: Int, onSearch: () -> Unit, onAdd: () -> Unit, onMenu: 
         Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ScreenTitle("Downloads", Modifier.weight(1f))
-        Text(
-            "$count file${if (count == 1) "" else "s"}",
-            style = mono(12f, Neo.colors.mute),
-            maxLines = 1,
-            modifier = Modifier.padding(end = 10.dp),
-        )
+        // B17 (CP-BRW-3, P1-BRW-2): the count used to sit beside
+        // the title in this row, leaving ~140–165 dp for a 32 sp
+        // bold "Downloads" — it truncated on the owner's phone
+        // ("Downloa…"). The count now sits under the title, the
+        // title drops to 28 sp and the buttons shrink to 36 dp, so
+        // the title gets the full row width minus the buttons at
+        // 320 dp and at phone width. The three actions stay
+        // reachable, in the same order.
+        Column(Modifier.weight(1f)) {
+            ScreenTitle("Downloads", fontSize = 28.sp)
+            Text(
+                "$count file${if (count == 1) "" else "s"}",
+                style = mono(12f, Neo.colors.mute),
+                maxLines = 1,
+            )
+        }
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(Neo.colors.tone)
+            Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Neo.colors.tone)
                 .clickable(onClick = onSearch),
             contentAlignment = Alignment.Center,
         ) { Ico(NeoIcon.Search, size = 20.dp, tint = Neo.colors.ink, description = "Search downloads") }
         Spacer(Modifier.width(6.dp))
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(Neo.colors.tone)
+            Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Neo.colors.tone)
                 .clickable(onClick = onMenu),
             contentAlignment = Alignment.Center,
         ) { Ico(NeoIcon.Dots, tint = Neo.colors.ink, description = "More") }
         Spacer(Modifier.width(6.dp))
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(Neo.colors.pri)
+            Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Neo.colors.pri)
                 .clickable(onClick = onAdd),
             contentAlignment = Alignment.Center,
         ) { Ico(NeoIcon.Plus, tint = Color.White, description = "Add link") }
@@ -285,9 +299,9 @@ private fun Header(count: Int, onSearch: () -> Unit, onAdd: () -> Unit, onMenu: 
 }
 
 @Composable
-fun ScreenTitle(text: String, modifier: Modifier = Modifier) {
+fun ScreenTitle(text: String, modifier: Modifier = Modifier, fontSize: TextUnit = 32.sp) {
     Text(
-        text, modifier, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.2).sp,
+        text, modifier, fontSize = fontSize, fontWeight = FontWeight.Bold, letterSpacing = (-1.2).sp,
         maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
 }
@@ -386,12 +400,11 @@ private fun DownloadRow(
                     // (2026-12-11): a download whose host does not
                     // support resume says so next to its size, like
                     // 1DM ("Resume: No"). Resumable rows stay clean.
-                    val sizeText = if (done) formatSize(d.sizeMb)
-                        // E2E run 3 (UI-5): an unknown total (sizeMb == 0)
-                        // rendered "0 MB / 0 MB" — the total is unknown,
-                        // not zero.
-                        else if (d.sizeMb <= 0f) formatSize(d.sizeMb * d.progress / 100f) + " / —"
-                        else formatSize(d.sizeMb * d.progress / 100f) + " / " + formatSize(d.sizeMb)
+                    // B1 (P1-BRW-1): the size text lives in
+                    // downloadSizeText (NeoState.kt) — an unknown
+                    // total shows only the bytes that have arrived,
+                    // never "0 MB / 12 MB".
+                    val sizeText = downloadSizeText(d)
                     WrapBetween(Modifier.fillMaxWidth().padding(top = 7.dp)) {
                         Text(
                             if (d.resumeSupported) sizeText else "$sizeText · Resume: No",

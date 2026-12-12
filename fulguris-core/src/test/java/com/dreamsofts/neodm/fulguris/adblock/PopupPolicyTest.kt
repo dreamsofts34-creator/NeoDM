@@ -24,6 +24,55 @@ class PopupPolicyTest {
     }
 
     @Test
+    fun `siteValue round-trips through fromSiteValue`() {
+        for (handling in PopupHandling.values()) {
+            assertEquals(handling, PopupHandling.fromSiteValue(handling.siteValue))
+        }
+        assertEquals(0, PopupHandling.DEFAULT.siteValue)
+        assertEquals(1, PopupHandling.ALLOW.siteValue)
+        assertEquals(2, PopupHandling.BLOCK.siteValue)
+        assertEquals(3, PopupHandling.ASK.siteValue)
+    }
+
+    @Test
+    fun `the tri-state wins, DEFAULT falls back to the old boolean exception (B17 P1-BRW-6)`() {
+        // The lie case: "Always allow" set handling=ALLOW while a
+        // later sheet write could clear the boolean — the resolved
+        // policy is still ALLOW, so the sheet must show "on".
+        assertEquals(
+            PopupHandling.ALLOW,
+            PopupPolicy.resolveWithLegacyBoolean(PopupHandling.ALLOW, false),
+        )
+        assertEquals(
+            PopupHandling.ALLOW,
+            PopupPolicy.resolveWithLegacyBoolean(PopupHandling.ALLOW, true),
+        )
+        // An explicit BLOCK is never rescued by the boolean.
+        assertEquals(
+            PopupHandling.BLOCK,
+            PopupPolicy.resolveWithLegacyBoolean(PopupHandling.BLOCK, true),
+        )
+        assertEquals(
+            PopupHandling.BLOCK,
+            PopupPolicy.resolveWithLegacyBoolean(PopupHandling.BLOCK, false),
+        )
+        // ASK is never rescued either.
+        assertEquals(
+            PopupHandling.ASK,
+            PopupPolicy.resolveWithLegacyBoolean(PopupHandling.ASK, true),
+        )
+        // DEFAULT: the boolean exception is the whole policy.
+        assertEquals(
+            PopupHandling.ALLOW,
+            PopupPolicy.resolveWithLegacyBoolean(PopupHandling.DEFAULT, true),
+        )
+        assertEquals(
+            PopupHandling.BLOCK,
+            PopupPolicy.resolveWithLegacyBoolean(PopupHandling.DEFAULT, false),
+        )
+    }
+
+    @Test
     fun `the global default is BLOCK and DEFAULT follows it`() {
         assertEquals(PopupHandling.BLOCK, PopupPolicy.GLOBAL_DEFAULT)
         assertEquals(PopupHandling.BLOCK, PopupPolicy.resolve(PopupHandling.DEFAULT))

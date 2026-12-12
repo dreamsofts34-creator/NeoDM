@@ -1,6 +1,7 @@
 package com.dreamsofts.neodm.neo
 
 import android.webkit.WebView
+import com.dreamsofts.neodm.vsengine.PageFetchResult
 import com.dreamsofts.neodm.vsengine.VsPageFetcher
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -37,17 +38,19 @@ class VsPageFetchTransport(
     private val webView: WebView,
 ) : VsPageFetcher {
 
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+    private val pending = ConcurrentHashMap<String, CompletableDeferred<PageFetchResult?>>()
     private val nextId = AtomicInteger(0)
 
     /** Called by `VsDomBridge.onPageFetchResult` on the JS bridge thread. */
-    fun complete(requestId: String, ok: Boolean, body: String?) {
-        pending.remove(requestId)?.complete(if (ok) body else null)
+    fun complete(requestId: String, ok: Boolean, body: String?, finalUrl: String? = null) {
+        pending.remove(requestId)?.complete(
+            if (ok && body != null) PageFetchResult(body, finalUrl.orEmpty()) else null,
+        )
     }
 
-    override suspend fun fetchText(url: String): String? {
+    override suspend fun fetchText(url: String): PageFetchResult? {
         val requestId = "vs${nextId.incrementAndGet()}"
-        val deferred = CompletableDeferred<String?>()
+        val deferred = CompletableDeferred<PageFetchResult?>()
         pending[requestId] = deferred
         try {
             val script = buildFetchScript(requestId, url)
@@ -57,7 +60,7 @@ class VsPageFetchTransport(
                 runCatching { webView.evaluateJavascript(script, null) }
             }
             return withTimeoutOrNull(PAGE_FETCH_TIMEOUT_MS) { deferred.await() }
-                ?.take(MAX_PAGE_FETCH_CHARS)
+                ?.let { it.copy(body = it.body.take(MAX_PAGE_FETCH_CHARS)) }
         } catch (_: Exception) {
             return null
         } finally {
@@ -65,7 +68,17 @@ class VsPageFetchTransport(
         }
     }
 
-    /** Internal for tests: the script must carry `referrerPolicy: 'no-referrer'` (step 1b). */
+    companion object {
+        /** In-page fetch timeout (the direct fetch already tried 10 s connect/read). */
+        const val PAGE_FETCH_TIMEOUT_MS: Long = 15_000L
+        /** Max playlist body kept from the page (same 2 MB cap as the direct fetch). */
+        const val MAX_PAGE_FETCH_CHARS: Int = 2_000_000
+    }
+
+    /**
+     * Internal for tests: the script must carry `referrerPolicy: 'no-referrer'` (step 1b)
+     * and must return `r.url` as the final URL (B11, P1-4).
+     */
     internal fun buildFetchScript(requestId: String, url: String): String {
         // JSONObject.quote escapes the values for safe embedding in the
         // JS literal (no string concatenation of raw URLs into code).
@@ -78,15 +91,15 @@ class VsPageFetchTransport(
             // direct fetch (twimg anti-hotlink). Cookies still
             // travel (credentials:'include').
             "fetch(u,{credentials:'include',redirect:'follow',referrerPolicy:'no-referrer'})" +
-            ".then(function(r){if(!r.ok){window.VsSniffer.onPageFetchResult(id,false,'');return;}" +
-            "return r.text().then(function(t){window.VsSniffer.onPageFetchResult(id,true,t);});})" +
-            ".catch(function(){window.VsSniffer.onPageFetchResult(id,false,'');});})();"
-    }
-
-    companion object {
-        /** In-page fetch timeout (the direct fetch already tried 10 s connect/read). */
-        const val PAGE_FETCH_TIMEOUT_MS: Long = 15_000L
-        /** Max playlist body kept from the page (same 2 MB cap as the direct fetch). */
-        const val MAX_PAGE_FETCH_CHARS: Int = 2_000_000
+            // B11 (CP-VS-6, P1-4): the page's fetch follows
+            // redirects itself — `r.url` is the FINAL URL after
+            // the redirect chain, and it travels back as the 4th
+            // argument so relative segment URLs resolve against
+            // the host the body actually came from. The failure
+            // paths pass '' (the sniffer falls back to the
+            // requested URL then).
+            ".then(function(r){if(!r.ok){window.VsSniffer.onPageFetchResult(id,false,'','');return;}" +
+            "return r.text().then(function(t){window.VsSniffer.onPageFetchResult(id,true,t,r.url);});})" +
+            ".catch(function(){window.VsSniffer.onPageFetchResult(id,false,'','');});})();"
     }
 }

@@ -471,6 +471,162 @@ class NeoStateBrowserTest {
     }
 
     @Test
+    fun `back on the NTP closes History instead of leaving the app (CP-BRW-1, P0-BRW-2)`() {
+        // The P0 path: NTP -> menu -> History -> system Back. Before
+        // the fix the BackHandler was disabled here (no top-level
+        // flag set, pageUrl null), so the app exited with History
+        // open; handleBack itself had no history branch either.
+        val state = stateWithTab()
+        state.go(NavTab.Browser)
+        state.pageUrl = null
+        state.historyOpen = true
+        state.handleBack()
+        assertFalse(state.historyOpen)
+        assertEquals(NavTab.Browser, state.navTab)
+        assertNull(state.pageUrl)
+        // A second Back on the bare NTP still goes to Downloads.
+        state.handleBack()
+        assertEquals(NavTab.Downloads, state.navTab)
+    }
+
+    @Test
+    fun `back on the NTP closes Bookmarks instead of leaving the app (CP-BRW-1, P0-BRW-2)`() {
+        val state = stateWithTab()
+        state.go(NavTab.Browser)
+        state.pageUrl = null
+        state.bookmarksOpen = true
+        state.handleBack()
+        assertFalse(state.bookmarksOpen)
+        assertEquals(NavTab.Browser, state.navTab)
+        assertNull(state.pageUrl)
+    }
+
+    @Test
+    fun `back on the NTP closes the reading list instead of leaving the app (CP-BRW-1, P0-BRW-2)`() {
+        val state = stateWithTab()
+        state.go(NavTab.Browser)
+        state.pageUrl = null
+        state.readingListOpen = true
+        state.handleBack()
+        assertFalse(state.readingListOpen)
+        assertEquals(NavTab.Browser, state.navTab)
+        assertNull(state.pageUrl)
+    }
+
+    @Test
+    fun `back with the VS picker open closes the picker without navigating (CP-BRW-1, P1-BRW-5)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.canGoBack = true
+        state.openVsPicker()
+        assertTrue(state.vsPickerOpen)
+        state.handleBack()
+        assertFalse(state.vsPickerOpen)
+        assertNull(state.vsSelectedVideo)
+        assertEquals(0, bridge.goBackCalls)
+        assertEquals("https://example.com/page", state.pageUrl)
+    }
+
+    @Test
+    fun `back with the find bar open closes it without navigating (CP-BRW-1, P1-BRW-5)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.canGoBack = true
+        state.openFindBar()
+        assertTrue(state.findBarOpen)
+        state.handleBack()
+        assertFalse(state.findBarOpen)
+        assertEquals(1, bridge.clearFindCalls)
+        assertEquals(0, bridge.goBackCalls)
+        assertEquals("https://example.com/page", state.pageUrl)
+    }
+
+    @Test
+    fun `back with the site-info sheet open closes it without navigating (CP-BRW-1, P1-BRW-5)`() {
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.canGoBack = true
+        state.openSiteInfo()
+        assertTrue(state.siteInfoOpen)
+        state.handleBack()
+        assertFalse(state.siteInfoOpen)
+        assertEquals(0, bridge.goBackCalls)
+        assertEquals("https://example.com/page", state.pageUrl)
+    }
+
+    @Test
+    fun `back with the download editor open closes it without starting anything (CP-BRW-1, P1-BRW-5)`() {
+        // No bridge while opening: openDownloadEditorForLink sets
+        // the target directly only without one. The bridge is
+        // attached after, so the page branch is live and the test
+        // pins the editor branch running BEFORE it.
+        val state = stateWithTab()
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.openDownloadEditorForLink("https://cdn.example.com/clip.mp4", "video/mp4", 12_000_000L)
+        assertNotNull(state.downloadEditorTarget)
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.canGoBack = true
+        state.handleBack()
+        assertNull(state.downloadEditorTarget)
+        assertEquals(0, bridge.goBackCalls)
+        assertEquals("https://example.com/page", state.pageUrl)
+    }
+
+    @Test
+    fun `back on Downloads with the download editor open closes the editor and stays (CP-BRW-1)`() {
+        // The editor can open on Downloads (the Add flow); the page
+        // branch is Browser-only, so without the editor branch Back
+        // would fall through to go(Downloads) — a no-op — with the
+        // editor still open.
+        val state = stateWithTab()
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.openDownloadEditorForLink("https://cdn.example.com/clip.mp4", "video/mp4", 12_000_000L)
+        assertNotNull(state.downloadEditorTarget)
+        state.go(NavTab.Downloads)
+        state.handleBack()
+        assertNull(state.downloadEditorTarget)
+        assertEquals(NavTab.Downloads, state.navTab)
+        assertEquals("https://example.com/page", state.pageUrl)
+    }
+
+    @Test
+    fun `back closes one overlay layer at a time, topmost first (CP-BRW-1)`() {
+        // Find bar + VS picker can both be open (menu -> Find in
+        // page while the picker sheet is up). The picker draws above
+        // the base screen, so Back #1 closes it and Back #2 closes
+        // the find bar; neither Back navigates the page.
+        val state = stateWithTab()
+        val bridge = FakeBridge()
+        state.browserBridge = bridge
+        state.go(NavTab.Browser)
+        state.pageUrl = "https://example.com/page"
+        state.canGoBack = true
+        state.openFindBar()
+        state.openVsPicker()
+        state.handleBack()
+        assertFalse(state.vsPickerOpen)
+        assertTrue(state.findBarOpen)
+        assertEquals(0, bridge.goBackCalls)
+        state.handleBack()
+        assertFalse(state.findBarOpen)
+        assertEquals(1, bridge.clearFindCalls)
+        assertEquals(0, bridge.goBackCalls)
+        assertEquals("https://example.com/page", state.pageUrl)
+    }
+
+    @Test
     fun `back in fullscreen exits fullscreen first (spec 021 A-01)`() {
         val state = stateWithTab()
         state.fullscreenActive = true

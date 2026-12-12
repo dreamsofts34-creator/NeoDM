@@ -356,9 +356,22 @@ data class EnqueueRequest(
      * these rows to `playlist_segments` (the single source of truth)
      * and never re-parses the manifest; segment URLs are fetched
      * through the same transport/proxy/limiter path as a byte range.
-     * Null (or empty) with PLAYLIST is rejected at enqueue.
+     * Null (or empty) with PLAYLIST is rejected at enqueue. These
+     * are the VIDEO legs only — the companion audio legs ride in
+     * [audioSegments] (B8, CP-AUDIO).
      */
     val segments: List<PlaylistSegmentInput>? = null,
+    /**
+     * B8 (CP-AUDIO, P0-ENG-3): the companion audio legs for a
+     * PLAYLIST download — the video legs in [segments] plus these
+     * are the whole download, one row. The engine inserts them at
+     * the audio index base (`PlaylistSegmentCodec.AUDIO_INDEX_BASE`),
+     * joins them into the `<part>.audio` leg, and muxes the pair
+     * with the video leg (`RemuxStep.remuxPair` — the same shape
+     * as the direct-download A/V split, §26). Null (or empty) = the
+     * variant has no companion audio: the video-only path, unchanged.
+     */
+    val audioSegments: List<PlaylistSegmentInput>? = null,
 )
 
 /**
