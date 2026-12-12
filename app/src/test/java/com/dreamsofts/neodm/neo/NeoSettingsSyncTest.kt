@@ -40,6 +40,18 @@ import org.robolectric.RobolectricTestRunner
  * is called by hand. In production the Recomposer dispatches
  * them after every UI event, so this call only replicates what
  * the app does on a phone; the product code is unchanged.
+ *
+ * CI-fix 2026-12-12 (CI run 48917836822): the sync scopes here
+ * are single-threaded (`limitedParallelism(1)`), mirroring
+ * production, where `collectNeoSettingsSync` runs in a
+ * `LaunchedEffect` on Dispatchers.Main. Its echo-guard state
+ * (`lastX` / `xLoaded` plain vars shared by the load and
+ * write-back collectors) has no visibility guarantee across
+ * threads: on `Dispatchers.Default` the write-back collector
+ * could read a stale `mostVisitedLoaded=false` (or stale
+ * `lastMostVisited=true`), skip the flip's only snapshotFlow
+ * emission, and never write the store — a 10s timeout under
+ * CI load after passing locally and in one full CI run.
  */
 @RunWith(RobolectricTestRunner::class)
 class NeoSettingsSyncTest {
@@ -70,7 +82,7 @@ class NeoSettingsSyncTest {
         val fixture = Fixture("neodm-sync-mostvisited-test")
         try {
             val state = NeoState()
-            val syncScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+            val syncScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1) + SupervisorJob())
             val job = syncScope.collectNeoSettingsSync(state, fixture.settings, NeoSettingsSyncState())
             try {
                 // Prove the load arrived first: the backend flip
@@ -97,7 +109,7 @@ class NeoSettingsSyncTest {
             // Restart the state: a fresh NeoState + a fresh sync
             // over the same settings instance must load OFF.
             val state2 = NeoState()
-            val syncScope2 = CoroutineScope(Dispatchers.Default + SupervisorJob())
+            val syncScope2 = CoroutineScope(Dispatchers.Default.limitedParallelism(1) + SupervisorJob())
             val job2 = syncScope2.collectNeoSettingsSync(state2, fixture.settings, NeoSettingsSyncState())
             try {
                 awaitCondition { !state2.mostVisitedEnabled }
@@ -124,7 +136,7 @@ class NeoSettingsSyncTest {
             // persisted value, never the default.
             val state = NeoState()
             assertTrue(state.mostVisitedEnabled)
-            val syncScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+            val syncScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1) + SupervisorJob())
             val job = syncScope.collectNeoSettingsSync(state, fixture.settings, NeoSettingsSyncState())
             try {
                 awaitCondition { !state.mostVisitedEnabled }

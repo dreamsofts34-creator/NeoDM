@@ -228,6 +228,14 @@ fun healthSummary(
  * lifetime. [deviceProfileProvider], [healthBus] and [moduleRegistry]
  * are optional only so the preview UI can run without them — pass all
  * three in the real app or the connections/health values stay unknown.
+ *
+ * THREAD CONFINEMENT (CI-fix 2026-12-12, CI run 48917836822): the
+ * scope MUST be single-threaded (production: the composition's
+ * Dispatchers.Main via LaunchedEffect). Every collector launched
+ * here shares plain-var echo-guard state (`lastX` / `xLoaded`)
+ * with no visibility guarantee across threads; on a multi-threaded
+ * dispatcher a write-back collector can read a stale guard, skip a
+ * flip's only snapshotFlow emission, and silently never persist it.
  */
 fun CoroutineScope.collectNeoSettingsSync(
     state: NeoState,
