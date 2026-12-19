@@ -33,7 +33,60 @@ Notes: this Alpha is dev-signed, not production-signed — it installs
 fine on a phone, but it is not a Play Store build. Torrent support is
 not in this release; it comes after Alpha.
 
-## Unreleased
+
+## Project archived — 2026-12-19
+
+NeoDM development has ended. Build 18 below is the final build. The
+complete internal documentation is preserved in a private archive
+repository; this repo keeps the code and public docs as they stand.
+
+## 1.0.0-beta.6 (build 18) — 2026-12-12
+
+The final build: streamed videos finish as proper MP4 files, and the
+Downloads list got its new compact cards.
+
+- **HLS downloads convert to MP4.** A downloaded stream is converted
+  to a normal MP4 file at the end. If conversion cannot happen, the
+  card honestly says "Conversion pending" and the file keeps its real
+  `.ts` name instead of pretending to be an MP4.
+- **New download cards.** Compact cards with pause/resume in one fixed
+  place, part and segment counts, percentage, live speed, size, real
+  file type, and a colour per state.
+
+## 1.0.0-beta.6 (build 17) — 2026-12-12
+
+- **Failed downloads resume in place.** Resuming a failed download
+  continues the same row and fetches only the missing pieces instead
+  of starting a duplicate.
+- **Clearer video hand-off messages** when a detected video cannot be
+  passed to the downloader, and steadier connection retries.
+
+## 1.0.0-beta.6 (build 16) — 2026-12-12
+
+- **Deep stability sweep.** A full-app review of the browser, video
+  detection, and download engine, with the findings fixed in one batch.
+
+## 1.0.0-beta.6 (build 15) — 2026-12-11
+
+- **QR scanner removed.** It was unreliable and unused, so it is gone —
+  the app is roughly half the size it was.
+
+## 1.0.0-beta.6 (build 14) — 2026-12-11
+
+- **Fullscreen address bar** in the browser, and Wi-Fi-only downloads
+  now start correctly when Wi-Fi returns.
+
+## 1.0.0-beta.6 (build 13) — 2026-12-11
+
+(Build 12 was skipped.)
+
+- **Chrome-like browser.** The browser's look, motion, and flow now
+  follow Chrome's.
+- **Per-part progress.** The progress bar shows each connection's
+  segment, so you can see exactly how a multi-connection download is
+  filling in.
+- **Video downloads resolve more reliably** from pages that list
+  streams.
 
 ## 1.0.0-beta.6 (build 11) — 2026-12-09
 
