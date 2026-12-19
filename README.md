@@ -22,8 +22,11 @@ minSdk 29).
 
 ## Status
 
-Beta — **1.0.0-beta.6**. See
-[`docs/CHANGELOG.md`](docs/CHANGELOG.md) for what changed.
+Final beta — **1.0.0-beta.6, build 18** (2026-12-12). The project was
+archived on 2026-12-19 and no further development is planned. The
+complete internal documentation (specs, phase tracker, final progress
+summary) is kept in a private archive repository. See
+[`docs/CHANGELOG.md`](docs/CHANGELOG.md) for what changed in each build.
 
 ## Docs
 
